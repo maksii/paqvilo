@@ -1,3 +1,4 @@
+import { assertKnownOptions } from '../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../mirage/lib/required-argument.mjs';
 import { identityProviderSettings, identityProviderAssets } from '../mirage/lib/identity-provider-settings.mjs';
 // Configuration, from the most general to the most specific:
@@ -17,11 +18,16 @@ import { parseEnv } from 'node:util';
 import YAML from 'yaml';
 import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
+import { savedText } from './local-file.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
+import { fileProblem } from './file-failure.mjs';
+import { selectProfile, sourceProfileName } from './source-profiles.mjs';
+export { sourceProfileName } from './source-profiles.mjs';
 import {
   validateCatalogue,
   normalizeCatalogue,
+  tenantSite,
   httpUrl,
   validateCdpUrl,
   startPath,
@@ -30,9 +36,56 @@ import {
   browserProfileDirectory,
   browserUserDataDir,
 } from './config-schema.mjs';
-import { resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import {
+  BROWSER_CHANNELS,
+  BROWSER_DEFAULTS,
+  selectsBrowserProfile,
+  withoutReplacedBrowser,
+} from './browser-settings.mjs';
+import { deepMerge } from '../mirage/lib/merge-settings.mjs';
+export { deepMerge } from '../mirage/lib/merge-settings.mjs';
+import { checkProfileProviders, resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import { isLoopbackUrl } from '../mirage/lib/loopback-url.mjs';
+import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
+
+// What loadCatalogue, loadConfig, loadDevTargets and resolveCatalogue read of their options: each takes the options of one
+// command line, and the catalogue is only the first step of resolving them.
+export const CATALOGUE_OPTIONS = Object.freeze([
+  'config',
+  'cwd',
+  'repo',
+  'site',
+  'env',
+  'url',
+  'portals',
+  'source',
+  'source-profile',
+  'solution-root',
+  'project',
+  'scope',
+  'path',
+  'baseline',
+  'browser',
+  'browser-profile',
+  'headed',
+  'headless',
+  'profile',
+  'profile-directory',
+  'user-data-dir',
+  'cdp-url',
+  'debug-port',
+]);
+
+/** The catalogue options among the parsed options of a command, which has others of its own. */
+export const catalogueOptions = (values) =>
+  Object.fromEntries(
+    CATALOGUE_OPTIONS.filter((name) => Object.hasOwn(values, name)).map((name) => [name, values[name]]),
+  );
+
+/** Where resolveMirageConfig resolves the relative paths of a catalogue's sites. */
+export const catalogueFolders = ({ configDir, sourceRoot }) => ({ configDir, sourceRoot });
 
 /** The command that lists the catalogue's sites and environments, as the user runs it here. */
 const listCommand = (configFile, opts) =>
@@ -96,17 +149,7 @@ const SITE_DEFAULTS = {
 const ROOT_DEFAULTS = {
   portals: 'selected',
   agent: { enabled: true },
-  browser: {
-    channel: 'msedge',
-    headless: false,
-    profileDir: '.paqvilo/profiles',
-    profile: null,
-    userDataDir: null,
-    profileDirectory: null,
-    cdpUrl: null,
-    debugPort: null,
-    bypassCSP: false,
-  },
+  browser: BROWSER_DEFAULTS,
   liveReload: true,
   panel: true,
   editor: 'code',
@@ -116,6 +159,7 @@ const ROOT_DEFAULTS = {
 /** Settings a developer can put in .env (or the shell). Shown by `paqvilo list --settings`. */
 export const ENV_SETTINGS = {
   PAQVILO_REPO: 'portal checkout/worktree root; shared relative site sources resolve below it (CLI: --repo)',
+  PAQVILO_SOURCE_ROOT: 'alias for PAQVILO_REPO, which wins if both are set in the same place',
   PAQVILO_AGENT: 'false = disable the authenticated local agent API for the dedicated dev browser',
   PAQVILO_PORTALS:
     "'all' = configured origins in one browser; 'selected' = one origin; default comes from the catalogue",
@@ -142,25 +186,43 @@ export const ENV_SETTINGS = {
   PAQVILO_SOURCE_MAPS: 'false = serve scripts without debugger support',
 };
 
-function isPlainObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** How messages name a file: relative to the working directory when it is inside it, else its full path. */
+function shownFile(file, cwd) {
+  const relative = path.relative(cwd, file);
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? relative : file;
 }
 
-export function deepMerge(base, over) {
-  if (!isPlainObject(base) || !isPlainObject(over)) return over === undefined ? base : over;
-  const out = { ...base };
-  for (const [k, v] of Object.entries(over)) {
-    if (['__proto__', 'prototype', 'constructor'].includes(k))
-      throw configurationError(`Invalid configuration key: ${k}`);
-    out[k] = deepMerge(Object.hasOwn(base, k) ? base[k] : undefined, v);
-  }
-  return out;
-}
+const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 
-function readYamlFile(file) {
-  if (!fs.existsSync(file)) return null;
+/**
+ * The text of a configuration file, or null when it does not exist. A project may supply a bounded reader (`readText`),
+ * whose size and identity refusals pass unchanged. A folder is told by its kind, after the read failed: Windows refuses
+ * to open one with the code of a missing permission.
+ */
+function readConfigurationText(file, readText, cwd) {
+  const refused = (code) => configurationError(`${shownFile(file, cwd)} ${fileProblem(code)}.`);
   try {
-    return YAML.parse(fs.readFileSync(file, 'utf8')) ?? {};
+    return readText?.(file) ?? fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    let folder;
+    try {
+      folder = fs.statSync(file).isDirectory();
+    } catch (error_) {
+      if (MISSING.has(error_.code)) return null;
+      throw refused(error_.code);
+    }
+    if (folder) throw refused('EISDIR');
+    throw readText ? error : refused(error.code);
+  }
+}
+
+function readYamlFile(file, readText, cwd) {
+  const text = readConfigurationText(file, readText, cwd);
+  if (text === null) return null;
+  try {
+    return YAML.parse(text, { merge: true }) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
     // for a Mirage project file (mirage/lib/project-config.mjs), and the cause is not chained.
@@ -168,12 +230,30 @@ function readYamlFile(file) {
     const where = [err.code ?? 'YAMLParseError', at && `at line ${at.line}, column ${at.col}`]
       .filter(Boolean)
       .join(' ');
-    throw configurationError(`${path.basename(file)} is not valid YAML (${where}). Fix the file.`);
+    throw configurationError(`${shownFile(file, cwd)} is not valid YAML (${where}). Fix the file.`);
   }
 }
 
+// Set by the toolkit for the processes it starts (preStart commands, companion services, dev servers, guarded .NET and
+// Functions hosts). Such a process may read the catalogue or run the CLI with the environment it got.
+export const CHILD_VARIABLES = [
+  'PAQVILO_PROCESS_MARKER',
+  'PAQVILO_LEFT_GROUPS',
+  'PAQVILO_WATCHDOG_NODE',
+  'PAQVILO_WATCHDOG_FILE',
+  'PAQVILO_STAGE_MARKER',
+  'PAQVILO_LAUNCHER',
+  'PAQVILO_OUTBOUND_REWRITES',
+  'PAQVILO_OUTBOUND_REPORT',
+  'PAQVILO_FUNCTIONS_SERVICES',
+  'PAQVILO_FUNCTIONS_SERVICE_BUS',
+  'PAQVILO_START_TOKEN_MATCH',
+  'PAQVILO_VAULT_FILE',
+];
+
 // Read directly by tools, scripts, Mirage and Code Apps, so they are not catalogue settings.
 const TOOL_VARIABLES = new Set([
+  ...CHILD_VARIABLES,
   'PAQVILO_DEBUG',
   'PAQVILO_KEEP_TEMP',
   'PAQVILO_XRM_SDK',
@@ -198,10 +278,27 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_CONTAINER_RELAY_LOG',
 ]);
 
+/**
+ * The variables of a .env file. In double quotes the format reads \n as a line break. No setting holds one: it is a
+ * Windows path such as "D:\new site", so both characters are kept. A real line break in a quoted value stays one.
+ */
+function readEnvFile(file, readText) {
+  const saved = readConfigurationText(file, readText, process.cwd()) ?? '';
+  let text;
+  try {
+    text = savedText(saved, file);
+  } catch (error) {
+    throw configurationError(error.message);
+  }
+  // A NUL character parts the two for the parser; savedText lets none of the file's own through.
+  const variables = parseEnv(text.replaceAll(String.raw`\n`, '\\\0n'));
+  return Object.fromEntries(Object.entries(variables).map(([key, value]) => [key, value.replaceAll('\0', '')]));
+}
+
 /** The .env next to the config file, with the shell's PAQVILO_* variables laid over it. */
-export function readEnvSettings(configDir, processEnv = process.env) {
+export function readEnvSettings(configDir, processEnv = process.env, readText) {
   const file = path.join(configDir, '.env');
-  const fromFile = fs.existsSync(file) ? parseEnv(fs.readFileSync(file, 'utf8')) : {};
+  const fromFile = readEnvFile(file, readText);
   const out = {};
   const origin = {};
   for (const [source, vars] of [
@@ -289,9 +386,23 @@ function sitesFromEnv(values, declared) {
   return sites;
 }
 
+/** A site over `defaults` and the settings of its organization or tenant. */
+export function mergedCatalogueSite(name, raw, root, configDir = '') {
+  const defaults = deepMerge(SITE_DEFAULTS, root.defaults ?? {});
+  for (const [id, definition] of Object.entries(root.organizations ?? {})) {
+    const { portals, stateFile, ...settings } = definition;
+    if (!portals.includes(name)) continue;
+    defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
+    defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
+  }
+  return tenantSite(name, deepMerge(defaults, raw), root, (member) =>
+    deepMerge(root.defaults?.mirage ?? {}, root.sites[member]?.mirage ?? {}),
+  );
+}
+
 function resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir) {
   if (!isPlainObject(raw)) return null;
-  const site = deepMerge(deepMerge(SITE_DEFAULTS, root.defaults ?? {}), raw);
+  const site = mergedCatalogueSite(name, raw, root, configDir);
   site.environments = Object.fromEntries(
     Object.entries(site.environments ?? {})
       // "example-site: https://..." is short for "example-site: { url: https://... }"
@@ -320,10 +431,17 @@ function catalogueSiteSourceOrigin(name, settings, local) {
   return 'catalogue';
 }
 
-function catalogueProvenance(sites, opts, settings, local) {
+// Shell settings win across aliases. Keep the original variable when both are given at the same level.
+export function sourceRootVariable({ origin, values }) {
+  return origin.PAQVILO_REPO === 'shell' || (values.PAQVILO_REPO && origin.PAQVILO_SOURCE_ROOT !== 'shell')
+    ? 'PAQVILO_REPO'
+    : 'PAQVILO_SOURCE_ROOT';
+}
+
+function catalogueProvenance(sites, opts, settings, local, rootKey) {
   let sourceRootOrigin;
   if (opts.repo !== undefined) sourceRootOrigin = 'command line';
-  else if (settings.values.PAQVILO_REPO) sourceRootOrigin = settings.origin.PAQVILO_REPO;
+  else if (settings.values[rootKey]) sourceRootOrigin = settings.origin[rootKey];
   else if (local?.sourceRoot !== undefined) sourceRootOrigin = 'local config';
   else sourceRootOrigin = 'catalogue';
   return {
@@ -380,10 +498,12 @@ function storedCase(file) {
 /**
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
+ * An option it does not know is refused.
  * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
  *   paths resolve against
  */
-export function loadCatalogue(opts = {}, processEnv = process.env) {
+export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
+  assertKnownOptions('loadCatalogue(options)', opts, CATALOGUE_OPTIONS);
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
@@ -393,15 +513,20 @@ export function loadCatalogue(opts = {}, processEnv = process.env) {
     if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
     configFile = SAMPLE_CATALOGUE;
   }
-  const base = readYamlFile(configFile);
+  const base = readYamlFile(configFile, readText, cwd);
   if (!base) throw catalogueNotFound(configFile, { explicit: true });
   // The sample is never a project folder: its .env, personal config and state belong to the working directory.
   const configDir = path.relative(configFile, SAMPLE_CATALOGUE) === '' ? cwd : path.dirname(configFile);
-  const local = readYamlFile(path.join(configDir, 'paqvilo.config.local.yml'));
-  const settings = readEnvSettings(configDir, processEnv);
-  const root = catalogueRoot(base, local ?? {}, settings.values);
+  const localFile = path.join(configDir, 'paqvilo.config.local.yml');
+  const local = readYamlFile(localFile, readText, cwd);
+  const settings = readEnvSettings(configDir, processEnv, readText);
+  const root = fileCatalogueRoot(base, local ?? {}, settings.values, {
+    base: shownFile(configFile, cwd),
+    local: shownFile(localFile, cwd),
+  });
 
-  const sourceRootSetting = opts.repo ?? settings.values.PAQVILO_REPO ?? root.sourceRoot ?? '.';
+  const rootKey = sourceRootVariable(settings);
+  const sourceRootSetting = opts.repo ?? settings.values[rootKey] ?? root.sourceRoot ?? '.';
   // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
   if (typeof sourceRootSetting !== 'string' || !sourceRootSetting.trim() || /[\x00-\x1f\x7f]/.test(sourceRootSetting))
     throw configurationError('Portal repository root must be a non-empty path without control characters');
@@ -412,18 +537,51 @@ export function loadCatalogue(opts = {}, processEnv = process.env) {
     const site = resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir);
     if (site) sites[name] = site;
   }
-  const provenance = catalogueProvenance(sites, opts, settings, local);
+  const provenance = catalogueProvenance(sites, opts, settings, local, rootKey);
   return { configFile, configDir, sourceRoot, root, sites, settings, provenance };
 }
 
-/** Shared parsing/validation for file loading and setup edits; never executes project modules. */
-export function catalogueRoot(base, local = {}, settings = {}) {
-  let root = deepMerge(
+/**
+ * catalogueRoot of the read files; a refusal starts with the file that causes it: the catalogue when it is refused alone,
+ * else the personal file. One that needs neither comes from a PAQVILO_ variable, which its message names.
+ */
+function fileCatalogueRoot(base, local, settings, files) {
+  try {
+    return catalogueRoot(base, local, settings);
+  } catch (error) {
+    const refused = (...layers) => {
+      try {
+        catalogueRoot(...layers);
+        return false;
+      } catch (error_) {
+        return error_.message === error.message;
+      }
+    };
+    const layered = refused(base, local) ? files.local : null;
+    const file = refused(base) ? files.base : layered;
+    if (file) error.message = `${file}: ${error.message}`;
+    throw error;
+  }
+}
+
+/** The root of a catalogue: the defaults, the shared file and the personal file over each other. */
+export const layeredCatalogue = (base, local = {}) =>
+  deepMerge(
     deepMerge(ROOT_DEFAULTS, normalizeCatalogue(base, 'catalogue')),
     normalizeCatalogue(local, 'personal config'),
   );
+
+/** Shared parsing/validation for file loading and setup edits; never executes project modules. */
+export function catalogueRoot(base, local = {}, settings = {}) {
+  let root = layeredCatalogue(base, local);
   root = deepMerge(root, { sites: sitesFromEnv(settings, Object.keys(root.sites ?? {})) });
   validateCatalogue(root);
+  for (const [name, raw] of Object.entries(root.sites ?? {})) {
+    if (!isPlainObject(raw)) continue;
+    const { mirage } = mergedCatalogueSite(name, raw, root);
+    checkProfileParents(mirage?.profiles, `sites.${name}.mirage.profiles`);
+    checkProfileProviders(mirage, `sites.${name}.mirage`);
+  }
   return root;
 }
 
@@ -450,11 +608,12 @@ export function isExtract(dir) {
  */
 export function resolveMirageConfig(
   raw,
-  { configDir, sourceRoot, sourceDir = sourceRoot } = requiredArgument(
+  { configDir, sourceRoot, sourceDir = sourceRoot, analysis, ...unknown } = requiredArgument(
     'resolveMirageConfig(raw, where)',
     'where: an object with the catalogue folder (configDir) and the portal checkout root (sourceRoot)',
   ),
 ) {
+  assertKnownOptions('resolveMirageConfig(raw, where)', unknown, ['configDir', 'sourceRoot', 'sourceDir', 'analysis']);
   const value = isPlainObject(raw) ? raw : {};
   if (value.presetConfiguration !== undefined && !['data-only', 'apply'].includes(value.presetConfiguration))
     throw configurationError('mirage.presetConfiguration must be data-only or apply');
@@ -465,6 +624,8 @@ export function resolveMirageConfig(
   // Every key resolves through its row in mirage/lib/config-keys.mjs; compat and head become localOverrides.
   return {
     ...resolveCatalogueSettings(value, { configDir, sourceRoot, sourceDir }),
+    ...(analysis?.limits ? { analysisLimits: analysis.limits } : {}),
+    ...(value.selectedPluginRoot ? { selectedPluginRoot: value.selectedPluginRoot } : {}),
     ...(value.compat !== undefined || value.head !== undefined
       ? { localOverrides: resolveLocalOverrides(value, configDir) }
       : {}),
@@ -475,10 +636,39 @@ export function resolveMirageConfig(
  * Resolves one site + environment into the settings a session runs with.
  * @param {{config?: string, site?: string, env?: string, url?: string, source?: string, scope?: string,
  *          baseline?: string, path?: string, headless?: boolean, 'debug-port'?: string}} opts command line options
+ * `browser` in the last argument holds the browser settings of a Mirage project file, which lie over the catalogue's.
  */
-export async function loadConfig(opts = {}, processEnv = process.env, { checkSource = true } = {}) {
-  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource });
+export async function loadConfig(
+  opts = {},
+  processEnv = process.env,
+  { checkSource = true, resolveSources = true, mirageLaunch = false, browser, ...unknown } = {},
+) {
+  assertKnownOptions('loadConfig(options, env, resolution)', unknown, ['checkSource', 'resolveSources']);
+  assertKnownOptions('loadConfig(options)', opts, CATALOGUE_OPTIONS);
+  return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources, mirageLaunch, browser });
 }
+
+/** Resolve only the selected site. Missing worktrees elsewhere must not block startup. */
+export function resolveSiteSources(catalogue, siteName, envName, opts = {}) {
+  const site = catalogue.sites[siteName];
+  const settings = catalogue.settings.values;
+  const personal = settings[`PAQVILO_${envSegment(siteName)}_SOURCE`] ?? (!opts.site && settings.PAQVILO_SOURCE);
+  try {
+    const name = sourceProfileName(site, envName, opts);
+    return selectProfile(catalogue, site, name, opts, personal);
+  } catch (error) {
+    throw configurationError(`Site "${siteName}"${envName ? ' @ ' + envName : ''}: ${error.message}`);
+  }
+}
+
+/** The refusal of a site the catalogue does not configure, with the ones it does and the command that lists them. */
+export const unknownSiteError = (siteName, { configFile, sites }, opts = {}, code = 'invalid_argument') =>
+  Object.assign(
+    new Error(
+      `Unknown site "${siteName}". Known sites: ${Object.keys(sites).join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
+    ),
+    { code },
+  );
 
 function selectedConfigSite(catalogue, opts, initial) {
   const { configFile, root, sites, settings } = catalogue,
@@ -491,11 +681,11 @@ function selectedConfigSite(catalogue, opts, initial) {
   const siteName = opts.site ?? s.PAQVILO_SITE ?? root.defaultSite ?? names[0];
   const site = Object.hasOwn(sites, siteName) ? sites[siteName] : null;
   if (!site)
-    throw Object.assign(
-      new Error(
-        `Unknown site "${siteName}". Known sites: ${names.join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
-      ),
-      { code: initial && opts.site !== undefined ? 'invalid_argument' : 'configuration_error' },
+    throw unknownSiteError(
+      siteName,
+      catalogue,
+      opts,
+      initial && opts.site !== undefined ? 'invalid_argument' : 'configuration_error',
     );
   let siteFrom;
   if (opts.site) siteFrom = 'command line';
@@ -542,6 +732,16 @@ function chooseConfigEnvironment(siteName, site, opts, settings, configFile, roo
   return { envNames, url, envName, envFrom, notes };
 }
 
+/** The environment a catalogue view would open for a site without an explicit choice. */
+export function sourceEnvironment(siteName, site, settings, opts = {}) {
+  if (!Object.keys(site.environments ?? {}).length) return null;
+  return chooseConfigEnvironment(siteName, site, { site: siteName, ...opts }, settings, '', {}).envName;
+}
+
+/** The text of the error for a site that has no environment to select: which key to add, and where. */
+export const noEnvironments = (siteName, configFile) =>
+  `Site "${siteName}" has no environments. Add one under sites.${siteName}.environments in ${configFile}.`;
+
 function selectedConfigEnvironment(siteName, site, opts, settings, configFile, root, initial) {
   const { envNames, url, envName, envFrom, notes } = chooseConfigEnvironment(
     siteName,
@@ -558,11 +758,22 @@ function selectedConfigEnvironment(siteName, site, opts, settings, configFile, r
   if (!env?.url)
     throw Object.assign(
       new Error(
-        `Unknown environment "${envName}" for site "${siteName}". Known: ${envNames.join(', ') || '(none)'}. Run "${listCommand(configFile, opts)}" to see them.`,
+        !envNames.length
+          ? noEnvironments(siteName, configFile)
+          : `Unknown environment "${envName}" for site "${siteName}". Known: ${envNames.join(', ')}. Run "${listCommand(configFile, opts)}" to see them.`,
       ),
       { code: initial && opts.env !== undefined ? 'invalid_argument' : 'configuration_error' },
     );
-  return { envName, env, envFrom, notes };
+  return { envName, env, envFrom, notes, url };
+}
+
+/** A folder that may not be listed fails as that, not as one with the wrong layout. */
+function assertListable(dir) {
+  try {
+    fs.readdirSync(dir);
+  } catch (error) {
+    if (error.code === 'EACCES' || error.code === 'EPERM') throw error;
+  }
 }
 
 function selectedConfigSource(siteName, site, opts, settings, configDir, { validSources, checkSource, notes }) {
@@ -581,26 +792,40 @@ function selectedConfigSource(siteName, site, opts, settings, configDir, { valid
   const sourceDir = portalSourceDir(configuredSourceDir);
   if (!sourceDir)
     throw configurationError(`Site "${siteName}" has no "source" folder configured`, 'source_not_configured');
-  if (checkSource && !validSources.has(sourceDir) && !fs.existsSync(sourceDir))
-    throw configurationError(
-      `"${sourceDir}" (source of site "${siteName}") does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export`,
-      'source_not_portal_extract',
-    );
-  if (checkSource && !validSources.has(sourceDir) && !isExtract(sourceDir)) {
-    // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
-    const layout = unsupportedSourceLayout(sourceDir);
-    if (layout)
-      throw configurationError(
-        `"${sourceDir}" (source of site "${siteName}") is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
-        'source_unsupported_layout',
-      );
-    throw configurationError(
-      `"${sourceDir}" (source of site "${siteName}") does not look like a portal extract: it has no web-files/, web-pages/ or powerpagecomponents/ folder`,
-      'source_not_portal_extract',
-    );
-  }
+  if (checkSource && !validSources.has(sourceDir))
+    assertPortalExtract(sourceDir, `source of site "${siteName}"`, siteName);
   if (checkSource) validSources.add(sourceDir);
   return sourceDir;
+}
+
+/** Refuses a source folder that is no portal export. `owner` says what the folder is; `siteName` names its settings. */
+function assertPortalExtract(sourceDir, owner, siteName) {
+  if (!fs.existsSync(sourceDir))
+    throw configurationError(
+      `"${sourceDir}" (${owner}) does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export`,
+      'source_not_portal_extract',
+    );
+  if (isExtract(sourceDir)) return;
+  assertListable(sourceDir);
+  // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
+  const layout = unsupportedSourceLayout(sourceDir);
+  if (layout)
+    throw configurationError(
+      `"${sourceDir}" (${owner}) is ${layout.label}, which the toolkit does not treat as a portal: use a PAC YAML export, a .powerpages-site export or the site's unpacked Solution (powerpagecomponents/)`,
+      'source_unsupported_layout',
+    );
+  throw configurationError(
+    `"${sourceDir}" (${owner}) does not look like a portal extract: it has no web-files/, web-pages/ or powerpagecomponents/ folder`,
+    'source_not_portal_extract',
+  );
+}
+
+/**
+ * Refuses an existing --source folder that no catalogue belongs to and that is no portal export, as a configured source
+ * is refused. A code-site project folder is checked by its .powerpages-site/ folder.
+ */
+export function assertGivenPortalSource(source) {
+  assertPortalExtract(portalSourceDir(path.resolve(source)), '--source');
 }
 
 function resolvedConfigSite(site, opts, settings, env, initial) {
@@ -624,20 +849,37 @@ function resolvedConfigSite(site, opts, settings, env, initial) {
   return resolvedSite;
 }
 
-function resolveConfig(catalogue, opts, { initial = true, validSources = new Set(), checkSource = true } = {}) {
+export function resolveConfig(
+  catalogue,
+  opts,
+  {
+    initial = true,
+    validSources = new Set(),
+    checkSource = true,
+    resolveSources = true,
+    devTargets = false,
+    // `mirage dev` and `start`: --profile names a startup profile of the site before a browser profile.
+    mirageLaunch = false,
+    browser: projectBrowser,
+  } = {},
+) {
   const { configFile, configDir, root, settings } = catalogue;
   const s = settings.values;
-  const { portals, siteName, site, siteFrom } = selectedConfigSite(catalogue, opts, initial);
-  const { envName, env, envFrom, notes } = selectedConfigEnvironment(
+  const { portals, siteName, site: declared, siteFrom } = selectedConfigSite(catalogue, opts, initial);
+  const { envName, env, envFrom, notes, url } = selectedConfigEnvironment(
     siteName,
-    site,
+    declared,
     opts,
     settings,
     configFile,
     root,
     initial,
   );
+  if (devTargets && portals === 'all' && env.caution && !root.includeCaution && !opts.env) return null;
   const origin = httpUrl(env.url, `URL for site "${siteName}", environment "${envName}"`).origin;
+  const { site, sourceSelection } = resolveSources
+    ? resolveSiteSources(catalogue, siteName, envName, { ...opts, url })
+    : { site: declared };
   const sourceDir = selectedConfigSource(siteName, site, opts, settings, configDir, {
     validSources,
     checkSource,
@@ -645,12 +887,28 @@ function resolveConfig(catalogue, opts, { initial = true, validSources = new Set
   });
   const resolvedSite = resolvedConfigSite(site, opts, settings, env, initial);
 
-  const browser = browserSettings({ browser: root.browser, options: opts, settings: s, configDir });
+  // A declared Mirage startup profile is independent of the persistent browser profile.
+  // --browser-profile names the browser profile, so --profile beside it can only be a startup profile.
+  const team = mirageLaunch && opts.profile && Object.hasOwn(site.mirage?.profiles ?? {}, opts.profile);
+  const startupProfile = team || (mirageLaunch && opts['browser-profile'] !== undefined);
+  const browser = browserSettings({
+    browser: root.browser,
+    project: projectBrowser,
+    options: startupProfile ? { ...opts, profile: undefined } : opts,
+    settings: s,
+    configDir,
+  });
+  if (team && !opts.path)
+    resolvedSite.startPath =
+      inheritProfile(site.mirage.profiles, opts.profile, `sites.${siteName}.mirage.profiles`).startPath ||
+      resolvedSite.startPath;
 
   return {
     configFile,
     configDir,
     sourceRoot: catalogue.sourceRoot,
+    ...(url && site.sourceProfiles ? { customOrigin: true } : {}),
+    ...(sourceSelection ? { sourceSelection } : {}),
     siteName,
     envName,
     origin,
@@ -669,7 +927,12 @@ function resolveConfig(catalogue, opts, { initial = true, validSources = new Set
     sourceMaps: s.PAQVILO_SOURCE_MAPS ? bool(s.PAQVILO_SOURCE_MAPS, 'PAQVILO_SOURCE_MAPS') : root.sourceMaps,
     stateDir: path.join(configDir, '.paqvilo'),
     /** local Mirage runtime settings (`sites.<id>.mirage` over `defaults.mirage`), absolute */
-    mirageConfig: resolveMirageConfig(site.mirage, { configDir, sourceRoot: catalogue.sourceRoot, sourceDir }),
+    mirageConfig: resolveMirageConfig(site.mirage, {
+      configDir,
+      sourceRoot: catalogue.sourceRoot,
+      sourceDir,
+      analysis: site.analysis,
+    }),
     /** where the choice of site and environment came from, for the summary */
     chosen: { site: siteFrom, env: envFrom },
     notes,
@@ -691,9 +954,9 @@ function validatePortalsAllOptions(opts, catalogue) {
     );
 }
 
-function resolveInitialDevTarget(catalogue, opts, validSources) {
+function resolveInitialDevTarget(catalogue, opts, options) {
   try {
-    return resolveConfig(catalogue, opts, { validSources });
+    return resolveConfig(catalogue, opts, options);
   } catch (error) {
     // portals=all covers the portal sites; a Mirage-only default site does not select a Lense target.
     if (
@@ -706,12 +969,23 @@ function resolveInitialDevTarget(catalogue, opts, validSources) {
   }
 }
 
-function addEnvironmentTarget(catalogue, opts, initial, validSources, targets, byOrigin, { site, env }) {
+function addEnvironmentTarget(catalogue, opts, initial, options, targets, byOrigin, { site, env }) {
+  // Excluded REAL DATA targets must not require a checkout. A one-off override
+  // applies only to the selected environment, not to every other origin.
+  if (
+    catalogue.sites[site].environments[env].caution &&
+    !catalogue.root.includeCaution &&
+    !(site === initial?.siteName && opts.env === env)
+  )
+    return;
   const target =
     site === initial?.siteName && env === initial?.envName
       ? initial
-      : resolveConfig(catalogue, { ...opts, site, env }, { initial: false, validSources, checkSource: false });
-  if (target.caution && !catalogue.root.includeCaution && !(site === initial?.siteName && opts.env === env)) return;
+      : resolveConfig(
+          catalogue,
+          { ...opts, site, env, 'source-profile': undefined },
+          { ...options, initial: false, checkSource: false },
+        );
   if (target !== initial) target.chosen = { site: 'configured portal coverage', env: 'configured portal coverage' };
   const previous = byOrigin.get(target.origin);
   if (previous)
@@ -722,15 +996,15 @@ function addEnvironmentTarget(catalogue, opts, initial, validSources, targets, b
   targets.push(target);
 }
 
-function collectAllDevTargets(catalogue, opts, initial, validSources) {
+function collectAllDevTargets(catalogue, opts, initial, options) {
   const targets = [],
     byOrigin = new Map();
   for (const [site, entry] of Object.entries(catalogue.sites)) {
     if (mirageOnlySite(entry)) continue;
     const environments = Object.keys(entry.environments);
-    if (!environments.length) throw configurationError(`Site "${site}" has no environments configured for portals=all`);
+    if (!environments.length) throw configurationError(noEnvironments(site, catalogue.configFile));
     for (const env of environments)
-      addEnvironmentTarget(catalogue, opts, initial, validSources, targets, byOrigin, { site, env });
+      addEnvironmentTarget(catalogue, opts, initial, options, targets, byOrigin, { site, env });
   }
   return targets;
 }
@@ -755,14 +1029,39 @@ function chooseAllDevInitial(catalogue, initial, targets) {
   return initial;
 }
 
+/** Gives a configuration the port in effect with its linked project file (projectPort). */
+export async function applyProjectPort(cfg) {
+  const file = cfg?.mirageConfig?.project;
+  if (!file || !fs.existsSync(file)) return cfg;
+  const { loadProjectConfig, projectPort } = await import('../mirage/lib/project-config.mjs');
+  const port = projectPort(await loadProjectConfig(file, { checkSources: false }), cfg.mirageConfig.port);
+  if (port != null) cfg.mirageConfig.port = port;
+  return cfg;
+}
+
 /** Resolve all dev origins once, before any browser or source model is created. */
-export async function loadDevTargets(opts = {}, processEnv = process.env) {
-  const catalogue = loadCatalogue(opts, processEnv);
+export async function loadDevTargets(opts = {}, processEnv = process.env, options = {}) {
+  assertKnownOptions('loadDevTargets(options)', opts, CATALOGUE_OPTIONS);
+  assertKnownOptions('loadDevTargets(options, env, resolution)', options, ['checkSource', 'resolveSources']);
+  const selection = resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
+  // The port tells whether a loopback target is the site's own Mirage (lense/panel.mjs servedByLocalMirage). Lense does
+  // not run the project, so a project file that does not load leaves the catalogue's port.
+  for (const target of selection.targets)
+    if (isLoopbackUrl(target.origin)) await applyProjectPort(target).catch(() => {});
+  return selection;
+}
+
+export function resolveDevTargets(input, opts, { resolveSources = true, checkSource = true } = {}) {
+  const catalogue = { worktrees: new Map(), ...input };
   validatePortalsAllOptions(opts, catalogue);
-  const validSources = new Set();
-  let initial = resolveInitialDevTarget(catalogue, opts, validSources);
+  const options = { validSources: new Set(), resolveSources, checkSource, devTargets: true };
+  let initial = resolveInitialDevTarget(catalogue, opts, options);
+  if (!initial && opts['source-profile'] !== undefined)
+    throw configurationError(
+      'Select a portal with --site and --env before overriding its --source-profile in portals=all.',
+    );
   if (initial?.portals === 'selected') return { mode: 'selected', initial, targets: [initial] };
-  const targets = collectAllDevTargets(catalogue, opts, initial, validSources);
+  const targets = collectAllDevTargets(catalogue, opts, initial, options);
   initial = chooseAllDevInitial(catalogue, initial, targets);
   return { mode: 'all', initial, targets };
 }
@@ -784,7 +1083,7 @@ function resolveBrowserProfilePaths(browser, opts, configDir) {
 
 function setBrowserChannel(browser, opts, settings) {
   browser.channel = opts.browser ?? settings.PAQVILO_BROWSER ?? browser.channel;
-  if (!['msedge', 'chrome', 'chromium'].includes(browser.channel))
+  if (!BROWSER_CHANNELS.includes(browser.channel))
     throw configurationError(`browser must be 'msedge', 'chrome' or 'chromium', not "${browser.channel}"`);
 }
 
@@ -819,20 +1118,39 @@ function resolveBrowserDebugPort(browser, opts, settings) {
   browser.debugPort = debugPort(browser.debugPort);
 }
 
-/** Browser selection independent of a portal/site catalogue, shared by standalone Mirage. */
+/** The catalogue's browser settings with those of a project file over them, as far as no option or variable replaces them. */
+function layeredBrowser(catalogue, project, opts, s) {
+  const browser = deepMerge(withoutReplacedBrowser(catalogue, project), project ?? undefined);
+  if (!selectsBrowserProfile(project)) return browser;
+  return withoutReplacedBrowser(browser, {
+    profile: opts['browser-profile'] ?? opts.profile ?? s.PAQVILO_PROFILE,
+    userDataDir: opts['user-data-dir'] ?? s.PAQVILO_USER_DATA_DIR,
+    cdpUrl: opts['cdp-url'] ?? s.PAQVILO_CDP_URL,
+  });
+}
+
+/**
+ * Browser selection independent of a portal/site catalogue, shared by standalone Mirage. `project` is the `browser`
+ * mapping of a project file.
+ */
 export function browserSettings({
   browser: input,
+  project = null,
   options: opts = {},
   settings: s = {},
   configDir = process.cwd(),
 } = {}) {
-  const browser = { ...(input ?? ROOT_DEFAULTS.browser) };
+  const browser = { ...layeredBrowser(input ?? BROWSER_DEFAULTS, project, opts, s) };
   setBrowserChannel(browser, opts, s);
   setBrowserMode(browser, opts, s);
   browser.cdpUrl = opts['cdp-url'] ?? s.PAQVILO_CDP_URL ?? browser.cdpUrl;
   if (s.PAQVILO_BYPASS_CSP) browser.bypassCSP = bool(s.PAQVILO_BYPASS_CSP, 'PAQVILO_BYPASS_CSP');
   if (s.PAQVILO_PROFILE_DIR) browser.profileDir = s.PAQVILO_PROFILE_DIR;
-  browser.profile = opts.profile ?? s.PAQVILO_PROFILE ?? browser.profile;
+  if (opts.profile !== undefined && opts['browser-profile'] !== undefined)
+    throw configurationError(
+      '--profile and --browser-profile both name the toolkit browser profile here; pass one of them. Beside --browser-profile, --profile selects the startup profile of a Power Pages site in mirage dev.',
+    );
+  browser.profile = opts['browser-profile'] ?? opts.profile ?? s.PAQVILO_PROFILE ?? browser.profile;
   browser.userDataDir = opts['user-data-dir'] ?? s.PAQVILO_USER_DATA_DIR ?? browser.userDataDir;
   browser.profileDirectory = opts['profile-directory'] ?? s.PAQVILO_PROFILE_DIRECTORY ?? browser.profileDirectory;
   resolveBrowserProfilePaths(browser, opts, configDir);

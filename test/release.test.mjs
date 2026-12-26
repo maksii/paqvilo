@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { collectSyntheticEvidence, syntheticEvidencePath } from '../scripts/collect-evidence.mjs';
 import {
   validateReleaseFiles,
@@ -12,6 +14,8 @@ import {
   checkPackageMetadata,
   checkDocumentation,
 } from '../scripts/release-check.mjs';
+import { npmCliPath } from '../scripts/npm-cli.mjs';
+import { packedPackage } from '../scripts/npm-pack.mjs';
 import { packageDependencyEvidence } from '../scripts/package-dependency-evidence.mjs';
 
 test('release requires the lightweight Lense command-help dependency', () => {
@@ -90,6 +94,66 @@ test('release checks nested user guides and example documentation links', (t) =>
   assert.doesNotThrow(() => checkDocumentation(root));
 });
 
+test('documentation fragments follow the target guide and exclude headings inside code fences', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-fragments-');
+  write('docs/other guide.md', '## Use `a.b` (now!)\r\n## Use a.b now\r\n~~~md\r\n## Old title\r\n~~~\r\n');
+  const source = 'docs/index.md';
+  const check = (link) => {
+    write(source, '# Home\n\n````sh\n# Hidden\n````\n\n' + link);
+    checkDocumentation(root);
+  };
+  check('[This page](#home) [Other](other%20guide.md#use-ab-now) [Again](other%20guide.md#use-ab-now%2D1)');
+  check('[Off-site](https://docs.example/test.md#missing) [Code](../.gitignore#L1)');
+  assert.throws(() => check('[Wrong file](other%20guide.md#home)'), /docs\/index\.md.*other%20guide\.md#home/);
+  assert.throws(() => check('[Missing](#old-heading)'), /docs\/index\.md.*#old-heading/);
+  assert.throws(() => check('[Fence](#hidden)'), /docs\/index\.md.*#hidden/);
+  assert.throws(() => check('[Fence](other%20guide.md#old-title)'), /docs\/index\.md.*#old-title/);
+  assert.throws(() => check('[Third](other%20guide.md#use-ab-now-2)'), /docs\/index\.md.*#use-ab-now-2/);
+  write('docs/next.md', '# One\n# One-1\n# [One](#one) ###\n');
+  check('[Second](next.md#one-2)');
+});
+
+test('documentation links inside fences stay examples and checks resume after the fence', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-fences-');
+  const example = '~~~~md\n[Not a link](#missing)\n~~~\n[Still code](missing.md)\n~~~~\n';
+  write('README.md', '```md\n[Example](#example)\n```\n' + example);
+  checkDocumentation(root);
+  write('README.md', example + '[Broken](#missing)');
+  assert.throws(() => checkDocumentation(root), /Broken documentation fragment in README\.md: #missing/);
+});
+
+test('example guide sections resolve even when checking Pages without a package list', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-doc-example-');
+  write('examples/implicit-grant/README.md', '## Run on localhost');
+  write('README.md', '[Run](examples/implicit-grant/README.md#run-on-localhost)');
+  assert.doesNotThrow(() => checkDocumentation(root));
+  write('examples/implicit-grant/README.md', '## Renamed');
+  assert.throws(() => checkDocumentation(root), /Broken documentation fragment.*run-on-localhost/);
+});
+
+test('Pages checks repository guide files and both HTML quote styles offline', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-repo-guides-');
+  const guide = 'https://github.com/maksii/paqvilo/blob/main/docs/guide.md';
+  write('site/guide.html', `<a href="${guide}">Guide</a>`);
+  assert.throws(() => checkDocumentation(root), /Broken documentation link in site\/guide\.html: .*guide\.md/);
+  write('docs/guide.md', '# Guide');
+  write('site/guide.html', `<a href="${guide}?plain=1#L1">Source line</a>`);
+  checkDocumentation(root);
+  write('site/guide.html', `<a href = '${guide}#guide'>Guide</a><a href='https://example.org/missing.md'>Other</a>`);
+  checkDocumentation(root);
+  write('site/guide.html', `<a href='${guide}#missing'>Guide</a>`);
+  assert.throws(() => checkDocumentation(root), /site\/guide\.html.*guide\.md#missing/);
+});
+
+test('Pages links to sections of the repository guides resolve against the checkout', (t) => {
+  const { root, write } = documentationRoot(t, 'paqvilo-site-fragments-');
+  const link = 'https://github.com/maksii/paqvilo/blob/main/README.md#guide';
+  write('site/guide.html', `<a href="${link}">Guide</a>`);
+  checkDocumentation(root);
+  write('README.md', '# Renamed guide');
+  assert.throws(() => checkDocumentation(root), /site\/guide\.html.*README\.md#guide/);
+});
+
 test('release rejects shipped guides that link to repository-only files', (t) => {
   const { root, write } = documentationRoot(t, 'paqvilo-doc-shipped-');
   const shipped = [
@@ -121,6 +185,9 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
   write('docs/guide.md', '# Guide\n\nA calendar view from 2026-01-01 and a receipt ID returned by the collector.\n');
   assert.doesNotThrow(() => checkDocumentation(root));
   for (const [name, text] of [
+    ['docs/lense-ux-inventory.md', '# Function grades\n'],
+    ['docs/lense-ux-review.md', '# Interaction review\n'],
+    ['docs/mirage-admin-ux-review.md', '# Scores\n'],
     ['docs/consumer-feedback.md', '# Consumer\n'],
     ['mirage/docs/startup-receipt.md', '# Startup\n'],
     [
@@ -140,6 +207,8 @@ test('release rejects evidence ledgers and test receipts among shipped guides', 
 test('release allowlist includes Mirage runtime and excludes tests, state, profiles and live evidence', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   assert.equal(validateReleaseFiles(required), required.length);
+  for (const name of ['examples/project/portal/site.local.yml', 'examples/project/solution/Other/api.local.json'])
+    assert.throws(() => validateReleaseFiles([...required, { path: name }]), /Personal settings file in the release/);
   assert.equal(
     validateReleaseFiles([
       ...required,
@@ -183,6 +252,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
     'mirage/admin/Unreviewed.mjs',
     'mirage/admin/nested/unreviewed.mjs',
     'lense/setup/unreviewed.js',
+    'lense/setup/unreviewed.svg',
     '.env',
     '.paqvilo/agents/session.json',
     'profiles/Default/Cookies',
@@ -204,6 +274,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
   }
   assert.throws(() => validateReleaseFiles(required.slice(1)), /Required release file/);
   for (const requiredPath of [
+    'lense/setup/favicon.svg',
     'mirage/lib/model-driven/icons.mjs',
     'mirage/lib/model-driven/control-descriptors.mjs',
     'mirage/lib/model-driven/providers.mjs',
@@ -293,6 +364,7 @@ test('release requires the public Code Apps integration and workbench assets', (
     'mirage/lib/code-apps-workbench.css',
     'lense/code-app-dev-servers.mjs',
     'lense/code-app-dev-wrapper.mjs',
+    'lense/child-groups-watchdog.mjs',
   ]) {
     assert.ok(REQUIRED_RELEASE_FILES.includes(path));
     assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);
@@ -303,6 +375,49 @@ test('release requires the public Code Apps integration and workbench assets', (
   );
 });
 
+// @test-kind tooling: a package without the declarations of an entry point gives its imports the type any
+test('release requires the type declarations of every public entry point', () => {
+  const { exports: entries } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const declarations = Object.entries(entries)
+    .filter(([subpath]) => subpath !== './package.json' && !subpath.includes('*'))
+    .map(([subpath, entry]) => {
+      assert.equal(Object.keys(entry)[0], 'types', `${subpath} must name its declarations first`);
+      return entry.types.slice('./'.length);
+    });
+  assert.ok(declarations.length > 8);
+  const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
+  for (const path of declarations) {
+    assert.ok(fs.existsSync(new URL(`../${path}`, import.meta.url)), path);
+    assert.ok(REQUIRED_RELEASE_FILES.includes(path), `${path} must be packaged`);
+    assert.throws(() => validateReleaseFiles(required.filter((file) => file.path !== path)), /Required release file/);
+  }
+  for (const path of ['mirage/unreviewed.d.mts', 'lense/unreviewed.d.mts'])
+    assert.throws(() => validateReleaseFiles([...required, { path }]), /Unexpected release file/);
+});
+
+// @test-kind tooling: the allowlist is only as good as what npm really packs, and a declaration that imports a missing one is any
+test('the packed files hold every declaration of the entry points and what it imports', () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const packed = spawnSync(process.execPath, [npmCliPath(), 'pack', '--dry-run', '--json', '--ignore-scripts'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(packed.status, 0, packed.stderr);
+  const files = new Set(packedPackage(packed.stdout).files.map((file) => file.path));
+  const { exports: entries } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const declarations = new Set(
+    Object.values(entries).flatMap(({ types }) => (types && !types.includes('*') ? [types.slice('./'.length)] : [])),
+  );
+  assert.ok(declarations.size > 5);
+  for (const file of declarations) {
+    assert.ok(files.has(file), `${file} is not in the package`);
+    // A set visits what is added while it is walked: the imports of imports too.
+    for (const [, specifier] of fs.readFileSync(path.join(root, file), 'utf8').matchAll(/from '(\.[^']+)'/g))
+      declarations.add(path.posix.join(path.posix.dirname(file), specifier).replace(/(?<!\.d)\.(m?)[jt]s$/, '.d.$1ts'));
+  }
+});
+
 test('the package names its GitHub repository, which npm provenance requires', () => {
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.doesNotThrow(() => checkPackageMetadata(pkg));
@@ -310,9 +425,15 @@ test('the package names its GitHub repository, which npm provenance requires', (
     assert.throws(() => checkPackageMetadata({ repository }), /repository\.url/);
 });
 
-test('release requires the metadata reader and its separately loaded worker asset', () => {
+test('release requires the metadata reader and the separately loaded metadata and CLR worker assets', () => {
   const files = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
-  for (const file of ['mirage/lib/file-stamps.mjs', 'mirage/lib/file-stamps-worker.mjs']) {
+  for (const file of [
+    'mirage/lib/file-stamps.mjs',
+    'mirage/lib/file-stamps-worker.mjs',
+    'mirage/lib/plugin-clr-pool-worker.mjs',
+    'mirage/lib/plugin-clr-worker.mjs',
+    'mirage/lib/plugin-clr-worker-monitor.mjs',
+  ]) {
     assert.ok(REQUIRED_RELEASE_FILES.includes(file));
     assert.throws(
       () => validateReleaseFiles(files.filter((entry) => entry.path !== file)),

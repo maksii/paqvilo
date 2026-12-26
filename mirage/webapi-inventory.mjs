@@ -1,17 +1,19 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { stripLastLineQuery } from './lib/strip-last-line-query.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 // Static inventory of portal Web API (/_api) request shapes and FetchXML
 // features, compared with what the local Dataverse implementation supports.
 // Reads exported sources only; never contacts a portal.
-import { assertToolPaths, parseToolArgs, toolOptionsHelp, inventoryInputs } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs, inventoryInputs } from './tool-options.mjs';
+import { mirageToolHelp } from './tool-registry.mjs';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { importPortal } from './lib/importer.mjs';
 import { importSolutionData } from './lib/solution-data.mjs';
+import { fetchLimitsOf, platformValues } from './lib/platform-settings.mjs';
 import { inventoryPortalQueries } from './query-inventory.mjs';
 import {
   FETCH_AGGREGATES,
@@ -35,6 +37,7 @@ import {
   parseOrderBy,
   parseSelect,
 } from './lib/odata-query.mjs';
+import { printable } from '../lense/printable.mjs';
 import { WEBAPI_ANNOTATIONS, WEBAPI_HEADERS, WEBAPI_PREFERENCES, WEBAPI_ROUTES } from './lib/webapi-capabilities.mjs';
 
 const PLACEHOLDER = '⟦dyn⟧';
@@ -80,6 +83,7 @@ function* recordCandidates(portal, suffixes) {
 
 function* webFileCandidates(portal) {
   for (const file of portal.webFiles) {
+    if (!file.file) continue; // No local attachment to scan for a blob-backed web file.
     const mime = String(file.mimeType ?? '');
     // Inventory classification, not a URL/sanitization allowlist: font and binary
     // subtypes occur under both font/* and application/* media types.
@@ -893,7 +897,7 @@ function scanInventorySources(sources, clientWrappers, state) {
   }
 }
 
-function analyzeFetchSources(fetchSources, features, featureOrigins, failures, includeFetchXml) {
+function analyzeFetchSources(fetchSources, features, featureOrigins, failures, { includeFetchXml, limits }) {
   let parsedFetch = 0;
   const fetchOrigins = new Map();
   const fetchBlocks = [];
@@ -926,6 +930,7 @@ function analyzeFetchSources(fetchSources, features, featureOrigins, failures, i
       // validated by Dataverse; Liquid blocks and form metadata run in the portal.
       planFetch(result.tree, {
         profile: ['webapi', 'literal'].includes(item.origin) ? 'webapi' : 'portal',
+        limits,
       });
     } catch (error) {
       failures.push({
@@ -999,7 +1004,7 @@ function unsupportedFeatures(matrix) {
 
 export async function inventoryWebApi(
   portalRoot,
-  { solutionRoots = [], includeFetchXml = false, clientWrappers = [] } = {},
+  { solutionRoots = [], includeFetchXml = false, clientWrappers = [], platform = null } = {},
 ) {
   const root = await fs.realpath(path.resolve(portalRoot));
   const portal = await importPortal(root);
@@ -1018,11 +1023,12 @@ export async function inventoryWebApi(
     features,
     featureOrigins,
     failures,
-    includeFetchXml,
+    // The limits that the project's platform settings give its runtime.
+    { includeFetchXml, limits: fetchLimitsOf(platformValues({ simulator: { platformDefaults: platform } })) },
   );
   let solution = null;
   if (solutionRoots.length) {
-    const data = await importSolutionData(solutionRoots);
+    const data = await importSolutionData(solutionRoots, { allowUnreadableRoots: true });
     solution = buildSolutionSummary(data, entitySets);
   }
   const matrix = buildFeatureMatrix(features, featureOrigins);
@@ -1071,7 +1077,7 @@ export async function inventoryWebApi(
 async function main(args) {
   const options = parseToolArgs('webapi-inventory', args);
   if (options.help) {
-    console.log(`Usage: paqvilo mirage webapi-inventory ${toolOptionsHelp('webapi-inventory')}`);
+    console.log(mirageToolHelp('webapi-inventory').trimEnd());
     return;
   }
   assertToolPaths('webapi-inventory', options);
@@ -1079,13 +1085,14 @@ async function main(args) {
   const result = await inventoryWebApi(inputs.sourceDir, {
     solutionRoots: inputs.solutionRoots,
     clientWrappers: options['client-wrapper'] ?? [],
+    platform: inputs.platform,
   });
   const json = options.json;
   if (json) {
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify(reportResult(result), null, 2));
     return;
   }
-  console.log(`Portal source: ${result.portalRoot} (${result.format})`);
+  console.log(printable(`Portal source: ${result.portalRoot} (${result.format})`));
   console.log(`Text sources scanned: ${result.sourceCount}`);
   console.log(
     `/_api expressions: ${result.webApi.requestExpressions} across ${Object.keys(result.webApi.entitySets).length} entity sets`,
@@ -1093,19 +1100,21 @@ async function main(args) {
   console.log(`FetchXML blocks analysed: ${result.fetchXml.blocksAnalysed} (${result.fetchXml.parsed} parsed)`);
   console.log(`Features observed: ${result.supportMatrix.length}; unsupported: ${result.unsupported.length}`);
   for (const row of result.unsupported)
-    console.log(`  UNSUPPORTED ${row.feature} x${row.uses}${row.note ? ' - ' + row.note : ''}`);
+    console.log(printable(`  UNSUPPORTED ${row.feature} x${row.uses}${row.note ? ' - ' + row.note : ''}`));
   console.log(
     `Static syntax failures: ${result.syntaxFailures.staticFailures.length}; dynamic-only: ${result.syntaxFailures.dynamicOnly}`,
   );
   for (const failure of result.syntaxFailures.staticFailures.slice(0, 20))
-    console.log(`  ${failure.file ?? failure.name} ${failure.option}: ${failure.error}`);
+    console.log(printable(`  ${failure.file ?? failure.name} ${failure.option}: ${failure.error}`));
   if (result.webApi.settings.wildcardFields.length)
     console.log(
-      `Wildcard Webapi fields (unsupported by hosted sites since 2026-09-14 without an exemption): ${result.webApi.settings.wildcardFields.join(', ')}`,
+      printable(
+        `Wildcard Webapi fields (unsupported by hosted sites since 2026-09-14 without an exemption): ${result.webApi.settings.wildcardFields.join(', ')}`,
+      ),
     );
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main(process.argv.slice(2)).catch((error) => {
     reportCliError(error);
     process.exitCode = 1;

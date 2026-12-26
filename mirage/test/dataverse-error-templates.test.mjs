@@ -42,6 +42,49 @@ const capability = () => ({
   ],
 });
 
+test('property payload templates distinguish an absent value from an unexpected property without keying on its name', () => {
+  const config = capability();
+  config.templates = ['unexpected-property-name', 'empty-property-body'].map((kind) => ({
+    ...config.templates[0],
+    descriptor: { target: 'record', kind },
+  }));
+  const templates = collectDataverseErrorTemplates([{ id: 'reader', dataverseErrorTemplates: config }]);
+  const prefix = message.split('Cannot convert')[0];
+  for (const detail of [
+    'No top-level properties were found. A top-level property or collection in JSON Light must be represented as a JSON object with exactly one property which is not an annotation.',
+    ...['label', 'quantity'].map(
+      (key) =>
+        `A top-level property with name '${key}' was found in the payload; however, property and collection payloads must always have a top-level property with name 'value'.`,
+    ),
+  ]) {
+    const input = prefix + detail;
+    assert.equal(
+      appendObservedDataverseErrorTemplate(input, { templates, method: 'PATCH', mode: 'response-template' }),
+      input + suffix,
+    );
+    assert.equal(
+      appendObservedDataverseErrorTemplate(input, { templates, method: 'PUT', mode: 'response-template' }),
+      input,
+    );
+    assert.equal(appendObservedDataverseErrorTemplate(input, { templates, method: 'PATCH' }), input);
+  }
+});
+
+test('a configured Boolean property conversion suffix stays inside the exception and applies only to the recorded method', () => {
+  const config = capability();
+  config.templates[0].descriptor = { target: 'record', kind: 'boolean-property-cast' };
+  config.templates[0].method = 'PUT';
+  const errorTemplates = collectDataverseErrorTemplates([{ id: 'reader', dataverseErrorTemplates: config }]);
+  const input =
+    'Error converting attribute value to Property: Attribute [flag], Attribute type [bit] of Entity [row] with value of type [System.Int32]: [System.InvalidCastException: Specified cast is not valid.]';
+  const error = new DataError(input, 400, 'InvalidRequest', { innerCode: '0x80044354' });
+  const render = (method, errorStacks) =>
+    dataverseError(error, { method, errorTemplates, errorStacks }).body.error.message;
+  assert.equal(render('PUT', 'response-template'), input.slice(0, -1) + suffix + ']');
+  assert.equal(render('PATCH', 'response-template'), input);
+  assert.equal(render('PUT', 'diagnostic'), input);
+});
+
 test('finite reader keys omit submitted literal/property/entity identifiers', () => {
   const templates = collectDataverseErrorTemplates([{ id: 'reader', dataverseErrorTemplates: capability() }]);
   for (const literal of ['True', 'False']) {
@@ -133,7 +176,7 @@ test('pack templates require explicit data properties and explicit observed acti
     observedConfig({ dataverseErrorStacks: 'response-template', evidence: 'Invented fixture' }).dataverseErrorStacks,
     'response-template',
   );
-  assert.throws(() => observedConfig({ dataverseErrorStacks: 'response-template' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ dataverseErrorStacks: 'response-template' }));
 });
 
 test('Dataverse envelope appends only explicitly configured reader templates', () => {

@@ -1,0 +1,162 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "liquid-render",
+  "suite": "upstream-text-in-raw-blocks",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Outputs and assigns of request, params and user values inside raw and comment blocks, alone and beside a live assign on the same line: the site writes its encode filter into the text of a raw block too and prints it, and an assign inside a raw block counts as the last one of its line. Each source is the whole template. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-text-in-raw-blocks-a",
+      "sha256": "889c38ac3243d0b8e42ba8166923c11e97ec9db039030da925430d949af1f20f",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-text-in-raw-blocks-b",
+      "sha256": "a57187edd361b46f1aa63f00397406ac0230ee1070d9f1bbe51eddedaa7ddb2a",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "seven-lines:amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "L1[{% raw %}{{ user.fullname }} {{ params.q }}{% endraw %}]\nL2[{% comment %}{{ params.q }}{% endcomment %}X]\nL3[{% raw %}{% assign a = params.q %}{% endraw %}{% assign b = params.q %}[{{ b }}]]\nL4[{{ user.roles | join: ',' }}]\nL5[{% raw %}{{ request.params.q | escape }} {{ params.q | upcase }}{% endraw %}]\nL6[{% assign c = params.q %}{% raw %}{% assign d = params.q %}{% endraw %}[{{ c }}]]\nL7[{% raw %}a | b {{ user.fullname }}{% endraw %}{% assign e = params.q | strip %}[{{ e }}]]",
+        "query": {
+          "q": "a&b"
+        },
+        "roles": ["Administrators", "Authenticated Users"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "L1": "{{ user.fullname  | encode }} {{ params.q  | encode }}",
+          "L2": "X",
+          "L3": "{% assign a = params.q %}[a&amp;b]",
+          "L4": "Administrators,Authenticated Users",
+          "L5": "{{ request.params.q | escape }} {{ params.q  | encode | upcase }}",
+          "L6": "{% assign d = params.q  | encode %}[a&b]",
+          "L7": "a | b {{ user.fullname  | encode }}[a&amp;b]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "seven-lines:percent-amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "L1[{% raw %}{{ user.fullname }} {{ params.q }}{% endraw %}]\nL2[{% comment %}{{ params.q }}{% endcomment %}X]\nL3[{% raw %}{% assign a = params.q %}{% endraw %}{% assign b = params.q %}[{{ b }}]]\nL4[{{ user.roles | join: ',' }}]\nL5[{% raw %}{{ request.params.q | escape }} {{ params.q | upcase }}{% endraw %}]\nL6[{% assign c = params.q %}{% raw %}{% assign d = params.q %}{% endraw %}[{{ c }}]]\nL7[{% raw %}a | b {{ user.fullname }}{% endraw %}{% assign e = params.q | strip %}[{{ e }}]]",
+        "query": {
+          "q": "%3Cb%3E&\""
+        },
+        "roles": ["Administrators", "Authenticated Users"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "L1": "{{ user.fullname  | encode }} {{ params.q  | encode }}",
+          "L2": "X",
+          "L3": "{% assign a = params.q %}[%3Cb%3E&amp;&quot;]",
+          "L4": "Administrators,Authenticated Users",
+          "L5": "{{ request.params.q | escape }} {{ params.q  | encode | upcase }}",
+          "L6": "{% assign d = params.q  | encode %}[%3Cb%3E&\"]",
+          "L7": "a | b {{ user.fullname  | encode }}[%3Cb%3E&amp;&quot;]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "first-line-alone:amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "L1[{% raw %}{{ user.fullname }} {{ params.q }}{% endraw %}]",
+        "query": {
+          "q": "a&b"
+        },
+        "roles": ["Administrators", "Authenticated Users"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "L1": "{{ user.fullname  | encode }} {{ params.q  | encode }}"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "first-line-alone:percent-amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "L1[{% raw %}{{ user.fullname }} {{ params.q }}{% endraw %}]",
+        "query": {
+          "q": "%3Cb%3E&\""
+        },
+        "roles": ["Administrators", "Authenticated Users"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "L1": "{{ user.fullname  | encode }} {{ params.q  | encode }}"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

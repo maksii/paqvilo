@@ -102,6 +102,8 @@ describe('activitypointer view', () => {
     assert.equal(rows.get(emailId).activitytypecode, 'email');
   });
 
+  // @test-kind observation: live cov-odata-query activity.pointer.paged and cov9-writes/1797673579065
+  // writes.r9-task-create-regarding-contact.pointers: each row of the view carries the @odata.type of its activity table
   it('filters on subject and on activitytypecode across the tables', async () => {
     const bySubject = await dv.admin(
       `activitypointers?${new URLSearchParams({ $filter: "subject eq 'Kickoff note'", $select: 'subject,activitytypecode' })}`,
@@ -112,8 +114,9 @@ describe('activitypointer view', () => {
     assert.equal(subjectBody.value[0].activitytypecode, 'email');
     assert.deepEqual(
       Object.keys(subjectBody.value[0]).sort(),
-      ['@odata.etag', 'activitytypecode', 'activityid', 'subject'].sort(),
+      ['@odata.etag', '@odata.type', 'activitytypecode', 'activityid', 'subject'].sort(),
     );
+    assert.equal(subjectBody.value[0]['@odata.type'], '#Microsoft.Dynamics.CRM.email');
 
     const byType = await dv.admin(
       `activitypointers?${new URLSearchParams({ $filter: "activitytypecode eq 'task'", $count: 'true' })}`,
@@ -121,6 +124,31 @@ describe('activitypointer view', () => {
     const typeBody = await byType.json();
     assert.equal(typeBody['@odata.count'], 2);
     assert.deepEqual(idsOf(typeBody).sort(), [taskId, basicTaskId].sort());
+  });
+
+  // @test-kind observation: cov14-pointer-owned/1797787420127 pointer.r14.follow.same, .changed and .none
+  it('resumes after the same activity when a different page size changes the remaining $top', async () => {
+    const path = "activitypointers?$select=activityid&$orderby=activityid&$top=3&$filter=subject%20ne%20'Excluded'";
+    const page = async (url, size) => {
+      const response = await dv.admin(url, { headers: size ? { Prefer: 'odata.maxpagesize=' + size } : {} });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const expected = idsOf(await page(path));
+    assert.equal(expected.length, 3);
+    const first = await page(path, 1);
+    assert.deepEqual(idsOf(first), expected.slice(0, 1));
+    const next = first['@odata.nextLink'].slice((dv.origin + API).length);
+    const same = await page(next, 1);
+    assert.deepEqual(idsOf(same), expected.slice(1, 2));
+    assert.ok(same['@odata.nextLink']);
+    const changed = await page(next, 2);
+    assert.deepEqual(idsOf(changed), expected.slice(1, 2));
+    assert.equal(changed['@odata.nextLink'], undefined);
+    const without = await page(next);
+    assert.deepEqual(idsOf(without), expected.slice(1));
+    assert.equal(without['@odata.nextLink'], undefined);
+    assert.ok(next.startsWith(path + '&$skiptoken='));
   });
 
   it('reads one activity by id from whichever table holds it', async () => {
@@ -131,17 +159,22 @@ describe('activitypointer view', () => {
     assert.equal(row.activityid.toLowerCase(), taskId);
   });
 
+  // @test-kind observation: live cov6-writes/1797653103584 writes.r6-activitypointer-write-refusal (.patch, .post) names the
+  // message the platform has no processor for, with 0x80040800
   it('refuses every write to activitypointers with a 400', async () => {
     const writes = [
-      ['POST', 'activitypointers', { subject: 'New' }],
-      ['PATCH', `activitypointers(${taskId})`, { subject: 'Changed' }],
-      ['DELETE', `activitypointers(${taskId})`, undefined],
+      ['POST', 'activitypointers', { subject: 'New' }, 'Create'],
+      ['PATCH', `activitypointers(${taskId})`, { subject: 'Changed' }, 'Update'],
+      ['PATCH', 'activitypointers(6b000000-0000-4000-8000-000000000001)', { subject: 'New' }, 'Create'],
+      ['DELETE', `activitypointers(${taskId})`, undefined, 'Delete'],
     ];
-    for (const [method, path, body] of writes) {
+    for (const [method, path, body, message] of writes) {
       const response = await dv.admin(path, { method, body });
       assert.equal(response.status, 400, `${method} ${path}`);
-      const error = (await response.json()).error;
-      assert.match(error.message, /read-only view/);
+      assert.deepEqual((await response.json()).error, {
+        code: '0x80040800',
+        message: `The '${message}' method does not support entities of type 'activitypointer'. MessageProcessorCache returned MessageProcessor.Empty. `,
+      });
     }
     const kept = await dv.admin(`tasks(${taskId})`);
     assert.equal((await kept.json()).subject, 'Quarterly review');
@@ -195,12 +228,16 @@ describe('activitypointer by-id reads and privilege', () => {
   });
 
   it("answers $expand on a row by id by delegating to the table: the same answer as the table's own read, and a missing id is a 404", async () => {
-    // The fixture has no task navigations, so the table itself refuses createdby (400); the view must give the same answer.
+    // Every table has the implicit createdby navigation; the view must give the table's answer, apart from its context URL.
     const query = '$select=subject&$expand=createdby($select=fullname)';
     const viaView = await dv.admin(`activitypointers(${taskId})?${query}`);
     const viaTable = await dv.admin(`tasks(${taskId})?${query}`);
     assert.equal(viaView.status, viaTable.status);
-    assert.equal((await viaView.json()).error.message, (await viaTable.json()).error.message);
+    const { '@odata.context': viewContext, ...viewBody } = await viaView.json();
+    const { '@odata.context': tableContext, ...tableBody } = await viaTable.json();
+    assert.match(viewContext, /#activitypointers\(subject,createdby\(fullname\)\)\/\$entity$/);
+    assert.match(tableContext, /#tasks\(subject,createdby\(fullname\)\)\/\$entity$/);
+    assert.deepEqual(viewBody, tableBody);
     assert.equal(
       (await dv.admin('activitypointers(00000000-0000-4000-8000-00000000dead)?$expand=createdby')).status,
       404,
@@ -210,6 +247,54 @@ describe('activitypointer by-id reads and privilege', () => {
 
 describe('activitypointer union past one page', () => {
   const guid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+  // @test-kind observation: cov15-pointer/1797787732689 t3s2, t5s2 and t0s2 before and after deleting the cookie row
+  it('continues in activity id order after a deleted cursor and respects the new size against $top', async (t) => {
+    const dv = await start();
+    t.after(() => dv.close());
+    const tasks = (dv.store.state.tables.task ??= []);
+    for (let i = 1; i <= 8; i++) tasks.push({ activityid: guid(i), taskid: guid(i), subject: 'Meeting' });
+    const read = async (path, size) => {
+      const response = await dv.admin(path, { headers: { Prefer: 'odata.maxpagesize=' + size } });
+      assert.equal(response.status, 200);
+      const top = new URL(path, dv.origin).searchParams.get('$top');
+      assert.equal(
+        response.headers.get('preference-applied'),
+        top && size >= Number(top) ? null : 'odata.maxpagesize=' + size,
+      );
+      return response.json();
+    };
+    async function first(top) {
+      const path = 'activitypointers?$select=activityid&$orderby=activityid';
+      const page = await read(top ? path + '&$top=' + top : path, 2);
+      assert.deepEqual(
+        page.value.map((row) => row.activityid),
+        [guid(1), guid(2)],
+      );
+      return page['@odata.nextLink'].slice((dv.origin + API).length);
+    }
+    const three = await first(3);
+    const five = await first(5);
+    const all = await first();
+    async function check(link, size, expected, more = false) {
+      const page = await read(link, size);
+      assert.deepEqual(
+        page.value.map((row) => row.activityid),
+        expected.map(guid),
+      );
+      assert.equal(Boolean(page['@odata.nextLink']), more);
+    }
+    async function follow() {
+      await check(three, 2, [3]);
+      await check(three, 3, [3, 4, 5]);
+      await check(three, 5000, [3, 4, 5]);
+      await check(five, 3, [3, 4]);
+      await check(all, 2, [3, 4], true);
+    }
+    await follow();
+    assert.equal((await dv.admin(`tasks(${guid(2)})`, { method: 'DELETE' })).status, 204);
+    await follow();
+  });
 
   it(
     "follows each source's nextLink, so the union holds every row past 5000 and the count is exact",
@@ -266,6 +351,8 @@ describe('activitypointer union past one page', () => {
     }
   });
 
+  // @test-kind observation: live cov-odata-query activity.pointer.paged and cov9-writes/1797673579065
+  // writes.r9-task-create-regarding-contact.pointers (no Prefer): a view row carries its @odata.type, asked or not
   it('answers @odata.etag on every row as the table does, equal to the table row etag, and adds annotations only when asked', async () => {
     const dv = await start();
     try {
@@ -288,8 +375,9 @@ describe('activitypointer union past one page', () => {
         assert.equal(row['@odata.etag'], tableEtags.get(row.activityid.toLowerCase()));
         assert.deepEqual(
           Object.keys(row).filter((key) => key.includes('@') && key !== '@odata.etag'),
-          [],
+          ['@odata.type'],
         );
+        assert.equal(row['@odata.type'], '#Microsoft.Dynamics.CRM.task');
       }
       const headers = { prefer: 'odata.include-annotations="*"' };
       const view = await dv.admin(`activitypointers?${query}`, { headers });
@@ -303,7 +391,7 @@ describe('activitypointer union past one page', () => {
         Object.keys(row)
           .filter((key) => key.includes('@'))
           .sort();
-      assert.deepEqual(annotationsOf(viewRow), annotationsOf(tableRow));
+      assert.deepEqual(annotationsOf(viewRow), [...annotationsOf(tableRow), '@odata.type'].sort());
     } finally {
       await dv.close();
     }

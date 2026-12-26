@@ -106,7 +106,8 @@ test('WhoAmI and RetrieveTotalRecordCount open a function span named by the mess
   assert.deepEqual(count.output.EntityRecordCountCollection.Keys, ['fx_widget']);
 });
 
-// @test-kind contract+unproven: tracing is local; the Dataverse listener result has no native capture.
+// @test-kind observation: live open26 unbound.000: RetrieveTotalRecordCount with an unknown table answers 400 0x80040203
+// "Entity <name> was not found in the CRM system", an invalid request; the span itself is Paqvilo's local tracing.
 test('a registered function opens its span named by the operation; a failing one carries its error', async () => {
   const echoed = await listener.request('GET', `${API}fx_Echo(Text='invented')`);
   assert.equal(echoed.status, 200);
@@ -120,8 +121,12 @@ test('a registered function opens its span named by the operation; a failing one
 
   const unknown = await listener.request('GET', `${API}RetrieveTotalRecordCount(EntityNames=['fx_unknown'])`);
   assert.equal(unknown.status, 400);
+  assert.deepEqual(unknown.json.error, {
+    code: '0x80040203',
+    message: 'Entity fx_unknown was not found in the CRM system',
+  });
   const failed = spanOf(await listener.tree(unknown.traceId), { kind: 'function' });
-  assert.deepEqual([failed.status, failed.error.code], ['error', 'InvalidKey']);
+  assert.deepEqual([failed.status, failed.error.code], ['error', 'InvalidRequest']);
 });
 
 // @test-kind contract+unproven: tracing is local; the Dataverse listener result has no native capture.
@@ -224,4 +229,18 @@ test('a response the client closes before it completes ends the root with a Clie
     [root.status, root.attributes.statusCode, root.error.code, root.error.message, root.error.status],
     ['error', 499, 'ClientClosedRequest', 'the client closed the connection before the response completed', 499],
   );
+});
+
+// @test-kind tooling: a listener whose token request fails is closed, so that its test file ends
+test('a listener that gets no token is closed', async (t) => {
+  const servers = () => process.getActiveResourcesInfo().filter((name) => name === 'TCPServerWrap').length;
+  const before = servers();
+  t.mock.method(globalThis, 'fetch', async () => {
+    assert.ok(servers() > before);
+    throw new Error('Invented: no free port.');
+  });
+  await assert.rejects(startListener(), /Invented: no free port/);
+  // A closed server leaves the list in a later turn of the event loop.
+  for (let turn = 0; turn < 50 && servers() > before; turn++) await new Promise(setImmediate);
+  assert.ok(servers() <= before);
 });

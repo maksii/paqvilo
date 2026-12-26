@@ -1,10 +1,11 @@
 // The worker of the synchronous I/O bridge (sync-io-bridge.mjs). It answers each request on the bridge port and wakes the
-// waiting main thread through the shared flag. Requests carry no secret: the Service Bus connection string and a web hook's
-// authentication value are read from the shared process environment here (env: references), and the key goes only into the
-// SASL exchange (message-bus.mjs) or the POST.
+// waiting main thread through the shared flag. Requests carry no secret: the Service Bus and storage connection strings and
+// a web hook's authentication value are read from the shared process environment here (env: references), and the key goes
+// only into the SASL exchange (message-bus.mjs), the request signature (storage-azurite.mjs) or the POST.
 import { workerData } from 'node:worker_threads';
 import { deliver, loopbackFetch, withAuth } from './dataverse-webhooks.mjs';
 import { createServiceBusEmulatorBus } from './message-bus.mjs';
+import { createAzuriteStorage } from './storage-azurite.mjs';
 
 const { port, signal } = workerData,
   flags = new Int32Array(signal);
@@ -36,6 +37,11 @@ const operations = {
       );
     const sent = await buses.get(key).send(entity, body, { messageId, properties });
     return { messageId: sent.messageId };
+  },
+  // The whole object of an Azurite storage provider.
+  async 'azurite-get'({ id, settings, key }) {
+    const { body } = await createAzuriteStorage({ id, settings }).get(key);
+    return new Uint8Array(await new Response(ReadableStream.from(body)).arrayBuffer());
   },
 };
 

@@ -2055,6 +2055,7 @@ function powerPagesRows({ site }) {
   const lines = [
     `## ${area}`,
     '',
+    '<!-- prettier-ignore -->',
     '| Catalog item | Catalog states | Fixture | Where (file#anchor) | States exercised | Visible on |',
     '| --- | --- | --- | --- | --- | --- |',
   ];
@@ -2111,6 +2112,7 @@ function powerPagesComponentLines(component, items, rows, notExpressed, caveats)
   const lines = [
     `## ${component}`,
     '',
+    '<!-- prettier-ignore -->',
     '| Catalog item | Field | Fixture records (kind: name, variation) | Visible on |',
     '| --- | --- | --- | --- |',
   ];
@@ -2174,7 +2176,7 @@ async function main() {
   if (values.help) return console.log(USAGE);
   const generated = await generate();
   if (!generated) return;
-  // The committed inventories are Prettier-formatted (padded tables); emit exactly that so a rerun leaves no diff.
+  // Format the prose. The table directives keep one long fixture description from padding an entire column.
   const outputs = [];
   for (const [file, content] of generated)
     outputs.push([file, await prettier.format(content, { ...(await prettier.resolveConfig(file)), filepath: file })]);

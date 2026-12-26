@@ -181,12 +181,16 @@ export function parseExactJson(text, { allowFiniteDouble = false } = {}) {
     }
   });
 }
-export function stringifyExactJson(value) {
-  return JSON.stringify(value, (key, item) => {
-    if (!isExactNumeric(item)) return item;
-    const text = typeof item.lexeme === 'string' ? item.lexeme : decimalText(decimalParts(item));
-    return JSON.rawJSON(text);
-  });
+export function stringifyExactJson(value, space) {
+  return JSON.stringify(
+    value,
+    (key, item) => {
+      if (!isExactNumeric(item)) return item;
+      const text = typeof item.lexeme === 'string' ? item.lexeme : decimalText(decimalParts(item));
+      return JSON.rawJSON(text);
+    },
+    space,
+  );
 }
 // Exact numeric whose JSON lexeme keeps a fixed scale (Dataverse writes money with four decimals).
 export function fixedScaleNumeric(value, scale, numericType = 'Money') {
@@ -197,6 +201,9 @@ export function fixedScaleNumeric(value, scale, numericType = 'Money') {
     [whole, fraction = ''] = text.split('.');
   return { $type: marker, numericType, value: text, lexeme: scale ? whole + '.' + fraction.padEnd(scale, '0') : whole };
 }
+/** A number written with the given text; the number itself when that is how it is written anyway. */
+export const lexicalNumeric = (value, lexeme) =>
+  String(value) === lexeme ? value : { $type: marker, numericType: 'Literal', value: String(value), lexeme };
 export function formatExactNumeric(value, digits) {
   // roundNumeric returns a JS number when the rounded value is exact as one; either form is read back as decimal parts,
   // so the text never uses an exponent.

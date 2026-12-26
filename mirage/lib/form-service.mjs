@@ -1,3 +1,4 @@
+import { throughForm, throughGridOrBasicForm } from './inactive-parent.mjs';
 import { randomUUID } from 'node:crypto';
 import {
   withNativeFormContactAssociation,
@@ -6,14 +7,19 @@ import {
   currentContactPartyDeepInsert,
 } from './native-form-association.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
-import { DataError } from './data.mjs';
+import { DataError, savedLinkRefusal } from './data.mjs';
+import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { activityTables } from './portal-timeline.mjs';
-import { isSecuredField } from './dataverse-fls.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
+import { denied, deniedMessage, isCoveredBySecurity } from './dataverse-fls.mjs';
+import { displayLabel } from './upsert-target.mjs';
 import { portalField } from './importer.mjs';
 import { formMetadataApplies } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
+import { validBlobContainer } from './storage-settings.mjs';
 import {
   schemaFromFormXml,
+  formLookupView,
   nativeControlKind,
   formChoiceField,
   acceptsFormChoice,
@@ -22,12 +28,18 @@ import {
   nativeRangeBounds,
   nativeNumberFormatMessage,
   nativeDateOnly,
+  dateFormatMessage,
   resolveFormRecord,
+  shownLookupValue,
   formRichTextField,
 } from './platform.mjs';
-import { parseDateValue } from './dataverse-values.mjs';
+import { dateTimeBehavior, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
+import { visitorTimeToUtc } from './portal-visitor-zone.mjs';
+import { standardFields } from './dataverse-standard.mjs';
 import {
   nativeFormActions,
+  lookupViewContains,
+  nativeFormActionAllowed,
   nativeFormActionApplies,
   nativeFormWorkflowId,
   NATIVE_STATE_ACTIONS,
@@ -41,7 +53,8 @@ import {
 import { isExactNumeric, decimalParts, compareNumeric, parseNumericLiteral } from './exact-numeric.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { writeWebFormSessionRow } from './web-form-session-row.mjs';
-import { recordExistsFetch } from './form-read-messages.mjs';
+import { postedLookupFetch, recordExistsFetch } from './form-read-messages.mjs';
+import { clockFunction, systemClock } from './runtime-clock.mjs';
 import {
   isPcfHiddenValue,
   nativeFieldAdmission,
@@ -84,6 +97,9 @@ const canonical = (value) =>
 const fail = (message, status = 400, code = 'InvalidFormSubmission') => {
   throw new DataError(message, status, code);
 };
+const scalar = (value) => value?.id ?? value?.value ?? value;
+const empty = (value) =>
+  value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
 const truthy = (value) => value === true || /^(true|1)$/i.test(String(value ?? ''));
 const falsy = (value) => value === false || /^(false|0)$/i.test(String(value ?? ''));
 
@@ -275,32 +291,28 @@ function multipleChoiceError(members, valueOf) {
     code: 'FormMultipleChoiceInvalid',
     message:
       firstSet(members, (field) => field.multipleChoiceMessage) ||
-      `Select ${surveyRange(minimum, maximum)} options for ${members[0].groupName}.`,
+      // The platform's own text for too few choices is recorded (two runs); with a maximum it is this simulator's.
+      (maximum === null
+        ? `You must select at least ${minimum} options.`
+        : `Select ${surveyRange(minimum, maximum)} options for ${members[0].groupName}.`),
   };
 }
 
-/** A rank order scale without ties repeats no rank. */
+/**
+ * A rank order scale without ties repeats no rank. Recorded (basic form, two runs): one line for each tied field, with
+ * the message of its own metadata row or the platform's. An empty rank and a text that is no number tie with nothing.
+ */
 function rankTieErrors(members, valueOf) {
-  const errors = [],
-    seen = new Map();
-  for (const field of members) {
-    const rank = surveyNumber(valueOf(field));
-    if (rank === null) continue;
-    const earlier = seen.get(rank);
-    if (!earlier) {
-      seen.set(rank, field);
-      continue;
-    }
-    errors.push({
+  const ranks = members.map((field) => surveyNumber(valueOf(field)));
+  return members
+    .filter((_, index) => ranks[index] !== null && ranks.indexOf(ranks[index]) !== ranks.lastIndexOf(ranks[index]))
+    .map((field) => ({
       field: field.name,
       code: 'FormRankOrderTie',
       message:
         field.rankOrderMessage ||
-        firstSet(members, (member) => member.rankOrderMessage) ||
-        `${earlier.label} and ${field.label} have the same rank.`,
-    });
-  }
-  return errors;
+        "Another response has already been ranked with the same value. Ties aren't permitted.",
+    }));
 }
 
 /**
@@ -400,15 +412,21 @@ function formAttachmentInDataverse(portal, component) {
 }
 
 /**
- * Whether the visitor may add notes to the record, which the attach-file control needs: annotation Create on a note
- * regarding it. Hosted session F2 state-0 re-run (attach runs s0g and s0h, annotation permission Read only): the form
- * renders no attach-file control, Required is not applied and the form saves with no file; with Create and Append
- * (runs b/e, f/g, i/j, k/l and their state-0 repeats) the control renders. The captures do not separate Create from
- * Append. A form without a record (an insert form) keeps the control.
+ * Whether the visitor may add notes to the record, which the attach-file control needs: AppendTo on the record and
+ * annotation Create on a note regarding it. Recorded 2026-12-24, two runs, on an edit form: without AppendTo on the
+ * record there is no control, without Append on the record there is. The same recording kept the control without Create
+ * on the note permission; which right then shows it is not known, so Create stays required. Hosted session F2 state-0
+ * re-run (attach runs s0g and s0h, annotation permission Read only): the form renders no attach-file control, Required
+ * is not applied and the form saves with no file; with Create and Append (runs b/e, f/g, i/j, k/l and their state-0
+ * repeats) the control renders. The captures do not separate Create from Append. A form without a record (an insert
+ * form) keeps the control.
  */
 export function formAttachmentAllowed(store, identity, entity, recordId) {
   if (!recordId || typeof store?.allowed !== 'function') return true;
-  const logical = store.resolveMapping(entity).logicalName;
+  const mapping = store.resolveMapping(entity);
+  const logical = mapping.logicalName;
+  const record = store.findByKey?.(mapping, canonical(recordId), { readOnly: true });
+  if (record && !store.allowed(entity, 'appendTo', record, identity ?? {})) return false;
   return store.allowed(
     'annotation',
     'create',
@@ -481,21 +499,26 @@ export function stagedAttachmentNote({ store, portal, entity, recordId, identity
 }
 
 /**
- * The form's limit a file breaks, as { code, message }, or null: Attach File Maximum Size (KB) and, with Restrict Files
- * To Accept set, the accepted MIME types and extensions. The form save checks every file with it, and the attach-file
- * upload checks the declared file before anything is staged or written (server.mjs InitializeFileUpload).
+ * The form's limit a file breaks, as { code, message }, or null: Attach File Maximum Size (KB), then the accepted types.
+ * The form save checks every file with it. The attach-file upload (server.mjs InitializeFileUpload) checks the declared
+ * file before anything is staged or written, the type before the size.
  */
-export function formAttachmentFileProblem(
-  component,
-  { name, type, size },
-  text = (value, fallback) => formText(value, fallback),
-) {
+const formAttachmentFileProblem = (component, file, text) =>
+  formAttachmentSizeProblem(component, file, text) ?? formAttachmentTypeProblem(component, file, text);
+
+export function formAttachmentSizeProblem(component, { name, size }, text = formText) {
   const maxKb = Number(portalField(component, 'attachfilemaxsize')) || 0;
   if (maxKb && size > maxKb * 1024)
     return {
       code: 'FormAttachmentTooLarge',
       message: text(portalField(component, 'attachfilesizeerrormessage'), `${name} exceeds the maximum file size.`),
     };
+  return null;
+}
+
+// With Restrict Files To Accept set, a file passes when its MIME type or its extension is one that the form accepts. The
+// type */* accepts every file (recorded 2026-12-24, two runs).
+export function formAttachmentTypeProblem(component, { name, type }, text = formText) {
   const accept = [
     portalField(component, 'attachfileaccept') ?? portalField(component, 'accept'),
     portalField(component, 'attachfileacceptextensions'),
@@ -506,6 +529,7 @@ export function formAttachmentFileProblem(
   const accepted = accept.split(',').some((entry) => {
     const pattern = entry.trim().toLowerCase();
     if (!pattern) return false;
+    if (pattern === '*/*') return true;
     if (pattern.startsWith('.')) return String(name).toLowerCase().endsWith(pattern);
     if (pattern.endsWith('/*'))
       return String(type ?? '')
@@ -522,6 +546,37 @@ export function formAttachmentFileProblem(
       ),
     };
   return null;
+}
+
+// Whether the server refuses an empty required column, by control kind. The page's own validators check every kind first;
+// a post reaches this rule only when page script removed them. Hosted captures cover every kind but a yes/no control
+// without a value, which always posts one; it is refused, which is this simulator's choice. The platform saves a lookup
+// chosen in a dialog, a file and an image column empty; a file and an image column have no client validator either.
+const SAVED_EMPTY = new Set(['lookup', 'file', 'image']);
+// A text of blanks is empty for the required validator (recorded for a multiline box; ASP.NET trims every text).
+const blankText = (value) => typeof value === 'string' && !value.trim();
+function refusesEmptyRequired(field) {
+  const kind = nativeControlKind(field);
+  return !SAVED_EMPTY.has(kind) || (kind === 'lookup' && field.lookupStyle === 'dropdown');
+}
+
+// The server takes a date only as a round-trip time with seven decimals, with or without a Z or an offset; 0 to 6, 8 and 9
+// decimals and a bare date are refused in every kind of date column (recorded live 2026-12-22 and 2026-12-23, basic forms
+// that insert and edit, and 2026-12-24, basic and multistep forms that insert, two equal runs each; 9 decimals on the
+// basic form only). An offset gives the UTC time first. A DateOnly column then saves the
+// date and a time-zone independent one the time. A user-local column reads that time, like one without a zone, as local
+// time of the visitor's zone (portal-visitor-zone.mjs); only a Z is UTC there.
+// Answers the value to save, or null for a refused text.
+const ROUND_TRIP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}(Z|[+-]\d{2}:\d{2})?$/;
+function postedDate(value, behavior, zone) {
+  const text = ROUND_TRIP.exec(value);
+  const parsed = text && parseDateValue(value);
+  if (!parsed) return null;
+  const ms = behavior === 'UserLocal' && text[1] !== 'Z' ? visitorTimeToUtc(parsed.ms, zone) : parsed.ms;
+  // A zone can move a time beyond the years a date holds.
+  const utc = /^(?!0000)(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/.exec(new Date(ms).toISOString());
+  if (!utc) return null;
+  return behavior === 'DateOnly' ? utc[1] : `${utc[1]}T${utc[2]}Z`;
 }
 
 function validateFormAttachmentCount({ count, existing, limit, required, component, text }) {
@@ -1171,21 +1226,19 @@ async function writeUnit(provider, work) {
   try {
     if (typeof provider.transaction === 'function') return await provider.transaction(work);
     if (typeof provider.transact === 'function' && typeof provider.createRecord === 'function')
-      return await provider.transact(
-        () =>
-          work({
-            ...portalRecordWrites(provider, { portalRequest: true }),
-            associate: (entity, id, navigation, targetId, identity) =>
-              provider.changeAssociationRecord(entity, id, navigation, targetId, identity, true),
-          }),
-        { incremental: true },
-      );
+      return await provider.transact(() => work(portalRecordWrites(provider, { portalRequest: true })), {
+        incremental: true,
+      });
     return await work(provider);
   } catch (cause) {
     // Only failures inside the atomic write become error postbacks.
-    if (cause && typeof cause === 'object') cause.nativeFormWriteFailure = true;
-    throw cause;
+    throw failedSave(cause);
   }
+}
+
+function failedSave(cause) {
+  if (cause && typeof cause === 'object') cause.nativeFormWriteFailure = true;
+  return cause;
 }
 
 /**
@@ -1204,6 +1257,7 @@ async function formSaveRecord(kind, readProvider, entity, mapping, recordId, ide
 }
 
 const APPROPRIATE_PERMISSIONS = "You don't have the appropriate permissions.";
+const EVENT_VALIDATION = 'Invalid postback or callback argument. Event validation is enabled.';
 /**
  * A Dynamics 365 message action (Calculate Value, Create Order, Create Invoice, Generate Quote): the legacy service
  * checks Update on the record and Create on the new record's table, then runs the messages in order, each as its own
@@ -1354,7 +1408,13 @@ export function portalRecordWrites(store, options = {}) {
     create: (entity, values, identity) => {
       if (!records) return store.createRecordAsync(entity, values, identity, options);
       const [c, opts] = internal(identity);
-      return records.createInternal(c, entity, { ...values }, opts);
+      // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
+      return records.createInternal(
+        c,
+        entity,
+        { ...values },
+        { ...opts, authorizeOwner: Boolean(c.user) && store.enforcesPermissions() },
+      );
     },
     update: (entity, id, values, identity) => {
       if (!records) return store.updateRecordAsync(entity, id, values, identity, options);
@@ -1366,12 +1426,221 @@ export function portalRecordWrites(store, options = {}) {
       const [c, opts] = internal(identity);
       return records.removeInternal(c, entity, id, opts);
     },
+    // The Associate that a form whose address names a parent sends for the row it has just created below `id`. The create
+    // has stored the lookup and carried the visitor's checks, which are asked again; the write only runs the steps of the
+    // message. Enhanced authorization was not recorded and sends none. A synchronous step that refuses the Update inside
+    // it undoes the Associate alone and is answered as { step, message }: the row stays (recorded 2026-12-24, two runs).
+    link: async (entity, id, navigation, targetId, identity) => {
+      if (!records || store.enhancedAuthorization()) return null;
+      const [c, { writeOptions }] = internal(identity);
+      const associate = () =>
+        records.associateInternal(c, entity, id, navigation, [targetId], {
+          authorized: true,
+          writeOptions: { ...writeOptions, savedLink: true },
+        });
+      try {
+        await store.sdkMutationAsync(associate, { joined: true });
+        return null;
+      } catch (error) {
+        const refusal = savedLinkRefusal(error);
+        if (!refusal) throw error;
+        return { ...refusal, name: store.pluginPipeline?.steps?.().find((step) => step.id === refusal.step)?.name };
+      }
+    },
+    // The Associate of a many-to-many parent: the visitor's rights first, then the message and its steps (recorded
+    // 2026-12-24, two runs, for a subgrid's create dialog). Enhanced authorization was not recorded and runs no step.
+    associate: async (entity, id, navigation, targetId, identity, { createdRow = false } = {}) => {
+      if (!records || store.enhancedAuthorization())
+        return store.changeAssociationRecord(entity, id, navigation, targetId, identity, true);
+      const [c, options] = internal(identity);
+      const writeOptions = { ...options.writeOptions, createdRow };
+      store.authorizedAssociation(entity, id, navigation, targetId, identity, writeOptions);
+      return records.associateInternal(c, entity, id, navigation, [targetId], { authorized: true, writeOptions });
+    },
+    // The column of a basic form's save that column security refuses the site's application user, or null.
+    refusedColumn: (entity, columns, operation, id, identity) =>
+      store.portalAuthorization?.refusedColumn(identity, entity, columns, operation, id) ?? null,
+    // The row whose file column holds this file, when the signed-in visitor has every right on it by table permissions; else
+    // null. Not recorded, and so closed: fewer rights, no permission check, and enhanced authorization.
+    rowOfFile: (entity, column, fileId, identity) => {
+      const signedIn = Boolean(identity?.contactId ?? identity?.id) && !identity.admin && !internal(identity)[0].user;
+      if (!fileId || !signedIn || store.state.settings.permissionMode === 'permissive') return null;
+      const mapping = store.resolveMapping(entity);
+      const row = store.tableRows(mapping.logicalName).find((item) => canonical(scalar(item[column])) === fileId);
+      const rights = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+      return row && rights.every((right) => store.allowed(mapping.logicalName, right, row, identity))
+        ? canonical(row[mapping.idColumn])
+        : null;
+    },
+    // The content of a file or image column. It is stored before the row's own update (recorded 2026-12-24, two runs), so
+    // the table permission is checked here too. The recording could not show the file's own messages: they are those of the
+    // portal's file request. Enhanced authorization's user is held to its column security.
+    file: (entity, id, column, { operation, name, type, content }, identity) => {
+      const write = records?.organizationApi?.records?.fileContentSyncInternal;
+      if (!write) fail('File columns need an organization file store.', 501, 'FormFileColumnUnsupported');
+      const [c] = internal(identity);
+      if (store.assertAllowed) {
+        const mapping = store.resolveMapping(entity);
+        store.assertAllowed(mapping.logicalName, 'update', store.findByKey(mapping, id), identity);
+      }
+      return write(
+        { ...c, authorized: !c.user, sendsFileUpdates: true },
+        {
+          operation,
+          entity,
+          id,
+          column,
+          ...(operation === 'upload'
+            ? { fileName: name, contentType: type, bytes: Buffer.from(content, 'base64') }
+            : {}),
+        },
+      );
+    },
   };
 }
 
-// The provider key of a cloud attachment: attachments/<uuid>/<file name in key characters>.
-const cloudKey = (name) =>
-  `attachments/${randomUUID()}/${
+// The columns a basic form's save writes, as its Target has them: every column of an insert, the changed ones of an
+// update. A lookup that an insert leaves empty is in no values.
+function targetColumns({ create, values, current, changed, mapping }) {
+  const columns = Object.keys(values).map((key) => {
+    const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null;
+    return canonical(relation?.from ?? key);
+  });
+  if (create) return columns;
+  return columns.filter((column) => {
+    const read = scalar(current[column]),
+      posted = scalar(changed[column]);
+    return !(empty(read) && empty(posted)) && String(read) !== String(posted);
+  });
+}
+
+/**
+ * Recorded (basic form, columns without a masking rule, two runs): the portal writes as its application user, so a save
+ * that writes a secured column without that user's permission is refused as a whole. An insert writes every column of
+ * the form, empty ones too. A finding tells the developer which membership is missing; the column's value stays out.
+ */
+function assertApplicationUserColumns(operations, save) {
+  const { create, schema, recordId, identity, form, diagnostic } = save;
+  const operation = create ? 'create' : 'update';
+  const refused = operations.refusedColumn?.(schema.entity, targetColumns(save), operation, recordId, identity);
+  if (!refused) return;
+  const { column, user } = refused;
+  diagnostic({
+    code: 'FORM_SECURED_COLUMN_REFUSED',
+    severity: 'warning',
+    form,
+    table: schema.entity,
+    column,
+    message: `Form "${form}" cannot ${create ? 'create a row' : 'save this change'}: the column ${column} of ${schema.entity} is secured, and the site's application user ${user.fullname ?? user.systemuserid} is a member of no column security profile that allows ${operation} on it. Add the application user to such a profile.`,
+  });
+  throw denied(operation, user, column, schema.entity);
+}
+
+// The refusal of a secured column as a basic form shows it: the column and the table by their display names (recorded).
+function withDisplayNames(error, store) {
+  const { operation, user, column, entity } = error.columnSecurity;
+  const mapping = store.resolveMapping(entity);
+  const table =
+    store.recordPipeline?.organizationApi?.metadata?.displayName?.(entity) ??
+    displayLabel(store, { labels: mapping?.dataverseMetadata?.labels?.DisplayName });
+  const name = displayLabel(store, store.fieldDefinition?.(entity, column));
+  error.message = deniedMessage(operation, user, name ?? column, table ?? entity);
+  return error;
+}
+
+const fileColumnError = (field, message) => {
+  const text = `${field.label}: ${message}`;
+  return new DataError(text, 400, 'FormFileColumnInvalid', {
+    validationErrors: [{ field: field.name, code: 'FormFileColumnInvalid', message: text }],
+  });
+};
+
+// The file and image columns a submission changes, checked against the form: only an editable one of the record's form
+// takes a file. A record that is not created yet takes none, as the form offers no control for it.
+// A deletion removes the file that the posted id names, so one that is not the record's own leaves the record's file and is
+// answered as `otherFile` (recorded 2026-12-24, two runs).
+function submittedFileColumns(posted, fields, create, current) {
+  if (posted == null) return [];
+  if (!Array.isArray(posted)) fail('File columns must be a list', 400, 'FormFileColumnInvalid');
+  if (create) return [];
+  const namesOther = ({ fileId }, field) =>
+    fileId != null && (!fileId || canonical(fileId) !== canonical(scalar(current[field.name]) ?? ''));
+  return posted.flatMap((file) => {
+    const field = fields.find((candidate) => canonical(candidate.name) === canonical(file?.field));
+    if (!field || !['file', 'image'].includes(nativeControlKind(field)))
+      fail(`File column '${file?.field}' is not bound to this native form`, 403, 'FormFieldNotBound');
+    if (field.readOnly) fail(`Field '${field.name}' is read-only in this native form`, 403, 'FormFieldReadOnly');
+    if (file.operation === 'delete')
+      return { field, operation: 'delete', ...(namesOther(file, field) ? { otherFile: canonical(file.fileId) } : {}) };
+    if (typeof file.name !== 'string' || !file.name || typeof file.content !== 'string')
+      fail('A file column needs a file name and base64 content', 400, 'FormFileColumnInvalid');
+    if (!file.content) throw fileColumnError(field, 'This file is empty. Choose a file with content.');
+    return { field, operation: 'upload', name: file.name, type: file.type, content: file.content };
+  });
+}
+
+// The associations and the notes of a saved row, inside the record's write unit.
+async function saveRelations(operations, relations, savedId, identity) {
+  for (const relation of relations) {
+    if (!operations.associate)
+      fail('Native form reference association requires an association provider', 501, 'FormReferenceUnsupported');
+    await operations.associate(relation.entity, relation.id, relation.navigation, savedId, identity, relation);
+  }
+}
+async function saveNotes(operations, notes, savedId, { store, identity }) {
+  for (const note of notes) {
+    const values = note.values(savedId);
+    if (!note.id) await operations.create('annotation', values, identity);
+    else if (note.linkOnly) {
+      // The upload has made and linked the note. The save names the same record again, which asks for Write on the note and
+      // for no Append or Append To: Create, Append and Write save the form (hosted session F2, attach runs k and l).
+      const row = store.findByKey(store.resolveMapping('annotation'), note.id);
+      store.assertAllowed('annotation', 'update', row, identity);
+      await operations.update('annotation', note.id, values, { ...identity, admin: true });
+    } else await operations.update('annotation', note.id, values, identity);
+  }
+}
+// Writes the files inside the record's write unit. What the column refuses (size, blocked extension, bytes of no image)
+// is a message at the field, and the unit leaves the record unchanged.
+async function writeFileColumns(operations, files, { entity, id, identity }) {
+  for (const { field, ...file } of files) {
+    if (!operations.file) fail('File columns need a file provider.', 501, 'FormFileColumnUnsupported');
+    try {
+      await operations.file(entity, id, field.name, file, identity);
+    } catch (error) {
+      if (!(error instanceof DataError) || error.status !== 400) throw error;
+      throw fileColumnError(field, error.message);
+    }
+  }
+}
+
+// The hosted form deletes the file of the row that the posted id names, not that of the edited row (recorded 2026-12-24, two
+// runs, on a basic form, for a second row of the same table on which the visitor has every right). The provider names such
+// a row; any other id removes nothing. Answers what was removed, for the finding.
+async function deleteOtherFiles(operations, files, { entity, identity }) {
+  const removed = [];
+  for (const { field, otherFile } of files) {
+    const id = operations.rowOfFile?.(entity, field.name, otherFile, identity);
+    if (!id) continue;
+    await writeFileColumns(operations, [{ field, operation: 'delete' }], { entity, id, identity });
+    removed.push({ column: field.name, id });
+  }
+  return removed;
+}
+
+// Form and step metadata take precedence over the site's legacy container. The provider owns the account.
+function attachmentContainer(portal, component) {
+  const container =
+    String(portalField(component, 'containername', '')).trim() ||
+    String(siteSetting(portal, 'FileStorage/CloudStorageContainerName') ?? '').trim() ||
+    'attachments';
+  if (!validBlobContainer(container))
+    fail('The form attachment storage container name is invalid.', 500, 'FormAttachmentContainerInvalid');
+  return container;
+}
+
+const cloudKey = (container, name) =>
+  `${container}/${randomUUID()}/${
     String(name)
       .toLowerCase()
       .replace(/[^a-z0-9_.-]/g, '-')
@@ -1418,6 +1687,207 @@ function lookupBindingId(value) {
     return fail('Lookup binding is not a valid entity reference', 400, 'InvalidLookup');
   }
 }
+
+// A record id compares equal in any case, with or without braces; every other value compares as its text.
+const comparable = (value) => {
+  const raw = String(scalar(value));
+  return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
+};
+
+// The table and id of the record a posted lookup names, or null when the sources do not say which table the lookup holds.
+// Of a polymorphic lookup it is the table the post names: only that table's permissions count.
+function postedLookupRecord(field, value, { target, mapping, store }) {
+  let entity = target ?? value?.logical_name;
+  if (!entity) {
+    const relations = Object.values(mapping.relationships ?? {}).filter(
+      (relation) => relation.many === false && relation.from === field.name,
+    );
+    entity =
+      relations.length > 1 ? store.bareLookupHolder(relations, { [field.name]: value })?.entity : relations[0]?.entity;
+  }
+  return entity ? { entity: canonical(entity), id: value?.id ?? value?.value ?? value } : null;
+}
+
+const refusedRead = (error) => Number(error?.status ?? error?.statusCode) === 403;
+
+/**
+ * Whether a drop-down lookup offers the posted record: a row the visitor may read of its view (of its table when no view
+ * is known), or the record the form shows before an edit. The view comes from the exported form, never from the post. An
+ * insert form of `table` whose list renders without the rows of its view offers none of them.
+ */
+async function offersLookupOption(field, posted, access) {
+  const { entity, id } = posted;
+  if (await listsLookupRow(field, posted, access)) return true;
+  const value = await access.shown();
+  return (
+    !empty(scalar(value)) && comparable(value) === comparable(id) && canonical(value.logical_name ?? entity) === entity
+  );
+}
+
+async function listsLookupRow(
+  field,
+  { entity, id },
+  { metadata, store, identity, website, readProvider, insert, table },
+) {
+  const view = formLookupView(field, entity, metadata);
+  if (insert && view?.fetchXml && dropdownLookupWithheld(view.fetchXml, { store, identity, target: entity, table }))
+    return false;
+  try {
+    return view?.fetchXml
+      ? await lookupViewContains(view, {
+          entity,
+          idColumn: store.resolveMapping(entity).idColumn,
+          recordId: id,
+          identity,
+          website,
+          readProvider,
+        })
+      : await readProvider.get(entity, id, identity, { skipPluginRead: true });
+  } catch (error) {
+    // The form renders no options of a table the visitor may not read.
+    if (!refusedRead(error)) throw error;
+    return false;
+  }
+}
+
+/**
+ * The records the posted lookups name, read with the visitor's table permissions before the write. A lookup's view is
+ * not consulted (recorded 2026-12-22 on insert and edit): a readable record outside it is saved. One unreadable record
+ * brings the form back with a single summary entry, and an id without a row fails the request.
+ */
+async function requirePostedLookups(posted, access) {
+  let missing = null;
+  for (const lookup of posted) if (await isMissing(lookup, access)) missing ??= lookup;
+  if (missing)
+    fail(
+      `Entity '${missing.entity}' With Id = ${canonical(missing.id)} Does Not Exist`,
+      500,
+      'FormLookupRecordNotFound',
+    );
+}
+
+async function isMissing({ entity, id }, { store, identity, readProvider, sendsReads }) {
+  const mapping = store.resolveMapping(entity);
+  // An elastic row is found only with its partition, which the lookup does not post.
+  const elastic = isElastic(mapping);
+  const xml = sendsReads && !elastic ? postedLookupFetch(entity, mapping.idColumn, canonical(id)) : null;
+  if (xml) await sendLookupRead(readProvider, xml, { ...identity, admin: true });
+  let refusal = null;
+  try {
+    if (!(await readProvider.get(entity, id, identity, { skipPluginRead: true }))) return !elastic;
+  } catch (error) {
+    if (refusedRead(error)) refusal = error;
+    else if (Number(error?.status) !== 404) throw error;
+    // A connected portal's Web API also answers 404 for a table it does not expose: its own save decides.
+    else return error.code !== 'LIVE_BRIDGE' && !elastic;
+  }
+  if (xml && readsWithinScope(store, entity, identity)) await sendLookupRead(readProvider, xml, identity);
+  if (refusal)
+    throw new DataError(APPROPRIATE_PERMISSIONS, 403, 'PermissionDenied', {
+      ...refusal.details,
+      validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
+    });
+  return false;
+}
+
+/** The read by id of the parent that the address of an insert form names; the hosted form sends it before the Create. */
+async function readPageParent({ entity, id }, { store, identity, readProvider }) {
+  const mapping = store.resolveMapping(entity);
+  if (isElastic(mapping)) return;
+  await sendLookupRead(readProvider, postedLookupFetch(entity, mapping.idColumn, id), { ...identity, admin: true });
+}
+
+/**
+ * A parent that the visitor may not append to refuses the save before the Create and its steps (recorded 2026-12-24, two
+ * runs, for a parent outside the visitor's Contact scope). The rights on the new row are the Create's own check.
+ */
+function assertPageParent({ entity, id }, child, { store, identity, observed }) {
+  const mapping = store.resolveMapping(entity);
+  const row = store.associationEnforced() && store.findByKey(mapping, id, { readOnly: true });
+  if (!row) return;
+  try {
+    store.assertAllowed(mapping.logicalName, 'append', row, identity, child);
+  } catch (error) {
+    throw failedSave(dialogRefusal(error, observed));
+  }
+}
+
+/** The page shows a success when a step refused the Update inside the Associate; the finding tells the developer. */
+function reportRefusedLink(refusal, { relationship, component, form, entity, diagnostic }) {
+  if (!refusal) return;
+  const { step, name, message } = refusal;
+  const label = name ? `'${name}' (${step})` : step;
+  diagnostic({
+    code: 'FORM_ASSOCIATE_REFUSED',
+    severity: 'warning',
+    component,
+    form,
+    entity,
+    relationship,
+    stepId: step,
+    message:
+      `The plug-in step ${label} refused the Update that the Associate of relationship ` +
+      `'${relationship}' runs on the new ${entity} row: ${message} The row is saved with its parent and the page shows ` +
+      'the success, as a live site does; the work of the Associate and of its Update is undone.',
+  });
+}
+
+/** The parent that the address of an insert form names and its collection that holds the new row: { entity, id, navigation }. */
+function pageParentOf(store, { entity, id, relationship }, child) {
+  const collection = Object.entries(store.resolveMapping(entity).relationships ?? {}).find(
+    ([, relation]) =>
+      relation.many && !relation.intersect && relation.schemaName === relationship && relation.entity === child,
+  );
+  return { entity, id, navigation: collection?.[0] };
+}
+
+const FORM_DIALOG = /^\/_portal\/modal-form-template-path(?:\/|$)/i;
+
+/**
+ * The create dialog shows a missing right in the validation summary, without a message panel (recorded 2026-12-24, two
+ * runs, for a chosen lookup). A site that states the panel or its text in `observed` keeps the panel.
+ */
+function dialogRefusal(error, observed) {
+  if (error?.code !== 'PermissionDenied' || error.details?.validationErrors?.length) return error;
+  if (observed?.formSubmissionErrorMarkup || observed?.formSubmissionErrorMessage) return error;
+  error.details = {
+    ...error.details,
+    validationErrors: [{ code: 'PermissionDenied', message: APPROPRIATE_PERMISSIONS }],
+  };
+  return error;
+}
+
+/** Notes on a failed save of a basic form whether a signed-in contact posted it from a page, not from a dialog. */
+function noteFormPage(error, { kind, pageUrl, identity }) {
+  if (error && typeof error === 'object' && kind === 'entityform')
+    error.signedInPageForm =
+      signedInForForm(identity) &&
+      !/\/_portal\/modal-form-template-path(?:\/|$)/i.test(new URL(pageUrl ?? '/', 'http://localhost/').pathname);
+  return error;
+}
+
+/** A plug-in step that fails this read fails the save, as one of the Create does. */
+async function sendLookupRead(readProvider, xml, identity) {
+  try {
+    await readProvider.fetchXml(xml, identity);
+  } catch (error) {
+    throw failedSave(error);
+  }
+}
+
+/** The visitor's read permissions on the table all have a scope that the portal writes into its query. */
+function readsWithinScope(store, entity, identity) {
+  if (store.state.settings.permissionMode === 'permissive') return false;
+  const grants = store.rules(entity, 'read', identity);
+  return grants.length > 0 && grants.every((grant) => (grant.scope ?? 'global') !== 'global');
+}
+
+/** The Basic or Advanced Form metadata row of one attribute. */
+const attributeMetadata = (formMetadata, name) =>
+  formMetadata.find(
+    (row) =>
+      Number(portalField(row, 'type') ?? 100000000) === 100000000 && portalField(row, 'attributelogicalname') === name,
+  );
 
 // A save updates the record that the form's record source names; a posted recordId may only repeat that record.
 // A record reached through the current contact or an associated record is never replaced by a posted recordId.
@@ -1487,7 +1957,7 @@ async function submitBasicFormWorkflow({
     verify: ensureActionSource,
     authorize: async () => {
       ensureActionSource?.();
-      const visitor = workflowIdentity?.() ?? identity;
+      const visitor = throughForm(workflowIdentity?.() ?? identity);
       assertFormWorkflowDataScope(store, entity, visitor);
       const source = await resolveFormRecord({
         kind: 'entityform',
@@ -1542,6 +2012,90 @@ async function submitBasicFormWorkflow({
         },
   };
 }
+
+// Removes every value a write has for one column: its plain name in any case and the bind of each of its navigations.
+function valueKeysOf(values, mapping, column) {
+  return Object.keys(values).filter((key) => {
+    const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null;
+    return canonical(relation?.from ?? key) === column;
+  });
+}
+
+function deleteColumnValues(values, mapping, column) {
+  for (const key of valueKeysOf(values, mapping, column)) delete values[key];
+}
+
+/**
+ * The Create of an insert form names a shown lookup that the visitor left empty, with null (recorded 2026-12-24, two runs,
+ * on a lookup with one target table). An owner and a currency stay out: Dataverse fills them when the create leaves them out.
+ */
+function nameEmptyLookups(values, { fields, assigned, mapping }) {
+  for (const field of fields) {
+    const column = canonical(field.name);
+    if (field.type !== 'lookup' || field.dataverseType === 'owner' || field.hidden || field.readOnly) continue;
+    if (['ownerid', 'transactioncurrencyid'].includes(column) || assigned.has(column)) continue;
+    if (!valueKeysOf(values, mapping, column).length) values[column] = null;
+  }
+}
+
+// The current contact's value for an on-save column. A row leaves out a column without a value (a live answer, column
+// security), so an absent value of a column the contact table has is an empty one, which clears the target.
+function contactOnSaveValue(contact, attribute, field, store) {
+  const value = contact[attribute];
+  if (value === undefined && !store.fieldDefinition?.('contact', attribute) && !standardFields('contact')?.[attribute])
+    fail(`On-save contact attribute '${attribute}' is absent`, 501, 'FormSaveAttributeUnresolved');
+  const text = ['text', 'textarea', 'email', 'url', undefined].includes(field.type);
+  return empty(scalar(value)) && !(text && value === '') ? null : value;
+}
+
+function onSaveBoolean(name, value) {
+  if (value === true || value === false) return value;
+  if (!/^(true|false|0|1)$/i.test(String(value)))
+    fail(`On-save boolean '${name}' is invalid`, 501, 'FormSaveValueInvalid');
+  return /^(true|1)$/i.test(String(value));
+}
+
+function onSaveNumber(field, name, value) {
+  const number = Number(value);
+  if (value === '' || !Number.isFinite(number))
+    fail(`On-save number '${name}' is invalid`, 501, 'FormSaveValueInvalid');
+  if ((field.options || /^(int|picklist|state|status)$/i.test(field.dataverseType ?? '')) && !Number.isInteger(number))
+    fail(`On-save integer '${name}' is invalid`, 501, 'FormSaveValueInvalid');
+  return number;
+}
+
+// The offset and the zone name a written date ends with.
+const WRITTEN_OFFSET = /(?<=:\d{2}|[ap]m|utc|gmt) ?[+-]\d{1,2}(?::?\d{2})?$/i;
+const WRITTEN_ZONE = / ?(?:z|utc|gmt|[ecmp][sd]t)$/i;
+
+// A date without a zone is read in UTC, so the saved value does not depend on the computer's time zone. A DateOnly column
+// takes the calendar day as written, the other date columns the instant.
+function onSaveDate(field, name, value, definition) {
+  const dateOnly = isDateOnlyField(dateTimeBehavior(field) ? field : (definition ?? field));
+  const text = String(value).trim();
+  const day = /^(\d{4}-\d{2}-\d{2})(?=$|[T ])/.exec(text)?.[1];
+  let ms = parseDateValue(value)?.ms ?? Number.NaN;
+  if (Number.isNaN(ms) && (!day || parseDateValue(day))) {
+    const local = text.replace(WRITTEN_OFFSET, '').replace(WRITTEN_ZONE, '');
+    ms = Date.parse(local === text || dateOnly ? `${local} UTC` : text);
+    if (Number.isNaN(ms)) ms = Date.parse(text);
+  }
+  if (Number.isNaN(ms)) fail(`On-save date '${name}' is invalid`, 501, 'FormSaveValueInvalid');
+  const instant = new Date(ms).toISOString();
+  return dateOnly ? (day ?? instant.slice(0, 10)) : instant;
+}
+
+/** The value an on-save setting writes to a column that is not a lookup; null clears a column of any type. */
+function onSaveColumnValue(field, name, value, definition) {
+  if (![undefined, 'text', 'textarea', 'email', 'url', ...ON_SAVE_CONVERTED].includes(field.type))
+    fail(`On-save field type '${field.type}' is unsupported`, 501, 'FormSaveAttributeUnsupported');
+  if (value === null) return null;
+  if (['boolean', 'checkbox'].includes(field.type)) return onSaveBoolean(name, value);
+  if (field.type === 'number') return onSaveNumber(field, name, value);
+  if (['date', 'datetime-local'].includes(field.type)) return onSaveDate(field, name, value, definition);
+  return value;
+}
+const ON_SAVE_CONVERTED = ['boolean', 'checkbox', 'number', 'date', 'datetime-local'];
 
 /**
  * A portal form submission (a basic or advanced form save, a step, a record state action) is one `form` span above the
@@ -1607,7 +2161,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     identity = {},
     writeProvider = store,
     readProvider = store,
-    now = () => new Date(),
+    now = () => new Date(clockFunction(store.clock ?? systemClock)()),
     requestUrl,
     // The runtime's advanced form sessions and the request's session owner (webFormSessionOwner).
     sessions = librarySessions,
@@ -1622,6 +2176,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     anonymousIdentified = false,
     // Internal same-page adapter only; public JSON submissions retain their validation contract.
     nativePostback = false,
+    stagedAttachments = [],
     nativeNumberLocales,
     // Cloud attachments (FileStorage/CloudStorageAccount): () => the guarded provider of storage route portalCloudAttachments
     // (throws ProviderError when the route is unset or not ready); diagnostic receives the refusal.
@@ -1636,10 +2191,15 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     hostChange = (fn) => fn(),
     workflowIdentity = null,
     diagnostic = () => {},
+    // The site's observed block, for how the dialog shows a refusal.
+    observed = null,
+    // The zone of the visitor's posted dates (portal-visitor-zone.mjs visitorZone); UTC by default.
+    timeZone = 0,
     // Counts the characters the required rich-text check scans ({ scanned }) when given.
     validationWork = null,
   },
 ) {
+  identity = throughForm(identity);
   const text = (value, fallback = '') => formText(value, fallback, language);
   if (!['entityform', 'webform'].includes(kind)) fail('Unsupported native form kind', 404);
   const definition = (kind === 'webform' ? portal.advancedForms : portal.forms)?.find(
@@ -1761,6 +2321,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       ...schemaFromFormXml(schema.formXml, { ...schema, entity: schema.entity ?? definition.entityName }),
     };
   if (!schema.entity) fail('Native form table is unresolved', 501, 'FormEntityRequired');
+  if (kind === 'entityform') identity = throughGridOrBasicForm(identity, schema.entity);
   const componentMetadata = schema.metadata ?? definition.metadata ?? {};
   if (action === 'workflow')
     return submitBasicFormWorkflow({
@@ -1942,7 +2503,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const recheckAction = async () => {
       assertActionSource(action, store.get?.(schema.entity, recordId, { admin: true }) ?? current);
       if (
-        !(await nativeFormActionApplies(configured, {
+        !(await nativeFormActionAllowed(configured, {
           entity: schema.entity,
           idColumn: mapping.idColumn,
           recordId,
@@ -2061,15 +2622,12 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         !(field.name === 'ownerid' && portalField(definition.metadata ?? {}, 'showownerfields', false) === false),
     )
     .map((field) => {
-      const metadata = formMetadata.find(
-        (row) =>
-          Number(portalField(row, 'type') ?? 100000000) === 100000000 &&
-          portalField(row, 'attributelogicalname') === field.name,
-      );
+      const metadata = attributeMetadata(formMetadata, field.name);
       const immutable = create ? field.validForCreate === false : field.validForUpdate === false;
       return {
         // A FormXml-only rich text editor binding is a plain textarea without code component metadata (platform.mjs).
         ...formRichTextField(field, metadata),
+        lookupStyle: Number(portalField(metadata ?? {}, 'controlstyle')) === 756150000 ? 'dropdown' : field.lookupStyle,
         required: Boolean(
           portalField(
             metadata ?? {},
@@ -2077,6 +2635,11 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             portalField(metadata ?? {}, 'requiredfield', field.required),
           ) || truthy(portalField(componentMetadata, 'forceallfieldsrequired')),
         ),
+        // Whether the form itself, not only the column, asks for a value.
+        requiredByForm: [
+          portalField(metadata ?? {}, 'fieldisrequired', portalField(metadata ?? {}, 'requiredfield')),
+          portalField(componentMetadata, 'forceallfieldsrequired'),
+        ].some(truthy),
         readOnly: immutable || portalField(metadata ?? {}, 'readonly', field.readOnly),
         prepopulateType: Number(portalField(metadata ?? {}, 'prepopulatetype')),
         pattern: portalField(metadata ?? {}, 'validationregularexpression') || field.pattern || null,
@@ -2092,18 +2655,39 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const fields = new Set(effectiveFields.map((field) => canonical(field.name)));
   const values = {};
   const changed = {};
+  const lookupTargets = new Map();
   // Columns decoded from a field component's hidden input keep their exact numeric digits, as postback text does.
   const pcfDecoded = new Set();
   for (const [key, posted] of Object.entries(body.values)) {
     if (['__proto__', 'prototype', 'constructor'].includes(key)) fail('Invalid native form field');
-    const value = pcfFieldValue(posted, effectiveFields, key);
-    if (isPcfHiddenValue(posted)) pcfDecoded.add(canonical(key));
+    let value;
+    try {
+      value = pcfFieldValue(posted, effectiveFields, key);
+    } catch (error) {
+      // The 500 page tells a developer nothing (recorded for text on a whole number of a basic edit form, two runs).
+      if (error.code === 'FormFieldValueMalformed')
+        diagnostic({
+          code: 'FORM_COMPONENT_VALUE_MALFORMED',
+          severity: 'error',
+          form: definition.name ?? definition.id,
+          table: schema.entity,
+          column: canonical(key),
+          message: `Form "${definition.name ?? definition.id}": the code component of column ${canonical(key)} of ${schema.entity} posted text that is no value of the column. Nothing is saved and the answer is the error page, without a reason, as on a hosted site.`,
+        });
+      throw error;
+    }
+    if (isPcfHiddenValue(posted)) {
+      pcfDecoded.add(canonical(key));
+      // Recorded (basic edit form, two runs): an empty text that a component posts is saved as null.
+      if (kind === 'entityform' && !create && value === '') value = null;
+    }
     const binding = key.endsWith('@odata.bind');
     const relation = binding ? mapping.relationships?.[key.slice(0, -11)] : null;
     const column = relation?.many === false ? canonical(relation.from) : canonical(key);
     if (!fields.has(column) || (binding && !relation))
       fail(`Field '${key}' is not bound to this native form`, 403, 'FormFieldNotBound');
     values[key] = value;
+    if (binding) lookupTargets.set(column, relation.entity);
     changed[column] = binding
       ? value === null // NOSONAR: preserve lazy branch evaluation and coercion
         ? null
@@ -2117,9 +2701,6 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const current = create ? {} : await formSaveRecord(kind, readProvider, schema.entity, mapping, recordId, identity);
   if (!current)
     fail(`Entity '${schema.entity}' With Id = ${canonical(recordId)} Does Not Exist`, 404, 'FormRecordNotFound');
-  const scalar = (value) => value?.id ?? value?.value ?? value;
-  const empty = (value) =>
-    value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
   // A secured column the form read masked or null (column security of the reader, data.mjs get) and posted back unchanged
   // is no change: writing it would replace the stored value with its mask or with null.
   if (!create) {
@@ -2128,8 +2709,8 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     for (const column of Object.keys(changed)) {
       const read = current[column],
         posted = changed[column];
-      if (!stored || !isSecuredField(store.fieldDefinition?.(mapping.logicalName, column)) || read === stored[column])
-        continue;
+      const covered = isCoveredBySecurity((name) => store.fieldDefinition?.(mapping.logicalName, name), column);
+      if (!stored || !covered || read === stored[column]) continue;
       if (!((empty(read) && empty(posted)) || String(scalar(read)) === String(scalar(posted)))) continue;
       delete changed[column];
       for (const name of Object.keys(values)) if (canonical(name) === column) delete values[name];
@@ -2183,12 +2764,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         partyMapping: currentContactPartyAssociation.partyMapping,
         contactMapping: currentContactPartyAssociation.contactMapping,
       });
-    for (const key of Object.keys(values))
-      if (
-        canonical(key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)]?.from : key) ===
-        associationColumn
-      )
-        delete values[key];
+    deleteColumnValues(values, mapping, associationColumn);
     // The column holds the current contact once saved (the party row, local or deep insert), so it counts as assigned by
     // the server for the required and read-only checks, as an on-save lookup does; it is not a record column value.
     changed[associationColumn] = currentContactPartyAssociation.contactId;
@@ -2239,23 +2815,19 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       } else {
         contactRecord ??= await readProvider.get('contact', contactId, identity);
         if (!contactRecord) fail('On-save current contact record is unavailable', 404, 'FormSaveContactNotFound');
-        value = contactRecord[attribute];
+        value = contactOnSaveValue(contactRecord, attribute, field, store);
         logical = value?.logical_name;
-        if (value === undefined)
-          fail(`On-save contact attribute '${attribute}' is absent`, 501, 'FormSaveAttributeUnresolved');
       }
     } else fail(`On-save type '${type}' is unsupported`, 501, 'FormSaveTypeUnsupported');
     if (value === undefined) fail(`On-save value for '${name}' is absent`, 501, 'FormSaveValueRequired');
-    for (const key of Object.keys(values)) {
-      const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null;
-      if (canonical(relation?.from ?? key) === name) delete values[key];
-    }
+    deleteColumnValues(values, mapping, name);
     if (field.type === 'lookup') {
       const targets = Object.entries(mapping.relationships ?? {}).filter(
         ([, relation]) =>
           relation.many === false && canonical(relation.from) === name && (!logical || relation.entity === logical),
       );
-      if (targets.length !== 1)
+      // One navigation of a polymorphic lookup clears the column.
+      if (!targets.length || (targets.length > 1 && !empty(scalar(value))))
         fail(`On-save lookup '${name}' has an unresolved navigation target`, 501, 'FormSaveLookupUnresolved');
       const [navigation, relation] = targets[0],
         target = store.resolveMapping(relation.entity),
@@ -2264,35 +2836,33 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         ? null
         : `/${target.entitySet}(${encodeURIComponent(canonical(id))})`;
     } else {
-      value = scalar(value);
-      if (['boolean', 'checkbox'].includes(field.type)) {
-        if (value === true || value === false) {
-          /* The value is already a Boolean and needs no coercion. */
-        } else if (/^(true|false|0|1)$/i.test(String(value))) value = /^(true|1)$/i.test(String(value));
-        else fail(`On-save boolean '${name}' is invalid`, 501, 'FormSaveValueInvalid');
-      } else if (field.type === 'number') {
-        if (value === '' || !Number.isFinite(Number(value)))
-          fail(`On-save number '${name}' is invalid`, 501, 'FormSaveValueInvalid');
-        value = Number(value);
-        if (
-          (field.options || /^(int|picklist|state|status)$/i.test(field.dataverseType ?? '')) &&
-          !Number.isInteger(value)
-        )
-          fail(`On-save integer '${name}' is invalid`, 501, 'FormSaveValueInvalid');
-      } else if (['date', 'datetime-local'].includes(field.type)) {
-        if (!Number.isFinite(new Date(value).getTime()))
-          fail(`On-save date '${name}' is invalid`, 501, 'FormSaveValueInvalid');
-        value = new Date(value).toISOString();
-      } else if (![undefined, 'text', 'textarea', 'email', 'url'].includes(field.type))
-        fail(`On-save field type '${field.type}' is unsupported`, 501, 'FormSaveAttributeUnsupported');
+      value = onSaveColumnValue(field, name, scalar(value), store.fieldDefinition?.(mapping.logicalName, name));
       values[field.name] = value;
     }
     changed[name] = scalar(value);
     assigned.add(name);
   }
+  const submittedFiles = submittedFileColumns(body.fileColumns, effectiveFields, create, current);
+  const fileColumns = submittedFiles.filter((file) => file.otherFile == null);
+  const otherFiles = kind === 'entityform' ? submittedFiles.filter((file) => file.otherFile) : [];
+  let removedFiles = [];
+  const uploads = new Set(fileColumns.filter((file) => file.operation === 'upload').map((file) => file.field.name));
+  const removals = new Set(fileColumns.filter((file) => file.operation === 'delete').map((file) => file.field.name));
   const validationErrors = [];
   const invalid = (field, code, message) => validationErrors.push({ field: field.name, code, message });
   let choiceRefusal = null;
+  const postedLookups = new Map();
+  // Recorded (basic edit form, signed-in contact, two runs): the server does not ask for a value of an application-required
+  // column that a code component posted. A requirement of the form itself, an insert or multistep form and a visitor who
+  // is not signed in are not recorded and keep the check.
+  const requiredByColumnOnly = (field, key) =>
+    kind === 'entityform' &&
+    !create &&
+    signedInForForm(identity) &&
+    pcfDecoded.has(key) &&
+    !field.requiredByForm &&
+    String(store.fieldDefinition?.(mapping.logicalName, key)?.requiredLevel ?? field.requiredLevel).toLowerCase() ===
+      'applicationrequired';
   for (const field of effectiveFields) {
     const key = canonical(field.name),
       hasChange = Object.hasOwn(changed, key),
@@ -2301,17 +2871,63 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       const expected = scalar(current[field.name] ?? field.default);
       if (!(empty(expected) && empty(scalar(value))) && String(scalar(value)) !== String(expected))
         fail(`Field '${field.name}' is read-only in this native form`, 403, 'FormFieldReadOnly');
-      for (const name of Object.keys(values)) {
-        const relation = name.endsWith('@odata.bind') ? mapping.relationships?.[name.slice(0, -11)] : null;
-        if (canonical(relation?.from ?? name) === key) delete values[name];
-      }
+      deleteColumnValues(values, mapping, key);
     }
     const requiredEmpty =
       field.richText && !/<img\b/i.test(String(value ?? ''))
         ? empty(richTextRequiredText(value, validationWork))
-        : empty(scalar(value));
-    if (field.required && !field.hidden && !field.readOnly && requiredEmpty)
+        : removals.has(field.name) || ((empty(scalar(value)) || blankText(scalar(value))) && !uploads.has(field.name));
+    if (
+      field.required &&
+      !field.hidden &&
+      !field.readOnly &&
+      requiredEmpty &&
+      refusesEmptyRequired(field) &&
+      !requiredByColumnOnly(field, key)
+    )
       invalid(field, 'FormFieldRequired', field.requiredMessage || `${field.label} is a required field.`);
+    // An unchanged lookup of an edit form is not checked: it is not written either.
+    if (
+      hasChange &&
+      !field.readOnly &&
+      !assigned.has(key) &&
+      !empty(scalar(value)) &&
+      nativeControlKind(field) === 'lookup' &&
+      (create || comparable(current[field.name]) !== comparable(value))
+    ) {
+      const posted = postedLookupRecord(field, value, { target: lookupTargets.get(key), mapping, store });
+      // ASP.NET event validation covers a rendered list; a hidden lookup posts hidden inputs, like a dialog's.
+      if (
+        posted &&
+        field.lookupStyle === 'dropdown' &&
+        !field.hidden &&
+        !(await offersLookupOption(field, posted, {
+          metadata,
+          store,
+          identity,
+          website: portal.website,
+          readProvider,
+          insert: create,
+          table: mapping.logicalName,
+          shown: () =>
+            shownLookupValue(field, {
+              record: current,
+              insert: create,
+              row: attributeMetadata(formMetadata, field.name),
+              params: query,
+              componentMetadata,
+              fields: effectiveFields,
+              mapping,
+              store,
+              readProvider,
+              identity,
+              now: now(),
+            }),
+        }))
+      )
+        fail(EVENT_VALIDATION, 500, 'FormEventValidationInvalid');
+      if (posted) postedLookups.set(key, posted);
+    }
     // Native format CustomValidators are server-side, unlike the Web API's
     // JSON type checks. Validate before invoking either local or live providers.
     // Preserve a malformed numeric textbox as text so it cannot become JSON null.
@@ -2320,7 +2936,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       // Native lists validate posted values against the exported options, before
       // invoking Dataverse. The Web API may accept unlisted integer values.
       if (control === 'picklist' && !acceptsFormChoice(field, value))
-        fail('Invalid postback or callback argument. Event validation is enabled.', 500, 'FormEventValidationInvalid');
+        fail(EVENT_VALIDATION, 500, 'FormEventValidationInvalid');
       // A choices control posts its selection in a hidden input: Dataverse refuses a value outside the column's options
       // once the form's validators pass, and sends no message to the pipeline (hosted F2: no Update reached stage 10).
       const rejectedChoice = control === 'multiselect' ? rejectedFormChoices(field, value) : null;
@@ -2370,18 +2986,17 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         // not the Web API's ISO date/date-time literals. Server-assigned on-save
         // dates have already been typed and do not come from that control.
         const behavior = field.dateTimeBehavior ?? field.behavior ?? (nativeDateOnly(field) ? 'DateOnly' : 'UserLocal');
-        const clockDateOnly = behavior === 'DateOnly' && field.prepopulateType === 100000001;
-        const native = clockDateOnly
-          ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z?$/
-          : behavior === 'UserLocal' // NOSONAR: preserve lazy branch evaluation and coercion
-            ? /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/
-            : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}$/;
-        if (typeof value !== 'string' || !parseDateValue(value) || (!assigned.has(key) && !native.test(value)))
-          invalid(
-            field,
-            'FormFieldInvalid',
-            field.validationMessage || `${field.label} must have a valid date format.`,
-          );
+        const { unknownCode } = assigned.has(key) || behavior !== 'UserLocal' ? {} : timeZone;
+        if (unknownCode) {
+          const message = `Unable to find TimeZoneDefinition with time zone code ${unknownCode}`;
+          invalid(field, 'FormFieldInvalid', message);
+          continue;
+        }
+        const saved = assigned.has(key) ? parseDateValue(value) && value : postedDate(value, behavior, timeZone);
+        if (typeof value !== 'string' || !saved)
+          invalid(field, 'FormFieldInvalid', field.validationMessage || dateFormatMessage(field.label));
+        else if (saved !== value)
+          values[Object.keys(values).find((name) => canonical(name) === key) ?? field.name] = saved;
       }
     }
     // Server-side counterparts of the native regular-expression and length validators.
@@ -2410,12 +3025,26 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         );
     }
   }
-  validationErrors.push(
-    ...surveyGroupErrors(effectiveFields, (field) => {
-      const key = canonical(field.name);
-      return Object.hasOwn(changed, key) ? changed[key] : (current[field.name] ?? field.default);
-    }),
-  );
+  // Recorded (basic form, signed-in contact, two runs): a hosted site checks a constant sum in the page's script only. A
+  // multistep form and a visitor who is not signed in are not recorded and keep the check.
+  const sumUnchecked = kind === 'entityform' && signedInForForm(identity);
+  for (const error of surveyGroupErrors(effectiveFields, (field) => {
+    const key = canonical(field.name);
+    return Object.hasOwn(changed, key) ? changed[key] : (current[field.name] ?? field.default);
+  })) {
+    if (!sumUnchecked || error.code !== 'FormConstantSumInvalid') {
+      validationErrors.push(error);
+      continue;
+    }
+    diagnostic({
+      code: 'FORM_CONSTANT_SUM_NOT_CHECKED',
+      severity: 'warning',
+      form: definition.name ?? definition.id,
+      table: schema.entity,
+      column: error.field,
+      message: `Form "${definition.name ?? definition.id}": the posted numbers of a constant sum group of ${schema.entity} do not have the total that the group asks for. A hosted site checks the total in the page's script only and saves what is posted without it; so does this simulator. Check the total in a plug-in or a flow if the data needs it.`,
+    });
+  }
   if (effectiveFields.some((field) => field.controlStyle === GEOLOCATION_STYLE))
     diagnostic({
       code: 'FORM_GEOLOCATION_VALIDATOR_HOSTED',
@@ -2428,9 +3057,14 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   if (validationErrors.length)
     throw new DataError(validationErrors[0].message, 400, validationErrors[0].code, { validationErrors });
   if (choiceRefusal) throw choiceRefusal;
+  const createDialog =
+    create && kind === 'entityform' && FORM_DIALOG.test(new URL(pageUrl ?? '/', 'http://localhost/').pathname);
   // Native reference parameters (refentity/refid/refrel) relate a created child
   // to its subgrid parent; Set Entity Reference metadata does the same from a query parameter.
   const relateAfterCreate = [];
+  // The parent of a one-to-many relationship that the address of a basic form names: { entity, id, navigation }.
+  let pageParent = null;
+  let refusedLink = null;
   if (create) {
     const references = [];
     if (query.refentity && query.refid && query.refrel)
@@ -2439,6 +3073,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         id: canonical(query.refid),
         relationship: query.refrel,
         role: query.refrelrole,
+        pageParent: kind === 'entityform',
       });
     if (truthy(portalField(componentMetadata, 'setentityreference'))) {
       const sourceType = Number(portalField(componentMetadata, 'referenceentitysourcetype') ?? 756150000);
@@ -2477,6 +3112,14 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             : relation.schemaName === reference.relationship),
       );
       if (lookup) {
+        // The parent of the reference is the column's one value: a value the form posted for the same lookup, for another
+        // table of a polymorphic one included, would reach the create beside it.
+        deleteColumnValues(values, mapping, canonical(lookup[1].from));
+        // A basic form, in a subgrid's create dialog or on a page, checks the parent that the visitor chose and saves the one
+        // of its address (recorded 2026-12-24, two runs). A multistep form is not recorded.
+        // Set Entity Reference metadata beside it is not recorded and sends no Associate.
+        pageParent = reference.pageParent ? pageParentOf(store, reference, canonical(schema.entity)) : null;
+        if (!pageParent) postedLookups.delete(canonical(lookup[1].from));
         values[`${lookup[0]}@odata.bind`] =
           `/${store.resolveMapping(reference.entity).entitySet}(${encodeURIComponent(reference.id)})`;
         continue;
@@ -2491,20 +3134,29 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       );
       if (!parentNavigation)
         fail(`Reference relationship '${reference.relationship}' is not mapped`, 501, 'FormReferenceUnresolved');
-      relateAfterCreate.push({ entity: reference.entity, id: reference.id, navigation: parentNavigation[0] });
+      // Set Entity Reference beside the parent of the address, as above: that parent gets no Associate.
+      pageParent = null;
+      relateAfterCreate.push({
+        entity: reference.entity,
+        id: reference.id,
+        navigation: parentNavigation[0],
+        // The rights of a new row that Parent scope reaches only by this link are recorded for the create dialog alone.
+        createdRow: createDialog && reference.pageParent === true,
+      });
     }
   }
   // Attach file: one annotation per uploaded file, as native forms store notes. Every file
   // is checked before anything is written.
-  // A staged note id comes only from the runtime's own upload staging through the native postback adapter; a JSON
-  // submission names files by their content alone.
-  const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map((file) =>
+  // A staged note id comes only from the runtime's own upload staging (the native postback adapter, or stagedAttachments
+  // beside a JSON submission, which itself names files by their content alone).
+  const posted = (Array.isArray(body.attachments) ? body.attachments : []).map((file) =>
     nativePostback || !file || typeof file !== 'object'
       ? file
       : { name: file.name, type: file.type, content: file.content },
   );
+  const attachments = [...posted, ...stagedAttachments];
   const attachmentsEnabled = truthy(portalField(componentMetadata, 'attachfile'));
-  // Without annotation Create the control is not rendered and Required does not apply (formAttachmentAllowed).
+  // Without the rights for it the control is not rendered and Required does not apply (formAttachmentAllowed).
   const attachmentAllowed = !attachmentsEnabled || formAttachmentAllowed(store, identity, schema.entity, recordId);
   const attachmentLimit = formAttachmentLimit(componentMetadata);
   const attachmentRequired = attachmentAllowed && truthy(portalField(componentMetadata, 'attachfilerequired'));
@@ -2549,10 +3201,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const location = String(portalField(componentMetadata, 'attachfilestoragelocation') ?? '').trim();
     if (location && !['756150000', '756150001'].includes(location))
       fail('The form attachment storage location is unsupported.', 501, 'FormAttachmentLocationUnsupported');
-    const usesCloud = location
-      ? location === '756150001'
-      : Boolean(String(siteSetting(portal, 'FileStorage/CloudStorageAccount') ?? '').trim());
-    if (usesCloud) {
+    const container = formAttachmentInDataverse(portal, componentMetadata)
+      ? null
+      : attachmentContainer(portal, componentMetadata);
+    if (container) {
       try {
         cloudStore = cloudAttachments?.() ?? null;
         if (!cloudStore)
@@ -2582,9 +3234,12 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         fail('Attachment requires a name and base64 content', 400, 'FormAttachmentInvalid');
       const size = Buffer.from(file.content, 'base64').length;
       const problem = formAttachmentFileProblem(componentMetadata, { name: file.name, type: file.type, size }, text);
-      if (problem) fail(problem.message, 400, problem.code);
+      if (problem)
+        throw new DataError(problem.message, 400, problem.code, {
+          validationErrors: [{ field: 'AttachFile', ...problem }],
+        });
       const placeholder = cloudStore
-        ? { key: cloudKey(file.name), type: String(file.type || 'application/octet-stream') }
+        ? { key: cloudKey(container, file.name), type: String(file.type || 'application/octet-stream') }
         : null;
       if (placeholder) cloudUploads.push({ ...placeholder, content: file.content });
       const stored = placeholder
@@ -2603,49 +3258,65 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             documentbody: file.content,
             filesize: size,
           };
-      // A staged note already carries its subject, text and regarding record (InitializeFileUpload); the save writes
-      // the file into it (hosted session F2: Update annotation during the upload and the postback, runs k and l).
-      if (file.noteId) notes.push({ id: canonical(file.noteId), values: () => ({ ...content, isdocument: true }) });
+      const regarding = (savedId) => ({
+        objecttypecode: schema.entity,
+        ...(objectBinding
+          ? { [`${objectBinding[0]}@odata.bind`]: `/${mapping.entitySet}(${savedId})` }
+          : { objectid: { id: savedId, logical_name: schema.entity } }),
+      });
+      // A staged note already carries its subject and text (InitializeFileUpload). The upload wrote the file into it, so
+      // the save names its record alone (recorded 2026-12-24, two runs); a note without its file takes it here.
+      if (file.noteId)
+        notes.push({
+          id: canonical(file.noteId),
+          linkOnly: Boolean(file.stored),
+          values: (savedId) => (file.stored ? regarding(savedId) : { ...content, isdocument: true }),
+        });
       else
         notes.push({
           values: (savedId) => ({
             subject: attachmentNoteSubject(now(), identity),
             notetext: notesFilter(portal),
-            objecttypecode: schema.entity,
             ...content,
-            ...(objectBinding
-              ? { [`${objectBinding[0]}@odata.bind`]: `/${mapping.entitySet}(${savedId})` }
-              : { objectid: { id: savedId, logical_name: schema.entity } }),
+            ...regarding(savedId),
           }),
         });
     }
   }
   // An update writes only the posted columns whose value differs from the stored one: an unchanged column is not in the
   // Update Target, so a step filtered on it does not run. Hosted (2026-12-05): an edit form posting an unchanged lookup
-  // saved although a PreOperation Update step filtered on that lookup rejects every Target carrying it. Only a set,
-  // unchanged lookup is evidenced: every other column (text, numbers, money, dates, Booleans, choices) and an empty
-  // lookup stay in the Target, so a currency column's base value is computed and a never-stored column posted empty is
-  // written null. On-save values are always written.
+  // saved although a PreOperation Update step filtered on that lookup rejects every Target carrying it. An unchanged
+  // name was not sent either (recorded 2026-12-24, two runs, on a form with a file column). Only a set, unchanged lookup
+  // or single line of text is evidenced: every other column (numbers, money, dates, Booleans, choices) and an empty one
+  // stay in the Target, so a currency column's base value is computed and a never-stored column posted empty is written
+  // null. On-save values are always written.
   if (!create) {
-    const comparable = (value) => {
-      const raw = String(scalar(value));
-      return /^\{?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}?$/i.test(raw) ? canonical(raw) : raw;
-    };
-    const lookupColumns = new Set(
-      effectiveFields.filter((field) => field.type === 'lookup').map((field) => canonical(field.name)),
+    const isLine = ({ name }) => store.fieldDefinition?.(mapping.logicalName, name)?.dataverseType === 'nvarchar';
+    const comparedColumns = new Set(
+      effectiveFields
+        .filter((field) => field.type === 'lookup' || (!field.richText && isLine(field)))
+        .map((field) => canonical(field.name)),
     );
     for (const key of Object.keys(values)) {
       const relation = key.endsWith('@odata.bind') ? mapping.relationships?.[key.slice(0, -11)] : null,
         column = canonical(relation?.from ?? key);
       if (assigned.has(column) || !Object.hasOwn(changed, column)) continue;
-      if (relation?.many !== false && !lookupColumns.has(column)) continue;
+      if (relation?.many !== false && !comparedColumns.has(column)) continue;
       const stored = current[column],
         posted = changed[column];
-      // An empty lookup (stored or posted) is always written: only an unchanged set reference was observed.
+      // An empty column (stored or posted) is always written: only an unchanged set value was observed.
       if (!empty(scalar(stored)) && !empty(scalar(posted)) && comparable(stored) === comparable(posted))
         delete values[key];
     }
   }
+  // The messages of an insert save are recorded for the basic form; the live site sends its own.
+  const recordedInsert = create && kind === 'entityform' && readProvider.sendsFormReadMessages === true;
+  await requirePostedLookups(postedLookups.values(), { store, identity, readProvider, sendsReads: recordedInsert });
+  if (recordedInsert && pageParent) {
+    await readPageParent(pageParent, { store, identity, readProvider });
+    assertPageParent(pageParent, canonical(schema.entity), { store, identity, observed });
+  }
+  if (recordedInsert) nameEmptyLookups(values, { fields: effectiveFields, assigned, mapping });
   // The record, its reference associations and its notes are written as one unit: a failure
   // in any of them (a table permission, a plugin, the provider) leaves none of them saved.
   // A directly unresolved source edge can be rejected before any write. Branches
@@ -2655,6 +3326,20 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   // Store cloud bytes first and remove attempted blobs if either storage or the record write fails.
   const save = async (operations) => {
     if (session) sessions.checkCurrent?.(session, singleRecord);
+    // Only a basic form's save is recorded; a multistep step keeps its local answer.
+    if (kind === 'entityform')
+      assertApplicationUserColumns(operations, {
+        create,
+        values,
+        current,
+        changed,
+        mapping,
+        schema,
+        recordId,
+        identity,
+        form: definition.name ?? definition.id,
+        diagnostic,
+      });
     if (attachmentsEnabled && !create && (attachmentRequired || attachments.length)) {
       const existing = await formAttachmentCount(readProvider, identity, schema.entity, recordId, {
         exclude: stagedNoteIds,
@@ -2667,6 +3352,9 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     const partyScope = currentContactPartyScope(currentContactPartyAssociation, mapping, () => {
       partyTaken = true;
     });
+    // The files come first (recorded 2026-12-24, two runs, on a basic form with a file column); an insert has none.
+    removedFiles = await deleteOtherFiles(operations, otherFiles, { entity: schema.entity, identity });
+    await writeFileColumns(operations, fileColumns, { entity: schema.entity, id: recordId, identity });
     const record = create
       ? await withNativeFormContactAssociation(currentContactAssociation ?? partyScope, () =>
           operations.create(
@@ -2674,7 +3362,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
             currentContactPartyAssociation?.deepInsert
               ? { ...values, ...currentContactPartyAssociation.deepInsert }
               : values,
-            identity,
+            kind === 'entityform' && !createDialog ? { ...identity, basicForm: true } : identity,
           ),
         )
       : await operations.update(schema.entity, recordId, values, identity);
@@ -2691,14 +3379,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         }),
         SYSTEM_PARTY_WRITE,
       );
-    for (const relation of relateAfterCreate) {
-      if (!operations.associate)
-        fail('Native form reference association requires an association provider', 501, 'FormReferenceUnsupported');
-      await operations.associate(relation.entity, relation.id, relation.navigation, savedId, identity);
-    }
-    for (const note of notes)
-      if (note.id) await operations.update('annotation', note.id, note.values(), identity);
-      else await operations.create('annotation', note.values(savedId), identity);
+    if (pageParent?.navigation)
+      refusedLink = await operations.link?.(pageParent.entity, pageParent.id, pageParent.navigation, savedId, identity);
+    await saveRelations(operations, relateAfterCreate, savedId, identity);
+    await saveNotes(operations, notes, savedId, { store, identity });
     const savedRecord = { ...current, ...record };
     let advanced = null;
     if (session) {
@@ -2724,9 +3408,30 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   const { record, savedRecord, savedId, advanced } = await withFormCloudUploads(
     cloudStore,
     cloudUploads,
-    () => writeUnit(writeProvider, save),
+    () =>
+      writeUnit(writeProvider, save).catch((error) => {
+        noteFormPage(error, { kind, pageUrl, identity });
+        if (kind === 'entityform' && error.columnSecurity) withDisplayNames(error, store);
+        throw createDialog ? dialogRefusal(error, observed) : error;
+      }),
     diagnostic,
   );
+  reportRefusedLink(refusedLink, {
+    relationship: query.refrel,
+    component: kind,
+    form: definition.name ?? definition.id,
+    entity: canonical(schema.entity),
+    diagnostic,
+  });
+  for (const { column, id } of removedFiles)
+    diagnostic({
+      code: 'FORM_FILE_OF_ANOTHER_ROW_DELETED',
+      severity: 'warning',
+      form: componentId,
+      message: `The form was saved for ${schema.entity} ${recordId}, but it deleted the file in '${column}' of ${schema.entity} ${id}. The hosted form follows the file id that the page posts in ${column}hidden_file_id, not the edited row. A visitor can change that value, so give Write and Delete only on the rows whose files the visitor may delete.`,
+    });
+  const hidden = create && store.hiddenCreateFinding(mapping, savedId, identity);
+  if (hidden) diagnostic(hidden);
   // Outcome: success message, redirect, or the next multistep step.
   let outcome;
   if (advanced) {
@@ -2792,5 +3497,5 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
 export function formCreateAllowed(store, entity, identity = {}) {
   if (typeof store?.rules !== 'function' || identity.admin || store.state?.settings?.permissionMode === 'permissive')
     return true;
-  return store.rules(store.resolveMapping(entity).logicalName, 'create', identity).length > 0;
+  return store.rules(store.resolveMapping(entity).logicalName, 'create', throughForm(identity)).length > 0;
 }

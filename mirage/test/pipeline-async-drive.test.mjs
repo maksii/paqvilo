@@ -20,7 +20,7 @@ import { closeSyncIoBridge, syncIo, syncIoWorker } from '../lib/sync-io-bridge.m
 import { EXTENSION as CASCADE } from '../lib/dataverse-cascade.mjs';
 import { EXTENSION as ROLLUP, recalculate } from '../lib/dataverse-rollup.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings } from './support/parent-child-tables.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ENDPOINT = '77777777-7777-4777-8777-777777777b01',
@@ -190,6 +190,7 @@ test('the Assign cascade updates each child on the asynchronous drive: an in-pro
       ],
     },
   });
+  administrators(store, [USER_TWO]);
   wire(store, [], 'x_child', 'Update');
   await json(
     await request('PATCH', `/x_parents(${PARENT})`, { 'ownerid@odata.bind': `/systemusers(${USER_TWO})` }),

@@ -2,9 +2,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { gzipSync } from 'node:zlib';
 import { DataError } from '../lib/data-error.mjs';
 import { loopbackFetch } from '../lib/dataverse-webhooks.mjs';
+import { sentHeaders } from '../lib/sent-header-names.mjs';
 
 function listen(t, handler) {
   const server = http.createServer(handler);
@@ -85,6 +87,29 @@ test('a DNS-checked localhost name connects only to the checked address and pres
   assert.deepEqual(await response.json(), { ok: true });
   assert.deepEqual(received, { host: `dns-rebinding-fixture.localhost:${port}`, method: 'POST', body: 'fixture-body' });
   assert.equal(lookups, 1, 'the connection reuses the checked address without a second DNS resolution');
+});
+
+// A name and an address go through two transports; both keep the header names as sent, and an answer that no Response can
+// hold fails the call only.
+test('both transports keep the header names as sent and refuse an impossible answer without ending the process', async (t) => {
+  const odd = { '/status': [999, 'Odd'], '/text': [200, 'Odd\u0001text'] };
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.once('data', (data) => {
+      const [status, text] = odd[/^GET (\S+)/.exec(String(data))[1]] ?? [200, 'OK'];
+      socket.end(`HTTP/1.1 ${status} ${text}\r\nX-Invented-ID: 7\r\nx-lower: b\r\nContent-Length: 0\r\n\r\n`, 'latin1');
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((done) => server.close(done)));
+  const lookup = async () => [{ address: '127.0.0.1', family: 4 }];
+  for (const host of ['127.0.0.1', 'invented.localhost']) {
+    const url = `http://${host}:${server.address().port}`;
+    const names = Object.keys(sentHeaders(await loopbackFetch(url + '/ok', { lookup })));
+    assert.deepEqual(names.filter((name) => /^x-/i.test(name)).sort(), ['X-Invented-ID', 'x-lower'], host);
+  }
+  const pinned = `http://invented.localhost:${server.address().port}`;
+  for (const path of Object.keys(odd)) await assert.rejects(loopbackFetch(pinned + path, { lookup }), Error, path);
 });
 
 test('a pinned hostname response still refuses redirects and propagates cancellation', async (t) => {

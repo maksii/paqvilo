@@ -504,6 +504,56 @@ test('an active trusted handler promotes the rollback boundary without losing ea
   assert.deepEqual(await readStateFile(file), before);
 });
 
+test('a transaction inside another one can ask for a checkpoint, also in a stage of a start that saves later', async (t) => {
+  const journaled = { persistence: { journalThresholdBytes: 0 } };
+  const { store, file } = await workspace(t, seed(), journaled);
+  const replaced = 'Invented body '.repeat(20);
+  await store.create('items', { itemid: 'body', name: replaced });
+  const holdsBody = async () => (await fs.readFile(file, 'utf8')).includes(replaced);
+  const clear = (target, name) => () =>
+    target.transact(() => target.update('items', 'body', { name }), { checkpoint: true });
+
+  await store.transact(clear(store, 'cleared'), { isolated: true });
+  assert.equal(await holdsBody(), false, 'the outer transaction wrote the state whole');
+  await store.update('items', 'body', { name: replaced });
+  await store.close();
+
+  const starting = new DataStore({ file, unpublished: true, ...journaled });
+  await starting.init();
+  assert.equal(await holdsBody(), true);
+  await starting.initialize(clear(starting, 'cleared again'), { deferSave: true });
+  await starting.initialize(() => starting.create('items', { itemid: 'later', name: 'created' }), {
+    publishFirstCheckpoint: true,
+  });
+  assert.equal(await holdsBody(), false, 'the later stage of the start wrote the state whole');
+  const { tables } = await readStateFile(file, { sections: ['tables'] });
+  assert.deepEqual(
+    tables.item.slice(-2).map((row) => row.name),
+    ['cleared again', 'created'],
+  );
+  starting.completeInitialization();
+  await starting.close();
+});
+
+test('a state with the table definitions of an organization appends its writes instead of rewriting itself', async (t) => {
+  const state = seed();
+  state.mappings.item.description = 'Invented definition '.repeat(80_000);
+  const { store, file } = await workspace(t, state, {});
+  const saves = [];
+  store.onSave = (timing) => saves.push(timing.mode);
+  const before = (await fs.stat(file)).size;
+  for (let index = 0; index < 20; index++) {
+    await store.create('items', { itemid: `new-${index}`, name: 'created' });
+    // An answered write is on the disk.
+    const { tables } = await readStateFile(file, { sections: ['tables'] });
+    assert.equal(tables.item.at(-1).itemid, `new-${index}`);
+  }
+  assert.deepEqual(saves, Array(20).fill('journal'));
+  assert.ok((await fs.stat(file)).size < before * 2, 'twenty rows did not write the definitions twenty times');
+  const restarted = await new DataStore({ file }).init();
+  assert.deepEqual(restarted.snapshot(), store.snapshot());
+});
+
 test('large states select journaling automatically and compaction preserves edits and digest', async (t) => {
   const initial = seed(),
     payload = 'p'.repeat(1024);

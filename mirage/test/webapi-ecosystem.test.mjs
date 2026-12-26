@@ -160,6 +160,7 @@ test('fiscal calendar follows the organisation start and period type, half-open 
     );
 });
 
+// @test-kind observation: the recorded native Web API fiscal operator run (LastX/NextX fiscal periods and years, the period-and-year operators with a period beyond the year)
 test('fiscal operators: relative years from the current fiscal year, X periods as Sql4Cds, out-of-range periods match nothing', () => {
   const calendar = fiscalCalendar({ fiscalCalendarStart: '2025-07-01', fiscalPeriodType: 2002 });
   const window = (operator, values = [], now) => {
@@ -194,24 +195,23 @@ test('fiscal operators: relative years from the current fiscal year, X periods a
     '2026-04-01',
     '2026-06-30',
   ]);
-  // Sql4Cds: last X runs from the start of the period X before the current one up to now; next X
-  // from now to the end of the period X after it.
-  // Current period: Jan-Mar 2026 (FY2025 period 3); two before it starts on 1 July 2025.
+  // Recorded native: last X and next X cover the X whole periods (years) before or after the current one and leave the
+  // current one out. Current period: Jan-Mar 2026 (FY2025 period 3); the two before it run from 1 July 2025.
   assert.deepEqual(
     window('last-x-fiscal-periods', ['2'], spring)(['2025-06-30', '2025-07-01', '2026-02-28', '2026-03-02']),
-    ['2025-07-01', '2026-02-28'],
+    ['2025-07-01'],
   );
   assert.deepEqual(
     window('next-x-fiscal-periods', ['1'], spring)(['2026-02-28', '2026-03-02', '2026-06-30', '2026-07-01']),
-    ['2026-03-02', '2026-06-30'],
+    ['2026-06-30'],
   );
   assert.deepEqual(
     window('last-x-fiscal-years', ['1'], spring)(['2024-06-30', '2024-07-01', '2026-02-28', '2026-03-02']),
-    ['2024-07-01', '2026-02-28'],
+    ['2024-07-01'],
   );
   assert.deepEqual(
     window('next-x-fiscal-years', ['1'], spring)(['2026-02-28', '2026-03-02', '2027-06-30', '2027-07-01']),
-    ['2026-03-02', '2027-06-30'],
+    ['2027-06-30'],
   );
   // Absolute operators: period, then year; a period outside the year matches nothing.
   assert.deepEqual(window('in-fiscal-year', ['2025'])(['2025-06-30', '2025-07-01', '2026-06-30', '2026-07-01']), [
@@ -234,7 +234,10 @@ test('fiscal operators: relative years from the current fiscal year, X periods a
   assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['1', '2026'])(['2026-06-30', '2026-07-01']), [
     '2026-07-01',
   ]);
-  assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['9', '2026'])(['2030-01-01']), []);
+  // Recorded native: a period beyond the year rolls into the following fiscal years (period 9 of FY2026 is period 1 of FY2028).
+  assert.deepEqual(window('in-or-after-fiscal-period-and-year', ['9', '2026'])(['2028-06-30', '2028-07-01']), [
+    '2028-07-01',
+  ]);
   assert.throws(
     () => fiscalOperatorPredicate('in-fiscal-year', ['x'], { calendar }),
     (error) => error.code === 'InvalidQuery',
@@ -464,8 +467,13 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
       method: 'POST',
       body: { name: 'Wrong case', [`${name}@odata.bind`]: `/new_producttypes(${G(21)})` },
     });
-    assert.deepEqual([rejected.status, rejected.body.error.code], [400, '9004010A'], name);
-    assert.equal(rejected.headers.get('x-sim-error-code'), 'UndeclaredNavigationProperty');
+    // The field list is compared first and case-sensitively: it holds only the first name (recorded 2026-12-22, two runs).
+    const [status, code, cause] =
+      name === 'new_producttype'
+        ? [400, '9004010A', 'UndeclaredNavigationProperty']
+        : [403, '90040101', 'WebApiFieldNotEnabled'];
+    assert.deepEqual([rejected.status, rejected.body.error.code], [status, code], name);
+    assert.equal(rejected.headers.get('x-sim-error-code'), cause);
   }
   assert.equal(
     app.store.snapshot().tables.account.some((row) => row.name === 'Wrong case'),
@@ -500,19 +508,20 @@ test('@odata.bind accepts only the exact navigation property name', async (t) =>
     body: { fullname: 'Cy', 'parentcustomerid@odata.bind': `/accounts(${G(1)})` },
   });
   assert.deepEqual([logical.status, logical.body.error.code], [400, '9004010A']);
-  // Disassociation (null) follows the same rule.
   const cleared = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_ProductType@odata.bind': null },
     headers: { 'If-Match': '*' },
   });
-  assert.equal(cleared.status, 204);
+  // Recorded 2026-12-24, two runs: the portal answers a bind of null with 500, and the lookup stays.
+  assert.deepEqual([cleared.status, cleared.body.error.code], [500, '9004010A']);
   const wrongClear = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { 'new_producttype@odata.bind': null },
     headers: { 'If-Match': '*' },
   });
-  assert.equal(wrongClear.status, 400);
+  // The portal cannot read a bind of null, whatever it names.
+  assert.equal(wrongClear.status, 500);
 });
 
 test('role-less multi-table relationships get the documented <lookup>_<table> navigation names', async (t) => {
@@ -558,6 +567,32 @@ test('unsupported exported server logic answers in the camelCase envelope', asyn
   assert.deepEqual(
     [answer.status, answer.body.success, answer.body.serverLogicName, answer.body.data],
     [501, false, 'Echo', null],
+  );
+});
+
+// @test-kind contract: the finding is Mirage's own; it states what was recorded on 2026-12-24 (a criterion hides a button and refuses no request)
+test('a Delete, Deactivate or Activate action with a FilterCriteria is reported as no protection', () => {
+  const form = (name, ...actions) => ({ name, metadata: { adx_settings: JSON.stringify({ Actions: actions }) } });
+  const FilterCriteria = '<fetch><entity name="x_order" /></fetch>';
+  const criteria = (forms) =>
+    platformChangeDiagnostics({ forms }).filter((item) => item.code === 'FORM_ACTION_CRITERION_NOT_ENFORCED');
+  const [finding, ...more] = criteria([
+    form('Order', { Type: 'DeleteAction', FilterCriteria }, { Type: 'DeactivateAction', FilterCriteria }),
+    form('Note', { Type: 'DeleteAction' }, { Type: 'ActivateAction', FilterCriteria }),
+  ]);
+  assert.deepEqual(more, []);
+  assert.deepEqual(
+    [finding.severity, finding.count, finding.items],
+    [
+      'warning',
+      3,
+      ['basic form Order: DeleteAction', 'basic form Order: DeactivateAction', 'basic form Note: ActivateAction'],
+    ],
+  );
+  assert.match(finding.message, /only hides the button.*Protect the rows with table permissions/);
+  assert.deepEqual(
+    criteria([form('Note', { Type: 'DeleteAction' }), { name: 'Damaged', metadata: { adx_settings: '{' } }]),
+    [],
   );
 });
 

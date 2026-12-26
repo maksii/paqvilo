@@ -19,7 +19,8 @@ project-specific plug-in workflows can add them.
    not prevent configuration. Select the personal layer for ignored overrides.
 3. {{editorStep}} Settings apply on the next preview start; restart only your owned
    previews after reviewing the changes.
-4. Resolve `npm run check:scaffold`, then run `npm run check:project`. The latter gates
+4. Resolve `npm run check:scaffold`. Run `git init` unless this folder or your source checkout is
+   already in a Git repository, then run `npm run check:project`. The latter gates
    all sites' Sources/Mirage readiness and mapped paths without executing pack code.
    `npm run check:setup`, which setup also runs, checks Node, Git and the effective browser.
 5. Run `npm run mirage:dev` locally; it reads the catalogue. (`npm run mirage:init` is optional:
@@ -31,20 +32,20 @@ project-specific plug-in workflows can add them.
 
 ## Where to change what
 
-| Path                                  | Owns                                                        | Committed?       |
-| ------------------------------------- | ----------------------------------------------------------- | ---------------- |
-| `paqvilo.config.yml`                  | Shared sites, environments and paths                        | Yes              |
-| `.env.example`                        | Personal settings template                                  | Yes              |
-| `.env`, `paqvilo.config.local.yml`    | Worktree overrides                                          | No               |
-| External export/Solution checkouts    | Source metadata                                             | Project decision |
-| `support/mirage.mjs` when packs exist | Source-free pack unit binding                               | Yes              |
-| `support/site.mjs`                    | Optional site-bound runner/attachment recipe                | Yes              |
-| `pack/` or `packs/<id>/`              | Records, permissions, generators, rules, personas, matching | Yes              |
-| `test-browser/`                       | Synthetic fixtures and acceptance cases                     | Yes              |
-| `tools/`                              | Dependency bootstrap and test discovery/coverage reporting  | Yes              |
-| `.vscode/` when enabled               | Tasks and debugger launches                                 | Yes              |
-| `*.code-workspace`                    | Resolved checkout paths                                     | No               |
-| `.paqvilo/`                           | State, logs, browser profiles and private evidence          | No               |
+| Path                                              | Owns                                                        | Committed?       |
+| ------------------------------------------------- | ----------------------------------------------------------- | ---------------- |
+| `paqvilo.config.yml`                              | Shared sites, environments and paths                        | Yes              |
+| `.env.example`                                    | Personal settings template                                  | Yes              |
+| `.env`, `paqvilo.config.local.yml`, `*.local.yml` | Worktree overrides                                          | No               |
+| External export/Solution checkouts                | Source metadata                                             | Project decision |
+| `support/mirage.mjs` when packs exist             | Source-free pack unit binding                               | Yes              |
+| `support/site.mjs`                                | Optional site-bound runner/attachment recipe                | Yes              |
+| `pack/` or `packs/<id>/`                          | Records, permissions, generators, rules, personas, matching | Yes              |
+| `test-browser/`                                   | Synthetic fixtures and acceptance cases                     | Yes              |
+| `tools/`                                          | Dependency bootstrap and test discovery/coverage reporting  | Yes              |
+| `.vscode/` when enabled                           | Tasks and debugger launches                                 | Yes              |
+| `*.code-workspace`                                | Resolved checkout paths                                     | No               |
+| `.paqvilo/`                                       | State, logs, browser profiles and private evidence          | No               |
 
 Generation registers each requested pack on each requested site, while new packs
 match nothing. Review the ownership matrix and test intended and unrelated website

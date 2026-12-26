@@ -1,0 +1,412 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-implicit-grant",
+  "suite": "hosted-f4-refusals",
+  "oracle": {
+    "kind": "native",
+    "name": "Microsoft Power Pages",
+    "version": "9.8.10.19",
+    "scope": "Enhanced data model site with implicit grant enabled, one registered client and no signing certificate. Hosted F4 runs a/b (paqvilo-developer/hosted-f4/implicit.mjs, a13d61d73b8577909fd56268c1f5e011da82d53a). Replays input validation before signing, the retired GET route, and anonymous AJAX authentication."
+  },
+  "captures": [
+    {
+      "id": "hosted-f4-implicit-a",
+      "sha256": "9575006ad6c593c5e08d26a3bfee243e0aab0a2c2651dbfa7961d4891a12e547",
+      "capturedAt": "2026-11-27"
+    },
+    {
+      "id": "hosted-f4-implicit-b",
+      "sha256": "dfd6b4e70280f12cc26902c1fac8f0361c88cead4c125cdd4fdb0e453f434441",
+      "capturedAt": "2026-11-27"
+    }
+  ],
+  "cases": [
+    {
+      "id": "state-21",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789x",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0005",
+          "ErrorMessage": "Length of the state parameter exceeds the maximum allowed length of 20 characters",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "nonce-21",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789",
+          "nonce": "abcdefghij0123456789x"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0006",
+          "ErrorMessage": "Length of the nonce parameter exceeds the maximum allowed length of 20 characters.",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "state-200",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0005",
+          "ErrorMessage": "Length of the state parameter exceeds the maximum allowed length of 20 characters",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "nonce-200",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789",
+          "nonce": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0006",
+          "ErrorMessage": "Length of the nonce parameter exceeds the maximum allowed length of 20 characters.",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "both-21",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789x",
+          "nonce": "abcdefghij0123456789y"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0005",
+          "ErrorMessage": "Length of the state parameter exceeds the maximum allowed length of 20 characters",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "client-unregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-other",
+          "response_type": "token",
+          "state": "abcdefghij0123456789",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0001",
+          "ErrorMessage": "Client Id provided in the request is not a valid client Id registered for this portal. Please check the parameter and try again.",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "client-37",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "ccccccccccccccccccccccccccccccccccccc",
+          "response_type": "token",
+          "state": "abcdefghij0123456789",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0010",
+          "ErrorMessage": "Client Id provided in the request is more than the maximum length for the Client Id parameter. Please use a client Id of length less than 36 characters.",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "response-type-code",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": true,
+        "ajax": false,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "code",
+          "state": "abcdefghij0123456789",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 400,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": "application/json; charset=utf-8",
+        "state": null,
+        "expiresIn": null,
+        "body": {
+          "ErrorId": "PortalSTS0007",
+          "ErrorMessage": "Value provided for the response type parameter is not a supported value. Please check the value and try again.",
+          "Timestamp": "<volatile>",
+          "CorrelationId": "<volatile>"
+        },
+        "responded": null
+      },
+      "volatile": ["/body/CorrelationId", "/body/Timestamp"]
+    },
+    {
+      "id": "get-token",
+      "input": {
+        "method": "GET",
+        "path": "/_services/auth/token?client_id=pqf4-client&response_type=token&state=abcdefghij0123456789&nonce=abcdefghij0123456789",
+        "signedIn": true,
+        "ajax": false,
+        "form": null,
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 404,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": null,
+        "state": null,
+        "expiresIn": null,
+        "body": null,
+        "responded": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "anonymous-xhr-baseline",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": false,
+        "ajax": true,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 200,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": null,
+        "state": null,
+        "expiresIn": null,
+        "body": null,
+        "responded": {
+          "status": 401,
+          "sameOrigin": true,
+          "path": "/SignIn",
+          "hasReturnUrl": true
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "anonymous-xhr-state-21",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "signedIn": false,
+        "ajax": true,
+        "form": {
+          "client_id": "pqf4-client",
+          "response_type": "token",
+          "state": "abcdefghij0123456789x",
+          "nonce": "abcdefghij0123456789"
+        },
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "pqf4-client"
+        }
+      },
+      "output": {
+        "status": 200,
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1",
+        "contentType": null,
+        "state": null,
+        "expiresIn": null,
+        "body": null,
+        "responded": {
+          "status": 401,
+          "sameOrigin": true,
+          "path": "/SignIn",
+          "hasReturnUrl": true
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

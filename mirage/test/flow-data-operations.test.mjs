@@ -1,3 +1,4 @@
+// @test-kind contract: Mirage's data operations, iteration limits, branch diagnostics and pack handlers on invented flows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
@@ -13,7 +14,14 @@ const flow = (actions, last) => ({
     Reply: {
       type: 'Response',
       runAfter: { [last]: ['Succeeded', 'Failed', 'TimedOut'] },
-      inputs: { statusCode: 200, body: { status: `@actions('${last}')['status']`, body: `@outputs('${last}')` } },
+      inputs: {
+        statusCode: 200,
+        body: {
+          status: `@actions('${last}')['status']`,
+          body: `@outputs('${last}')`,
+          error: `@actions('${last}')?['error']`,
+        },
+      },
     },
   },
 });
@@ -28,9 +36,26 @@ test('ParseJson parses text, validates the schema and fails on a mismatch', asyn
     flow({ Parse: { type: 'ParseJson', inputs: { content: '{"x_count":"two"}', schema } } }, 'Parse'),
   );
   assert.equal(bad.body.status, 'Failed');
-  assert.equal(bad.body.body.error.code, 'ValidationFailed');
+  assert.equal(bad.body.error.code, 'ValidationFailed');
   const invalid = await run(flow({ Parse: { type: 'ParseJson', inputs: { content: '{', schema: {} } } }, 'Parse'));
-  assert.equal(invalid.body.body.error.code, 'InvalidJSON');
+  assert.equal(invalid.body.error.code, 'InvalidJSON');
+});
+
+// @test-kind observation: https://johnliu.net/blog/2018/6/a-thesis-on-the-parse-json-action-in-microsoft-flow/ reports failures on later null and non-integral scores.
+test('ParseJson checks every array item against the declared integer schema', async () => {
+  const parse = (second, type) => {
+    const schema = { type: 'array', items: { type: 'object', properties: { score: { type } } } };
+    const content = JSON.stringify([{ score: 3 }, { score: second }]);
+    return run(flow({ Parse: { type: 'ParseJson', inputs: { content, schema } } }, 'Parse'));
+  };
+  for (const value of [null, 1.5]) {
+    const { body } = await parse(value, 'integer');
+    assert.equal(body.status, 'Failed');
+    assert.equal(body.error.code, 'ValidationFailed');
+  }
+  assert.equal((await parse(4, 'integer')).body.status, 'Succeeded');
+  assert.equal((await parse(1.5, 'number')).body.status, 'Succeeded');
+  assert.equal((await parse(null, ['integer', 'null'])).body.status, 'Succeeded');
 });
 
 test('Select maps items with item(), Query filters with a boolean where and Join joins with a delimiter', async () => {
@@ -70,7 +95,8 @@ test('Table renders CSV and HTML with automatic or explicit columns', async () =
   const csv = await run(
     flow({ T: { type: 'Table', inputs: { from: [{ x_name: 'a,b', x_n: 1 }], format: 'CSV' } } }, 'T'),
   );
-  assert.equal(csv.body.body.body, 'x_name,x_n\r\n"a,b",1');
+  // The last row ends with a line break too (recorded on hosted flows, 2026-12-24, two runs: flow-table-output.test.mjs).
+  assert.equal(csv.body.body.body, 'x_name,x_n\r\n"a,b",1\r\n');
   const html = await run(
     flow(
       {
@@ -88,7 +114,8 @@ test('Table renders CSV and HTML with automatic or explicit columns', async () =
   );
 });
 
-test('Until stops on the expression, on limit.count and on the timeout (TimedOut)', async () => {
+// The end at the time limit is Succeeded: recorded on hosted flows, 2026-12-23, two runs.
+test('Until stops on the expression, on limit.count and on the timeout', async () => {
   const counter = {
     Init: { type: 'InitializeVariable', inputs: { variables: [{ name: 'n', type: 'integer', value: 0 }] } },
   };
@@ -117,10 +144,10 @@ test('Until stops on the expression, on limit.count and on the timeout (TimedOut
   const timedOut = await run(flow(until("@equals(variables('n'), 99)", { count: 50, timeout: 'PT0S' }), 'Count'));
   assert.deepEqual(
     [timedOut.body.body.status, String(timedOut.body.body.n.value ?? timedOut.body.body.n)],
-    ['TimedOut', '1'],
+    ['Succeeded', '1'],
   );
   assert.match(inspectFlowDefinition(flow(until('@true', { count: 0 }), 'Count')).errors.join(' '), /Until limit/);
-  // A count above the local iteration limit is refused instead of stopping early as Succeeded (native maximum 5000).
+  // A count above the local iteration limit is refused instead of stopping early as Succeeded.
   await assert.rejects(async () => run(flow(until("@equals(variables('n'), -1)", { count: 200 }), 'Count')), {
     status: 501,
     code: 'LocalFlowUnsupported',
@@ -193,7 +220,7 @@ test('independent branches run in definition order and the run status follows ev
   // Branches start together (synchronous ones in definition order).
   assert.equal(notes.filter((n) => n.code === 'FLOW_PARALLEL_SEQUENTIAL').length, 0);
   const order = notes.filter((n) => n.code === 'FLOW_ACTION').map((n) => n.action);
-  assert.ok(order.indexOf('Left') < order.indexOf('Right'));
+  assert.deepEqual(order, ['Init', 'Left', 'Right', 'Reply']);
   // A failed branch fails the run even when the other branch succeeds.
   definition.actions.Right = {
     type: 'Terminate',
@@ -249,7 +276,7 @@ test('a pack flowActions handler runs as a journalled provider-backed action at 
     connectors,
     journal: (path, entry) => journal.push([path, entry.status]),
   });
-  assert.deepEqual(ok.body, { status: 'Succeeded', body: { body: { found: 'ab' } } });
+  assert.deepEqual(ok.body, { status: 'Succeeded', body: { body: { found: 'ab' } }, error: null });
   assert.deepEqual(seen[0], { type: 'x_Lookup', inputs: { code: 'ab' } });
   assert.deepEqual(journal, [['Look', 'Succeeded']]);
   assert.equal(

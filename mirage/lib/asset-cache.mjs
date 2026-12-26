@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -5,6 +6,13 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { validateLivePath } from './live.mjs';
+import { keepFolder } from './start-writes.mjs';
+import { waitOutSharingHold } from './record-file-lease.mjs';
+import {
+  isManagedRichTextPreviewDocument,
+  managedRichTextPreviewMaxBytes,
+  managedRichTextPreviewPath,
+} from './managed-preview-resource.mjs';
 
 const fail = (message, status = 400, code = 'ASSET_CAPTURE') => Object.assign(new Error(message), { status, code });
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -86,7 +94,9 @@ export function officeFontPath(value) {
     throw fail('Office capture is confined to versioned public Fluent UI font files.');
   return officeFontPrefix + url.hostname + url.pathname;
 }
+const managedPreviewExtension = '.managed-preview';
 const types = {
+  [managedPreviewExtension]: ['text/html'],
   '.pcf': ['text/css', 'application/javascript', 'text/javascript', 'application/x-javascript'],
   '.js': [
     'application/javascript',
@@ -175,10 +185,15 @@ function assetPath(value) {
   // A CSS url(%22images%2Ficon.png%22) requests the literal quoted pathname.
   // Validate its static type without rewriting the URL the browser would request.
   let ext;
-  if (isAspNetResourcePath(value) || isResourceManagerPath(parsed.pathname)) ext = '.js';
+  if (value === managedRichTextPreviewPath) ext = managedPreviewExtension;
+  else if (isAspNetResourcePath(value) || isResourceManagerPath(parsed.pathname)) ext = '.js';
   else if (isPcfWebResourcePath(parsed.pathname)) ext = '.pcf';
   else ext = path.posix.extname(parsed.pathname.replace(/(?:%22|%27)$/i, '')).toLowerCase();
-  if (!types[ext] || (ext === '.pcf' && !isPcfWebResourcePath(parsed.pathname)))
+  if (
+    !types[ext] ||
+    (ext === '.pcf' && !isPcfWebResourcePath(parsed.pathname)) ||
+    (ext === managedPreviewExtension && value !== managedRichTextPreviewPath)
+  )
     throw fail(
       'Only static script, style, font, image, source-map and known platform ResourceManager asset paths may be captured.',
     );
@@ -226,6 +241,11 @@ function verifyAsset(bytes, type, extension, { observedEmpty = false } = {}) {
   const contentType = mediaType(type);
   if (!types[extension]?.includes(contentType))
     throw fail('Asset content type does not match its static resource extension.', 502, 'ASSET_CONTENT_TYPE');
+  if (extension === managedPreviewExtension) {
+    if (!isManagedRichTextPreviewDocument(bytes) || credentialValue.test(bytes.toString('utf8')))
+      throw fail('The response is not the static managed editor preview document.', 502, 'ASSET_MANAGED_PREVIEW');
+    return contentType;
+  }
   const prefix = bytes
     .subarray(0, 1024)
     .toString('utf8')
@@ -383,11 +403,13 @@ function crmFontMetadata(bytes, requiredCodepoints) {
 }
 
 function supportedAssetPath(parsed) {
+  const extension = path.posix.extname(parsed.pathname).toLowerCase();
   return (
+    (parsed.pathname === managedRichTextPreviewPath && !parsed.search) ||
     isResourceManagerPath(parsed.pathname) ||
     isPcfWebResourcePath(parsed.pathname) ||
     /\.axd$/i.test(parsed.pathname) ||
-    Boolean(types[path.posix.extname(parsed.pathname).toLowerCase()])
+    (extension !== managedPreviewExtension && Boolean(types[extension]))
   );
 }
 
@@ -464,6 +486,13 @@ function manifestEntry(item) {
   )
     throw fail('Invalid static asset cache metadata.', 500);
   const finalPath = assetPath(item.finalPath ?? item.path).key;
+  if (
+    checked.extension === managedPreviewExtension &&
+    (finalPath !== checked.key ||
+      item.bytes > managedRichTextPreviewMaxBytes ||
+      (item.sourceOrigin && item.sourceOrigin !== origin))
+  )
+    throw fail('Invalid managed editor preview provenance.', 500, 'ASSET_MANAGED_PREVIEW');
   const fallback = assetFallback(item);
   const aspNetObservation = isAspNetResourcePath(item.path) ? checkedAspNetObservation(item.aspNetObservation) : null;
   if (aspNetObservation && (finalPath !== checked.key || (item.sourceOrigin && item.sourceOrigin !== origin)))
@@ -496,11 +525,12 @@ function manifestEntry(item) {
 /** Cache same-origin static bytes only; authentication stays in the browser. */
 export class AssetCache {
   constructor(
-    { directory, origin = null, fetchImpl = globalThis.fetch } = requiredArgument(
+    { directory, origin = null, fetchImpl = globalThis.fetch, ...unknown } = requiredArgument(
       'AssetCache(options)',
       'an options object with a local directory',
     ),
   ) {
+    assertKnownOptions('new AssetCache(options)', unknown, ['directory', 'origin', 'fetchImpl']);
     if (!directory) throw fail('Asset cache requires a local directory.');
     this.directory = path.resolve(directory);
     this.origin = origin ? safeOrigin(origin) : null;
@@ -509,6 +539,7 @@ export class AssetCache {
     this.fetchImpl = fetchImpl;
   }
   async init() {
+    keepFolder(this.directory);
     await fs.mkdir(this.directory, { recursive: true });
     try {
       const value = JSON.parse(await fs.readFile(path.join(this.directory, 'manifest.json'), 'utf8'));
@@ -529,10 +560,11 @@ export class AssetCache {
     };
   }
   async save() {
-    const temporary = path.join(this.directory, `${randomUUID()}.tmp`);
+    const temporary = path.join(this.directory, `${randomUUID()}.tmp`),
+      manifest = path.join(this.directory, 'manifest.json');
     try {
       await fs.writeFile(temporary, JSON.stringify(this.manifest(), null, 2) + '\n');
-      await fs.rename(temporary, path.join(this.directory, 'manifest.json'));
+      await waitOutSharingHold(manifest, () => fs.rename(temporary, manifest));
     } finally {
       await fs.rm(temporary, { force: true });
     }
@@ -542,8 +574,9 @@ export class AssetCache {
    * until publication succeeds. Failed captures never replace active bytes. */
   /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async transaction(
     fn,
-    { accept = () => true, publish } = {},
+    { accept = () => true, publish, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.transaction(capture, options)', unknown, ['accept', 'publish']);
     if (this.staging) {
       const result = await fn(this);
       if (accept(result)) await publish?.(result);
@@ -601,7 +634,7 @@ export class AssetCache {
             else {
               const rollback = path.join(this.directory, randomUUID() + '.tmp');
               await fs.writeFile(rollback, previous);
-              await fs.rename(rollback, manifest);
+              await waitOutSharingHold(manifest, () => fs.rename(rollback, manifest));
             }
           } catch (error_) {
             throw new AggregateError([error, error_], 'Asset publication and rollback failed.', { cause: error_ });
@@ -618,7 +651,11 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async capture(paths, bridge, { observedAspNetScripts, expectedContentType } = {}) {
+  async capture(paths, bridge, { observedAspNetScripts, expectedContentType, ...unknown } = {}) {
+    assertKnownOptions('cache.capture(paths, bridge, options)', unknown, [
+      'observedAspNetScripts',
+      'expectedContentType',
+    ]);
     if (!Array.isArray(paths) || !paths.length || paths.length > 100)
       throw fail('Provide between 1 and 100 static asset paths.');
     const origin = safeOrigin(bridge?.origin);
@@ -630,6 +667,13 @@ export class AssetCache {
       for (const value of new Set(paths)) {
         try {
           const requested = assetPath(value);
+          const managedPreview = requested.extension === managedPreviewExtension;
+          if (managedPreview && bridge.sourceOrigin && bridge.sourceOrigin !== origin)
+            throw fail(
+              'The managed editor preview must come from the observed portal origin.',
+              400,
+              'ASSET_MANAGED_PREVIEW',
+            );
           const aspNet = isAspNetResourcePath(value);
           const aspNetObservation = aspNet ? checkedAspNetObservation(observedAspNetScripts) : null;
           if (
@@ -649,6 +693,8 @@ export class AssetCache {
             if (bridge.origin !== origin) throw fail('Portal origin changed during capture.');
             response = await bridge.request(target, { method: 'GET' });
             if (response.status >= 300 && response.status < 400) {
+              if (managedPreview)
+                throw fail('The managed editor preview cannot be captured through a redirect.', 502, 'ASSET_REDIRECT');
               if (++redirects > 5) throw fail('Static asset redirect limit exceeded.', 502, 'ASSET_REDIRECT');
               const location = response.headers?.location;
               if (!location) throw fail('Static asset redirect has no location.', 502, 'ASSET_REDIRECT');
@@ -741,7 +787,8 @@ export class AssetCache {
     this.queue = run.catch(() => {});
     return run;
   }
-  async captureOfficeFonts(urls, { portalOrigin = this.origin } = {}) {
+  async captureOfficeFonts(urls, { portalOrigin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.captureOfficeFonts(urls, options)', unknown, ['portalOrigin']);
     if (!Array.isArray(urls) || urls.length > 200) throw fail('Provide up to 200 observed Office font URLs.');
     const captured = [],
       failures = [];
@@ -777,7 +824,8 @@ export class AssetCache {
     }
     return { captured, failures };
   }
-  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true } = {}) {
+  /* NOSONAR */ async capturePublic(paths, { portalOrigin = this.origin, recursive = true, ...unknown } = {}) {
+    assertKnownOptions('cache.capturePublic(paths, options)', unknown, ['portalOrigin', 'recursive']);
     const origin = safeOrigin(portalOrigin);
     for (const value of paths ?? [])
       if (!assetPath(value).key.startsWith('/resource/powerappsportal/'))
@@ -869,8 +917,9 @@ export class AssetCache {
    */
   async capturePublicAlias(
     { sourcePath, targetPath, requiredCodepoints = [] } = {},
-    { portalOrigin = this.origin } = {},
+    { portalOrigin = this.origin, ...unknown } = {},
   ) {
+    assertKnownOptions('cache.capturePublicAlias(alias, options)', unknown, ['portalOrigin']);
     if (sourcePath !== crmFontSource || !crmFontTargets.has(targetPath))
       throw fail('Only the observed CRM MDL2 native font path can use a public fallback.', 400, 'ASSET_FONT_ALIAS');
     if (
@@ -925,7 +974,8 @@ export class AssetCache {
       return report;
     }
   }
-  async get(value, { origin = this.origin } = {}) {
+  async get(value, { origin = this.origin, ...unknown } = {}) {
+    assertKnownOptions('cache.get(path, options)', unknown, ['origin']);
     validateLivePath(value);
     if (!origin) return null;
     const parsed = new URL(value, 'https://local.invalid');
@@ -951,7 +1001,8 @@ export class AssetCache {
     return {
       status: 200,
       headers: {
-        'content-type': entry.contentType,
+        'content-type':
+          requested.extension === managedPreviewExtension ? 'text/html; charset=utf-8' : entry.contentType,
         'cache-control': 'no-cache',
         'x-sim-asset-sha256': entry.sha256,
         ...(entry.fallback

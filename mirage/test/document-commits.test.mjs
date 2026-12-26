@@ -1,3 +1,4 @@
+// @test-kind contract: the document observer announces, retires and labels documents only from matching browser evidence.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -122,3 +123,21 @@ for (const initial of ['', 'current-loader']) {
     }
   });
 }
+
+// @test-kind contract: a stopped observation leaves neither its page script nor its binding in a project's page.
+test('dispose() removes the page script and then the binding, once', async () => {
+  const page = new EventEmitter(),
+    cdp = new EventEmitter(),
+    removed = [];
+  page.mainFrame = () => null;
+  page.frames = () => [];
+  page.exposeBinding = async () => ({ dispose: async () => removed.push('binding') });
+  page.addInitScript = async () => ({ dispose: async () => removed.push('script') });
+  cdp.send = async (method) =>
+    method === 'Page.getFrameTree' ? { frameTree: { frame: { id: 'frame', loaderId: 'first' } } } : undefined;
+  const dispose = await observeDocumentCommits(page, cdp, { document() {}, commit() {} });
+  await Promise.all([dispose(), dispose()]);
+  assert.deepEqual(removed, ['script', 'binding']);
+  for (const emitter of [page, cdp])
+    for (const name of emitter.eventNames()) assert.equal(emitter.listenerCount(name), 0);
+});

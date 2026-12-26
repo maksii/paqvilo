@@ -143,6 +143,94 @@ async function setup() {
     sessions: createWebFormSessions(),
   };
 }
+// @test-kind observation: recorded 2026-12-22 on a hosted basic form, insert and edit: a dialog lookup is saved whatever its view lists, an id without a row fails with HTTP 500
+test('native lookup saves do not check the view of a dialog lookup but need an existing row', async () => {
+  const options = await setup();
+  const { store, schemas } = options;
+  const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
+  const view = {
+    entity: 'account',
+    fetchXml:
+      '<fetch distinct="true"><entity name="account"><attribute name="name"/><filter><condition attribute="statecode" operator="eq" value="0"/></filter></entity></fetch>',
+  };
+  store.state.tables.account[0].statecode = 0;
+  store.state.tables.account.push({ accountid: 'closed', name: 'Closed', statecode: 1 });
+  field.lookupView = view;
+  const create = (id) =>
+    submitPortalForm(
+      'entityform',
+      'create',
+      {
+        values: { fullname: 'New', 'customer@odata.bind': `/accounts(${id})` },
+      },
+      options,
+    );
+  await assert.rejects(create('missing'), { code: 'FormLookupRecordNotFound', status: 500 });
+  assert.equal(store.state.tables.contact.length, 0);
+  assert.equal((await create('closed')).record.parentcustomerid.id, 'closed');
+  const { recordId } = await create('org');
+  const saved = () => store.state.tables.contact.find((row) => row.contactid === recordId);
+  delete field.lookupView;
+  options.metadata = { views: [{ ...view, queryType: 64, isDefault: true }] };
+  const edit = (value) =>
+    submitPortalForm(
+      'entityform',
+      'edit',
+      {
+        recordId,
+        values: { fullname: 'Edited', 'customer@odata.bind': value },
+      },
+      options,
+    );
+  await assert.rejects(edit('/accounts(missing)'), { code: 'FormLookupRecordNotFound', status: 500 });
+  assert.equal(saved().fullname, 'New');
+  assert.equal((await edit('/accounts(closed)')).record.parentcustomerid.id, 'closed');
+  store.state.tables.account[0].statecode = 1;
+  assert.equal((await edit('/accounts(org)')).record.parentcustomerid.id, 'org');
+  assert.equal((await edit(null)).record.parentcustomerid, null);
+});
+
+// @test-kind observation: recorded 2026-12-22 on a hosted basic form: a drop-down saves only an option it offers (HTTP 500 event validation), a dialog lookup any row the visitor may read
+test('a drop-down lookup honors its view and its limit, and no lookup overrides table permissions', async () => {
+  const options = await setup();
+  const { store, schemas } = options;
+  const field = schemas.create.fields.find((field) => field.name === 'parentcustomerid');
+  store.state.tables.account.push({ accountid: 'later', name: 'Zebra' });
+  field.lookupView = {
+    entity: 'account',
+    fetchXml:
+      '<fetch top="1"><entity name="account"><attribute name="accountid"/><order attribute="name"/></entity></fetch>',
+  };
+  field.lookupOtherViews = [
+    { entity: 'account', fetchXml: '<fetch><entity name="account"><attribute name="accountid"/></entity></fetch>' },
+  ];
+  const select = () =>
+    submitPortalForm(
+      'entityform',
+      'create',
+      {
+        values: { fullname: 'Picker', parentcustomerid: { id: 'later', logical_name: 'account' } },
+      },
+      options,
+    );
+  field.lookupStyle = 'dropdown';
+  await assert.rejects(select(), { code: 'FormEventValidationInvalid', status: 500 });
+  assert.equal(store.state.tables.contact.length, 0);
+  delete field.lookupStyle;
+  assert.equal((await select()).record.parentcustomerid.id, 'later');
+  store.state.permissions.find((grant) => grant.entity === 'account').roles = ['Other'];
+  await assert.rejects(select(), (error) => {
+    assert.equal(error.code, 'PermissionDenied');
+    assert.deepEqual(error.details.validationErrors, [
+      { code: 'PermissionDenied', message: "You don't have the appropriate permissions." },
+    ]);
+    return true;
+  });
+  field.lookupStyle = 'dropdown';
+  await assert.rejects(select(), { code: 'FormEventValidationInvalid', status: 500 });
+  assert.equal(store.state.tables.contact.length, 1);
+});
+
 test('native forms save bound fields through table permissions independently of Web API settings', async () => {
   const options = await setup();
   const saved = await submitPortalForm(
@@ -738,6 +826,8 @@ async function setupUnits() {
   const state = options.store.snapshot();
   state.mappings.annotation = { entitySet: 'annotations', idColumn: 'annotationid' };
   state.tables.annotation = [];
+  // The editor may attach notes to a contact: Attach File needs AppendTo on the record.
+  state.permissions.find((row) => row.entity === 'contact').operations.push('appendTo');
   // Anonymous visitors may create contacts in these synthetic forms.
   state.permissions.push({
     entity: 'contact',

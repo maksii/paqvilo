@@ -29,7 +29,7 @@ import { EXTENSION as CASCADE } from '../lib/dataverse-cascade.mjs';
 import { EXTENSION as BUSINESS_RULES } from '../lib/dataverse-business-rules.mjs';
 import { createScheduler, fixedClock } from '../testing.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { cascadeMappings, rollupMappings, systemUserMapping } from './support/parent-child-tables.mjs';
+import { administrators, cascadeMappings, rollupMappings, systemUserMapping } from './support/parent-child-tables.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -206,10 +206,10 @@ test('a recurring BulkDelete occurrence is a new root, not another segment of th
     ),
   );
   request.end();
-  await world.run(); // the first occurrence; it queues the next one (postponed a day: it does not run here)
+  await world.run(); // the first occurrence; the job then waits a day for the next one, which does not run here
   const rows = world.store.state.tables.asyncoperation;
   assert.equal(rows.length, 2);
-  const next = rows.find((row) => row.statecode === 0);
+  const next = rows.find((row) => row.statecode === 1);
   assert.equal(traces.recall(`job:${next.asyncoperationid}`), null, 'the next occurrence is not staged by the first');
   assert.equal(jobOf(traces, request.traceId).attributes.recurring, true);
 });
@@ -409,11 +409,15 @@ async function listenerWorld(t) {
   return { api, store, traces: store.traces, post, WORKFLOW, DESKTOP, WIDGET };
 }
 
+// @test-kind observation: live operations-actions RunDesktopFlow.workflow.empty: connectionName and runMode are required
+// parameters (missing ones answer 400 0x80048d19), so the run sends them; the job spans are Paqvilo's tracing design.
 test('RunDesktopFlow and a background ExecuteWorkflow run under job spans staged by their requests', async (t) => {
   const world = await listenerWorld(t);
   const { traces, store } = world;
 
   const desktop = await world.post(`workflows(${world.DESKTOP})/Microsoft.Dynamics.CRM.RunDesktopFlow`, {
+    connectionName: 'invented-connection',
+    runMode: 'attended',
     inputs: '{"a":1}',
     connectionType: 1,
   });
@@ -595,6 +599,7 @@ test('a cascaded Assign is one cascade event on the assigning write; each busine
     },
     extension: CASCADE,
   });
+  administrators(cascade.store, [USER_TWO]);
   cascade.store.traces = createTraceStore({ settings: { level: 'summary' } });
   const assigned = await cascade.request('PATCH', `/x_parents(${PARENT})`, {
     'ownerid@odata.bind': `/systemusers(${USER_TWO})`,

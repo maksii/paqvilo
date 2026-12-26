@@ -1,5 +1,6 @@
 // Aggregate project-owned fixture coverage. Values and record identities never
 // enter this report; metadata option codes and column names describe its scope.
+import { assertKnownOptions } from './known-options.mjs';
 import { tableFields } from './solution-schema.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { inspectionBudget, chargeSchemaMetadata } from './inspection-budget.mjs';
@@ -196,11 +197,12 @@ function summarizeTable(name, schema, tables, indexes, charge, counters) {
 
 /** Inspect selected local tables against an imported schema, without changing data or inferring business policies. */
 export function summarizeDataset(
-  { schema, tables = {}, existing = {} } = requiredArgument(
+  { schema, tables = {}, existing = {}, ...unknown } = requiredArgument(
     'summarizeDataset({ schema, tables })',
     'an options object with schema and tables',
   ),
 ) {
+  assertKnownOptions('summarizeDataset(options)', unknown, ['schema', 'tables', 'existing']);
   if (!plain(schema?.tables) || !plain(tables) || !plain(existing))
     invalid('schema.tables, tables and existing must be objects');
   const charge = inspectionBudget(2000000, 'Dataset coverage');

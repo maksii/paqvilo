@@ -344,4 +344,10 @@ function describe(api) {
   };
 }
 
-export const EXTENSION = { name: 'sharepoint-document-table', install, reset, describe };
+export const EXTENSION = {
+  name: 'sharepoint-document-table',
+  install,
+  reset,
+  seedMappings: (api) => seed(api.store),
+  describe,
+};

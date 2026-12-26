@@ -2,12 +2,14 @@
 // tables). Pure: it parses bytes and never loads or executes the assembly. It returns the identity (name, version, culture,
 // public key token), the strong-name state, and each type with whether it is a plug-in (implements Microsoft.Xrm.Sdk.IPlugin)
 // or a workflow activity (derives from System.Activities.CodeActivity). Every table is laid out, because row sizes depend on
-// the row counts of the tables before them; only Assembly, TypeDef, TypeRef, InterfaceImpl and NestedClass are read.
+// the row counts of the tables before them; only Assembly, TypeDef, TypeRef, InterfaceImpl, NestedClass and, for the target
+// framework, CustomAttribute and MemberRef are read.
 import { createHash, X509Certificate } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
 
 const PLUGIN_INTERFACE = 'Microsoft.Xrm.Sdk.IPlugin';
 const ACTIVITY_BASE = 'System.Activities.CodeActivity';
+const TARGET_FRAMEWORK = 'System.Runtime.Versioning.TargetFrameworkAttribute';
 const PE_SIGNATURE = 0x00004550;
 const METADATA_SIGNATURE = 0x424a5342; // "BSJB"
 const CLI_DIRECTORY = 14;
@@ -17,8 +19,11 @@ const MAX_PACKAGE_INFLATED_BYTES = 256 * 1024 * 1024;
 const TYPE_REF = 1,
   TYPE_DEF = 2,
   INTERFACE_IMPL = 9,
+  MEMBER_REF = 10,
+  CUSTOM_ATTRIBUTE = 12,
   NESTED_CLASS = 41,
-  ASSEMBLY = 32;
+  ASSEMBLY = 32,
+  ASSEMBLY_REF = 35;
 
 export class InvalidAssembly extends Error {
   constructor(message) {
@@ -33,9 +38,9 @@ function at(buffer, offset, size, what) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset + size > buffer.length) throw invalid(`truncated ${what}`);
   return offset;
 }
-const u8 = (buffer, offset, what) => buffer.readUInt8(at(buffer, offset, 1, what));
-const u16 = (buffer, offset, what) => buffer.readUInt16LE(at(buffer, offset, 2, what));
-const u32 = (buffer, offset, what) => buffer.readUInt32LE(at(buffer, offset, 4, what));
+export const u8 = (buffer, offset, what) => buffer.readUInt8(at(buffer, offset, 1, what));
+export const u16 = (buffer, offset, what) => buffer.readUInt16LE(at(buffer, offset, 2, what));
+export const u32 = (buffer, offset, what) => buffer.readUInt32LE(at(buffer, offset, 4, what));
 
 // Coded indexes (§24.2.6): the low bits tag the target table; the targets are table ids, null for unused tags.
 const CODED = {
@@ -166,7 +171,7 @@ function decodeCoded(kind, value) {
 }
 
 // The metadata root (§24.2.1) and its stream headers; each stream is a view of the metadata image.
-function streamsOf(image) {
+export function streamsOf(image) {
   if (u32(image, 0, 'metadata root') !== METADATA_SIGNATURE) throw invalid('missing metadata signature');
   let offset = 16 + u32(image, 12, 'metadata root');
   const count = u16(image, offset + 2, 'metadata root');
@@ -194,7 +199,7 @@ function stringAt(strings, index) {
   if (end < 0) throw invalid('unterminated string in #Strings');
   return strings.toString('utf8', index, end);
 }
-function blobAt(blobs, index) {
+export function blobAt(blobs, index) {
   if (index === 0) return Buffer.alloc(0);
   const first = u8(blobs, index, '#Blob');
   let length, start;
@@ -222,6 +227,20 @@ function assemblyRow(table, index, name) {
 function assemblyTypeRefName(typeRefs, strings, index) {
   const [, name, namespace] = assemblyRow(typeRefs, index, 'TypeRef');
   return [stringAt(strings, namespace), stringAt(strings, name)].filter(Boolean).join('.');
+}
+
+// Whether the assembly itself has a TargetFrameworkAttribute, whose constructor is a member of an external type.
+function statesTargetFramework(tables, strings) {
+  return (tables[CUSTOM_ATTRIBUTE] ?? []).some(([parent, constructor]) => {
+    if (decodeCoded('HasCustomAttribute', parent)?.table !== ASSEMBLY) return false;
+    const method = decodeCoded('CustomAttributeType', constructor);
+    if (method?.table !== MEMBER_REF) return false;
+    const [owner] = assemblyRow(tables[MEMBER_REF] ?? [], method.row, 'MemberRef');
+    const type = decodeCoded('MemberRefParent', owner);
+    return (
+      type?.table === TYPE_REF && assemblyTypeRefName(tables[TYPE_REF] ?? [], strings, type.row) === TARGET_FRAMEWORK
+    );
+  });
 }
 
 // `names` caches full names by TypeDef row for one inspectAssembly call. The walk up the enclosing chain is iterative,
@@ -306,12 +325,8 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
   );
 }
 
-/**
- * The identity and the plug-in facts of an assembly image. Throws InvalidAssembly for anything that is not a managed
- * assembly with an Assembly row, including truncated images.
- */
-/* NOSONAR: single-pass routine, splitting it would change shared state */ export function inspectAssembly(input) {
-  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+/** The data directories and sections of a PE image: `directory(index)` is `{ rva, size }`, `offsetOf(rva, what)` its file offset. */
+export function peImage(buffer) {
   if (buffer.length < 0x40 || buffer.toString('latin1', 0, 2) !== 'MZ') throw invalid('missing MZ header');
   const pe = u32(buffer, 0x3c, 'DOS header');
   if (u32(buffer, pe, 'PE header') !== PE_SIGNATURE) throw invalid('missing PE signature');
@@ -324,8 +339,6 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
   const plus = magic === 0x20b; // PE32+ has 8-byte image bases and no BaseOfData
   const directories = optional + (plus ? 112 : 96);
   if (u32(buffer, optional + (plus ? 108 : 92), 'optional header') <= CLI_DIRECTORY) throw invalid('no CLI header');
-  const cliRva = u32(buffer, directories + CLI_DIRECTORY * 8, 'data directories');
-  if (cliRva === 0) throw invalid('no CLI header');
   const sections = Array.from({ length: sectionCount }, (_, i) => {
     const entry = optional + optionalSize + i * 40;
     const virtualSize = u32(buffer, entry + 8, 'section table'),
@@ -336,11 +349,31 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
       raw: u32(buffer, entry + 20, 'section table'),
     };
   });
-  const offsetOf = (rva, what) => {
-    const section = sections.find((candidate) => rva >= candidate.rva && rva - candidate.rva < candidate.size);
-    if (!section) throw invalid(`${what} RVA is outside the sections`);
-    return rva - section.rva + section.raw;
+  return {
+    directory: (index) => ({
+      rva: u32(buffer, directories + index * 8, 'data directories'),
+      size: u32(buffer, directories + index * 8 + 4, 'data directories'),
+    }),
+    offsetOf(rva, what) {
+      const section = sections.find((candidate) => rva >= candidate.rva && rva - candidate.rva < candidate.size);
+      if (!section) throw invalid(`${what} RVA is outside the sections`);
+      return rva - section.rva + section.raw;
+    },
   };
+}
+
+/**
+ * The identity and the plug-in facts of an assembly image. Throws InvalidAssembly for anything that is not a managed
+ * assembly with an Assembly row, including truncated images.
+ */
+/* NOSONAR: single-pass routine, splitting it would change shared state */ export function inspectAssembly(
+  input,
+  { references = false } = {},
+) {
+  const buffer = Buffer.isBuffer(input) ? input : Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  const { directory, offsetOf } = peImage(buffer);
+  const cliRva = directory(CLI_DIRECTORY).rva;
+  if (cliRva === 0) throw invalid('no CLI header');
   const cli = offsetOf(cliRva, 'CLI header');
   const cliFlags = u32(buffer, cli + 16, 'CLI header');
   const meta = offsetOf(u32(buffer, cli + 8, 'CLI header'), 'metadata');
@@ -392,6 +425,8 @@ function assemblyIsActivity(index, typeDefs, typeRefs, nested, strings, memo) {
     publicKeyToken: publicKey.length
       ? createHash('sha1').update(publicKey).digest().subarray(12).reverse().toString('hex') // NOSONAR: non-security hash used for identity or checksums
       : null,
+    ...(references && { references: (tables[ASSEMBLY_REF] ?? []).map((row) => stringAt(strings, row[6])) }),
+    statesTargetFramework: statesTargetFramework(tables, strings),
     strongNamed: publicKey.length > 0 && (cliFlags & STRONG_NAME_SIGNED) !== 0,
     types,
   };

@@ -19,6 +19,7 @@ export const auditedProjects = Object.freeze([
   '.',
   'mirage',
   'examples/company-operations',
+  'examples/implicit-grant/functions',
   'mirage/test-sdk/tds',
   'mirage/test-sdk/dynamics-web-api',
   'mirage/test-sdk/cert-auth',

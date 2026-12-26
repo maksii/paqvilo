@@ -1,7 +1,13 @@
 // Thin git helpers: the baseline version of a source file and the set of files changed against it.
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
+import { assertProcessFolder, isFolder } from './local-file.mjs';
+
+// child-output.cjs is loaded by the first read: resolving settings that name no worktree reads nothing, and loads few
+// modules (test/settings-contracts.test.mjs). It is CommonJS: not every supported Node.js can require() an ES module.
+const require = createRequire(import.meta.url);
 
 const GIT_ARGS = ['-c', 'core.quotepath=off', '-c', 'core.longpaths=true'];
 
@@ -11,9 +17,12 @@ export const GIT_HANG_GUARD_MS = 120_000;
 /**
  * Whether a failed Git command was answered by Git: it ran and exited with a status (`code` of an execFile error,
  * `status` of an execFileSync one). A command that could not start, was killed or outlasted its hang guard gave
- * no answer, which callers never read as a negative one.
+ * no answer, which callers never read as a negative one. Neither did one that failed without a message: Git ends with 1
+ * for a quiet no and otherwise says why, unless it cannot write that either (a full temporary folder).
  */
-export const gitAnswered = (error) => Number.isInteger(error?.code) || Number.isInteger(error?.status);
+export const gitAnswered = (error) =>
+  Number.isInteger(error?.code) || (Number.isInteger(error?.status) && !failedSilently(error));
+const failedSilently = (error) => error.status > 1 && error.stderr?.length === 0;
 
 /**
  * Whether a Git command could not start because no `git` program was found: Git is not installed or not on PATH.
@@ -22,15 +31,38 @@ export const gitAnswered = (error) => Number.isInteger(error?.code) || Number.is
 export const gitMissing = (error) => error?.code === 'ENOENT';
 export const GIT_MISSING_MESSAGE = 'Git was not found. Install Git or add it to PATH, then try again.';
 
-function gitOptions(cwd, { buffer = false, input } = {}) {
+// A selected worktree can supply repository config, but cannot choose an executable
+// from its own directory, contact a promisor remote or start a filesystem monitor.
+function location(cwd, profiled) {
+  if (!profiled) return { cwd, args: GIT_ARGS };
+  return {
+    cwd: import.meta.dirname,
+    args: [
+      '-C',
+      cwd,
+      ...GIT_ARGS,
+      '--no-pager',
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.fsmonitor=false',
+      '-c',
+      'log.showSignature=false',
+    ],
+    profiled: true,
+  };
+}
+
+function gitOptions({ cwd, profiled }, { buffer = false, input } = {}) {
   // Variables a Git hook sets would point the command at another repository. The ceiling stays: it is the
   // user's own limit on how far up Git looks for a repository.
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([key]) =>
-        !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|CONFIG.*)$/i.test(
-          key,
-        ),
+    Object.entries(process.env).filter(([key]) =>
+      profiled
+        ? !/^GIT_(?!CEILING_DIRECTORIES$)/i.test(key)
+        : !/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM|CONFIG.*)$/i.test(
+            key,
+          ),
     ),
   );
   return {
@@ -41,20 +73,81 @@ function gitOptions(cwd, { buffer = false, input } = {}) {
     windowsHide: true,
     input: typeof input === 'string' ? Buffer.from(input) : input,
     timeout: GIT_HANG_GUARD_MS,
-    env: { ...env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+    env: {
+      ...env,
+      ...(profiled ? { GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' } : {}),
+      GIT_OPTIONAL_LOCKS: '0',
+      GIT_TERMINAL_PROMPT: '0',
+    },
   };
 }
 
-const git = (cwd, args, options) => execFileSync('git', [...GIT_ARGS, ...args], gitOptions(cwd, options)); // NOSONAR: fixed tool name resolved through PATH by developer tooling
-const gitAsync = (cwd, args, options) =>
+// Status and diff can invoke arbitrary clean filters defined in repository or user config.
+// Inspect only key names, never their values, and disable each driver for this invocation.
+function disableFilters(keys) {
+  const options = [];
+  for (const key of new Set(keys.split('\0'))) {
+    if (!key.startsWith('filter.') || !/\.(clean|process|required|smudge)$/.test(key)) continue;
+    if (/[=\r\n\uFFFD]/.test(key)) throw new Error('Unsafe Git filter name.');
+    options.push('-c', key + (key.endsWith('.required') ? '=false' : '='));
+  }
+  return options;
+}
+
+const FILTER_KEYS = ['config', '--includes', '--name-only', '--null', '--list'];
+const readsWorkingFiles = (args) => args[0] === 'status' || args[1] === 'diff';
+const git = (repo, args, options) => {
+  assertProcessFolder(repo.cwd);
+  const filters = repo.profiled && readsWorkingFiles(args) ? disableFilters(git(repo, FILTER_KEYS)) : [];
+  const command = [...repo.args, ...filters, ...args];
+  const { result, stdout } = require('./child-output.cjs').withOutputFiles(
+    gitOptions(repo, options),
+    (given) => execFileSync('git', command, given), // NOSONAR: fixed developer tool from PATH
+  );
+  return result ?? stdout;
+};
+const gitAsync = (repo, args, options) => {
+  if (repo.profiled && readsWorkingFiles(args))
+    return gitAsync(repo, FILTER_KEYS).then((keys) => executeAsync(repo, [...disableFilters(keys), ...args], options));
+  return executeAsync(repo, args, options);
+};
+const executeAsync = (repo, args, options) =>
   new Promise((resolve, reject) => {
-    const { input, ...settings } = gitOptions(cwd, options);
-    /* NOSONAR */ const child = execFile('git', [...GIT_ARGS, ...args], settings, (err, stdout) =>
+    assertProcessFolder(repo.cwd);
+    const { input, ...settings } = gitOptions(repo, options);
+    /* NOSONAR */ const child = execFile('git', [...repo.args, ...args], settings, (err, stdout) =>
       err ? reject(err) : resolve(stdout),
     );
+    require('./child-output.cjs').releaseOutputAtExit(child);
     // A Git process that exits early reports through the callback; an unread stdin is no crash.
     if (input !== undefined) child.stdin.on('error', () => {}).end(input);
   });
+
+const PROFILE_QUERIES = {
+  roots: ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'],
+  worktrees: ['worktree', 'list', '--porcelain', '-z'],
+  status: [
+    'status',
+    '--porcelain=v2',
+    '-z',
+    '--branch',
+    '--no-ahead-behind',
+    '--no-renames',
+    '--ignore-submodules=all',
+    '--untracked-files=normal',
+  ],
+};
+
+/** Fixed read-only queries for local source selection. Keep diagnostics free of config and status output. */
+export function readSourceGit(folder, label, query) {
+  let message = label + ': cannot inspect local Git worktree at ' + folder;
+  try {
+    return git(location(folder, true), PROFILE_QUERIES[query]);
+  } catch (error) {
+    if (gitMissing(error)) message = GIT_MISSING_MESSAGE;
+  }
+  throw new Error(message);
+}
 
 /**
  * Where HEAD of the checkout points right now: its commit and branch (null when detached or in an
@@ -62,10 +155,10 @@ const gitAsync = (cwd, args, options) =>
  * working tree, or before the first commit). Rejects when Git gives no answer.
  * @returns {Promise<{commit: string, branch: string|null, detached: boolean}|null>}
  */
-export async function gitHead(sourceDir) {
+export async function gitHead(sourceDir, profiled = false) {
   let output;
   try {
-    output = await gitAsync(path.resolve(sourceDir), ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
+    output = await gitAsync(location(path.resolve(sourceDir), profiled), ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
   } catch (error) {
     if (gitAnswered(error)) return null;
     throw error;
@@ -99,12 +192,17 @@ export const gitMarkerExists = (sourceDir) => nearestGitMarker(sourceDir) !== nu
  * tree; rejects when Git gives no answer.
  * @returns {Promise<{gitDir: string, commonDir: string, toplevel: string, sourceDir: string, marker: string|null}|null>}
  */
-export async function gitDirectories(sourceDir) {
+export async function gitDirectories(sourceDir, profiled = false) {
   sourceDir = path.resolve(sourceDir);
   const marker = nearestGitMarker(sourceDir);
   let output;
   try {
-    output = await gitAsync(sourceDir, ['rev-parse', '--git-dir', '--git-common-dir', '--show-toplevel']);
+    output = await gitAsync(location(sourceDir, profiled), [
+      'rev-parse',
+      '--git-dir',
+      '--git-common-dir',
+      '--show-toplevel',
+    ]);
   } catch (error) {
     if (gitAnswered(error)) return null;
     throw error;
@@ -257,6 +355,33 @@ function parseBatch(entries, output) {
   return loaded;
 }
 
+/**
+ * The spelling a path below `root` has on disk, for a path Git spells in another letter case: Git keeps the spelling
+ * a folder or file was added with, and a disk that ignores case finds it under both. `rel` itself when it exists in
+ * that spelling (a disk can hold both) or does not exist at all. `listings` keeps the folders one scan already read.
+ */
+function diskSpelling(root, rel, listings) {
+  if (!fs.existsSync(path.join(root, rel))) return rel;
+  const parts = rel.split('/');
+  let folder = root;
+  for (const [at, name] of parts.entries()) {
+    let names = listings.get(folder);
+    if (!names) {
+      try {
+        names = fs.readdirSync(folder);
+      } catch {
+        return rel;
+      }
+      names = { exact: new Set(names), folded: new Map(names.map((entry) => [entry.toLowerCase(), entry])) };
+      listings.set(folder, names);
+    }
+    if (!names.exact.has(name)) parts[at] = names.folded.get(name.toLowerCase());
+    if (parts[at] === undefined) return rel;
+    folder = path.join(folder, parts[at]);
+  }
+  return parts.join('/');
+}
+
 /** The read-only command that resolves a baseline ref to its commit; throws for an unsafe ref. */
 function refArgs(ref) {
   if (typeof ref !== 'string' || !ref.trim() || ref.startsWith('-') || /[\0\r\n]/.test(ref))
@@ -271,31 +396,36 @@ function refArgs(ref) {
 // All paths go to git relative to sourceDir (and come back that way), so it does not matter how the
 // folder is spelled (8.3 short names, symlinks, drive letter case).
 export class GitBaseline {
+  #git;
   /**
    * Like the constructor, but resolves the ref without blocking the event loop, so startup can
    * read sources meanwhile. An unresolvable ref takes the constructor's synchronous diagnosis.
    */
-  static async create(sourceDir, ref) {
+  static async create(sourceDir, ref, profiled = false) {
     let commit;
     try {
-      commit = (await gitAsync(path.resolve(sourceDir), refArgs(ref))).trim();
+      commit = (await gitAsync(location(path.resolve(sourceDir), profiled), refArgs(ref))).trim();
     } catch {
       commit = undefined;
     }
-    return new GitBaseline(sourceDir, ref, commit);
+    return new GitBaseline(sourceDir, ref, commit, profiled);
   }
 
   /**
    * @param {string} sourceDir
    * @param {string} ref a git ref, or `merge-base:<ref>` for the commit the current branch forked from
    * @param {string} [commit] the ref's commit, already resolved by create()
+   * @param {boolean} [profiled] restrict Git reads to local, hook-free operations for selected worktrees
    */
-  constructor(sourceDir, ref, commit) {
+  constructor(sourceDir, ref, commit, profiled = false) {
     this.sourceDir = path.resolve(sourceDir);
+    this.#git = location(this.sourceDir, profiled);
     this.spec = ref;
     this.ref = ref;
     this.available = false;
     this.cache = new Map();
+    // Files whose name on disk differs from Git's only in letter case, with Git's spelling (diskSpelling).
+    this.spellings = new Map();
     this.refGeneration = 0;
     this.changeGeneration = 0;
     this.baselineVersion = 0;
@@ -309,15 +439,15 @@ export class GitBaseline {
     this.treeLoad = null;
     try {
       this.refArgs = refArgs(ref);
-      this.#acceptCommit(commit ?? git(this.sourceDir, this.refArgs).trim());
+      this.#acceptCommit(commit ?? git(this.#git, this.refArgs).trim());
     } catch (err) {
       this.#unavailable(err);
       // A repository without commits has no baseline yet (not a broken ref): callers skip baseline checks with a note.
       let inRepository = false;
       try {
-        const worktree = git(this.sourceDir, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
+        const worktree = git(this.#git, ['rev-parse', '--is-inside-work-tree']).trim() === 'true';
         inRepository = true;
-        this.unborn = worktree && !git(this.sourceDir, ['rev-list', '--all', '--max-count=1']).trim();
+        this.unborn = worktree && !git(this.#git, ['rev-list', '--all', '--max-count=1']).trim();
         if (this.unborn) this.error = `Cannot read baseline ${this.spec}: the repository has no commits yet`;
       } catch (error) {
         this.unborn = false;
@@ -365,6 +495,7 @@ export class GitBaseline {
     if (changed) {
       this.baselineVersion++;
       this.cache.clear();
+      this.spellings.clear();
       this.changedSnapshot = null;
       this.tree = null;
       this.treeLoad = null;
@@ -383,6 +514,7 @@ export class GitBaseline {
     this.available = false;
     this.commit = null;
     this.cache.clear();
+    this.spellings.clear();
     this.changedSnapshot = null;
     this.tree = null;
     this.treeLoad = null;
@@ -397,11 +529,13 @@ export class GitBaseline {
     // A repository that had no commits may have one now: its ref then fails for its own reason, not "no commits yet".
     if (this.unborn && gitAnswered(err))
       try {
-        this.unborn = !git(this.sourceDir, ['rev-list', '--all', '--max-count=1']).trim();
+        this.unborn = !git(this.#git, ['rev-list', '--all', '--max-count=1']).trim();
       } catch {
         this.unborn = false;
       }
-    let reason = err.message.split('\n')[0];
+    // The same error code also means that the folder the command runs in is gone.
+    let reason = gitMissing(err) && fs.existsSync(this.sourceDir) ? GIT_MISSING_MESSAGE : err.message.split('\n')[0];
+    if (failedSilently(err)) reason += ' (Git gave no reason; the temporary folder can be full)';
     if (this.outsideRepository) reason = 'not a Git repository; baseline comparison skipped';
     else if (this.unborn && gitAnswered(err)) reason = 'the repository has no commits yet';
     this.error = `Cannot read baseline ${this.spec}: ${reason}`;
@@ -418,7 +552,7 @@ export class GitBaseline {
     const pending = (async () => {
       const before = this.#refState();
       try {
-        const commit = (await gitAsync(this.sourceDir, this.refArgs)).trim();
+        const commit = (await gitAsync(this.#git, this.refArgs)).trim();
         if (generation !== this.refGeneration) return false;
         const changed = this.#acceptCommit(commit);
         this.#recordRefState(before);
@@ -440,11 +574,17 @@ export class GitBaseline {
       : rel.replaceAll('\\', '/');
   }
 
+  /** `file` under the name Git knows it by. */
+  gitFile(file) {
+    const rel = this.spellings.get(path.resolve(file));
+    return rel === undefined ? file : path.resolve(this.sourceDir, rel);
+  }
+
   #batch(files) {
     const entries = this.available
       ? [...new Set(files.map((file) => path.resolve(file)))]
           .filter((file) => !this.cache.has(file))
-          .map((file) => ({ file, rel: this.#relative(file) }))
+          .map((file) => ({ file, rel: this.#relative(this.gitFile(file)) }))
           .filter(({ rel }) => rel && !/[\r\n]/.test(rel))
       : [];
     return { entries, input: entries.map(({ rel }) => `${this.commit}:./${rel}\n`).join('') };
@@ -456,7 +596,7 @@ export class GitBaseline {
     if (!entries.length) return;
     let output;
     try {
-      output = git(this.sourceDir, ['cat-file', '--batch'], { buffer: true, input });
+      output = git(this.#git, ['cat-file', '--batch'], { buffer: true, input });
     } catch (err) {
       // A Git that gave no answer is not asked again per file: the baseline is unavailable until a ref check
       // gets an answer. A failed batch leaves show() as an individual-file fallback.
@@ -477,7 +617,7 @@ export class GitBaseline {
     const version = this.baselineVersion;
     let output;
     try {
-      output = await gitAsync(this.sourceDir, ['cat-file', '--batch'], { buffer: true, input });
+      output = await gitAsync(this.#git, ['cat-file', '--batch'], { buffer: true, input });
     } catch (err) {
       // As preload(): no answer makes the baseline unavailable, a failed batch leaves show() as the fallback.
       if (version === this.baselineVersion && !gitAnswered(err)) this.#unavailable(err);
@@ -485,8 +625,10 @@ export class GitBaseline {
     }
     if (version !== this.baselineVersion) return;
     try {
-      for (const [file, content] of parseBatch(entries, output))
-        if (!this.cache.has(file)) this.cache.set(file, content);
+      const loaded = parseBatch(entries, output);
+      // A scan may have found Git's own spelling of a file meanwhile: what was read under the other name is not its text.
+      for (const { file, rel } of entries)
+        if (!this.cache.has(file) && rel === this.#relative(this.gitFile(file))) this.cache.set(file, loaded.get(file));
     } catch {
       // As preload(): an incomplete response leaves show() as the fallback.
     }
@@ -503,16 +645,30 @@ export class GitBaseline {
     if (this.cache.has(file)) return this.cache.get(file);
     let content = null;
     try {
-      const rel = this.#relative(file);
-      if (rel) content = git(this.sourceDir, ['show', `${this.commit}:./${rel}`], { buffer: true }).toString('utf8');
+      const rel = this.#relative(this.gitFile(file));
+      if (rel) content = git(this.#git, ['show', `${this.commit}:./${rel}`], { buffer: true }).toString('utf8');
     } catch (err) {
-      if (!gitAnswered(err)) {
+      if (!this.#isAbsent(file, err)) {
         this.#unavailable(err);
         return null;
       }
     }
     this.cache.set(file, content);
     return content;
+  }
+
+  /**
+   * Whether the commit has no such file, after a read that failed with `error`. `git show` ends in the same way when it
+   * cannot write what it read (a full disk), so ls-tree is asked: it succeeds, and lists nothing for a missing file.
+   */
+  #isAbsent(file, error) {
+    if (!gitAnswered(error)) return false;
+    try {
+      const path = `:(literal)./${this.#relative(this.gitFile(file))}`;
+      return git(this.#git, ['ls-tree', '--name-only', '-z', this.commit, '--', path]) === '';
+    } catch {
+      return false;
+    }
   }
 
   #changePlan(files, forceFull = false) {
@@ -523,14 +679,18 @@ export class GitBaseline {
         : null;
     // Large save batches are cheaper as one full scan and must fit Windows' argument limit.
     if (scoped && (scoped.length > 128 || scoped.join(' ').length > 16_000)) scoped = null;
-    const targets = scoped ? scoped.map((file) => `./${file}`) : ['.'];
+    // A saved path the commit does not hold in this spelling may be a file Git spells in another letter case.
+    const targets = scoped
+      ? scoped.map((file) => (this.tree?.has(file) ? `:(literal)./${file}` : `:(literal,icase)./${file}`))
+      : ['.'];
     return {
       scoped,
       previous: this.changedSnapshot,
       commands: [
         [
-          '--literal-pathspecs',
+          '--no-literal-pathspecs',
           'diff',
+          ...(this.#git.profiled ? ['--ignore-submodules=all'] : []),
           '--no-ext-diff',
           '--no-textconv',
           '--no-renames',
@@ -541,7 +701,7 @@ export class GitBaseline {
           '--',
           ...targets,
         ],
-        ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets],
+        ['--no-literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', ...targets],
       ],
     };
   }
@@ -554,7 +714,7 @@ export class GitBaseline {
   #treePaths() {
     if (this.tree) return this.tree;
     const version = this.baselineVersion;
-    this.treeLoad ??= gitAsync(this.sourceDir, ['ls-tree', '-r', '--name-only', '-z', this.commit]).then(
+    this.treeLoad ??= gitAsync(this.#git, ['ls-tree', '-r', '--name-only', '-z', this.commit]).then(
       (output) => {
         if (version !== this.baselineVersion) return null;
         this.treeLoad = null;
@@ -576,15 +736,12 @@ export class GitBaseline {
    */
   #untrackedPossible(scoped, tree) {
     if (!tree) return true;
-    return scoped.some(
-      (rel) =>
-        !tree.has(rel) || fs.statSync(path.resolve(this.sourceDir, rel), { throwIfNoEntry: false })?.isDirectory(),
-    );
+    return scoped.some((rel) => !tree.has(rel) || isFolder(path.resolve(this.sourceDir, rel)));
   }
 
   /** Runs the commands of a change plan; settled results in the order [diff, untracked]. */
   async #scan({ scoped, commands: [diff, untracked] }) {
-    const run = (args) => gitAsync(this.sourceDir, args);
+    const run = (args) => gitAsync(this.#git, args);
     if (!scoped) return Promise.allSettled([run(diff), run(untracked)]);
     const known = this.#treePaths();
     if (known instanceof Set)
@@ -598,12 +755,24 @@ export class GitBaseline {
 
   #mergeChanges({ scoped, previous }, lists) {
     const out = new Set();
+    const listings = new Map();
     for (const list of lists) {
-      for (const rel of list.split('\0')) if (rel) out.add(path.resolve(this.sourceDir, rel));
+      for (const rel of list.split('\0')) {
+        if (!rel) continue;
+        const onDisk = diskSpelling(this.sourceDir, rel, listings);
+        const file = path.resolve(this.sourceDir, onDisk);
+        out.add(file);
+        if (onDisk === rel || this.spellings.get(file) === rel) continue;
+        // Read under the name on disk before, the file looked new.
+        this.spellings.set(file, rel);
+        this.cache.delete(file);
+      }
     }
     if (scoped) {
       const key = (file) => (process.platform === 'win32' ? file.toLowerCase() : file);
-      const roots = scoped.map((file) => key(path.resolve(this.sourceDir, file)));
+      const roots = scoped.map((file) =>
+        key(path.resolve(this.sourceDir, diskSpelling(this.sourceDir, file, listings))),
+      );
       for (const file of previous) {
         const candidate = key(file);
         if (!roots.some((root) => candidate === root || candidate.startsWith(root + path.sep))) out.add(file);
@@ -627,7 +796,7 @@ export class GitBaseline {
       if (refreshRef && !this.#refIsCurrent()) {
         this.refGeneration++;
         const before = this.#refState();
-        this.#acceptCommit(git(this.sourceDir, this.refArgs).trim());
+        this.#acceptCommit(git(this.#git, this.refArgs).trim());
         this.#recordRefState(before);
       }
       if (!this.available) return new Set();
@@ -635,7 +804,7 @@ export class GitBaseline {
       if (plan.scoped?.length === 0) return new Set(this.changedSnapshot);
       return this.#mergeChanges(
         plan,
-        plan.commands.map((args) => git(this.sourceDir, args)),
+        plan.commands.map((args) => git(this.#git, args)),
       );
     } catch (error) {
       this.#unavailable(error);
@@ -661,7 +830,7 @@ export class GitBaseline {
           const refGeneration = ++this.refGeneration;
           const before = this.#refState();
           try {
-            const commit = (await gitAsync(this.sourceDir, this.refArgs)).trim();
+            const commit = (await gitAsync(this.#git, this.refArgs)).trim();
             if (generation !== this.changeGeneration) return current();
             if (refGeneration === this.refGeneration) {
               this.#acceptCommit(commit);
@@ -731,13 +900,14 @@ const unanswered = (error) => {
  * @returns {Promise<Array<{blob: string, commit: string, date: string}> & {limited?: boolean}>} `limited` when
  *   the history holds more commits than `limit`
  */
-export async function fileVersions(sourceDir, file, { limit = 40 } = {}) {
+export async function fileVersions(sourceDir, file, { limit = 40, profiled = false } = {}) {
   const rel = relativeTo(sourceDir, file);
   if (!rel || rel.startsWith('..')) return [];
   let output;
   try {
-    output = await gitAsync(path.resolve(sourceDir), [
+    output = await gitAsync(location(path.resolve(sourceDir), profiled), [
       'log',
+      ...(profiled ? ['--no-ext-diff', '--no-textconv'] : []),
       '--all',
       '--topo-order',
       '--follow',
@@ -775,10 +945,10 @@ export async function fileVersions(sourceDir, file, { limit = 40 } = {}) {
 }
 
 /** The text of one blob; null when Git does not have it. Throws when Git could not be asked. */
-export async function blobText(sourceDir, blob) {
+export async function blobText(sourceDir, blob, profiled = false) {
   if (!OBJECT_ID.test(blob)) return null;
   try {
-    return await gitAsync(path.resolve(sourceDir), ['cat-file', 'blob', blob]);
+    return await gitAsync(location(path.resolve(sourceDir), profiled), ['cat-file', 'blob', blob]);
   } catch (error) {
     unanswered(error);
     return null;
@@ -793,8 +963,8 @@ export async function blobText(sourceDir, blob) {
  * @returns {Promise<Array<{name: string, ref: string, commit: string, date: string,
  *   blobs: Map<string, string|null>}> & {limited?: boolean}>} `blobs` is keyed by the file as given
  */
-export async function refVersions(sourceDir, files, { limit = 400 } = {}) {
-  const cwd = path.resolve(sourceDir);
+export async function refVersions(sourceDir, files, { limit = 400, profiled = false } = {}) {
+  const cwd = location(path.resolve(sourceDir), profiled);
   const rels = files.map((file) => relativeTo(sourceDir, file));
   let output;
   try {

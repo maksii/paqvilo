@@ -1,0 +1,630 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-implicit-grant",
+  "suite": "managed-certificate-parameters",
+  "oracle": {
+    "kind": "native",
+    "name": "Microsoft Power Pages",
+    "version": "site package 9.8.9.29",
+    "scope": "Two signed-in browser captures with a trusted MANAGED certificate. Exercises case-insensitive query and form binding, form precedence, duplicated parameters, Unicode state and nonce, and registered-client validation."
+  },
+  "captures": [
+    {
+      "id": "parameter-binding-1-1796982867810",
+      "sha256": "2bf3365a16bc70257f83796154523d793a615791f62e1cd0d0ef1709308fac53",
+      "capturedAt": "2026-12-11"
+    },
+    {
+      "id": "parameter-binding-2-1796982878709",
+      "sha256": "9e875102fe86def526dab283cb8215d0deb60ed0669cc3dfeadc6d937738284f",
+      "capturedAt": "2026-12-11"
+    }
+  ],
+  "cases": [
+    {
+      "id": "exact",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=query&nonce=query&response_type=token",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "query",
+        "errorId": null,
+        "nonce": "query",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "queryCase",
+      "input": {
+        "path": "/_services/auth/token?CLIENT_ID=paqvilo-guide&State=query&NONCE=query&Response_Type=token",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "query",
+        "errorId": null,
+        "nonce": "query",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "formCase",
+      "input": {
+        "path": "/_services/auth/token",
+        "form": {
+          "CLIENT_ID": "paqvilo-guide",
+          "State": "form",
+          "NONCE": "form",
+          "Response_Type": "token"
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "form",
+        "errorId": null,
+        "nonce": "form",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "combined",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=query&nonce=query&response_type=token",
+        "form": {
+          "client_id": "paqvilo-guide",
+          "state": "form",
+          "nonce": "form",
+          "response_type": "token"
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "form",
+        "errorId": null,
+        "nonce": "form",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "combinedQueryClient",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide",
+        "form": {
+          "client_id": "invented-not-registered"
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": "PortalSTS0001",
+        "nonce": null,
+        "audience": null,
+        "applicationId": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "combinedFormClient",
+      "input": {
+        "path": "/_services/auth/token?client_id=invented-not-registered",
+        "form": {
+          "client_id": "paqvilo-guide"
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "combinedResponseType",
+      "input": {
+        "path": "/_services/auth/token?response_type=token",
+        "form": {
+          "response_type": "code"
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": "PortalSTS0007",
+        "nonce": null,
+        "audience": null,
+        "applicationId": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "combinedBlank",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=query&nonce=query&response_type=token",
+        "form": {
+          "client_id": "",
+          "state": "",
+          "nonce": "",
+          "response_type": ""
+        },
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": "PortalSTS0007",
+        "nonce": null,
+        "audience": null,
+        "applicationId": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "duplicateClientQuery",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&client_id=paqvilo-guide",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "duplicateClientForm",
+      "input": {
+        "path": "/_services/auth/token",
+        "form": [
+          ["client_id", "paqvilo-guide"],
+          ["client_id", "paqvilo-guide"]
+        ],
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "duplicateStateQuery",
+      "input": {
+        "path": "/_services/auth/token?state=first&STATE=second&nonce=first&NONCE=second",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "first",
+        "errorId": null,
+        "nonce": "first",
+        "audience": "",
+        "applicationId": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "duplicateStateForm",
+      "input": {
+        "path": "/_services/auth/token",
+        "form": [
+          ["state", "first"],
+          ["state", "second"],
+          ["nonce", "first"],
+          ["nonce", "second"]
+        ],
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "first",
+        "errorId": null,
+        "nonce": "first",
+        "audience": "",
+        "applicationId": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "duplicateResponseType",
+      "input": {
+        "path": "/_services/auth/token?response_type=token&response_type=token",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "",
+        "applicationId": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "emptyResponseType",
+      "input": {
+        "path": "/_services/auth/token?response_type=",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": "PortalSTS0007",
+        "nonce": null,
+        "audience": null,
+        "applicationId": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "uppercaseResponseType",
+      "input": {
+        "path": "/_services/auth/token?response_type=TOKEN",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "",
+        "applicationId": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "uppercaseClient",
+      "input": {
+        "path": "/_services/auth/token?client_id=PAQVILO-GUIDE",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "",
+        "audience": "PAQVILO-GUIDE",
+        "applicationId": "PAQVILO-GUIDE"
+      },
+      "volatile": []
+    },
+    {
+      "id": "whitespaceClient",
+      "input": {
+        "path": "/_services/auth/token?client_id=+paqvilo-guide+",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 400,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": "PortalSTS0001",
+        "nonce": null,
+        "audience": null,
+        "applicationId": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "unicodeNonce",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&nonce=m%C3%BCnchen",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": null,
+        "errorId": null,
+        "nonce": "münchen",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "latinState",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=m%C3%BCnchen",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "mÃ¼nchen",
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "unicodeState",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=%C8%9Bar%C4%83",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "ÈarÄ",
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    },
+    {
+      "id": "whitespaceState",
+      "input": {
+        "path": "/_services/auth/token?client_id=paqvilo-guide&state=+around+",
+        "method": "POST",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide",
+          "CustomCertificates/ImplicitGrantflow": "0123456789ABCDEF0123456789ABCDEF01234567"
+        },
+        "activeCertificate": "configured",
+        "signedIn": true,
+        "ajax": true,
+        "view": "parameters"
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/jwt; charset=utf-8",
+        "cacheControl": "private, no-cache, no-store, must-revalidate",
+        "state": "around",
+        "errorId": null,
+        "nonce": "",
+        "audience": "paqvilo-guide",
+        "applicationId": "paqvilo-guide"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

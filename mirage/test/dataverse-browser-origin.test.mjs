@@ -527,10 +527,17 @@ test('a single-page refresh token redeems only from its origin, and its rotation
     assert.equal(rotated.status, 200);
     assert.equal(typeof rotated.body.refresh_token, 'string');
 
+    // The used token is not revoked: it redeems again, from its own origin only, until the same 24 hours end.
+    assert.equal((await tokenBody(refreshWith(api.origin, signIn.body.refresh_token))).status, 200);
+    const elsewhere = await tokenBody(refreshWith(api.origin, signIn.body.refresh_token, fromPage()));
+    assert.deepEqual(elsewhere.body.error_codes, [9002326]);
+
     nowMs += 60 * 60 * 1000 + 1;
-    const expired = await tokenBody(refreshWith(api.origin, rotated.body.refresh_token));
-    assert.equal(expired.status, 400);
-    assert.deepEqual(expired.body.error_codes, [700082]);
+    for (const token of [rotated.body.refresh_token, signIn.body.refresh_token]) {
+      const expired = await tokenBody(refreshWith(api.origin, token));
+      assert.equal(expired.status, 400);
+      assert.deepEqual(expired.body.error_codes, [700082]);
+    }
   } finally {
     await close();
   }

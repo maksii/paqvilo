@@ -2,6 +2,7 @@
 // state. The `platform` settings contract (platform-config.mjs) validates through it without loading the query engine;
 // platform-settings.mjs re-exports validatePlatformOverrides and resolves the values of a running organization.
 import { DataError } from './data-error.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const learn = 'https://learn.microsoft.com/en-us/';
 const organization = learn + 'power-apps/developer/data-platform/organization-table';
@@ -21,6 +22,18 @@ const item = (key, { type, defaultValue, access, coverage, source, description, 
   ...extra,
 });
 
+// Organization settings that a local service reads: what they change there. The others are catalogue only.
+const SIMULATED = {
+  IsAuditEnabled: ['Audit rows of the local Dataverse API', 'Turns auditing on; a table and a column also need it on.'],
+  PluginTraceLogSetting: [
+    'Plug-in trace log rows',
+    'Plug-in runs that write a trace log row: 0 none, 1 failed runs, 2 all runs.',
+  ],
+  IsExternalSearchIndexEnabled: [
+    'Dataverse search and portal search',
+    'False turns off Dataverse search and the portal search that needs its index.',
+  ],
+};
 /** Curated feature-documented controls, not every writable Organization column. */
 export const PLATFORM_SETTINGS = Object.freeze([
   item('BypassBusinessLogicExecutionStepIdsLimit', {
@@ -55,7 +68,7 @@ export const PLATFORM_SETTINGS = Object.freeze([
     type: 'string',
     defaultValue: '',
     access: 'Organization setting',
-    coverage: 'Annotation and ActivityMimeAttachment writes',
+    coverage: 'Annotation, ActivityMimeAttachment and file column writes',
     source: fileTypes,
     description:
       'Semicolon-separated blocked extensions, without dots. Empty local default; use the organization row or an override for the actual environment list.',
@@ -96,9 +109,10 @@ export const PLATFORM_SETTINGS = Object.freeze([
       type,
       defaultValue: null,
       access: 'Organization setting',
-      coverage: 'Catalogue only; behaviour not simulated',
+      coverage: SIMULATED[key]?.[0] ?? 'Catalogue only; behaviour not simulated',
       source: organization,
       description:
+        SIMULATED[key]?.[1] ??
         'Feature-documented organization option. Stored and reported for scenario provenance; changing it does not invent the associated service.',
       extra: {
         column,
@@ -178,12 +192,16 @@ export const PLATFORM_SETTINGS = Object.freeze([
   }),
 ]);
 const definitions = new Map(PLATFORM_SETTINGS.map((x) => [x.key, x]));
+const LISTED_AT = 'GET /_sim/api/platform-settings and schemas/catalogue.schema.json (platform) list all of them.';
+/** The refusal of a platform setting that does not exist. */
+export const unknownPlatformSetting = (key) =>
+  'Unknown platform setting: ' + key + expectedKeys(definitions.keys(), { name: key, listedAt: LISTED_AT });
 export function validatePlatformOverrides(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new DataError('Platform overrides must be an object.', 400, 'InvalidPlatformSetting');
   for (const [key, v] of Object.entries(value)) {
     const d = definitions.get(key);
-    if (!d) throw new DataError('Unknown platform setting: ' + key, 400, 'InvalidPlatformSetting');
+    if (!d) throw new DataError(unknownPlatformSetting(key), 400, 'InvalidPlatformSetting');
     if (
       (d.type === 'integer' && (!Number.isSafeInteger(v) || v < d.min || v > d.max)) ||
       (d.type === 'boolean' && typeof v !== 'boolean') ||

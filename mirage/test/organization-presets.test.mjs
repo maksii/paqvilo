@@ -102,6 +102,32 @@ test('a preset replacing a plug-in table keeps the steps the Solution seeded und
   );
 });
 
+test('a preset without workflows keeps the Solution workflows and their activations', () => {
+  const previous = {
+    // A lookup of a Solution table names the workflow table, so its mapping comes from the Solution.
+    mappings: { workflow: { logicalName: 'workflow', idColumn: 'workflowid' } },
+    tables: {
+      workflow: [
+        { workflowid: 'a', name: 'Solution definition' },
+        { workflowid: 'b', name: 'Solution activation', parentworkflowid: { id: 'a', logical_name: 'workflow' } },
+        { workflowid: 'c', name: 'runtime definition' },
+      ],
+    },
+    dataverse: { sourceSeeded: { workflow: ['a'] } },
+  };
+  const names = (preset) =>
+    preserveOrganizationPresetSections(previous, preset, structuredClone(preset)).tables.workflow.map(
+      (row) => row.name,
+    );
+  assert.deepEqual(names({ tables: {} }), ['Solution definition', 'Solution activation']);
+  const row = { workflowid: 'd', name: 'preset definition' };
+  assert.deepEqual(names({ tables: { workflow: [row] } }), [
+    'Solution definition',
+    'Solution activation',
+    'preset definition',
+  ]);
+});
+
 test('preserving exported rows detaches mutable data without serializing source XML again', () => {
   const xml = '<form>' + 'Invented text \u0394 '.repeat(10000) + '</form>';
   const previous = {

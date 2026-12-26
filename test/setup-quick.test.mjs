@@ -1,3 +1,4 @@
+// @test-kind contract: Quick setup discovers and edits the local workspace and its startup choices.
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 // Quick setup (lense/setup/quick.mjs, preview.mjs): export detection, the documents and edits it writes, and the guards of
 // the preview operation endpoint.
@@ -20,6 +21,29 @@ async function folder(t, files) {
   }
   return root;
 }
+test('startup edits preserve timing, require effective changes and never carry an old linked opt-in to new data', () => {
+  const site = { id: 'one', mirage: { preset: 'old' } };
+  const linked = { preset: 'other', presetMode: 'bootstrap', presetConfiguration: 'apply' };
+  const target = targetOf({ sites: [site], layers: { 'project:one': { values: linked } } }, site.id);
+  assert.equal(target.presetMode, 'bootstrap');
+  assert.deepEqual(dataEdits(target, { preset: 'old', presetMode: 'bootstrap' }), []);
+  assert.throws(() => dataEdits(target, { preset: 'next', presetConfiguration: 'data-only' }), /linked project/);
+  assert.deepEqual(dataEdits(target, { preset: 'old', presetMode: 'always', presetConfiguration: 'apply' }), [
+    { op: 'set', path: ['sites', 'one', 'mirage', 'presetMode'], value: 'always' },
+  ]);
+  const project = targetOf({ kind: 'project', settings: { mirage: { preset: 'old', presetConfiguration: 'apply' } } });
+  assert.deepEqual(dataEdits(project, { preset: 'next' }), [
+    { op: 'set', path: ['preset'], value: 'next' },
+    { op: 'set', path: ['presetMode'], value: 'bootstrap' },
+    { op: 'set', path: ['presetConfiguration'], value: 'data-only' },
+  ]);
+  assert.deepEqual(dataEdits(project, { preset: 'old', presetMode: 'always', presetConfiguration: 'apply' }), []);
+  const local = targetOf({ sites: [{ ...site, personalStartup: ['preset'] }] }, site.id);
+  assert.throws(() => dataEdits(local, { preset: 'next' }), /personal/);
+  assert.deepEqual(dataEdits(local, { preset: '', presetMode: 'always', layer: 'personal' }), [
+    { op: 'set', path: ['sites', 'one', 'mirage', 'preset'], value: null },
+  ]);
+});
 const EXPORTS = {
   'exports/site/website.yml': 'adx_websiteid: invented\nadx_name: Invented Site\n',
   'exports/site/web-pages/home/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
@@ -124,6 +148,15 @@ test('quick setup finds portal exports, Solutions and pack modules, written as t
   await assert.rejects(listFolders({ directory: root, folder: 'missing' }), /cannot be opened/);
 });
 
+test('the folder picker opens a path that Windows copied in double quotes', async (t) => {
+  const dir = await folder(t, { 'exports/site/website.yml': 'adx_websiteid: site' });
+  const listed = (platform, text) => listFolders({ directory: dir, folder: text, platform });
+  assert.equal((await listed('win32', `"${dir}"`)).path, dir);
+  assert.equal((await listed('win32', dir)).path, dir);
+  await assert.rejects(listed('win32', `""${dir}""`), /cannot be opened/, 'one pair only');
+  await assert.rejects(listed('linux', `"${dir}"`), /cannot be opened/, 'a quote can belong to a name there');
+});
+
 test('a created project and quick edits use the found exports, a local address and dry run', async () => {
   const candidates = {
     portals: [{ value: 'exports/site' }],
@@ -131,7 +164,10 @@ test('a created project and quick edits use the found exports, a local address a
     packs: [{ value: './data/pack.mjs' }],
   };
   const all = { website: true, modelDriven: true, canvas: true, api: false };
-  const catalogue = createDocument({ parts: all, name: 'invented', candidates, port: 8801 });
+  const unselected = createDocument({ parts: all, name: 'invented', candidates, port: 8801 });
+  assert.equal(unselected.sites.invented.mirage.dataPacks, undefined, 'discovery alone never registers a module');
+  const packPaths = ['./data/pack.mjs'];
+  const catalogue = createDocument({ parts: all, name: 'invented', candidates, port: 8801, packPaths });
   assert.deepEqual(catalogue.sites.invented, {
     source: 'exports/site',
     defaultEnv: 'local',
@@ -161,8 +197,8 @@ test('a created project and quick edits use the found exports, a local address a
   );
   // Parts combine: a website with the API and without model-driven or canvas apps switches those surfaces off.
   assert.deepEqual(
-    createDocument({ parts: { website: true, api: true }, name: 'invented', candidates, port: 8801 }).sites.invented
-      .mirage,
+    createDocument({ parts: { website: true, api: true }, name: 'invented', candidates, port: 8801, packPaths }).sites
+      .invented.mirage,
     {
       port: 8801,
       runtime: { kind: 'power-pages' },
@@ -314,6 +350,7 @@ test('a created project and quick edits use the found exports, a local address a
   ]);
 });
 
+// @test-kind security: only a verified client can request an approved action on a known target.
 test('preview operations need the setup token, a known action and a configured target', async (t) => {
   const directory = await folder(t, {
     'paqvilo.config.yml':
@@ -335,6 +372,12 @@ test('preview operations need the setup token, a known action and a configured t
   assert.equal((await post({ action: 'start', site: 'invented' }, null)).status, 403);
   assert.equal((await post({ action: 'deploy', site: 'invented' })).status, 400);
   assert.equal((await post({ action: 'start', site: 'other' })).status, 400);
+  assert.equal((await post({ action: 'stop', site: 'invented' }, null)).status, 403);
+  assert.equal(
+    (await post({ action: 'stop', site: 'invented', pid: process.pid })).status,
+    409,
+    'no such preview runs',
+  );
   const status = await (await fetch(new URL('api/preview', server.url))).json();
   assert.deepEqual(status, { sessions: [], operation: null });
   assert.equal(

@@ -10,11 +10,23 @@
 // a rollup query on a missing row does not restrict, and the time window is the goal's own dates (no entityfordateattribute join).
 import { DataError } from './data-error.mjs';
 import { argsOf, idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
-import { readMessageRecords } from './dataverse-message-context.mjs';
+import { readMessageRecords, tablePrivilegeCheck } from './dataverse-message-context.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';
-import { privilegeName } from './dataverse-security.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { unsupportedTable } from './dataverse-operation-signatures.mjs';
+
+// The tables CalculatePrice prices (Learn CalculatePriceRequest): the sales records and their product lines.
+const PRICED_TABLES = new Set([
+  'opportunity',
+  'opportunityproduct',
+  'quote',
+  'quotedetail',
+  'salesorder',
+  'salesorderdetail',
+  'invoice',
+  'invoicedetail',
+]);
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
@@ -57,6 +69,9 @@ function authorizeGoals(api, c, plan) {
 
 function operations(api) {
   const { store } = api;
+  // A sales message comes with the sales tables: without its table the organization does not have the message (recorded
+  // 2026-12-23, two runs).
+  const without = (table) => () => !store.state.mappings[table];
   const rowsOf = (logical) => store.state.tables[logical] ?? [];
   const mappingOf = (logical) => {
     try {
@@ -71,12 +86,7 @@ function operations(api) {
     return rowsOf(logical).find((row) => sameId(row[mapping.idColumn], id)) ?? null;
   };
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   // The handler another module registered (Book, InstantiateTemplate, SendEmail), called with a context of its own.
   const handlerOf = (name, binding = 'unbound', entity) => {
     const op = api.registry.find({ name, kind: 'action', binding, entity });
@@ -275,20 +285,22 @@ function operations(api) {
   // The appointment is booked by the Book handler from the Target's own fields. The Exchange attachment parameters are ignored.
   async function immediateBook(c) {
     const booked = await handlerOf('Book')({ ...c, body: { ...argsOf(c).Target }, params: {} });
-    return { ValidationResult: booked.body.ValidationResult, Notifications: [] };
+    const { TraceInfo, ...result } = booked.body.ValidationResult;
+    return { ValidationResult: { ...result, TraceInfo: TraceInfo ?? { ErrorInfoList: [] } }, Notifications: [] };
   }
 
+  // Only the priced tables have a CalculatePrice processor; any other table is the platform's unsupported-table answer.
   function calculatePrice(c) {
     const { logical, id } = refOf(argsOf(c), 'Target');
-    // A table the store does not hold (opportunity, quote and the other price tables absent natively) has no price to compute.
+    if (!PRICED_TABLES.has(logical)) throw unsupportedTable('CalculatePrice', logical);
     if (!mappingOf(logical)) throw notFound(logical, id);
     return undefined;
   }
 
+  // No rule can exist (convertrule is absent natively), so nothing is applied and the Target row is not read.
   function applyRecordCreation(c) {
     const { logical, id } = refOf(argsOf(c), 'Target');
-    if (!mappingOf(logical) || !rowIn(logical, id)) throw notFound(logical, id);
-    // No rule can exist (convertrule is absent natively), so nothing is applied.
+    if (!mappingOf(logical)) throw notFound(logical, id);
     return undefined;
   }
 
@@ -691,6 +703,7 @@ function operations(api) {
     // the written actualvalue.
     {
       name: 'WinQuote',
+      absent: without('quote'),
       kind: 'action',
       binding: 'unbound',
       signature: {
@@ -703,6 +716,7 @@ function operations(api) {
     },
     {
       name: 'ConvertQuoteToSalesOrder',
+      absent: without('quote'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -716,6 +730,7 @@ function operations(api) {
     },
     {
       name: 'ConvertSalesOrderToInvoice',
+      absent: without('salesorder'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -729,6 +744,7 @@ function operations(api) {
     },
     {
       name: 'GenerateQuoteFromOpportunity',
+      absent: without('opportunity'),
       kind: 'function',
       binding: 'unbound',
       signature: {
@@ -742,6 +758,7 @@ function operations(api) {
     },
     {
       name: 'QualifyLead',
+      absent: () => store.state.mappings.lead?.standIn === true && !store.state.tables.lead?.length,
       kind: 'action',
       binding: 'entity',
       entity: 'lead',
@@ -763,6 +780,7 @@ function operations(api) {
     },
     {
       name: 'CalculateActualValueOpportunity',
+      absent: without('opportunity'),
       kind: 'function',
       binding: 'unbound',
       signature: { params: [['OpportunityId', 'Edm.Guid']], response: [['Value', 'Edm.Decimal']] },
@@ -792,6 +810,7 @@ const leadStandIn = () => ({
   nameColumn: 'fullname',
   userConfigured: true,
   dataverseOnly: true,
+  standIn: true,
   tableType: 'Standard',
   fields: {
     leadid: { dataverseType: 'uniqueidentifier' },
@@ -850,4 +869,10 @@ function describe() {
   };
 }
 
-export const EXTENSION = { name: 'dataverse-addon-d365', install, reset, describe };
+export const EXTENSION = {
+  name: 'dataverse-addon-d365',
+  install,
+  reset,
+  seedMappings: (api) => seedLead(api.store),
+  describe,
+};

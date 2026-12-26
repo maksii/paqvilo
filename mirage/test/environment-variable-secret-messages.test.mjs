@@ -1,3 +1,4 @@
+// @test-kind contract+security: local secret message statuses and reference-only metadata, including simulator administration.
 // RetrieveEnvironmentVariableSecretValue through api.secrets (secret-resolver.mjs): resolved, denied, missing, unbound,
 // expired, wrong type and the 501 without a secrets configuration; metadata reads and the /_sim environment table carry
 // the reference only.
@@ -61,12 +62,13 @@ async function setup() {
   api.runAtomic = (fn) => runAtomic(api, fn);
   install(api);
   const admin = principals.byObjectId(ADMIN_OID);
-  const call = (name, { kind = 'action', params, body } = {}) => {
+  const call = (name, { kind = 'action', params, body, connectorCall = false } = {}) => {
     const op = api.registry.find({ name, kind, binding: 'unbound' });
     return Promise.resolve().then(() =>
       op.handle({
         user: admin,
         caller: null,
+        connectorCall,
         params,
         body,
         identity: { admin: true },
@@ -89,14 +91,30 @@ async function setup() {
     });
   return { api, store, admin, call, secrets };
 }
-const secretValue = (t, name = 'fx_Key') =>
-  t.call('RetrieveEnvironmentVariableSecretValue', { body: { EnvironmentVariableName: name } });
+// The call of a flow's Dataverse connector, the only one that gets a value.
+const secretValue = (t, name = 'fx_Key', connectorCall = true) =>
+  t.call('RetrieveEnvironmentVariableSecretValue', { body: { EnvironmentVariableName: name }, connectorCall });
+
+// @test-kind observation: recorded on hosted Dataverse, 2026-12-23, two runs: a direct call is refused for every caller and variable, also one that a flow could read
+test('a direct call for a secret value is refused, whatever the variable is', async () => {
+  const t = await setup();
+  for (const secrets of [undefined, t.secrets({ allow: [t.admin.systemuserid] })]) {
+    t.api.secrets = secrets;
+    for (const name of ['fx_Key', 'fx_Plain', 'fx_Missing', ''])
+      await assert.rejects(
+        secretValue(t, name, false),
+        (e) => e.status === 403 && e.details?.innerCode === '0x80040256' && e.message === 'Access Denied.',
+        name,
+      );
+  }
+});
 
 test('without a secrets configuration the secret value stays not simulated (501)', async () => {
   const t = await setup();
   await assert.rejects(secretValue(t), (e) => e.status === 501 && e.details?.innerCode === '0x80040216');
 });
 
+// The status and code of each refusal, and the expired secret that is read, are recorded (flow-secret-value.test.mjs).
 test('the secret value resolves for an allowed caller and each refusal has its status', async () => {
   const t = await setup();
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
@@ -105,30 +123,38 @@ test('the secret value resolves for an allowed caller and each refusal has its s
   assert.equal(answer.body.EnvironmentVariableSecretValue, VALUE);
   assert.match(answer.body['@odata.context'], /RetrieveEnvironmentVariableSecretValueResponse$/);
 
+  const EXPIRED = { expiresOn: '2026-01-01T00:00:00Z' };
+  const refused = (e) =>
+    e.status === 400 &&
+    e.details?.innerCode === '0x80040216' &&
+    !JSON.stringify([e.message, e.details]).includes(VALUE);
   const cases = [
-    [t.secrets({}), 403],
-    [t.secrets({ allow: [t.admin.systemuserid] }, { env: {} }), 404],
-    [t.secrets({ allow: [t.admin.systemuserid], expiresOn: '2026-01-01T00:00:00Z' }), 400],
-    [createSecretResolver({ secrets: {} }), 404],
+    ['denied', t.secrets({})],
+    ['expired and denied', t.secrets(EXPIRED)],
+    ['disabled', t.secrets({ allow: [t.admin.systemuserid], disabled: true })],
+    ['missing', t.secrets({ allow: [t.admin.systemuserid] }, { env: {} })],
+    ['expired and missing', t.secrets({ allow: [t.admin.systemuserid], ...EXPIRED }, { env: {} })],
+    ['unbound', createSecretResolver({ secrets: {} })],
   ];
-  for (const [resolver, status] of cases) {
+  for (const [title, resolver] of cases) {
     t.api.secrets = resolver;
-    await assert.rejects(
-      secretValue(t),
-      (e) => e.status === status && !String(e.message).includes(VALUE),
-      `status ${status}`,
-    );
+    await assert.rejects(secretValue(t), refused, title);
   }
+  t.api.secrets = t.secrets({ allow: [t.admin.systemuserid], ...EXPIRED });
+  assert.equal((await secretValue(t)).body.EnvironmentVariableSecretValue, VALUE);
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
-  await assert.rejects(secretValue(t, 'fx_Plain'), (e) => e.status === 400);
-  await assert.rejects(secretValue(t, 'fx_Missing'), (e) => e.status === 404);
+  await assert.rejects(secretValue(t, 'fx_Plain'), refused);
+  await assert.rejects(secretValue(t, 'fx_Missing'), refused);
 });
 
 test('RetrieveEnvironmentVariables and OData environmentvariablevalues reads return the reference, never the value', async () => {
   const t = await setup();
   t.api.secrets = t.secrets({ allow: [t.admin.systemuserid] });
   const listed = await t.call('RetrieveEnvironmentVariables', { kind: 'function' });
-  assert.equal(listed.body.value.find((row) => row.schemaname === 'fx_Key').value, REFERENCE);
+  assert.equal(
+    listed.body.value.find((row) => row.schemaname === 'fx_Key').environmentvariablevalue1_x002e_value,
+    REFERENCE,
+  );
   const path = '/api/data/v9.2/environmentvariablevalues';
   const read = await t.api.records.handle({
     method: 'GET',
@@ -187,6 +213,18 @@ test('the /_sim environment table carries no value for secret definitions', asyn
       environmentvariabledefinition: [
         { environmentvariabledefinitionid: 'def-key', schemaname: 'fx_Key', type: 100000005, secretstore: 0 },
         {
+          environmentvariabledefinitionid: 'def-invalid',
+          schemaname: 'fx_Invalid',
+          type: 100000005,
+          defaultvalue: VALUE,
+        },
+        {
+          environmentvariabledefinitionid: 'def-current',
+          schemaname: 'fx_Current',
+          type: 100000005,
+          defaultvalue: REFERENCE,
+        },
+        {
           environmentvariabledefinitionid: 'def-store',
           schemaname: 'fx_Stored',
           type: 100000000,
@@ -202,6 +240,7 @@ test('the /_sim environment table carries no value for secret definitions', asyn
       ],
       environmentvariablevalue: [
         { environmentvariablevalueid: 'val-key', environmentvariabledefinitionid: 'def-key', value: REFERENCE },
+        { environmentvariablevalueid: 'val-current', environmentvariabledefinitionid: 'def-current', value: VALUE },
       ],
     },
     permissions: [],
@@ -226,12 +265,14 @@ test('the /_sim environment table carries no value for secret definitions', asyn
     version: null,
     expiresOn: null,
   });
-  for (const name of ['fx_Key', 'fx_Stored']) {
+  for (const name of ['fx_Key', 'fx_Stored', 'fx_Invalid', 'fx_Current']) {
     assert.equal(byName[name].secret, true);
     assert.equal('value' in byName[name], false);
     assert.equal('effectiveValue' in byName[name], false);
   }
   assert.equal(byName.fx_Stored.reference, null);
+  assert.equal(byName.fx_Invalid.reference, null);
+  assert.equal(byName.fx_Current.reference, null);
   assert.equal(byName.fx_Plain.effectiveValue, 'plain');
   assert.doesNotMatch(text, new RegExp(VALUE));
 });

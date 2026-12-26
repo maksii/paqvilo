@@ -19,15 +19,28 @@ import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
 
-test('inactive-parent permission replay is an explicit site observation requiring evidence', () => {
-  assert.throws(() => observedConfig({ tablePermissionOrphans: 'unrestricted' }), /evidence must name/);
+test('Web API primitive headers use the same validation as general API headers', () => {
+  const headers = { webApiValue: { 'Cache-Control': ' no-cache ' } };
+  const parsed = { headers: { webApiValue: { 'cache-control': 'no-cache' } } };
+  assert.deepEqual(observedConfig({ headers, evidence: 'Raw property fixture' }), parsed);
+  assert.deepEqual(observedConfig({ headers }), parsed);
+  assert.throws(
+    () => observedConfig({ headers: { webApiValue: { 'Cache-Control': 'no-cache\r\nX-Bad: value' } }, evidence: 'e' }),
+    /headers\.webApiValue\.Cache-Control must be a header name with a one-line value/,
+  );
+});
+
+test('inactive-parent permission replay is an explicit site observation', () => {
+  assert.deepEqual(observedConfig({ tablePermissionOrphans: 'unrestricted' }), {
+    tablePermissionOrphans: 'unrestricted',
+  });
   assert.throws(
     () => observedConfig({ tablePermissionOrphans: 'global', evidence: 'Invented observation' }),
     /must be closed or unrestricted/,
   );
   assert.deepEqual(
     observedConfig({ tablePermissionOrphans: 'unrestricted', evidence: 'Invented inactive-parent capture' }),
-    { tablePermissionOrphans: 'unrestricted', evidence: 'Invented inactive-parent capture' },
+    { tablePermissionOrphans: 'unrestricted' },
   );
 });
 
@@ -255,6 +268,10 @@ test('project serve CLI starts isolated loopback servers for every portal', asyn
     );
     assert.equal(new Set(result.portals.map((portal) => path.dirname(portal.stateFile))).size, 2);
     for (const portal of result.portals) {
+      assert.deepEqual(portal.emptySolutionRoots, [
+        path.join(root, 'solutions', 'base'),
+        path.join(root, 'solutions', 'site'),
+      ]);
       const response = await fetch(portal.adminUrl, { signal: t.signal });
       assert.equal(response.status, 200);
       assert.equal(await fs.stat(portal.stateFile).then((stat) => stat.isFile()), true);
@@ -425,6 +442,11 @@ test('project serve exposes the resolved project and falls back to the default r
     const result = await server.started;
     assertStartupStreams(server);
     assert.equal(result.stateFile, path.join(root, '.state', 'catalog', 'state.json'));
+    assert.deepEqual(
+      result.emptySolutionRoots,
+      [path.join(root, 'solutions', 'base')],
+      'the start names an empty root',
+    );
     const state = await (await fetch(new URL('/__sim/api/state?summary=1', result.url), { signal: t.signal })).json();
     assert.equal(state.status.project.configFile, configPath);
     assert.equal(state.status.project.portal, 'catalog');
@@ -439,7 +461,7 @@ test('project serve exposes the resolved project and falls back to the default r
   }
 });
 
-test('portals record observed site behaviour with its evidence; observations are validated', async (t) => {
+test('portals record observed site behaviour; observations are validated', async (t) => {
   const root = await workspace(t);
   const file = path.join(root, 'mirage.project.json');
   await fs.writeFile(
@@ -459,23 +481,20 @@ test('portals record observed site behaviour with its evidence; observations are
   const project = await loadProjectConfig(file);
   assert.deepEqual(
     project.portals.map((portal) => portal.observed),
-    [{ loginPath: '/SignIn', evidence: 'parity/live-signin-redirect.json' }, null],
+    [{ loginPath: '/SignIn' }, null],
   );
   assert.deepEqual(projectSummary(project, 'catalog').portals[0].observed, {
     loginPath: '/SignIn',
-    evidence: 'parity/live-signin-redirect.json',
   });
   assert.equal(observedConfig(undefined), null);
   assert.equal(observedConfig({ evidence: 'only evidence' }), null);
   // Web API and data observations  share the mechanism; absent keys stay absent.
   assert.deepEqual(observedConfig({ webApiInnerError: 'all-errors', evidence: 'fixture/reports/inner-errors.json' }), {
     webApiInnerError: 'all-errors',
-    evidence: 'fixture/reports/inner-errors.json',
   });
   assert.deepEqual(observedConfig({ anonymousDataAccess: 'blocked', loginPath: '/SignIn', evidence: 'e' }), {
     loginPath: '/SignIn',
     anonymousDataAccess: 'blocked',
-    evidence: 'e',
   });
   assert.throws(
     () => observedConfig({ webApiInnerError: 'some', evidence: 'e' }),
@@ -487,37 +506,25 @@ test('portals record observed site behaviour with its evidence; observations are
   );
   assert.deepEqual(observedConfig({ redirect301: 'temporary', evidence: 'fixture/redirect-wire.json' }), {
     redirect301: 'temporary',
-    evidence: 'fixture/redirect-wire.json',
   });
   assert.throws(
     () => observedConfig({ redirect301: 'permanent', evidence: 'e' }),
     /observed\.redirect301 must be configured or temporary/,
   );
-  assert.throws(
-    () => observedConfig({ redirect301: 'temporary' }),
-    /observed\.evidence must name the observation behind redirect301/,
-  );
-  assert.throws(
-    () => observedConfig({ webApiInnerError: 'all-errors' }),
-    /observed\.evidence must name the observation behind webApiInnerError/,
-  );
+  assert.deepEqual(observedConfig({ redirect301: 'temporary' }), { redirect301: 'temporary' });
+  assert.deepEqual(observedConfig({ webApiInnerError: 'all-errors' }), { webApiInnerError: 'all-errors' });
   // The Web API wildcard exemption (Webapi/<table>/fields = "*") is an observation too.
   assert.deepEqual(observedConfig({ webApiWildcard: 'exempt', evidence: 'fixture/reports/wildcard.json' }), {
     webApiWildcard: 'exempt',
-    evidence: 'fixture/reports/wildcard.json',
   });
   assert.deepEqual(observedConfig({ webApiWildcard: 'enforced', evidence: 'e' }), {
     webApiWildcard: 'enforced',
-    evidence: 'e',
   });
   assert.throws(
     () => observedConfig({ webApiWildcard: 'allowed', evidence: 'e' }),
     /observed\.webApiWildcard must be enforced or exempt/,
   );
-  assert.throws(
-    () => observedConfig({ webApiWildcard: 'exempt' }),
-    /observed\.evidence must name the observation behind webApiWildcard/,
-  );
+  assert.deepEqual(observedConfig({ webApiWildcard: 'exempt' }), { webApiWildcard: 'exempt' });
   // Response headers the platform adds per kind (page, webFile); names are lower-cased.
   assert.deepEqual(
     observedConfig({
@@ -532,17 +539,16 @@ test('portals record observed site behaviour with its evidence; observations are
         page: { 'x-content-type-options': 'nosniff' },
         webFile: { 'access-control-allow-origin': 'https://app.powerbi.com' },
       },
-      evidence: 'wave3/report.json',
     },
   );
   assert.equal(observedConfig({ headers: { page: {} }, evidence: 'e' }), null);
   assert.throws(
     () => observedConfig({ headers: { api: { a: 'b' } }, evidence: 'e' }),
-    /observed\.headers\.api must be page, webFile or webApi/,
+    /observed\.headers\.api must be page, webFile, webApi or webApiValue/,
   );
   assert.throws(
     () => observedConfig({ headers: ['page'], evidence: 'e' }),
-    /observed\.headers must map page, webFile or webApi to headers/,
+    /observed\.headers must map page, webFile, webApi or webApiValue to headers/,
   );
   assert.deepEqual(
     observedConfig({
@@ -557,17 +563,16 @@ test('portals record observed site behaviour with its evidence; observations are
       webApiCdsErrorMessage: 'Common Data Service error occurred.',
       webApiAntiForgery: 'decryption-401',
       webApiReferenceErrors: 'unexpected',
-      evidence: 'loopback-fixture',
     },
   );
   assert.throws(() => observedConfig({ webApiAntiForgery: 'any', evidence: 'e' }), /observed.webApiAntiForgery/);
-  assert.throws(() => observedConfig({ webApiReferenceErrors: 'unexpected' }), /evidence/);
-  assert.throws(() => observedConfig({ webApiInvalidDate: 'crm-minimum' }), /evidence/);
+  assert.equal(observedConfig({ webApiReferenceErrors: 'unexpected' }).webApiReferenceErrors, 'unexpected');
+  assert.equal(observedConfig({ webApiInvalidDate: 'crm-minimum' }).webApiInvalidDate, 'crm-minimum');
   assert.equal(
     observedConfig({ webApiInvalidDate: 'crm-minimum', evidence: 'loopback' }).webApiInvalidDate,
     'crm-minimum',
   );
-  assert.throws(() => observedConfig({ liquidDecimalStringMultiply: 'convert' }), /evidence/);
+  assert.equal(observedConfig({ liquidDecimalStringMultiply: 'convert' }).liquidDecimalStringMultiply, 'convert');
   assert.equal(
     observedConfig({ liquidDecimalStringMultiply: 'convert', evidence: 'loopback/math.json' })
       .liquidDecimalStringMultiply,
@@ -577,7 +582,7 @@ test('portals record observed site behaviour with its evidence; observations are
     () => observedConfig({ liquidDecimalStringMultiply: 'coerce', evidence: 'loopback' }),
     /liquidDecimalStringMultiply must be dotliquid or convert/,
   );
-  assert.throws(() => observedConfig({ liquidTimesDispatch: 'observed' }), /evidence/);
+  assert.equal(observedConfig({ liquidTimesDispatch: 'observed' }).liquidTimesDispatch, 'observed');
   assert.equal(
     observedConfig({ liquidTimesDispatch: 'observed', evidence: 'loopback/dispatch.json' }).liquidTimesDispatch,
     'observed',
@@ -601,7 +606,7 @@ test('portals record observed site behaviour with its evidence; observations are
     liquidEditableMetadata: 'observed',
     liquidMissingData: 'empty',
   })) {
-    assert.throws(() => observedConfig({ [key]: value }), /evidence/);
+    assert.deepEqual(observedConfig({ [key]: value }), { [key]: value });
     assert.equal(observedConfig({ [key]: value, evidence: 'loopback/observations.json' })[key], value);
     assert.throws(() => observedConfig({ [key]: 'unverified', evidence: 'loopback' }), new RegExp(key));
   }
@@ -613,10 +618,7 @@ test('portals record observed site behaviour with its evidence; observations are
     () => observedConfig({ headers: { page: { 'x-a': 'line\nbreak' } }, evidence: 'e' }),
     /must be a header name with a one-line value/,
   );
-  assert.throws(
-    () => observedConfig({ headers: { page: { 'x-a': 'b' } } }),
-    /observed\.evidence must name the observation behind headers/,
-  );
+  assert.deepEqual(observedConfig({ headers: { page: { 'x-a': 'b' } } }), { headers: { page: { 'x-a': 'b' } } });
   // The built-in Microsoft Entra provider's authority seen on the site (external sign-in).
   assert.deepEqual(
     observedConfig({
@@ -625,7 +627,6 @@ test('portals record observed site behaviour with its evidence; observations are
     }),
     {
       azureAdAuthority: 'https://login.windows.net/0f0f0f0f-1111-4222-8333-444444444444/',
-      evidence: 'signin-chain/summary.json',
     },
   );
   assert.deepEqual(
@@ -650,7 +651,7 @@ test('portals record observed site behaviour with its evidence; observations are
       /observed\.azureAdAuthority must be the observed Microsoft Entra authority of one tenant/,
       authority,
     );
-  assert.throws(() => observedConfig({ loginPath: '/SignIn' }), /observed\.evidence must name the observation/);
+  assert.deepEqual(observedConfig({ loginPath: '/SignIn' }), { loginPath: '/SignIn' });
   assert.throws(() => observedConfig({ loginPath: '//evil.example/SignIn', evidence: 'x' }), /site-relative path/);
   assert.throws(
     () => observedConfig({ loginPath: '/SignIn', evidence: 'x', casing: 'upper' }),
@@ -710,4 +711,143 @@ test('a wildcard exemption expiry is an exact UTC instant and needs an exempt ob
       () => observedConfig({ webApiWildcard: 'exempt', webApiWildcardExpiresAt: invalid, evidence }),
       /webApiWildcardExpiresAt/,
     );
+});
+
+test('standalone projects inherit a catalogue site with its personal checkout and file bases', async (t) => {
+  const root = await workspace(t);
+  const projectFile = path.join(root, 'portals', 'mirage.dataverse.project.yml');
+  const catalogue = path.join(root, 'paqvilo.config.yml');
+  await fs.writeFile(
+    catalogue,
+    `
+defaultSite: sample
+defaults:
+  mirage:
+    solutionRoots: [base]
+    platform: { QueryLinkEntityLimit: 1, evidence: Invented organization limit }
+    pluginAssemblyBuilds: builds
+    pluginSandboxAssemblies: sandbox
+    uploadedAssemblies: placeholder
+    deploymentProfiles:
+      default: sample
+      profiles:
+        sample:
+          environmentVariables: { sourceRoot: settings.json }
+    dataPacks: [{ id: suite, module: pack.mjs }]
+sites:
+  sample:
+    source: portal
+    environments: { dev: https://sample.example.test }
+  other:
+    mirage: {runtime: {kind: model-driven}, pluginAssemblyBuilds: other}
+`,
+  );
+  await fs.writeFile(path.join(root, 'paqvilo.config.local.yml'), 'sourceRoot: solutions\n');
+  await fs.writeFile(path.join(root, 'pack.mjs'), 'throw new Error("never import during config loading");');
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nruntime: {kind: dataverse-api}');
+  const project = await loadProjectConfig(projectFile);
+  assert.deepEqual(project.solutionRoots, [path.join(root, 'solutions/base')]);
+  assert.equal(project.platform.QueryLinkEntityLimit, 1);
+  assert.equal(project.pluginAssemblyBuilds, path.join(root, 'builds'));
+  assert.equal(project.pluginSandboxAssemblies, path.join(root, 'sandbox'));
+  assert.equal(project.uploadedAssemblies, 'placeholder');
+  assert.equal(project.dataverse.enabled, true);
+  assert.equal(
+    project.deploymentProfiles.profiles.sample.environmentVariables,
+    path.join(root, 'solutions/settings.json'),
+  );
+  assert.deepEqual(project.dataPacks, [{ id: 'suite', module: path.join(root, 'pack.mjs') }]);
+  await fs.writeFile(
+    projectFile,
+    'version: 2\ncatalogue: ../paqvilo.config.yml\nsite: other\npluginSandboxAssemblies: local\ndataPacks: []',
+  );
+  const other = await loadProjectConfig(projectFile);
+  assert.equal(other.runtime.kind, 'model-driven');
+  assert.equal(other.pluginAssemblyBuilds, path.join(root, 'other'));
+  assert.equal(other.pluginSandboxAssemblies, path.join(root, 'portals/local'));
+  assert.deepEqual(other.dataPacks, []);
+  const alternate = path.join(root, 'other');
+  await fs.mkdir(path.join(alternate, 'base'), { recursive: true });
+  const result = await execFileAsync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import {loadProjectConfig} from '${new URL('../lib/project-config.mjs', import.meta.url)}';
+    const project = await loadProjectConfig(process.argv[1]);
+    console.log(JSON.stringify(project.solutionRoots));
+  `,
+      projectFile,
+    ],
+    { env: { ...process.env, PAQVILO_REPO: alternate } },
+  );
+  assert.deepEqual(JSON.parse(result.stdout), [path.join(alternate, 'base')]);
+  await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nsite: unknown');
+  await assert.rejects(loadProjectConfig(projectFile), /unknown site/i);
+});
+
+test('mirage start applies the inherited deployment profile and the final forwarded preset and state', async (t) => {
+  const root = await workspace(t);
+  const bin = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
+  await fs.writeFile(
+    path.join(root, 'paqvilo.config.yml'),
+    `
+sites:
+  sample:
+    mirage:
+      runtime: {kind: dataverse-api}
+      dataverse: {enabled: true, tls: false, tds: {enabled: false}}
+      dataPacks: [./pack.mjs]
+      deploymentProfiles:
+        default: test
+        profiles:
+          test:
+            environmentVariables: profile.json
+`,
+  );
+  await fs.writeFile(path.join(root, 'profile.json'), '{"EnvironmentVariables":[]}');
+  await fs.writeFile(
+    path.join(root, 'pack.mjs'),
+    `
+    export default {
+      id: 'shared-fixtures', name: 'Shared', description: 'Inherited pack', matches: () => true,
+      presets: () => ({ b: { name: 'Forwarded', load: () => ({ tables: {} }) } }),
+    };
+  `,
+  );
+  await fs.writeFile(path.join(root, 'standalone.yml'), 'version: 2\nextends: ./paqvilo.config.yml');
+  // As npm runs it: the script gives the first preset and state, and what follows `--` is appended.
+  const script = 'paqvilo mirage start --project standalone.yml --preset a --state first.json';
+  const npm = { npm_lifecycle_event: 'start', npm_lifecycle_script: script };
+  const run = async (action, ...flags) => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [bin, 'mirage', action, '--project', 'standalone.yml', ...flags, '--json'],
+      { cwd: root, env: { ...process.env, ...npm } },
+    );
+    return JSON.parse(stdout);
+  };
+  try {
+    const started = await run(
+      'start',
+      '--preset',
+      'a',
+      '--preset=b',
+      '--state',
+      'first.json',
+      '--state',
+      'second.json',
+      '--port',
+      '0',
+    );
+    assert.equal(started.ok, true);
+    assert.equal(started.stateFile, path.join(root, 'second.json'));
+    await assert.rejects(fs.stat(path.join(root, 'first.json')), { code: 'ENOENT' });
+    const api = async (name) => (await fetch(new URL('/_sim/api/' + name, started.adminUrl))).json();
+    assert.equal((await api('status')).lastAppliedPreset.id, 'b');
+    assert.equal((await api('environment')).profileSelection.profile, 'test');
+  } finally {
+    assert.equal((await run('stop')).ok, true);
+  }
 });

@@ -580,20 +580,34 @@ export function createFragmentAssembler(onObject) {
   };
 }
 
+// Every write waits for the thread pool and the event loop, which takes long on a busy machine, so chunks are collected
+// first and written at once. FileHandle.writeFile would split a block of more than 512 KiB into several writes.
+const WRITE_CHARACTERS = 512 * 1024;
+
 export async function writeJsonStream(file, state, { stopAtBytes = Infinity } = {}) {
   const handle = await open(file, 'wx', 0o600),
     hash = createHash('sha256');
-  let bytes = 0;
+  let bytes = 0,
+    text = '';
+  const flush = async () => {
+    const block = Buffer.from(text);
+    text = '';
+    hash.update(block);
+    // A write may take less than it was given.
+    for (let written = 0; written < block.length;)
+      written += (await handle.write(block, written, block.length - written)).bytesWritten;
+  };
   try {
     for (const chunk of jsonChunks(state)) {
-      hash.update(chunk);
+      text += chunk;
       bytes += Buffer.byteLength(chunk);
-      await handle.writeFile(chunk);
-      if (bytes >= stopAtBytes) return { bytes, thresholdReached: true };
+      const stop = bytes >= stopAtBytes;
+      if (stop || text.length >= WRITE_CHARACTERS) await flush();
+      if (stop) return { bytes, thresholdReached: true };
     }
-    hash.update('\n');
+    text += '\n';
     bytes++;
-    await handle.writeFile('\n');
+    await flush();
     await handle.sync();
   } finally {
     await handle.close();

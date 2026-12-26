@@ -23,8 +23,8 @@ function readPage(queries, idColumn, labelColumn) {
   const cases = Object.entries(queries)
     .map(([variant, query]) => `{% when '${variant}' %}${query}`)
     .join('');
-  const idOutput = `{{ row.${idColumn} | json }}`;
-  const labelOutput = labelColumn ? `,"label":{{ row['${labelColumn}'] | default: '' | json }}` : '';
+  const idOutput = `"{{ row.${idColumn} }}"`;
+  const labelOutput = labelColumn ? `,"label":"{{ row['${labelColumn}'] }}"` : '';
   return (
     `{% fetchxml records %}{% case request.params.variant %}${cases}{% endcase %}{% endfetchxml %}` +
     `[{% for row in records.results.entities %}{"id":${idOutput}${labelOutput}}{% unless forloop.last %},{% endunless %}{% endfor %}]`
@@ -32,7 +32,12 @@ function readPage(queries, idColumn, labelColumn) {
 }
 
 async function startSite(t, { state, observed, source, extra, solution }) {
-  const files = monitorPortal({ name: 'Sample portal', source, fields: 'x_itemid,x_name,x_ownerid,x_count', extra });
+  const files = monitorPortal({
+    name: 'Sample portal',
+    source,
+    fields: 'x_itemid,x_name,x_ownerid,x_count,x_othercount,x_flag,x_grade,x_notes,x_rate,x_cost,x_weight,x_total',
+    extra,
+  });
   files['Main.pagetemplate.yml'] += '\nadx_usewebsiteheaderandfooter: false';
   files['Main.webtemplate.yml'] += '\nadx_mimetype: application/json';
   files['webrole.yml'] += '\n- adx_webroleid: reader\n  adx_name: Reader';
@@ -172,7 +177,7 @@ test('classic authored Liquid can traverse the mapped N:N edge for its authorize
   assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
   for (const variant of ['foreign', 'filterMismatch', 'unattributed', 'invalid', 'unrelated'])
     assert.deepEqual(await page(site, variant), [], variant);
-  const unrelatedFilter = teamQuery({ edgeFilter: inequality('x_hidden', 'other') });
+  const unrelatedFilter = teamQuery({ edgeFilter: comparison('x_hidden', 'ne', 'other') });
   assert.throws(
     () =>
       site.sim.store.fetchXml(unrelatedFilter, site.signed.identity, {
@@ -187,17 +192,20 @@ test('classic authored Liquid can traverse the mapped N:N edge for its authorize
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('ordinary row-filtered Liquid still requires a readable N:N endpoint', async (t) => {
+// @test-kind observation: recorded 2026-12-23, two runs: Liquid does not filter a joined table that the visitor may not read, and the Web API refuses it
+test('row-filtered Liquid joins an N:N endpoint without a read permission as classic Liquid does', async (t) => {
   const site = await staffSite(t);
-  assert.deepEqual(await page(site, 'self'), []);
-  assert.deepEqual(await page(site, 'projection'), []);
+  assert.deepEqual(await page(site, 'self'), [{ id: ownContact, label: '' }]);
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  for (const variant of ['foreign', 'filterMismatch', 'unattributed'])
+    assert.deepEqual(await page(site, variant), [], variant);
   const denied = await api(site, 'contacts', teamQuery());
   assert.equal(denied.status, 403, await denied.text());
 });
 
-test('classic portal Web API still checks the row grant on the mapped N:N endpoint', async (t) => {
+test('classic Liquid and portal Web API check the row grant on the mapped N:N endpoint', async (t) => {
   const site = await staffSite(t, nativeClassic, true);
-  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
+  assert.deepEqual(await page(site, 'projection'), []);
   const xml = teamQuery({ projection: '<attribute name="x_name"/>' });
   const filtered = await api(site, 'contacts', xml);
   assert.equal(filtered.status, 200);
@@ -205,6 +213,7 @@ test('classic portal Web API still checks the row grant on the mapped N:N endpoi
   await site.sim.store.transact(() => {
     site.sim.store.state.tables.x_team[0].x_ownerid = ownContact;
   });
+  assert.deepEqual(await page(site, 'projection'), [{ id: ownContact, label: 'Sample team' }]);
   const allowed = await api(site, 'contacts', xml);
   assert.equal(allowed.status, 200);
   const [{ contactid, 'team.x_name': name }] = (await allowed.json()).value;
@@ -220,24 +229,68 @@ const missingId = id(15);
 const foreignId = id(16);
 const draftQuery = (condition = '') =>
   `<fetch><entity name="x_item"><attribute name="x_itemid"/><order attribute="x_itemid"/>${condition}</entity></fetch>`;
-const inequality = (attribute, value, operator = 'ne') =>
-  `<filter><condition attribute="${attribute}" operator="${operator}" value="${value}"/></filter>`;
-const explicitNullKey = `<filter><condition attribute="x_itemid" operator="eq" value="${nullTextId}"/></filter>`;
+const comparison = (attribute, operator, value) =>
+  `<filter><condition attribute="${attribute}" operator="${operator}"${value === undefined ? '' : ` value="${value}"`}/></filter>`;
+const explicitNullKey = comparison('x_itemid', 'eq', nullTextId);
+const comparedValues = { x_count: 1, x_flag: 1, x_grade: 1, x_notes: 'Sample' };
+const numericTypes = { x_rate: 'decimal', x_cost: 'money', x_weight: 'float', x_total: 'number' };
+const numericValues = (value) => Object.fromEntries(Object.keys(numericTypes).map((column) => [column, value]));
+const literalComparisons = ['ne', 'neq', 'eq'];
+const nullChecks = ['null', 'not-null'];
 const draftQueries = {
   all: draftQuery(),
-  text: draftQuery(inequality('x_name', marker)),
-  textAlias: draftQuery(inequality('x_name', marker, 'neq')),
+  text: draftQuery(comparison('x_name', 'ne', marker)),
+  textAlias: draftQuery(comparison('x_name', 'neq', marker)),
   keyed: draftQuery(explicitNullKey),
-  keyedText: draftQuery(explicitNullKey + inequality('x_name', marker)),
-  count: draftQuery(inequality('x_count', 1)),
+  keyedText: draftQuery(explicitNullKey + comparison('x_name', 'ne', marker)),
+  ...Object.fromEntries(
+    Object.entries({ ...comparedValues, ...numericValues(1) }).flatMap(([column, value]) => [
+      ...literalComparisons.map((operator) => [column + operator, draftQuery(comparison(column, operator, value))]),
+      ...nullChecks.map((operator) => [column + operator, draftQuery(comparison(column, operator))]),
+    ]),
+  ),
+  columnComparison: draftQuery(
+    '<filter><condition attribute="x_count" operator="ne" valueof="x_othercount"/></filter>',
+  ),
+  notIn: draftQuery('<filter><condition attribute="x_count" operator="not-in"><value>1</value></condition></filter>'),
 };
 
 async function draftSite(t, observed, secured = false) {
   const state = monitorState({
     rows: [
-      { x_itemid: nullTextId, x_name: null, x_ownerid: ownContact, x_count: null },
-      { x_itemid: distinctId, x_name: 'A different title', x_ownerid: ownContact, x_count: 2 },
-      { x_itemid: markerId, x_name: marker, x_ownerid: ownContact, x_count: 1 },
+      {
+        x_itemid: nullTextId,
+        x_name: null,
+        x_ownerid: ownContact,
+        x_count: null,
+        x_othercount: 1,
+        x_flag: null,
+        x_grade: null,
+        x_notes: null,
+        ...numericValues(null),
+      },
+      {
+        x_itemid: distinctId,
+        x_name: 'A different title',
+        x_ownerid: ownContact,
+        x_count: 2,
+        x_othercount: 1,
+        x_flag: false,
+        x_grade: 2,
+        x_notes: 'Different notes',
+        ...numericValues(2),
+      },
+      {
+        x_itemid: markerId,
+        x_name: marker,
+        x_ownerid: ownContact,
+        x_count: 1,
+        x_othercount: 1,
+        x_flag: true,
+        x_grade: 1,
+        x_notes: 'Sample',
+        ...numericValues(1),
+      },
       { x_itemid: emptyId, x_name: '', x_ownerid: ownContact },
       { x_itemid: missingId, x_ownerid: ownContact },
       { x_itemid: foreignId, x_name: null, x_ownerid: foreignContact, x_count: null },
@@ -247,6 +300,17 @@ async function draftSite(t, observed, secured = false) {
     x_name: { dataverseType: 'nvarchar', ...(secured ? { columnMetadata: { isSecured: true } } : {}) },
     x_ownerid: { dataverseType: 'lookup', target: 'contact' },
     x_count: { dataverseType: 'int' },
+    x_othercount: { dataverseType: 'int' },
+    x_flag: { dataverseType: 'bit' },
+    x_grade: {
+      dataverseType: 'picklist',
+      options: [
+        { value: 1, label: 'First' },
+        { value: 2, label: 'Second' },
+      ],
+    },
+    x_notes: { dataverseType: 'ntext' },
+    ...Object.fromEntries(Object.entries(numericTypes).map(([column, dataverseType]) => [column, { dataverseType }])),
   };
   if (secured) {
     state.mappings.x_item.nameColumn = 'x_title';
@@ -283,7 +347,6 @@ async function verifyBoundaries(site, expectedText) {
     ['textAlias', expectedText],
     ['keyed', [nullTextId]],
     ['keyedText', expectedText.filter((id) => id === nullTextId)],
-    ['count', [distinctId]],
   ])
     await expectDraftIds(site, variant, expected);
 }
@@ -324,6 +387,64 @@ test('FetchXML text inequality includes an admitted null, stored or never set, a
   assert.deepEqual(sql.resultSets[0].rows, [['A different title']]);
 });
 
+async function expectComparisons(site, columns) {
+  const matches = [nullTextId, distinctId, emptyId, missingId];
+  const expected = {
+    ne: matches,
+    neq: matches,
+    eq: [markerId],
+    null: [nullTextId, emptyId, missingId],
+    'not-null': [distinctId, markerId],
+  };
+  for (const column of columns) {
+    for (const [operator, ids] of Object.entries(expected)) await expectDraftIds(site, column + operator, ids);
+  }
+}
+
+// @test-kind observation: a read-only native Power Pages Web API FetchXML probe returned the same permitted null row for literal ne and null on integer, two-option, choice and memo columns. The exact same record query with not-null returned zero rows for each type. A recorded native Dataverse FetchXML not-in on an integer column keeps its null rows as well.
+test('literal FetchXML inequality includes admitted nulls on integer, Boolean, choice and memo columns', async (t) => {
+  const site = await draftSite(t, nativeClassic);
+  await expectComparisons(site, Object.keys(comparedValues));
+  await expectDraftIds(site, 'columnComparison', [distinctId]);
+  await expectDraftIds(site, 'notIn', [nullTextId, distinctId, emptyId, missingId]);
+});
+
+test('a primary name in a sparse mapping supports a literal FetchXML cache buster', async (t) => {
+  const state = monitorState({
+    rows: [
+      { x_itemid: nullTextId, x_name: null },
+      { x_itemid: distinctId, x_name: 'Alpha' },
+      { x_itemid: markerId, x_name: marker },
+      { x_itemid: missingId },
+    ],
+  });
+  state.permissions = [
+    { id: 'read-items', entity: 'x_item', scope: 'global', operations: ['read'], roles: ['Reader'] },
+  ];
+  const site = await startSite(t, { state, source: readPage(draftQueries, 'x_itemid') });
+  await expectDraftIds(site, 'text', [nullTextId, distinctId, missingId]);
+});
+
+// @test-kind observation+contract: direct Dataverse Web API FetchXML reads on 2026-12-14 returned the null and different rows for decimal, double and money ne. Mirage applies the same rule to generic number fields and preserves separate OData filtering.
+test('numeric FetchXML inequalities include permitted nulls while OData filters exclude them', async (t) => {
+  const columns = Object.keys(numericTypes);
+  const site = await draftSite(t, nativeClassic);
+  await expectComparisons(site, columns);
+  const scalar = await draftSite(t, { ...nativeClassic, odataPermissionQueryPipeline: 'native-classic' });
+  for (const column of columns) {
+    const params = new URLSearchParams({ $select: 'x_itemid', $filter: `${column} ne 1` });
+    for (const pipeline of [site, scalar]) {
+      const response = await pipeline.request(`/_api/x_items?${params}`);
+      assert.equal(response.status, 200);
+      assert.deepEqual(
+        (await response.json()).value.map((row) => row.x_itemid),
+        [distinctId],
+        column,
+      );
+    }
+  }
+});
+
 test('a computed text null does not count as an explicit stored value for portal FetchXML', async (t) => {
   const site = await draftSite(t, nullableText);
   site.sim.store.setComputedColumns('calculated-name', {
@@ -336,8 +457,8 @@ test('a computed text null does not count as an explicit stored value for portal
   await expectDraftIds(site, 'text', []);
 });
 
-test('the observed text inequality value still requires evidence and selects the same comparison', async (t) => {
-  assert.throws(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }), /evidence/);
+test('the observed text inequality value selects the same comparison', async (t) => {
+  assert.doesNotThrow(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }));
   const site = await draftSite(t, { ...nativeClassic, ...nullableText });
   await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
 });
@@ -358,13 +479,16 @@ for (const [pipeline, observed] of Object.entries({
       ids.filter((value) => value !== emptyId),
       [nullTextId, distinctId, missingId],
     );
-    const numbers = new URLSearchParams({ $select: 'x_itemid', $filter: 'x_count ne 1' });
-    const counted = await site.request(`/_api/x_items?${numbers}`);
-    assert.equal(counted.status, 200);
-    assert.deepEqual(
-      (await counted.json()).value.map((row) => row.x_itemid),
-      [distinctId],
-    );
+    for (const filter of ['x_count ne 1', 'x_flag ne true', 'x_grade ne 1']) {
+      const params = new URLSearchParams({ $select: 'x_itemid', $filter: filter });
+      const filtered = await site.request(`/_api/x_items?${params}`);
+      assert.equal(filtered.status, 200);
+      assert.deepEqual(
+        (await filtered.json()).value.map((row) => row.x_itemid),
+        [distinctId],
+        filter,
+      );
+    }
   });
 
 // @test-kind security: a null introduced by Dataverse field security cannot qualify the observed text inequality

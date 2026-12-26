@@ -115,7 +115,10 @@ test('a silent real IPC load is killed by the scheduled guard before the serial 
     },
   });
   assert.equal(failed, true);
-  assert.equal(calls.length, 10);
+  assert.deepEqual(
+    calls,
+    auditedProjects.map((project) => path.join(root, project)),
+  );
 });
 
 test('a queued load end at its exact 60s deadline fails and reaps the actual child', async () => {
@@ -151,7 +154,7 @@ test('pre-configuration cancellation, synchronous send errors and failed launche
 test('the actual observer exits when its owning parent disconnects before or after configuration', async () => {
   const npm = path.join(directory, 'invented-npm');
   fs.mkdirSync(path.join(npm, 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(npm, 'package.json'), '{"version":"12.2.2"}');
+  fs.writeFileSync(path.join(npm, 'package.json'), '{"version":"12.2.3"}');
   const cli = path.join(npm, 'bin/npm-cli.js');
   fs.writeFileSync(cli, 'setInterval(() => {}, 1000);');
   for (const configured of [false, true]) {
@@ -188,7 +191,7 @@ test('the actual observer exits when its owning parent disconnects before or aft
 test('only an observed freshly empty npm bulk request permits the normal link-only null report', async () => {
   const npm = path.join(directory, 'empty-bulk-npm');
   fs.mkdirSync(path.join(npm, 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(npm, 'package.json'), '{"version":"12.2.2"}');
+  fs.writeFileSync(path.join(npm, 'package.json'), '{"version":"12.2.3"}');
   const cli = path.join(npm, 'bin/npm-cli.js');
   for (const emptyRequest of [false, true]) {
     const empty = emptyRequest ? "process.emit('log','silly','audit','bulk request',{});" : '';

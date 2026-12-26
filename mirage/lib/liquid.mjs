@@ -1,7 +1,10 @@
 // Power Pages Liquid rendering for exported portal sources.
+import { assertKnownOptions } from './known-options.mjs';
+import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
+import { fetchErrorFinding, renderedNode } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
 //
 // The engine (liquid-engine.mjs) reproduces DotLiquid at SyntaxCompatibility.DotLiquid20,
@@ -15,10 +18,18 @@ import { parseFragment } from 'parse5';
 import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactive } from './importer.mjs';
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
+import {
+  exceedsPermissionLimit,
+  INVOCATION_FAILED,
+  limitText,
+  passesLinkLimit,
+  unreportedFinding,
+} from './permission-limit.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
-import { canPreviewUnpublished, pageAccess, pageRuleMatcher, shortcutAccess } from './page-access.mjs';
+import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
+import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
-import { siteSetting, servicePages } from './redirects.mjs';
+import { exportedPageFor, languageRoute, siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
 import { reconcileHeaderNotifications } from './header-notification-capture.mjs';
 import { headerNotificationQueries } from './extensions.mjs';
@@ -37,7 +48,7 @@ import {
   CKEDITOR_BASEPATH,
   platformShell,
   bootstrapVariant,
-  PLATFORM_BOOTSTRAP_STYLESHEET,
+  platformBootstrapPath,
   pwaShellMarkup,
   breadcrumbTitleScript,
   SEARCH_PAGE_CONTENT,
@@ -50,6 +61,7 @@ import {
   LiquidHash,
   LiquidDrop,
   lookupMember,
+  ownKey,
   Tag,
   Block,
   RawBlock,
@@ -59,6 +71,7 @@ import {
   formatOutput,
   LiquidError,
   LiquidSyntaxError,
+  errorText,
   LIQUID_PROPERTIES,
   LIQUID_HIDDEN,
   isInfrastructureError,
@@ -72,15 +85,23 @@ import {
   httpUtilityUrlEncode,
   uriToDisplayString,
   htmlEncode,
+  netTypeName,
 } from './liquid-dotnet.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
+import { hasWebFileSource, webFileBytes } from './web-file-source.mjs';
 import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
-import { localizedPortalPage, portalLanguage, preferredPortalLanguage } from './portal-languages.mjs';
-import fs from 'node:fs/promises';
-import { buildPortalSourceIndex } from './portal-source-index.mjs';
+import {
+  localizedPortalPage,
+  localizedSnippet,
+  localizedSnippets,
+  portalLanguage,
+  preferredPortalLanguage,
+  snippetNames,
+} from './portal-languages.mjs';
+import { buildPortalSourceIndex, buildPortalSourceIndexInSteps, sourceIndexLanguage } from './portal-source-index.mjs';
 import {
   createRenderTrace,
   createRenderBuffer,
@@ -89,6 +110,7 @@ import {
   transformRenderFragment,
   finalizePortalProvenance,
   appendRenderFragment,
+  clipRenderSpans,
   setObjectSource,
   getObjectSource,
   platformFragment,
@@ -106,12 +128,18 @@ import {
 } from './render-provenance.mjs';
 import { componentRenderResult } from './component-provenance.mjs';
 import { codeComponentGuid, liquidRenderHalt, PCF_PAGE_STATE } from './code-components.mjs';
+import { observedValue } from './observed-settings.mjs';
 
 const htmlEscape = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
+// Recorded 2026-12-24, two runs: a site writes these characters of a page title as numeric references.
+const TITLE_REFERENCES = /[\t\n\u00a0\u0370-\u{10ffff}]/gu;
+const titleEscape = (value) => htmlEscape(value).replaceAll(TITLE_REFERENCES, (c) => `&#${c.codePointAt(0)};`);
+/** The title of a page as `<title>` and adx_title have it: empty for an empty title (importer.mjs pageTitles). */
+const ownPageTitle = (page) => page.ownTitle ?? page.title ?? '';
 export function renderShellResource(value, kind, { localOnly = false } = {}) {
   const source = typeof value === 'object' ? (value.src ?? value.href) : value;
   if (
@@ -526,6 +554,7 @@ export function choiceColumnsOf(metadata, entity) {
   // columns too (see liquidRecord).
   return Object.assign((name) => type(name) === 'multiselectpicklist', {
     dateTime: (name) => type(name) === 'datetime',
+    table: entity ?? null,
   });
 }
 /**
@@ -543,7 +572,18 @@ function choiceText(value, multiSelect) {
 }
 /** A row with each multi-select column read as its comma text (see choiceText). */
 export function choiceTextRow(row, multiSelect) {
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  recordTables.set(out, { table: multiSelect.table, id: row.id });
+  return out;
+}
+/** The table and the id of a record that a template holds, for a filter that takes a record (`currency`). */
+const recordTables = new WeakMap();
+function recordOf(value) {
+  if (value instanceof EntityRecordDrop) return { row: value.record, table: value.table, id: value.id };
+  if (!value || typeof value !== 'object') return null;
+  const known = recordTables.get(value);
+  const table = known?.table ?? value.logical_name;
+  return table ? { row: value, table, id: known?.id ?? value.id } : null;
 }
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /**
@@ -573,6 +613,7 @@ export function liquidRecord(record, properties = ENTITY_PROPERTIES, { multiSele
   }
   // EntityDrop: Dataverse attribute names are exact; drop properties are not.
   Object.defineProperty(out, LIQUID_PROPERTIES, { value: properties });
+  recordTables.set(out, { table: multiSelect.table, id: record.id });
   return out;
 }
 const ENTITY_PROPERTIES = new Set([
@@ -602,6 +643,7 @@ const USER_PROPERTIES = new Set([...ENTITY_PROPERTIES, 'roles', 'role_keys', 'ba
 /** Importer fields that are not attributes of the adx_webpage record. */
 const PAGE_HOST_KEYS = new Set([
   'name',
+  'ownTitle',
   'translations',
   'html',
   'css',
@@ -675,11 +717,11 @@ class EntityRecordDrop extends LiquidDrop {
     const name = key.toLowerCase();
     if (name === 'notes') return readEntityMember(() => members.notes?.(table, id, identity));
     if (name === 'permissions') return readEntityMember(() => members.permissions?.(table, id, identity));
-    return readEntityMember(() => members.related?.(table, id, key, identity));
+    return readEntityMember(() => shownRead('relation', () => members.related?.(table, id, key, identity)));
   }
 }
 const ENTITIES_ENHANCED_HIDDEN =
-  "entities.knowledgearticle answers nil for an article outside the visitor's content access levels while KnowledgeManagement/ContentAccessLevel/Enabled is true. A hosted enhanced data model site returns every article through entities (the setting reaches only knowledge.articles, fetchxml and the Knowledge Article page); Mirage keeps the article hidden. Set observed.knowledgeEntitiesContentAccess to unfiltered, with evidence, to reproduce the hosted site.";
+  "entities.knowledgearticle answers nil for an article outside the visitor's content access levels while KnowledgeManagement/ContentAccessLevel/Enabled is true. A hosted enhanced data model site returns every article through entities (the setting reaches only knowledge.articles, fetchxml and the Knowledge Article page); Mirage keeps the article hidden. Set observed.knowledgeEntitiesContentAccess to unfiltered to reproduce the hosted site.";
 const ENTITIES_UNFILTERED =
   'entities.knowledgearticle returns every article although KnowledgeManagement/ContentAccessLevel/Enabled is true (observed.knowledgeEntitiesContentAccess unfiltered): on an enhanced data model site the setting has no effect through entities, as on a hosted site, while knowledge.articles and fetchxml return no article and the Knowledge Article page fails with 500.';
 class EntityTableDrop extends LiquidDrop {
@@ -755,6 +797,11 @@ class EntityTableDrop extends LiquidDrop {
           } catch (error) {
             // A record the table permissions do not grant is nil; infrastructure failures propagate.
             if (!isInfrastructureError(error) && Number(error?.status) === 403) return null;
+            // So is every record of a table whose permissions need too many joins (recorded 2026-12-23, two runs).
+            if (exceedsPermissionLimit(error) && context) {
+              fetchDiagnostics(context, error);
+              return null;
+            }
             throw error;
           }
         })(),
@@ -977,20 +1024,16 @@ class SettingsDrop extends LiquidDrop {
 
 /** Snippets render the Liquid they contain in the current context. */
 class SnippetsDrop extends LiquidDrop {
-  constructor({ snippets, engine, profiles, origin, diagnostics, sourceIndex, editable = false }) {
+  constructor({ portal, languageId, engine, profiles, origin, diagnostics, sourceIndex }) {
     super();
-    this.snippets = snippets ?? {};
-    this.editable = Boolean(editable);
+    this.snippets = localizedSnippets(portal, languageId);
+    this.resolveName = snippetNames(portal, languageId);
     this.engine = engine;
     this.profiles = profiles ?? [];
     this.origin = origin;
     this.diagnostics = diagnostics;
     this.sourceIndex = sourceIndex;
     this.rendering = new Set();
-  }
-  resolveName(key) {
-    if (Object.hasOwn(this.snippets, key)) return key;
-    return Object.keys(this.snippets).find((name) => name.toLowerCase() === String(key).toLowerCase());
   }
   rawValue(key) {
     const name = this.resolveName(key);
@@ -1031,9 +1074,6 @@ class SnippetsDrop extends LiquidDrop {
     };
   }
   async liquidGet(key, context) {
-    // SnippetsDrop.Editable (hosted session F3: false for an anonymous visitor, true for an administrator). F3 has no
-    // snippet named editable, so an exported snippet of that name keeps its value.
-    if (key === 'editable' && this.resolveName(key) === undefined) return this.editable;
     const { name, source, sourceRef, fragment } = this.rawValue(key);
     // Dataverse stores empty text as null: a snippet record without a value is nil.
     if (source == null || source === '') return null;
@@ -1074,7 +1114,7 @@ async function renderNested(engine, source, context, sourceRef = null, label = '
   } catch (error) {
     if (error instanceof LiquidSyntaxError) {
       context.diagnostic('liquid-syntax-error', error.message);
-      return error.message;
+      return errorText(error.message);
     }
     throw error;
   }
@@ -1090,6 +1130,8 @@ async function renderNested(engine, source, context, sourceRef = null, label = '
   return buffer.join('');
 }
 
+const ENCODING_SETTING = 'site/enabledefaulthtmlencoding';
+
 // ---- Portal tags
 const COMPONENT_SYNTAX = /^\s*(?:([\p{L}\p{Mn}\p{Nd}\p{Pc}]+)\s*=\s*)?/u;
 async function evaluateAttributes(markup, context) {
@@ -1098,81 +1140,144 @@ async function evaluateAttributes(markup, context) {
   return args;
 }
 function fetchDiagnostics(context, value) {
-  const diagnostics =
-    value?.permissionQuery?.diagnostics ??
-    (value?.details?.permissionDiagnostic ? [value.details.permissionDiagnostic] : []);
+  const diagnostics = value?.permissionQuery?.diagnostics ?? [unreportedFinding(value)].filter(Boolean);
   for (const diagnostic of diagnostics)
     context.diagnostic(diagnostic.code, diagnostic.message, {
       ...diagnostic,
       path: context.engine.portalHost.request(context)?.path,
     });
 }
-class LazyFetchXmlQueryDrop extends LiquidDrop {
-  constructor({ xml, preview, host, context, right }) {
+/** A query over a limit by itself shows the page only the invocation error, so the reason is a finding. */
+function ownLimitDiagnostic(context, error) {
+  context.diagnostic(
+    'PortalQueryAdmissionFailure',
+    `The joins and filter links of the query itself pass a limit, without those of table permissions. ${error.message}`,
+    { path: context.engine.portalHost.request(context)?.path },
+  );
+}
+/** Runs a read of the portal; over the limit of joins it fails with the text of its kind (permission-limit.mjs). */
+async function shownRead(kind, read) {
+  try {
+    return await read();
+  } catch (error) {
+    const text = exceedsPermissionLimit(error) ? limitText(kind, error) : null;
+    throw text == null ? error : new LiquidError(text, { cause: error });
+  }
+}
+/** Runs the query of a tag. Without a table permission that grants Read the result is empty, not an error. */
+async function runFetchXml({ xml, host, context, right }) {
+  context.state.fetchCache ??= new FetchRenderCache();
+  const options = {
+    right,
+    fetchCache: context.state.fetchCache,
+    language: context.environments[0]?.get('__language'),
+    liquidTag: true,
+  };
+  let result;
+  try {
+    result = (await host.fetchXml(xml, host.user(context), host.request(context), options)) ?? {};
+  } catch (error) {
+    fetchDiagnostics(context, error);
+    // Failures of the simulator still propagate.
+    if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
+    return { entities: [], permission_granted: false, global_permission_granted: false };
+  }
+  fetchDiagnostics(context, result);
+  return result;
+}
+/** `results` of a query: the members of its EntityCollection. */
+function fetchResults(result, { xml, host }) {
+  const entityName = fetchEntityName(result, xml);
+  // An enhanced site with content access levels on returns no knowledge article through fetchxml (hosted session F3,
+  // AUTH-07c); the standard model's fetchxml is not filtered (not captured).
+  const hidden = entityName === 'knowledgearticle' && enhancedContentAccessLevels(host.portal);
+  const shown = hidden ? { ...result, entities: [], more_records: false, paging_cookie: null } : result;
+  const multiSelect = host.choiceColumns(entityName);
+  return {
+    entity_name: entityName,
+    min_active_row_version: shown.min_active_row_version ?? null,
+    more_records: shown.more_records ?? false,
+    paging_cookie: shown.paging_cookie ?? null,
+    total_record_count: shown.total_record_count ?? -1,
+    total_record_count_limit_exceeded: shown.total_record_count_limit_exceeded ?? false,
+    ...shown,
+    entities: (shown.entities ?? []).map((row) => liquidRecord(row, undefined, { multiSelect })),
+  };
+}
+/**
+ * The object of a fetchxml tag: its query runs once, when the page first reads `results`, and never when no page reads them.
+ * `preview` is the query with the table permissions of the visitor, null where only the run itself knows it (a live site).
+ */
+class FetchXmlQueryDrop extends LiquidDrop {
+  constructor(query, preview) {
     super();
-    this.xml = xml;
+    this.query = query;
     this.preview = preview;
-    this.host = host;
-    this.context = context;
-    this.right = right;
-    this.pending = null;
+    this.run = null;
+    this.results = null;
   }
   liquidGet(key) {
     switch (String(key).toLowerCase()) {
       case 'xml':
-        return this.preview.xml;
+        return this.preview?.xml ?? this.query.xml;
       case 'permission_granted':
-        return this.preview.permissionGranted ?? true;
+        return this.preview ? (this.preview.permissionGranted ?? true) : this.granted('permission_granted', true);
       case 'global_permission_granted':
-        return this.preview.globalPermissionGranted ?? false;
+        return this.preview
+          ? (this.preview.globalPermissionGranted ?? false)
+          : this.granted('global_permission_granted', false);
       case 'rules_exist':
-        return this.preview.rules_exist ?? true;
+        return this.preview?.rules_exist ?? true;
       case 'results':
-        this.pending ??= this.load();
-        return this.pending;
+        this.results ??= this.load().then((result) => fetchResults(result, this.query));
+        return this.results;
       default:
         return undefined;
     }
   }
-  async load() {
-    let result;
+  async granted(name, otherwise) {
+    return (await this.load())[name] ?? otherwise;
+  }
+  load() {
+    this.run ??= this.execute();
+    return this.run;
+  }
+  /** Any failure of the query prints the text of the portal in place of what reads the results (recorded on three sites). */
+  async execute() {
     try {
-      const fetchXml = this.host.fetchXml,
-        xml = this.xml;
-      const user = this.host.user(this.context),
-        request = this.host.request(this.context),
-        right = this.right;
-      this.context.state.fetchCache ??= new FetchRenderCache();
-      result =
-        (await fetchXml.call(this.host, xml, user, request, {
-          right,
-          fetchCache: this.context.state.fetchCache,
-          language: this.context.environments[0]?.get('__language'),
-          liquidTag: true,
-        })) ?? {};
+      return await runFetchXml(this.query);
     } catch (error) {
-      fetchDiagnostics(this.context, error);
       if (isInfrastructureError(error)) throw error;
-      if (Number(error?.status) === 403)
-        result = { entities: [], permission_granted: false, global_permission_granted: false };
-      else if (this.host.observed?.liquidFetchErrorMessage === 'target-invocation')
-        throw new LiquidError('Exception has been thrown by the target of an invocation.', { cause: error });
-      else throw error;
+      this.reportFailure(error);
+      throw new LiquidError(INVOCATION_FAILED, { cause: error });
     }
-    fetchDiagnostics(this.context, result);
-    const entityName = fetchEntityName(result, this.xml);
-    return {
-      entity_name: entityName,
-      min_active_row_version: result.min_active_row_version ?? null,
-      more_records: result.more_records ?? false,
-      paging_cookie: result.paging_cookie ?? null,
-      total_record_count: result.total_record_count ?? -1,
-      total_record_count_limit_exceeded: result.total_record_count_limit_exceeded ?? false,
-      ...result,
-      entities: (result.entities ?? []).map((row) =>
-        liquidRecord(row, undefined, { multiSelect: this.host.choiceColumns(entityName) }),
-      ),
-    };
+  }
+  /** The page prints no cause. An error over a limit of joins or filter links has its own finding. */
+  reportFailure(error) {
+    if (error?.details?.permissionDiagnostic) return;
+    const { context, variable, rendered, xml } = this.query;
+    if (passesLinkLimit(error)) {
+      ownLimitDiagnostic(context, error);
+      return;
+    }
+    const { message, ...finding } = fetchErrorFinding(error, { variable, rendered, table: fetchEntityName({}, xml) });
+    context.diagnostic(finding.code, message, finding);
+  }
+}
+/**
+ * The query of a tag as the portal writes it for the visitor, null on a host that cannot tell before the query runs. A join
+ * without a valid table name is no error of the tag: null leaves it to the run, which reports it (FetchXmlQueryDrop.execute).
+ */
+async function previewQuery({ xml, host, context, right }) {
+  try {
+    const preview = await host.previewFetchXml?.(xml, host.user(context), host.request(context), {
+      right,
+      liquidTag: true,
+    });
+    return preview ?? null;
+  } catch (error) {
+    if (error?.invalidName !== true) throw error;
+    return null;
   }
 }
 class FetchXmlTag extends Block {
@@ -1195,63 +1300,8 @@ class FetchXmlTag extends Block {
     const right = this.attributes.get('right')
       ? formatItem(await context.resolve(this.attributes.get('right').value))
       : undefined;
-    if (host.observed?.liquidFetchExecution === 'lazy-query-drop') {
-      if (!host.previewFetchXml) throw new LiquidError('Lazy FetchXML requires a source permission preview provider.');
-      const preview = await host.previewFetchXml(xml, host.user(context), host.request(context), {
-        right,
-        liquidTag: true,
-      });
-      if (typeof preview?.xml !== 'string') throw new LiquidError('Lazy FetchXML preview has no compiled query.');
-      context.assignGlobal(this.variable, new LazyFetchXmlQueryDrop({ xml, preview, host, context, right }));
-      return;
-    }
-    let results;
-    try {
-      const fetchXml = host.fetchXml;
-      const user = host.user(context),
-        request = host.request(context),
-        queryRight = right;
-      context.state.fetchCache ??= new FetchRenderCache();
-      results =
-        (await fetchXml.call(host, xml, user, request, {
-          right: queryRight,
-          fetchCache: context.state.fetchCache,
-          language: context.environments[0]?.get('__language'),
-          liquidTag: true,
-        })) ?? {};
-    } catch (error) {
-      fetchDiagnostics(context, error);
-      // FetchXmlQueryDrop: without a table permission granting read, results is an empty collection rather than an error; simulator infrastructure failures still propagate.
-      if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
-      results = { entities: [], permission_granted: false, global_permission_granted: false };
-    }
-    fetchDiagnostics(context, results);
-    const multiSelect = host.choiceColumns(fetchEntityName(results, xml));
-    // An enhanced site with content access levels on returns no knowledge article through fetchxml (hosted session F3,
-    // AUTH-07c); the standard model's fetchxml is not filtered (not captured).
-    const hiddenArticles =
-      fetchEntityName(results, xml) === 'knowledgearticle' && enhancedContentAccessLevels(host.portal);
-    if (hiddenArticles) results = { ...results, more_records: false, paging_cookie: null };
-    const entities = hiddenArticles
-      ? []
-      : (results.entities ?? []).map((row) => liquidRecord(row, undefined, { multiSelect }));
-    // FetchXmlQueryDrop: results exposes the EntityCollection members; xml the executed query.
-    context.assignGlobal(this.variable, {
-      xml: results.xml ?? xml,
-      permission_granted: results.permission_granted ?? true,
-      global_permission_granted: results.global_permission_granted ?? false,
-      rules_exist: results.rules_exist ?? true,
-      results: {
-        entity_name: fetchEntityName(results, xml),
-        min_active_row_version: results.min_active_row_version ?? null,
-        more_records: results.more_records ?? false,
-        paging_cookie: results.paging_cookie ?? null,
-        total_record_count: results.total_record_count ?? -1,
-        total_record_count_limit_exceeded: results.total_record_count_limit_exceeded ?? false,
-        ...results,
-        entities,
-      },
-    });
+    const query = { xml, host, context, right, variable: this.variable, rendered: renderedNode(context) };
+    context.assignGlobal(this.variable, new FetchXmlQueryDrop(query, await previewQuery(query)));
   }
 }
 /** Substitution: a raw block rendered with a fresh context over the request globals. */
@@ -1262,14 +1312,25 @@ class SubstitutionTag extends RawBlock {
     let template;
     try {
       fresh.provenance = context.provenance;
+      // The site writes its filters into the body twice (recorded 2026-12-24, two runs): with the text of its page, where
+      // they are in it already, and again here.
       template = context.engine.parse(this.source, this.provenanceSource(context));
     } catch (error) {
       if (!(error instanceof LiquidSyntaxError)) throw error;
       context.diagnostic('liquid-syntax-error', error.message);
-      out.push(error.message);
+      out.push(errorText(error.message));
       return;
     }
-    await context.stack(() => template.renderInto(fresh, out));
+    // The block reads the current request, also inside a cached header or footer: whether a form tag in it renders is
+    // decided by the page that is shown, not by the page that filled the copy.
+    const { state } = context,
+      { formTags } = state;
+    state.formTags = fresh.environments[0].get('__formTags') ?? formTags;
+    try {
+      await context.stack(() => template.renderInto(fresh, out));
+    } finally {
+      state.formTags = formTags;
+    }
   }
 }
 /** Editable: CMS wrapper markup for page attributes and snippets (non-editor view). */
@@ -1409,8 +1470,11 @@ function haltedFragment(fragment, halt) {
   let text = fragment.text + (halt.partial ?? '');
   const cut = halt.truncateAt ? text.indexOf(halt.truncateAt) : -1;
   if (cut >= 0) text = text.slice(0, cut);
-  const intervals = fragment.intervals.filter((interval) => interval.end <= text.length);
-  return { text: text + openElementEnds(text), intervals };
+  return {
+    text: text + openElementEnds(text),
+    intervals: clipRenderSpans(fragment.intervals, text.length),
+    complete: fragment.complete,
+  };
 }
 class EditableTag extends Tag {
   parse() {
@@ -1469,8 +1533,14 @@ class NoOutputTag extends Tag {
   async render(context) {
     if (this.tagName === 'log') {
       const message = this.attributes.get('message');
-      context.diagnostic('liquid-log', formatOutput(message ? await context.resolve(message.value) : ''), {
-        level: 'info',
+      const text = auditText(formatOutput(message ? await context.resolve(message.value) : ''));
+      const attribute = this.attributes.get('level');
+      const value = attribute ? String(await context.resolve(attribute.value)).toLowerCase() : 'info';
+      const level = ['warning', 'error'].includes(value) ? value : 'info';
+      context.diagnostic('liquid-log', text, { level });
+      context.engine.portalHost.traces?.current()?.event('trace', {
+        message: text,
+        attributes: { source: 'Liquid', level },
       });
     }
   }
@@ -1504,6 +1574,20 @@ function webTemplateManifestIssue(value) {
     return 'Web template component manifest parameters need distinct IDs.';
   return null;
 }
+/** `data` of a server logic that returned a JSON object: it prints nothing, and a text filter refuses it by this type. */
+class ServerLogicDataDrop extends LiquidDrop {
+  static netTypeName = 'Adxstudio.Xrm.Web.Mvc.Liquid.ServerLogicDataDrop';
+  #data;
+  constructor(data) {
+    super();
+    this.#data = data;
+  }
+  async liquidGet(key, context) {
+    return (await lookupMember(this.#data, key, context)).value;
+  }
+}
+const isJsonObject = (data) => data !== null && typeof data === 'object' && !Array.isArray(data);
+
 /**
  * {% serverlogic name: 'record', operation: 'function', input: value, output: variable %} (the
  * output object has success, status_code, data and raw_result).
@@ -1528,7 +1612,8 @@ class ServerLogicTag extends Tag {
         context: context.snapshot(),
       });
       if (result) {
-        if (output) context.assignGlobal(output, result);
+        const data = isJsonObject(result.data) ? new ServerLogicDataDrop(result.data) : result.data;
+        if (output) context.assignGlobal(output, { ...result, data });
         return;
       }
     }
@@ -1842,6 +1927,12 @@ function siteMapPathTag(portal) {
   };
 }
 
+/** The cookies in request.params: a page can read one by its name, and nothing lists them. */
+const cookieParams = (params) =>
+  Object.entries(Object.getOwnPropertyDescriptors(params))
+    .filter(([, { enumerable }]) => !enumerable)
+    .map(([name, { value }]) => [name, value]);
+
 function createLiquidRequest(requestInput, requestUrl) {
   const effectiveUrl = (() => {
     try {
@@ -1850,8 +1941,12 @@ function createLiquidRequest(requestInput, requestUrl) {
       return requestUrl;
     }
   })();
-  // Host code reads request.params as a plain object; Liquid sees it as a Hash.
-  const params = { ...(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)) };
+  // Host code reads request.params as a plain object; Liquid sees it as a Hash. A cookie is not enumerable there
+  // (requestParams in server.mjs).
+  const params = Object.defineProperties(
+    {},
+    Object.getOwnPropertyDescriptors(requestInput.params ?? Object.fromEntries(effectiveUrl.searchParams)),
+  );
   const rawUrl = effectiveUrl.pathname + effectiveUrl.search;
   return {
     ...requestInput,
@@ -1886,14 +1981,28 @@ export function metafilterGroupsFor(source, query) {
 }
 
 /**
+ * The active web files bootstrap.min.css without content that a Bootstrap 5 site links all the same; their address
+ * answers 404, so the page loads no Bootstrap (recorded 2026-12-24, two runs). Not recorded: a Bootstrap 3 site, which
+ * links the platform's stylesheet here, and any other web file without content.
+ */
+export function emptyBootstrapFiles(portal) {
+  if (!portal.webFilesWithoutContent?.length || bootstrapVariant(portal.settings) !== 'BootstrapV5') return [];
+  return portal.webFilesWithoutContent.filter(
+    (file) => /\/bootstrap\.min\.css$/i.test(file.url) && !portal.webFiles.some((other) => other.url === file.url),
+  );
+}
+
+/**
  * The stylesheets the platform layout links for a page (Adxstudio StyleExtensions.ContentStyles): web files whose
  * partial URL ends with ".css" and whose parent is the page or one of its ancestors, root first, then by display
  * order. bootstrap.min.css takes its own slot: the Head/Bootstrap snippet when it exists (bootstrapSnippet), else the
  * web file of that name when observed.bootstrapStylesheet (default: the home page has one) selects it (bootstrapFile).
+ * A bootstrap.min.css without content counts too on a Bootstrap 5 site (emptyBootstrapFiles).
  * The platform keeps record (creation) order, which exports do not carry; locally the order is deterministic: page
- * path root first, then display order, then name. Shared by the renderer and source inspection.
+ * path root first, then display order, then name. The snippet is the one of `languageId`, as every snippet of the page.
+ * Shared by the renderer and source inspection.
  */
-export function contentStylesheetFiles(portal, page) {
+export function contentStylesheetFiles(portal, page, languageId = null) {
   const path = [];
   const visited = new Set();
   for (
@@ -1910,7 +2019,8 @@ export function contentStylesheetFiles(portal, page) {
       .replace(/[{}]/g, '')
       .toLowerCase();
   };
-  const styles = (portal.webFiles ?? [])
+  const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
+  const styles = [...(portal.webFiles ?? []), ...emptyBootstrapFiles(portal)]
     .map((file, index) => ({
       file,
       index,
@@ -1927,13 +2037,12 @@ export function contentStylesheetFiles(portal, page) {
       if (a.name > b.name) return 1;
       return a.index - b.index;
     });
-  const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
-  const bootstrapSnippet = portal.snippets?.['Head/Bootstrap'];
+  const bootstrapSnippet = localizedSnippet(portal, 'Head/Bootstrap', languageId);
   // A per-site observed.bootstrapStylesheet selects the platform stylesheet or exported web file.
   // The default is the web file when the home page has one.
   const homeHasBootstrap = styles.some((entry) => entry.offset === path.length - 1 && isBootstrap(entry));
   const bootstrapMode = portal.observed?.bootstrapStylesheet ?? (homeHasBootstrap ? 'web-file' : 'platform');
-  // Otherwise the platform's /css/bootstrap.min.css applies; it belongs to the platform bundle
+  // Otherwise the platform's own stylesheet (platformBootstrapPath) applies; it belongs to the platform bundle
   // slot (lib/platform-manifest.mjs), which serves captured or local bytes, so this slot is empty.
   const bootstrapFile = bootstrapMode === 'web-file' ? (styles.find(isBootstrap)?.file ?? null) : null;
   return {
@@ -1942,6 +2051,12 @@ export function contentStylesheetFiles(portal, page) {
     content: styles.filter((entry) => !isBootstrap(entry)).map((entry) => entry.file),
   };
 }
+
+const emptyBootstrapFinding = (file) => ({
+  code: 'BOOTSTRAP_WEB_FILE_EMPTY',
+  severity: 'warning',
+  message: `The page links the web file ${file.url}, which is active but has no content in the export. If it has none on the live site either, its address answers 404 there and the page loads no Bootstrap. Upload the content of the file, or export the site again if the live file has content. To use the platform's Bootstrap 5 stylesheet instead, deactivate the web file.`,
+});
 
 // ---- Renderer
 // Header and footer output cache lifetime from the render that filled the copy (hosted session F3: 5:00 to 5:23).
@@ -1965,6 +2080,31 @@ export function createPortalRenderer(
   portal = requiredArgument('createPortalRenderer(portal)', 'a portal (the importPortal result)'),
   options = {},
 ) {
+  assertKnownOptions('createPortalRenderer(portal, options)', options, [
+    'baseCurrency',
+    'clock',
+    'codeCatalogue',
+    'moneyFormat',
+    'entity',
+    'entityMembers',
+    'fetchXml',
+    'knowledgeArticleAccess',
+    'metadata',
+    'observationOrigin',
+    'observed',
+    'previewFetchXml',
+    'provenance',
+    'render',
+    'renderComponent',
+    'serverLogic',
+    'shellProfile',
+    'shellScripts',
+    'shellStyles',
+    'sourceDependencies',
+    'sourceIndexCache',
+    'traces',
+    'user',
+  ]);
   // The runtime clock (wall time by default) is the only source of the current time in rendering.
   const clock = clockFunction(options.clock ?? systemClock);
   const choiceColumns = (entity) => choiceColumnsOf(options.metadata, entity);
@@ -1976,20 +2116,18 @@ export function createPortalRenderer(
   /**
    * The content-editing rights of a signed-in visitor, from the export and never from a role name, failing closed:
    * content snippets need Manage Content Snippets website access (adx_websiteaccess), a web page needs a Grant Change
-   * page access rule on the page or an ancestor. Hosted session F3 observed the editor markup and the editable flags for
-   * an administrator, who holds both; which right each object reads is inferred from the classic portal's permissions.
-   * Preview Unpublished Entities alone is not an editing right. Web link sets use Manage Web Link Sets (buildWeblinks).
+   * page access rule on the page or an ancestor. Preview Unpublished Entities is not an editing right (each right alone and
+   * all together recorded 2026-12-24, two runs). `snippets` has no `editable`: it printed nothing for every right. Web link
+   * sets use Manage Web Link Sets (buildWeblinks).
    */
-  const editingRights = (identity, user, accessOptions) => {
+  const editingRights = (identity, user, access) => {
     if (!user) return { snippets: false, page: () => false };
     const matchesRole = pageRuleMatcher(portal, identity);
     return {
-      snippets: (portal.websiteAccess ?? []).some(
-        (access) => access.manageContentSnippets && matchesRole(access.roleIds),
-      ),
+      snippets: (portal.websiteAccess ?? []).some((right) => right.manageContentSnippets && matchesRole(right.roleIds)),
       page: (pageId) => {
         const target = portal.pages.find((item) => item.id === pageId);
-        return Boolean(target) && pageAccess(portal, target, identity, accessOptions).reason === 'grant-change';
+        return Boolean(target) && access.target(target).reason === 'grant-change';
       },
     };
   };
@@ -2005,19 +2143,21 @@ export function createPortalRenderer(
   };
   const sourceIndexes = new Map();
   const sourceIndex = (languageId = null) => {
-    const key = String(languageId ?? '');
-    if (!sourceIndexes.has(key))
-      sourceIndexes.set(
-        key,
-        buildPortalSourceIndex({
-          portal,
-          languageId,
-          metadata: options.metadata,
-          codeCatalogue: options.codeCatalogue,
-        }),
-      );
+    // The language-less index is the one of the default language: both names share it.
+    const key = sourceIndexLanguage(portal, languageId);
+    if (!sourceIndexes.has(key)) sourceIndexes.set(key, buildPortalSourceIndex(sourceIndexOptions(languageId)));
     return sourceIndexes.get(key);
   };
+  const sourceIndexOptions = (languageId) => ({
+    portal,
+    languageId,
+    metadata: options.metadata,
+    codeCatalogue: options.codeCatalogue,
+    cache: options.sourceIndexCache ?? null,
+  });
+  // The language an anonymous request for "/" selects (null without languages).
+  const firstRequestLanguage = () =>
+    requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
   // The runtime template that stands in for an exported template record without source text, or undefined.
   const managedFor = (name, record) => {
     if (typeof record?.source === 'string' && record.source.trim()) return undefined;
@@ -2025,18 +2165,8 @@ export function createPortalRenderer(
       MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
     return managed && builtinSource(managed) !== undefined ? managed : undefined;
   };
-  const findTemplate = (name) => {
-    if (name == null) return undefined;
-    const wanted = String(name);
-    let match;
-    for (const [key, template] of Object.entries(portal.templates ?? {})) {
-      if (!template || typeof template !== 'object') continue;
-      const templateName = template.name ?? key;
-      if (templateName === wanted) return template;
-      if (match === undefined && nameKey(templateName) === nameKey(wanted)) match = template;
-    }
-    return match;
-  };
+  // Read again when a render starts (liquidContextFor), so an include costs one lookup however many templates there are.
+  let findTemplate = webTemplateLookup(portal);
   /** EntityFileSystem (active web templates by name) then EmbeddedResourceFileSystem. */
   async function loadTemplateSource(name, context) {
     // A runtime template has no source reference: its render-template span is named by the include name (D-R3-14).
@@ -2096,22 +2226,34 @@ export function createPortalRenderer(
       span.sourceSpan?.start !== 0
     )
       return null;
-    const ref = sourceIndex(context.environments[0]?.get('__language')?.id).sources.get(span.sourceRefId);
+    const ref = sourceIndex(context.environments[0]?.get('__language')?.id).renderSources.get(span.sourceRefId);
     return ref && !ref.ambiguous && !ref.offsetMap && ref.text === source ? ref : null;
+  }
+  /** How the filter `currency` writes an amount for a money column of a record: null for another column or no record. */
+  async function moneyFormat(value, column) {
+    if (value != null && typeof value !== 'object')
+      throw new LiquidError(
+        `Invalid cast from '${netTypeName(value)}' to 'Adxstudio.Xrm.Web.Mvc.Liquid.EntityDrop'.`,
+        'System.InvalidCastException',
+      );
+    const record = recordOf(value);
+    return record ? options.moneyFormat?.(record, column) : null;
   }
   const filterHost = {
     clock,
-    decimalStringMultiply: (options.observed ?? portal.observed)?.liquidDecimalStringMultiply,
-    timesDispatch: (options.observed ?? portal.observed)?.liquidTimesDispatch,
-    filterErrors: (options.observed ?? portal.observed)?.liquidFilterErrors,
-    filterRegistration: (options.observed ?? portal.observed)?.liquidFilterRegistration,
+    baseCurrency: options.baseCurrency,
+    moneyFormat,
+    decimalStringMultiply: observedValue(options.observed ?? portal.observed, 'liquidDecimalStringMultiply'),
+    timesDispatch: observedValue(options.observed ?? portal.observed, 'liquidTimesDispatch'),
+    filterErrors: observedValue(options.observed ?? portal.observed, 'liquidFilterErrors'),
+    filterRegistration: observedValue(options.observed ?? portal.observed, 'liquidFilterRegistration'),
     escapeOnce: (options.observed ?? portal.observed)?.liquidEscapeOnce,
     stripHtmlScriptText: (options.observed ?? portal.observed)?.liquidStripHtmlScriptText,
     runtimeCompatibility: (options.observed ?? portal.observed)?.liquidRuntimeCompatibility,
-    htmlVoidSerialization: (options.observed ?? portal.observed)?.liquidHtmlVoidSerialization,
+    htmlVoidSerialization: observedValue(options.observed ?? portal.observed, 'liquidHtmlVoidSerialization'),
     htmlSafeInput: (options.observed ?? portal.observed)?.liquidHtmlSafeInput,
-    pathAndQueryFragment: (options.observed ?? portal.observed)?.liquidPathAndQueryFragment,
-    relativeQueryResolution: (options.observed ?? portal.observed)?.liquidRelativeQueryResolution,
+    pathAndQueryFragment: observedValue(options.observed ?? portal.observed, 'liquidPathAndQueryFragment'),
+    relativeQueryResolution: observedValue(options.observed ?? portal.observed, 'liquidRelativeQueryResolution'),
     renderLiquid: async (source, context) => {
       const origin = liquidFilterOrigin(source, context);
       if (!origin) {
@@ -2129,7 +2271,7 @@ export function createPortalRenderer(
       } catch (error) {
         if (!(error instanceof LiquidSyntaxError)) throw error;
         context.diagnostic('liquid-syntax-error', error.message);
-        return error.message;
+        return errorText(error.message);
       }
       const buffer = createRenderBuffer(context);
       try {
@@ -2158,12 +2300,26 @@ export function createPortalRenderer(
     isSitemapCurrent: (url, context) => sameUrl(url, context.engine.portalHost.currentPath(context)),
     isSitemapAncestor: (url, context) => {
       const current = context.engine.portalHost.currentPath(context);
-      return (
-        Boolean(url) && !sameUrl(url, current) && normalizePortalPath(current).startsWith(normalizePortalPath(url))
-      );
+      if (!url || sameUrl(url, current) || !normalizePortalPath(current).startsWith(normalizePortalPath(url)))
+        return false;
+      // The way up ends below a page that the visitor may not read (recorded 2026-12-24, two runs).
+      const page = context.environments[0].get('page');
+      return !page?.breadcrumbs || [...page.breadcrumbs, page].some((node) => sameUrl(node.url, url));
     },
     metafilters: (entityList, query) => metafilterGroupsFor(entityList, query),
     localizeRecordType: (logicalName) => logicalName,
+  };
+  // On unless the setting is false. A page asks this for each of its templates, so names of another length are passed over.
+  const encodesRequestText = () => {
+    const settings = portal.settings ?? {};
+    const name = Object.keys(settings).find(
+      (key) => key.length === ENCODING_SETTING.length && key.toLowerCase() === ENCODING_SETTING,
+    );
+    return (
+      String(settings[name] ?? '')
+        .trim()
+        .toLowerCase() !== 'false'
+    );
   };
   const engine = new LiquidEngine({
     timeoutMs: renderSettings(options.render).timeLimitMs,
@@ -2171,7 +2327,7 @@ export function createPortalRenderer(
     filterSignatures: createFilterSignatures(filterHost),
     runtimeCompatibility: (options.observed ?? portal.observed)?.liquidRuntimeCompatibility,
     loadTemplateSource,
-    autoEncodeRoots: (context) => context.engine.portalHost.autoEncodeRoots(),
+    encodesRequestText,
   });
   engine.clock = clock;
   engine.templateSourceRef = (name, context) => {
@@ -2310,10 +2466,10 @@ export function createPortalRenderer(
     const inner = escape ? htmlEncode(value) : value;
     // TagBuilder sorts attributes and AntiXSS attribute encoding renders spaces as &#32;.
     const attr = (text) => text.replace(/[^A-Za-z0-9,.\-_]/g, (c) => `&#${c.codePointAt(0)};`);
-    // Hosted session F3 (PAGE-05b): the language context attribute is lowercase; a content editor's wrapper adds only
+    // Hosted session F3 (PAGE-05b) and 2026-12-24: a content editor's wrapper adds only
     // data-encoded and data-liquid (data-default for a missing snippet with a default), sorted with it.
     const data = {};
-    if (languageName) data['data-languagecontext'] = languageName;
+    if (languageName) data['data-languageContext'] = languageName;
     if (editor) {
       data['data-encoded'] = String(editor.encoded);
       data['data-liquid'] = String(editor.liquid);
@@ -2336,6 +2492,7 @@ export function createPortalRenderer(
   };
   const portalHost = {
     portal,
+    traces: options.traces,
     choiceColumns,
     get observed() {
       return options.observed ?? portal.observed;
@@ -2360,21 +2517,6 @@ export function createPortalRenderer(
       const request = context.environments[0].get('request');
       return request?.path ?? '/';
     },
-    autoEncodeRoots: () => {
-      const setting = Object.entries(portal.settings ?? {}).find(
-        ([name]) => name.toLowerCase() === 'site/enabledefaulthtmlencoding',
-      )?.[1];
-      // Power Pages 9.3.8.x+: escape is applied to user and request output unless disabled.
-      if (
-        String(setting ?? '')
-          .trim()
-          .toLowerCase() === 'false'
-      )
-        return null;
-      return (options.observed ?? portal.observed)?.liquidRuntimeCompatibility === 'observed'
-        ? new Set([...AUTO_ENCODE_ROOTS, 'params'])
-        : AUTO_ENCODE_ROOTS;
-    },
     // A substitution block reads the current request, also inside a cached header or footer (renderOutputCached).
     freshContext: (context) =>
       new LiquidContext(engine, {
@@ -2384,6 +2526,9 @@ export function createPortalRenderer(
         registers: context.registers,
         diagnostics: context.diagnostics,
         state: context.state,
+        // A template that includes itself inside the block has to reach the depth limit. The outermost scope of the new
+        // context stands for the current one of the block, so the block itself adds nothing.
+        outerDepth: context.depth - 1,
       }),
     siteMarkerUrl: (name) => {
       const target = portal.sitemarkers?.[name];
@@ -2546,11 +2691,28 @@ export function createPortalRenderer(
   };
   engine.portalHost = portalHost;
 
-  function pageEntityReference(id, logicalName) {
+  // Every page of the site refers to its parent page in each render, so the pages are looked up by their position.
+  let pagePositions = { pages: null };
+  function pageById(id) {
+    const { pages } = portal;
+    if (pagePositions.pages !== pages || pagePositions.length !== pages.length) {
+      const byId = new Map();
+      for (const [position, page] of pages.entries()) if (!byId.has(page.id)) byId.set(page.id, position);
+      pagePositions = { pages, length: pages.length, byId };
+    }
+    const known = pages[pagePositions.byId.get(id)];
+    return known?.id === id ? known : pages.find((page) => page.id === id);
+  }
+
+  // `readable` tells whether the visitor may read a page: a reference to another one has no name. What a hosted site prints
+  // there is not recorded.
+  function pageEntityReference(id, logicalName, readable) {
     const lower = String(id).toLowerCase();
     let name;
-    if (logicalName === 'adx_webpage') name = portal.pages.find((p) => p.id === lower)?.name;
-    else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
+    if (logicalName === 'adx_webpage') {
+      const target = pageById(lower);
+      name = target && readable(target) ? target.name : null;
+    } else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
     else if (logicalName === 'adx_pagetemplate') name = portal.pageTemplates?.find((t) => t.id === lower)?.name;
@@ -2566,20 +2728,35 @@ export function createPortalRenderer(
           if (!(`${prefix}${key}` in attributes)) attributes[`${prefix}${key}`] = attributes[key];
   }
 
-  function decoratePageNode(base, isCurrent, languageId) {
+  /**
+   * A shortcut without a title of its own shows its target's
+   * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
+   * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
+   */
+  function shortcutTitle(shortcut, nodes) {
+    if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
+    const imported = portalPagesById(portal).get(shortcut.targetPageId)?.title;
+    const shown = nodes.get(shortcut.targetPageId)?.title;
+    return shown && shown !== imported ? shown : shortcut.title;
+  }
+
+  function decoratePageNode(base, isCurrent, languageId, readable) {
     const p = localizedPortalPage(base, languageId);
     const attributes = {};
     for (const [key, value] of Object.entries(p.metadata ?? {})) {
       if (key.startsWith('_')) continue;
       const target = ENTITY_REFERENCE_FIELDS[key];
-      attributes[key] = target && typeof value === 'string' ? pageEntityReference(value, target) : liquidValue(value);
+      attributes[key] =
+        target && typeof value === 'string' ? pageEntityReference(value, target, readable) : liquidValue(value);
     }
     addPageAttributePrefixes(attributes);
     const copy = sourceIndex(languageId).source(p.metadata, 'copy');
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
-    const copyTarget = landingCopy ? null : exportFieldFile(p.metadata, 'copy.html');
+    // Only a copy with a script is annotated; the file of any other copy is not looked for.
+    const scripted = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
+    const debuggedCopy = debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
     const node = {
       ...attributes,
       ...p,
@@ -2588,21 +2765,38 @@ export function createPortalRenderer(
       logical_name: 'adx_webpage',
       adx_webpageid: p.id,
       adx_name: p.name,
-      adx_title: p.title,
-      adx_copy: debugMarkup(p.html, copyTarget),
+      adx_title: ownPageTitle(p),
+      adx_copy: debuggedCopy.text,
       adx_summary: p.summary,
       adx_entityform: p.formId ? pageEntityReference(p.formId, 'adx_entityform') : null,
       adx_entitylist: p.listId ? pageEntityReference(p.listId, 'adx_entitylist') : null,
       adx_webform: p.advancedFormId ? pageEntityReference(p.advancedFormId, 'adx_webform') : null,
     };
-    const debuggedCopy = debugTemplate(p.html, copy, copyTarget);
-    node.adx_copy = debuggedCopy.text;
     setObjectSource(node, ['html', 'mspp_copy', 'copy'], copy);
     setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
+    setObjectSource(node, ['title', 'adx_title'], sourceIndex(languageId).source(p.metadata, 'title'));
     setRecordSources(node, [recordRef(p.metadata?.id ?? p.id, languageId)]);
     Object.defineProperty(node, LIQUID_PROPERTIES, { value: PAGE_PROPERTIES });
     Object.defineProperty(node, LIQUID_HIDDEN, { value: PAGE_HOST_KEYS });
     return node;
+  }
+
+  // A path that no page has. The answer for a file, a path with a query and one with a language code is not recorded.
+  const isPathWithoutPage = (path) =>
+    /^\/[^?#]*$/.test(path) &&
+    !(portal.webFiles ?? []).some((file) => file.url && sameUrl(file.url, path)) &&
+    !languageRoute(portal, { pathname: path, search: '' }, 'POST');
+  /** The `sitemap` object: its members and one node for each path; `missing` is the node for a path without a page. */
+  function siteMapDrop({ nodeAt, missing, ...members }) {
+    const liquidGet = (key) => {
+      const name = ownKey(members, key);
+      if (name !== undefined) return members[name];
+      if (!key.startsWith('/')) return undefined;
+      const page = exportedPageFor(portal, key.endsWith('/') ? key : `${key}/`);
+      if (page) return nodeAt(page);
+      return isPathWithoutPage(key) ? missing : undefined;
+    };
+    return Object.defineProperty({ ...members }, 'liquidGet', { value: liquidGet });
   }
 
   function createWebsiteContext(language, returnUrl) {
@@ -2641,7 +2835,11 @@ export function createPortalRenderer(
     const languageId = language.selected?.id ?? null;
     const identity = Object.hasOwn(extra, 'user') ? extra.user : options.user;
     const user = identity?.id === null && !identity.contactId && !identity.authenticated ? null : (identity ?? null);
-    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId);
+    const accessOptions = { now: clock(), languageId, previewCookie: extra.previewCookie };
+    // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
+    const access = visitorAccess(portal, identity, accessOptions);
+    const readable = (target) => access.target(target).allowed;
+    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, readable);
     const current = decorate(page, true);
     current.breadcrumbs = [];
     let parent = portal.pages.find((p) => p.id === page.parentId);
@@ -2651,7 +2849,6 @@ export function createPortalRenderer(
       current.breadcrumbs.unshift(decorate(parent));
       parent = portal.pages.find((p) => p.id === parent.parentId);
     }
-    current.children = portal.pages.filter((p) => p.parentId === page.id).map((p) => decorate(p));
     const pathAndQuery = requestUrl.pathname + requestUrl.search;
     const website = createWebsiteContext(language, escapeDataString(pathAndQuery));
     const request = createLiquidRequest(extra.request ?? {}, requestUrl);
@@ -2663,9 +2860,7 @@ export function createPortalRenderer(
       user: user ? liquidRecord(user, undefined, { multiSelect: choiceColumns('contact') }) : null,
       snippets: null,
       settings: new SettingsDrop(portal.settings, (name) => {
-        const record = (portal.records ?? []).find(
-          (item) => item.kind === 'sitesetting' && nameKey(item.name) === nameKey(name),
-        );
+        const record = portalRecordsOfKind(portal, 'sitesetting').find((item) => nameKey(item.name) === nameKey(name));
         return record ? sourceIndex(languageId).source(record, 'value') : null;
       }),
       weblinks: null,
@@ -2723,45 +2918,48 @@ export function createPortalRenderer(
     delete context.previewCookie;
     context.snippets = new SnippetsDrop({
       // Snippet values of the selected language win over the import language's values.
-      snippets:
-        languageId && portal.snippetTranslations?.[languageId]
-          ? { ...portal.snippets, ...portal.snippetTranslations[languageId] }
-          : portal.snippets,
+      portal,
+      languageId,
       engine,
       profiles: shellProfile?.snippetCompositions ?? [],
       origin: extra.observationOrigin ?? options.observationOrigin,
       diagnostics: context.__diagnostics,
       sourceIndex: sourceIndex(languageId),
     });
-    const accessOptions = { now: clock(), languageId, previewCookie: extra.previewCookie };
-    const rights = editingRights(identity, context.user, accessOptions);
+    const rights = editingRights(identity, context.user, access);
     context.__editRights = rights;
-    context.snippets.editable = rights.snippets;
-    // page.breadcrumbs pass the same access check as page.parent: an ancestor the visitor may not read is left out.
-    // Inferred (fails closed): hosted session F3 captured page.parent only.
-    current.breadcrumbs = current.breadcrumbs.filter((crumb) => {
-      const ancestor = portal.pages.find((item) => item.id === crumb.id);
-      return Boolean(ancestor) && pageAccess(portal, ancestor, identity, accessOptions).allowed;
-    });
+    // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
+    // too, Home included (recorded 2026-12-24 for page and for the nodes of the site map, with a draft and with a
+    // restricted page, two runs each).
+    const pagesById = portalPagesById(portal);
+    const readablePage = (id) => {
+      const found = pagesById.get(id);
+      return found && readable(found) ? found : null;
+    };
+    current.breadcrumbs = current.breadcrumbs.slice(
+      current.breadcrumbs.findLastIndex((crumb) => !readablePage(crumb.id)) + 1,
+    );
     const visible = (p) =>
-      !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) &&
-      pageAccess(portal, p, identity, accessOptions).allowed;
+      !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) && readable(p);
+    const pagesByParent = Map.groupBy(portal.pages, (p) => p.parentId);
     const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
     for (const p of portal.pages) {
       const node = nodes.get(p.id);
-      node.parent = nodes.get(p.parentId) ?? null;
+      node.parent = nodes.get(readablePage(p.parentId)?.id) ?? null;
       node.entity = { ...node, id: p.id, logical_name: 'adx_webpage' };
-      node.children = portal.pages.filter((c) => c.parentId === p.id && visible(c)).map((c) => nodes.get(c.id));
+      node.children = (pagesByParent.get(p.id) ?? []).filter(visible).map((c) => nodes.get(c.id));
     }
     // Shortcuts are sitemap children whose URLs point to existing pages/files;
     // hidden target pages may still be exposed through an authorized shortcut.
     for (const shortcut of portal.shortcuts ?? []) {
       const parentNode = nodes.get(shortcut.parentId);
-      if (!parentNode || !shortcut.url || !shortcutAccess(portal, shortcut, identity, accessOptions).allowed) continue;
+      if (!parentNode || !shortcut.url || !access.shortcut(shortcut).allowed) continue;
       // Shortcut names are internal metadata; sitemap navigation exposes Title.
+      const title = shortcutTitle(shortcut, nodes);
       const child = {
         ...shortcut,
-        name: shortcut.title,
+        name: title,
+        title,
         internalName: shortcut.name,
         entity: { id: shortcut.id, logical_name: 'adx_shortcut' },
         parent: parentNode,
@@ -2795,11 +2993,7 @@ export function createPortalRenderer(
     }
     // page.parent passes the same access check as the page (hosted session F3, AUTH-07e: a draft parent is empty for an
     // anonymous visitor and set for an administrator who may preview it).
-    const parentPage = portal.pages.find((p) => p.id === page.parentId);
-    current.parent =
-      parentPage && pageAccess(portal, parentPage, identity, accessOptions).allowed
-        ? (nodes.get(parentPage.id) ?? null)
-        : null;
+    current.parent = nodes.get(readablePage(page.parentId)?.id) ?? null;
     // PageDrop.Editable (hosted session F3: false for an anonymous visitor, true for an administrator): Grant Change.
     current.editable = rights.page(page.id);
     current.children = nodes.get(page.id)?.children ?? [];
@@ -2812,17 +3006,24 @@ export function createPortalRenderer(
     current.available_languages = language.languages
       .filter((item) => Object.hasOwn(page.translations ?? {}, item.id))
       .map((item) => languageDrop(item, language.pathAndQuery));
-    context.sitemap = {
+    // The path of a page that the visitor may not read answers with the node of the site's Access Denied page, and a path
+    // without a page with that of its Page Not Found page (recorded 2026-12-24, two runs). A site without such a page was
+    // not recorded: nothing there.
+    const services = servicePages(portal);
+    const nodeAt = (p) => nodes.get((readable(p) ? p : services.accessDenied)?.id);
+    context.sitemap = siteMapDrop({
       root: nodes.get(portal.pages.find((p) => p.url === '/')?.id) ?? current,
       current: nodes.get(page.id),
       ancestors: current.breadcrumbs,
       ...Object.fromEntries(
         portal.pages.flatMap((p) => [
-          [p.url, nodes.get(p.id)],
-          [p.url.replace(/\/$/, ''), nodes.get(p.id)],
+          [p.url, nodeAt(p)],
+          [p.url.replace(/\/$/, ''), nodeAt(p)],
         ]),
       ),
-    };
+      nodeAt,
+      missing: nodes.get(services.notFound?.id),
+    });
     const sitemapMarker = (target) => {
       if (target?.id) return { ...nodes.get(target.id), url: target.url };
       if (target?.url) return { url: target.url };
@@ -2830,8 +3031,8 @@ export function createPortalRenderer(
     };
     // A site marker's output is rendered for the marker record and its target page (render provenance).
     const markerRecords = new Map();
-    for (const record of portal.records ?? [])
-      if (record.kind === 'sitemarker' && !markerRecords.has(record.name)) markerRecords.set(record.name, record);
+    for (const record of portalRecordsOfKind(portal, 'sitemarker'))
+      if (!markerRecords.has(record.name)) markerRecords.set(record.name, record);
     const recordedMarker = (name, target) => {
       const marker = sitemapMarker(target);
       setRecordSources(marker, [recordRef(markerRecords.get(name)?.id, languageId), recordRef(target?.id, languageId)]);
@@ -2844,7 +3045,8 @@ export function createPortalRenderer(
     context.weblinks = buildWeblinks({
       identity,
       page,
-      accessOptions,
+      languageId,
+      access,
       previewUnpublished,
       ancestorIds: new Set(current.breadcrumbs.map((crumb) => crumb.id)),
     });
@@ -2859,12 +3061,9 @@ export function createPortalRenderer(
     });
     return context;
   }
-  function buildWeblinks({ identity, page, accessOptions, previewUnpublished, ancestorIds }) {
-    const { languageId } = accessOptions;
+  function buildWeblinks({ identity, page, languageId, access, previewUnpublished, ancestorIds }) {
     const matchesRole = pageRuleMatcher(portal, identity);
-    const canEdit = (portal.websiteAccess ?? []).some(
-      (access) => access.manageWebLinkSets && matchesRole(access.roleIds),
-    );
+    const canEdit = (portal.websiteAccess ?? []).some((right) => right.manageWebLinkSets && matchesRole(right.roleIds));
     const publishingStates = new Map((portal.publishingStates ?? []).map((state) => [guidText(state.id), state]));
     const inVisibleState = (record) => {
       const reference = portalField(record.metadata ?? record, 'publishingstateid');
@@ -2873,7 +3072,7 @@ export function createPortalRenderer(
     };
     const link = (item) => {
       const metadata = item.metadata ?? {};
-      const target = item.pageId ? portal.pages.find((p) => p.id === item.pageId) : null;
+      const target = item.pageId ? pageById(item.pageId) : null;
       const imageUrl = portalField(metadata, 'imageurl');
       const drop = {
         ...Object.fromEntries(
@@ -2913,8 +3112,8 @@ export function createPortalRenderer(
     const allowed = (item) => {
       if (!inVisibleState(item)) return false;
       if (!item.pageId || item.disable_page_validation) return true;
-      const target = portal.pages.find((p) => p.id === item.pageId);
-      return !target || pageAccess(portal, target, identity, accessOptions).allowed;
+      const target = pageById(item.pageId);
+      return !target || access.target(target).allowed;
     };
     const convertSet = (set) => ({
       ...Object.fromEntries(
@@ -2974,28 +3173,30 @@ export function createPortalRenderer(
   /** Build a LiquidContext over a plain context object (contextForPage output or test data). */
   function liquidContextFor(context) {
     if (context instanceof LiquidContext) return context;
+    findTemplate = webTemplateLookup(portal);
     const metadata = context?.page?.metadata;
     const environment = applyObservedLiquidObjects(
       { ...context },
       {
-        mode: (options.observed ?? portal.observed)?.liquidObjectCompatibility,
+        mode: observedValue(options.observed ?? portal.observed, 'liquidObjectCompatibility'),
         pageIdentity: metadata?.adx_webpageid ?? metadata?.mspp_webpageid ?? metadata?.webpageid ?? metadata?.id,
       },
     );
     const diagnostics = Array.isArray(environment.__diagnostics) ? environment.__diagnostics : [];
     const hashes = new Map();
-    const observedParams = (options.observed ?? portal.observed)?.liquidRuntimeCompatibility === 'observed';
     const asHash = (value) => {
-      if (value == null || typeof value !== 'object' || (value instanceof LiquidHash && !observedParams)) return value;
-      // Only RequestDrop.Params has the observed pair accessor restrictions.
+      if (value == null || typeof value !== 'object') return value;
+      // Only RequestDrop.Params has the recorded pair accessor restrictions (captured 2026-12-22).
       // Clone caller-owned hashes so unrelated dictionaries retain their capabilities.
       if (!hashes.has(value))
         hashes.set(
           value,
           new LiquidHash(value instanceof LiquidHash ? new Map(value.entries()) : value, {
-            numericPairLookup: !observedParams,
-            namedPairLookup: !observedParams,
-          }),
+            numericPairLookup: false,
+            namedPairLookup: false,
+            // A safeguard of its own: whatever the template says, the whole collection prints no markup of a visitor.
+            printed: (text) => (encodesRequestText() ? htmlEncode(text) : text),
+          }).addNamed(value instanceof LiquidHash ? value.named?.map.values() : cookieParams(value)),
         );
       return hashes.get(value);
     };
@@ -3003,7 +3204,7 @@ export function createPortalRenderer(
     if (environment.request && typeof environment.request === 'object' && environment.request.params)
       environment.request = { ...environment.request, params: asHash(environment.request.params) };
     environment.params = environment.params ? asHash(environment.params) : (environment.request?.params ?? null);
-    const liquidContext = new LiquidContext(engine, { environment, diagnostics });
+    const liquidContext = new LiquidContext(engine, { environment, diagnostics, outerDepth: environment.__depth });
     // The page's form tag rule (claimFormTag) is carried by the fragment state, as the page's own render sees it.
     liquidContext.state.formTags = environment.__formTags;
     return liquidContext;
@@ -3041,6 +3242,14 @@ export function createPortalRenderer(
   async function renderSource(source, context, sourceRef = null, slot = null) {
     return (await renderSourceFragment(source, context, sourceRef, slot)).text;
   }
+  /**
+   * The text of `<title>` for a page. Only there a site runs the Liquid of a page title (recorded 2026-12-24, two runs), and
+   * it encodes the whole result: no text of the visitor in it becomes markup.
+   */
+  async function documentTitle(page, context) {
+    const title = await renderSource(ownPageTitle(page), { ...context, __provenance: null }, null, 'page title');
+    return titleEscape(title);
+  }
   async function renderString(source, context = {}) {
     // The snippets object is a global of every Power Pages render; a context without one reads the export's snippets.
     if (!Object.hasOwn(context, 'snippets')) {
@@ -3049,10 +3258,8 @@ export function createPortalRenderer(
       context = {
         ...context,
         snippets: new SnippetsDrop({
-          snippets:
-            languageId && portal.snippetTranslations?.[languageId]
-              ? { ...portal.snippets, ...portal.snippetTranslations[languageId] }
-              : portal.snippets,
+          portal,
+          languageId,
           engine,
           diagnostics: Array.isArray(context.__diagnostics) ? context.__diagnostics : [],
           sourceIndex: sourceIndex(languageId),
@@ -3120,7 +3327,9 @@ export function createPortalRenderer(
           [...(user.roles ?? [])].map(String).sort(compareCodeUnits),
         ]
       : ['anonymous'];
-    const key = JSON.stringify([part, portal.website?.id ?? null, context.__language?.id ?? null, visitor]);
+    // The links of a copy name the origin of its request, so each name of the site (publicOrigins) has a copy of its own.
+    const origin = URL.parse(extra.request?.url ?? '')?.origin ?? null;
+    const key = JSON.stringify([part, portal.website?.id ?? null, context.__language?.id ?? null, visitor, origin]);
     const now = clock();
     const entry = outputCache.get(key);
     if (!entry || now >= entry.expires || entry.revision !== index.sourceRevision || entry.source !== template.source) {
@@ -3132,7 +3341,8 @@ export function createPortalRenderer(
         source: template.source,
         page,
         url,
-        extra: { ...extra, now: context.now },
+        // The form tag rule is the filling page's too: a rewrite page renders no form tag from its copy.
+        extra: { ...extra, now: context.now, __formTags: context.__formTags },
       });
       return renderSourceFragment(template.source, context, sourceRef);
     }
@@ -3185,6 +3395,8 @@ export function createPortalRenderer(
       ],
     };
   }
+  /** A snippet the document shell writes itself, in the page's language as {{ snippets }} answers it. */
+  const shellSnippet = (name, context) => localizedSnippet(portal, name, context.__language?.id) ?? '';
   /* NOSONAR */ async function renderFoundPage(found, url, extra, span) {
     const context = contextForPage(found, url, extra);
     const index = sourceIndex(context.__language?.id);
@@ -3333,7 +3545,7 @@ export function createPortalRenderer(
           bodyFragment,
           css,
           js,
-          portal.observed?.webTemplateResponseNewline === 'crlf' ? '\r\n' : '',
+          observedValue(portal.observed, 'webTemplateResponseNewline') === 'crlf' ? '\r\n' : '',
         );
         const document = mime.includes('text/html') && isHtmlDocument(body);
         return finishRender(fragment, index, {
@@ -3367,7 +3579,7 @@ export function createPortalRenderer(
           const payload = JSON.parse(
             await renderSource(notificationTemplate.source, context, null, 'webtemplate header notifications'),
           );
-          if (!Array.isArray(payload.notifications))
+          if (!Array.isArray(payload?.notifications))
             throw new Error('The exported header notification query did not return a notifications array.');
           const notifications = payload.notifications.filter(
             (row) =>
@@ -3402,9 +3614,9 @@ export function createPortalRenderer(
         const styleSources = {};
         const layoutPath = observedLogos.layout?.path;
         const stylesheet = layoutPath && portal.webFiles.find((file) => file.url === layoutPath);
-        if (stylesheet?.file)
+        if (hasWebFileSource(stylesheet))
           try {
-            styleSources[layoutPath] = await fs.readFile(stylesheet.file, 'utf8');
+            styleSources[layoutPath] = (await webFileBytes(stylesheet)).toString('utf8');
           } catch {
             /* A missing optional stylesheet contributes no captured styles. */
           }
@@ -3435,13 +3647,16 @@ export function createPortalRenderer(
       // Site/BootstrapV5Enabled selects. jQuery, moment and the compatibility adapters come
       // from the bundles' local equivalents. A captured shell supplies the deployed bundle
       // names; its other resources stay in their lists.
+      const variant = bootstrapVariant(portal.settings);
       const bootstrapStyles = () => {
         if (options.shellStyles) return assets(cssNames, 'css');
-        if (contentStyles) return contentStyles.bootstrap || PLATFORM_BOOTSTRAP_STYLESHEET;
+        if (contentStyles)
+          return contentStyles.bootstrap || `<link rel="stylesheet" href="${platformBootstrapPath(variant)}">`;
         return '';
       };
+      if (contentStyles?.emptyBootstrap) diagnostics.push(emptyBootstrapFinding(contentStyles.emptyBootstrap));
       const platform = platformShell({
-        variant: bootstrapVariant(portal.settings),
+        variant,
         profile: shellProfile,
         websiteId: portal.website?.id,
         languageCode: layoutLanguageCode(context),
@@ -3456,7 +3671,7 @@ export function createPortalRenderer(
       const shellBeforeContentScripts = urls(platform.remaining.beforeContentScripts, 'js');
       const shellAfterFooterScripts = urls(platform.remaining.afterFooterScripts, 'js');
       const headFragment = await renderSourceFragment(
-        portal.snippets['Head/Bottom'] ?? '',
+        shellSnippet('Head/Bottom', context),
         context,
         index.snippet('Head/Bottom'),
         'snippet Head/Bottom',
@@ -3464,7 +3679,7 @@ export function createPortalRenderer(
       // The site's "Tracking Code" snippet (Learn power-pages/go-live/telemetry-monitoring), rendered on every page
       // after the footer.
       const trackingFragment = await renderSourceFragment(
-        portal.snippets['Tracking Code'] ?? '',
+        shellSnippet('Tracking Code', context),
         context,
         index.snippet('Tracking Code'),
         'snippet Tracking Code',
@@ -3480,8 +3695,9 @@ export function createPortalRenderer(
         )
           ? `<meta name="description" content="${htmlEscape(description)}">`
           : '';
+      const encodedTitle = await documentTitle(page, context);
       const titleSuffix = await renderSource(
-        portal.snippets['Browser Title Suffix'] ?? '',
+        shellSnippet('Browser Title Suffix', context),
         context,
         null,
         'snippet Browser Title Suffix',
@@ -3533,7 +3749,7 @@ export function createPortalRenderer(
       const nativeContentFragment = {
         ...contentFragment,
         text: nativeRegions.content,
-        intervals: editedContent.intervals.filter((span) => span.end <= contentRange.length).map(shifted),
+        intervals: clipRenderSpans(editedContent.intervals, contentRange.length).map(shifted),
         ...(editedContent.marks
           ? { marks: editedContent.marks.filter((mark) => mark.end <= contentRange.length).map(shifted) }
           : {}),
@@ -3569,7 +3785,7 @@ export function createPortalRenderer(
           'meta',
         ),
         tags('<title>', 'title', titleRefs),
-        `${htmlEscape(page.title)}${encodedTitleSuffix()}</title>`,
+        `${encodedTitle}${encodedTitleSuffix()}</title>`,
         tags(pageDescription, 'meta', [index.source(page.metadata, 'meta_description')?.id]),
         headStartFragment(platform, {
           index,
@@ -3667,6 +3883,7 @@ export function createPortalRenderer(
         code: original?.code ?? 'liquid-render-error',
         message: error.message,
         dataverse: Boolean(original?.dataverse),
+        errorPage: original?.errorPage === true,
       };
       return failed;
     }
@@ -3686,7 +3903,7 @@ export function createPortalRenderer(
     // The Head/Bottom snippet with its render provenance: its elements are the snippet's (script nonces, X-ray).
     const index = sourceIndex(context.__language?.id);
     const headFragment = await renderSourceFragment(
-      portal.snippets?.['Head/Bottom'] ?? '',
+      shellSnippet('Head/Bottom', context),
       { ...context, __provenance: createRenderTrace({ sourceRevision: index.sourceRevision }) },
       index.snippet('Head/Bottom'),
       'snippet Head/Bottom',
@@ -3695,7 +3912,7 @@ export function createPortalRenderer(
       context,
       languageCode,
       html: `<html lang="${htmlEscape(languageCode)}" dir="${direction}"${layoutHtmlAttributes(languageCode, context.__language?.lcid)}>`,
-      title: htmlEscape(home?.title ?? page.title ?? ''),
+      title: await documentTitle(localizedPortalPage(home ?? page, context.__language?.id), context),
       head: headFragment.text,
       headFragment,
       body: `<body${layoutBodyAttributes(page, context)}>`,
@@ -3724,11 +3941,11 @@ export function createPortalRenderer(
    * web files whose partial URL ends with ".css" and whose parent is the page or one of its
    * ancestors, root first, then by display order. bootstrap.min.css is linked first on its own:
    * the Head/Bootstrap snippet when it exists, else the content style of that name (the platform
-   * default /css/bootstrap.min.css is the platform bundle slot's). Hrefs are the web file URLs
+   * default (platformBootstrapPath) is the platform bundle slot's). Hrefs are the web file URLs
    * without a query: the platform's occasional cache-busting query is not derivable from the export.
    */
-  async function contentStylesheets(page, _context) {
-    const selected = contentStylesheetFiles(portal, page);
+  async function contentStylesheets(page, context) {
+    const selected = contentStylesheetFiles(portal, page, context?.__language?.id);
     const link = async (file) => `<link href="${htmlEscape(file.url)}" rel="stylesheet" />`;
     let bootstrap;
     if (selected.bootstrapSnippet != null) bootstrap = String(selected.bootstrapSnippet);
@@ -3737,7 +3954,13 @@ export function createPortalRenderer(
     const content = [];
     for (const file of selected.content) content.push(await link(file));
     // bootstrapSnippet: the Bootstrap slot is the Head/Bootstrap snippet's own markup (render provenance).
-    return { bootstrap, content: content.join(''), bootstrapSnippet: selected.bootstrapSnippet != null };
+    const { bootstrapFile } = selected;
+    return {
+      bootstrap,
+      content: content.join(''),
+      bootstrapSnippet: selected.bootstrapSnippet != null,
+      emptyBootstrap: emptyBootstrapFiles(portal).find((file) => file === bootstrapFile) ?? null,
+    };
   }
   /** Exported, active web role records for role names, as entity objects of the site's data model. */
   function webRoleRecords(roleNames) {
@@ -3749,10 +3972,9 @@ export function createPortalRenderer(
       ),
     );
     const enhanced = portal.format === 'enhanced';
-    return (portal.records ?? [])
+    return portalRecordsOfKind(portal, 'webrole')
       .filter(
         (record) =>
-          record.kind === 'webrole' &&
           Number(record.statecode ?? 0) === 0 &&
           wanted.has(
             String(record.name ?? '')
@@ -3919,9 +4141,19 @@ export function createPortalRenderer(
      * language record references read (recordRef). Returns that language id (null without languages).
      */
     warmSourceIndex() {
-      const languageId = requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
+      const languageId = firstRequestLanguage();
       sourceIndex(languageId);
       sourceIndex(null);
+      return languageId;
+    },
+    /** The same, in short steps, so pages of the renderer in use are answered meanwhile. */
+    async warmSourceIndexInSteps() {
+      const languageId = firstRequestLanguage();
+      for (const id of [languageId, null]) {
+        const key = sourceIndexLanguage(portal, id);
+        if (!sourceIndexes.has(key))
+          sourceIndexes.set(key, await buildPortalSourceIndexInSteps(sourceIndexOptions(id)));
+      }
       return languageId;
     },
     async renderStringWithProvenance(source, context = {}, sourceRef = null) {
@@ -3939,7 +4171,6 @@ export function createPortalRenderer(
     serviceLayout,
   };
 }
-const AUTO_ENCODE_ROOTS = new Set(['user', 'request']);
 
 /** WebLinkSetsDrop: GUIDs select readable sets by ID, other keys read the first matching active set. */
 class WebLinkSetsDrop extends LiquidDrop {

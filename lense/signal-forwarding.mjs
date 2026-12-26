@@ -1,8 +1,16 @@
-// Terminal interrupts reach the wrapper and its child together on Windows, so the wrapper must not kill the child.
-// On POSIX the terminal also signals the child's process group, so a SIGINT is only kept alive, never forwarded.
-const WINDOWS_KEEP_ALIVE_SIGNALS = ['SIGINT', 'SIGBREAK'];
-const POSIX_KEEP_ALIVE_SIGNALS = ['SIGINT'];
+// Ctrl+C, Ctrl+Break and a closed window reach the wrapper and its child together on Windows, so the wrapper must not
+// kill the child. It stays until the child has ended: the child would end with it.
+const WINDOWS_KEEP_ALIVE_SIGNALS = ['SIGINT', 'SIGBREAK', 'SIGHUP'];
+// On POSIX a terminal sends these to the child's process group as well, while a script reaches the wrapper alone. The
+// child therefore gets a moment to end by itself; the signal is then forwarded once to a child that still runs.
+const POSIX_TERMINAL_SIGNALS = ['SIGINT', 'SIGHUP'];
 const POSIX_FORWARDED_SIGNALS = ['SIGTERM'];
+const TERMINAL_SIGNAL_GRACE_MS = 1000;
+
+const afterDelay = (callback, ms) => {
+  const timer = setTimeout(callback, ms);
+  return () => clearTimeout(timer);
+};
 
 function keepAliveListeners(signals) {
   // The child receives the same console interrupt, runs its own cleanup and exits; the wrapper exits with its code.
@@ -10,29 +18,38 @@ function keepAliveListeners(signals) {
   return signals.map((signal) => [signal, ignoreSignal]);
 }
 
-function forwardingListeners(child) {
-  return POSIX_FORWARDED_SIGNALS.map((signal) => [signal, () => child.kill(signal)]);
-}
-
-function terminationListeners(child, platform) {
-  if (platform === 'win32') return keepAliveListeners(WINDOWS_KEEP_ALIVE_SIGNALS);
-  return [...keepAliveListeners(POSIX_KEEP_ALIVE_SIGNALS), ...forwardingListeners(child)];
-}
-
-export function forwardTerminationSignals(child, { platform = process.platform, source = process } = {}) {
-  const listeners = terminationListeners(child, platform);
+export function forwardTerminationSignals(
+  child,
+  { platform = process.platform, source = process, schedule = afterDelay } = {},
+) {
+  // At most one forwarded copy of each terminal signal: wrappers can be nested, and every further copy would count as
+  // another Ctrl+C of the user.
+  const pending = new Map();
+  const forwardLater = (signal) => () => {
+    if (!pending.has(signal))
+      pending.set(
+        signal,
+        schedule(() => child.kill(signal), TERMINAL_SIGNAL_GRACE_MS),
+      );
+  };
+  const listeners =
+    platform === 'win32'
+      ? keepAliveListeners(WINDOWS_KEEP_ALIVE_SIGNALS)
+      : [
+          ...POSIX_TERMINAL_SIGNALS.map((signal) => [signal, forwardLater(signal)]),
+          ...POSIX_FORWARDED_SIGNALS.map((signal) => [signal, () => child.kill(signal)]),
+        ];
   for (const [signal, listener] of listeners) source.on(signal, listener);
   return () => {
     for (const [signal, listener] of listeners) source.off(signal, listener);
+    for (const cancel of pending.values()) cancel();
   };
 }
 
+const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143, SIGBREAK: 149 };
+
 /** The exit status of a process that ended with `code`, or else by `signal` (130 for SIGINT, 143 for SIGTERM). */
-export function exitStatus(code, signal) {
-  if (code != null) return code;
-  if (signal === 'SIGINT') return 130;
-  return signal === 'SIGTERM' ? 143 : 1;
-}
+export const exitStatus = (code, signal) => code ?? SIGNAL_EXIT_CODES[signal] ?? 1;
 
 const UNHANDLED_TERMINATION_SIGNALS = ['SIGINT', 'SIGTERM'];
 
@@ -65,12 +82,75 @@ export function exitOnUnhandledTermination({
   };
 }
 
-const SHUTDOWN_SIGNALS = ['SIGINT', 'SIGTERM'];
+/**
+ * The signals that ask a long-running command to shut down. A closed terminal sends SIGHUP, on Windows as well, where the
+ * system ends the process a few seconds later. Ctrl+Break (SIGBREAK) exists on Windows only.
+ */
+const shutdownSignals = (platform = process.platform) =>
+  platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+// After a hang-up the terminal is gone, so a write to it fails. That failure must not end the cleanup.
+const tolerated = new WeakSet();
+function tolerateLostTerminal({ stdout, stderr }) {
+  for (const stream of [stdout, stderr]) {
+    if (!stream?.on || tolerated.has(stream)) continue;
+    tolerated.add(stream);
+    stream.on('error', () => {});
+  }
+}
+
+/** Runs `listener(signal)` for every shutdown signal of `source`; returns a function that removes the listeners. */
+export function onShutdownSignals(listener, { source = process, platform = process.platform } = {}) {
+  const listeners = shutdownSignals(platform).map((signal) => [
+    signal,
+    () => {
+      if (signal === 'SIGHUP') tolerateLostTerminal(source);
+      listener(signal);
+    },
+  ]);
+  for (const [signal, listen] of listeners) source.on(signal, listen);
+  return () => {
+    for (const [signal, listen] of listeners) source.off(signal, listen);
+  };
+}
+
+// The reader of the output went away: EPIPE everywhere, EOF as Windows can also report it.
+const LOST_READER_CODES = new Set(['EPIPE', 'EOF']);
+const lostReaderHandled = new WeakSet();
+
+/**
+ * Ends a command quietly when the reader of its output closes early (`paqvilo ... | head`), instead of with a stack
+ * trace. A command that runs until it is told to stop listens for the shutdown signals: it gets one, once, and cleans up
+ * as usual. Any other command finishes with its own exit status and what it still writes is dropped.
+ */
+export function endOnLostReader(source = process) {
+  const stop = () => {
+    const signal = ['SIGTERM', 'SIGINT'].find((name) => stopOwners(source, name) > 0);
+    if (signal) source.emit(signal, signal);
+  };
+  for (const [stream, onLost] of [
+    [source.stdout, stop],
+    [source.stderr, () => {}],
+  ]) {
+    if (lostReaderHandled.has(stream)) continue;
+    lostReaderHandled.add(stream);
+    let lost = false;
+    stream.on('error', (error) => {
+      // After a hang-up every failed write is expected (tolerateLostTerminal).
+      if (tolerated.has(stream)) return;
+      if (!LOST_READER_CODES.has(error.code)) throw error;
+      if (!lost) onLost();
+      lost = true;
+    });
+  }
+}
+
 const FORCED_EXIT_SIGNAL_COUNT = 3;
-const SIGNAL_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 
 /**
  * Counts shutdown signals: `onFirst(signal)` runs for the first, the second is absorbed, the third forces the exit.
+ * One closing terminal can send several SIGHUPs, so only the first one of a shutdown counts. The returned listener's
+ * `remaining()` is the number of further signals that force the exit.
  */
 export function shutdownSignalCounter({
   onFirst,
@@ -78,7 +158,8 @@ export function shutdownSignalCounter({
   exit = (code) => process.exit(code),
 }) {
   let signals = 0;
-  return (signal) => {
+  const count = (signal) => {
+    if (signal === 'SIGHUP' && signals > 0) return;
     signals += 1;
     if (signals === 1) onFirst(signal);
     else if (signals === FORCED_EXIT_SIGNAL_COUNT) {
@@ -86,10 +167,12 @@ export function shutdownSignalCounter({
       exit(SIGNAL_EXIT_CODES[signal]);
     }
   };
+  count.remaining = () => FORCED_EXIT_SIGNAL_COUNT - signals;
+  return count;
 }
 
 /**
- * Keeps SIGINT/SIGTERM from ending the process while shutdown work runs. The first signal prints a notice and aborts
+ * Keeps the shutdown signals from ending the process while shutdown work runs. The first signal prints a notice and aborts
  * the signal given to `work`, so waits that honour it end early; the second is absorbed, and the third ends the
  * process with the exit code of that signal. The signals are read from `source`, which defaults to the process.
  */
@@ -107,11 +190,10 @@ export async function guardShutdownSignals(
     write,
     exit,
   });
-  const listeners = SHUTDOWN_SIGNALS.map((signal) => [signal, () => absorb(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
+  const release = onShutdownSignals(absorb, { source });
   try {
     return await work(interrupted.signal);
   } finally {
-    for (const [signal, listener] of listeners) source.off(signal, listener);
+    release();
   }
 }

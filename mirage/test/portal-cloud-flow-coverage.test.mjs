@@ -8,7 +8,7 @@ import path from 'node:path';
 import { operationSimulator } from './operation-fixture.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { createScheduler, fixedClock, sequentialIds } from '../lib/runtime-clock.mjs';
-import { createHostFlowRuns } from '../lib/flow-runs.mjs';
+import { createHostFlowRuns, flowRunsOf } from '../lib/flow-runs.mjs';
 import { awaitPortalFlowResponse, powerPagesFlowAnswer, runExportedCloudFlow } from '../lib/exported-operations.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -162,13 +162,14 @@ test('a request without the CSRF token or X-Requested-With, or from an identity 
 });
 
 // A run store on a manual scheduler, and one request to the Waiting flow through runExportedCloudFlow.
-async function heldRun(t, minutes = 1, { diagnostic } = {}) {
+async function heldRun(t, minutes = 1, { diagnostic, responds = true } = {}) {
   const clock = fixedClock();
   const store = await new DataStore({ state: emptyState(), clock, ids: sequentialIds() }).init();
   const scheduler = createScheduler({ clock, manual: true });
   ownedFixture(t).add(() => scheduler.close());
   const definition = structuredClone(FLOWS[WAITING].definition);
   definition.actions.pause.inputs.interval.count = minutes;
+  if (!responds) delete definition.actions.reply;
   const runs = createHostFlowRuns({
     store,
     clock,
@@ -187,6 +188,19 @@ async function heldRun(t, minutes = 1, { diagnostic } = {}) {
   });
   return { store, scheduler, runs, answer };
 }
+
+// @test-kind contract: a flow with no Response keeps its scheduled work after the portal accepts it
+test('an accepted flow continues past the response deadline when it has no Response action', async (t) => {
+  const { store, scheduler, runs, answer } = await heldRun(t, 5, { responds: false });
+  assert.equal(answer.status, 202);
+  assert.equal(answer.held, undefined);
+  assert.equal(await awaitPortalFlowResponse(store, answer), answer);
+  const { runId } = answer.body;
+  assert.equal(runs.get(runId).status, 'Waiting');
+  await scheduler.advance(300_000);
+  assert.equal(runs.get(runId).status, 'Succeeded');
+  assert.equal(runs.responseClosed(runId), false);
+});
 
 // @test-kind observation: hosted session F8 delay group (paqvilo-developer hosted-f8 summary-F8.md, two runs): a flow that waits 5, 60, 100 or 110 s before its Response answers the held request with that Response
 test('a request whose run waits before its Response is answered with that Response when the run resumes', async (t) => {
@@ -311,6 +325,65 @@ test('a held request answers the cancellation of its run', async (t) => {
   const held = awaitPortalFlowResponse(store, answer);
   assert.equal(await runs.cancel(answer.held), true);
   await assert.rejects(held, (error) => error.status === 409 && error.code === 'FlowRunCancelled');
+});
+
+// @test-kind contract: the portal must release accepted flow requests before draining HTTP handlers on shutdown
+test('simulator shutdown answers a held portal request without waiting for or cancelling the flow', async (t) => {
+  const { app, post } = await site(t);
+  const runs = flowRunsOf(app.store);
+  const entered = Promise.withResolvers();
+  const awaitResponse = runs.awaitResponse;
+  t.mock.method(runs, 'awaitResponse', (runId, timeoutMs) => {
+    const pending = awaitResponse(runId, timeoutMs);
+    entered.resolve(runId);
+    return pending;
+  });
+  const request = post(WAITING, event({}));
+  const id = await Promise.race([entered.promise, request.then(() => null)]);
+  assert.ok(id, 'the portal held the request for the waiting run');
+  const closing = app.close();
+  // If shutdown still awaits this request, release it so the regression fails without waiting a minute.
+  const blocked = runs
+    .scheduler()
+    .pending()
+    .some((task) => task.name === 'flow-response-timeout');
+  if (blocked) await runs.cancel(id);
+  const response = await request;
+  const body = await response.json();
+  await closing;
+  assert.equal(blocked, false);
+  assert.equal(response.status, 503);
+  assert.equal(body.ErrorCode, 'SIMULATOR_CLOSING');
+  assert.equal(runs.get(id).status, 'Waiting');
+  assert.equal(runs.responseClosed(id), false);
+});
+
+// @test-kind contract: closing a flow host releases its own held responses without timing out the durable run
+test('closing a flow host releases all held requests and leaves other scheduler tasks alone', async (t) => {
+  const { store, runs, scheduler, answer } = await heldRun(t, 5);
+  let other = 0;
+  const unrelated = scheduler.schedule(() => other++, 1000, { name: 'other' });
+  const schedule = t.mock.method(scheduler, 'schedule');
+  const held = Promise.allSettled([awaitPortalFlowResponse(store, answer), awaitPortalFlowResponse(store, answer)]);
+  assert.equal(scheduler.pending().filter((task) => task.name === 'flow-response-timeout').length, 2);
+  runs.close();
+  assert.deepEqual(
+    scheduler.pending().map((task) => task.handle),
+    [unrelated],
+  );
+  for (const result of await held) {
+    assert.equal(result.status, 'rejected');
+    assert.equal(result.reason.code, 'FlowResponseHostClosed');
+    assert.equal(result.reason.status, 503);
+  }
+  // A timeout already taken off the scheduler queue may still call back after cancellation.
+  const [lateTimeout] = schedule.mock.calls[0].arguments;
+  lateTimeout();
+  await assert.rejects(runs.awaitResponse(answer.held, 1000), { code: 'FlowResponseHostClosed' });
+  await scheduler.advance(120_000);
+  assert.equal(other, 1);
+  assert.equal(runs.get(answer.held).status, 'Waiting');
+  assert.equal(runs.responseClosed(answer.held), false);
 });
 
 // @test-kind contract: without a host run store (an untracked run) the waiting answer is passed through unchanged

@@ -9,8 +9,17 @@ import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-sol
  * Top-level Solution folders that runtime importers read outside the schema scan: workflow XAML and cloud-flow JSON,
  * web resources, custom APIs, duplicate rules, PCF controls, portal components and plug-in assemblies.
  */
-const SOLUTION_SIDE_FOLDERS =
-  /^(?:workflows|webresources|customapis|fxexpressions|duplicaterules|controls|powerpagecomponents|pluginassemblies)$/i;
+export const SOLUTION_SIDE_FOLDER_NAMES = Object.freeze([
+  'workflows',
+  'webresources',
+  'customapis',
+  'fxexpressions',
+  'duplicaterules',
+  'controls',
+  'powerpagecomponents',
+  'pluginassemblies',
+]);
+const SOLUTION_SIDE_FOLDERS = new RegExp(`^(?:${SOLUTION_SIDE_FOLDER_NAMES.join('|')})$`, 'i');
 const byName = (left, right) => {
   if (left.name < right.name) return -1;
   if (left.name > right.name) return 1;

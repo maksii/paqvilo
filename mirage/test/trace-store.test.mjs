@@ -935,6 +935,36 @@ test('export returns trees with the settings in force', () => {
   assert.equal(traces.export().traces.length, 3, 'export ignores paging');
 });
 
+// @test-kind security: a persisted trace holds request bodies, so only the account that wrote it may read it
+test(
+  'persisted traces are private to their owner, also in a folder and file that an earlier version created',
+  { skip: process.platform === 'win32' && 'Windows ignores the mode of a file' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'trace-store-'));
+    ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+    const mode = async (file) => ((await fs.stat(file)).mode & 0o777).toString(8);
+    const write = async (stateDirectory, count) => {
+      const { traces } = store({ persist: true }, { stateDirectory });
+      for (let index = 0; index < count; index++) {
+        traces.start({ kind: 'http' }).end();
+        await traces.flush();
+      }
+      assert.deepEqual([traces.status().persist.written, traces.status().persist.failures], [count, 0]);
+      const folder = path.join(stateDirectory, 'traces');
+      return [await mode(folder), await mode(path.join(folder, '2026-02-01.ndjson'))];
+    };
+    assert.deepEqual(await write(path.join(directory, 'new'), 2), ['700', '600']);
+
+    const earlier = path.join(directory, 'earlier', 'traces');
+    await fs.mkdir(earlier, { recursive: true });
+    await fs.writeFile(path.join(earlier, '2026-02-01.ndjson'), '{}\n');
+    await fs.chmod(earlier, 0o755);
+    await fs.chmod(path.join(earlier, '2026-02-01.ndjson'), 0o644);
+    assert.deepEqual(await write(path.join(directory, 'earlier'), 1), ['700', '600']);
+    assert.match(await fs.readFile(path.join(earlier, '2026-02-01.ndjson'), 'utf8'), /^\{\}\n\{"persistedAt"/);
+  },
+);
+
 test('persist appends each ended trace as one NDJSON line under the lazily resolved state folder', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'trace-store-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));

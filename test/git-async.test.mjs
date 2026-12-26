@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { GitBaseline } from '../lense/git.mjs';
@@ -125,6 +126,22 @@ test('overlapping async save bursts keep pending paths and bound Git subprocess 
   );
   assert.ok(hold.peak <= 2, `at most two subprocesses, observed ${hold.peak}`);
   assert.deepEqual(baseline.changedFiles({ refreshRef: false }), latest);
+});
+
+test('a saved file that cannot be looked at leaves the baseline available', async (t) => {
+  const fx = createFixture();
+  t.after(() => fx.cleanup());
+  const baseline = new GitBaseline(fx.dir, 'HEAD');
+  await baseline.changedFilesAsync({ refreshRef: false });
+  const app = fx.file('web-files/app.js');
+  fx.write('web-files/app.js', 'changed');
+  const { statSync } = fs;
+  t.mock.method(fs, 'statSync', (file, ...rest) => {
+    if (String(file) === app) throw Object.assign(new Error('Refused.'), { code: 'ELOOP' });
+    return statSync.call(fs, file, ...rest);
+  });
+  assert.deepEqual(await baseline.changedFilesAsync({ files: [app], refreshRef: false }), new Set([app]));
+  assert.equal(baseline.available, true);
 });
 
 test('a newer ref poll wins over a delayed async ref resolution', async (t) => {

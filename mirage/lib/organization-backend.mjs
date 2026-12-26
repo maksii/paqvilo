@@ -1,4 +1,5 @@
 import { runPluginPhase, pluginStepMatchesEntity, pluginPhaseRequiresCheckpoint } from './exported-plugins.mjs';
+import { buildFailureNote } from './clr-toolchain.mjs';
 import { prepareClrRuntime, closeClrHostPool, releaseClrRuntime, settleClrReleases } from './plugin-clr.mjs';
 import { releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { createAsyncPluginRunner } from './plugin-async.mjs';
@@ -30,6 +31,8 @@ export async function createOrganizationBackend({
   identities = () => ({}),
   diagnostic = () => {},
   systemJobs = () => true,
+  // False while the caller is still starting: no committed job runs, and saved jobs wait for the caller's resume().
+  ready = () => true,
   scheduler = null,
   connectors = null,
   secrets = null,
@@ -42,6 +45,7 @@ export async function createOrganizationBackend({
   // scheduler again, and a closed committed-job runner is dropped so committedJobs(store) builds a new one.
   storeScheduler(store, scheduler, { reopen: true });
   if (store.committedJobs?.closed) store.committedJobs = null;
+  committedJobs(store).holdUntil(ready);
   // messaging: a getter of providers.messaging; queue and topic endpoints (contracts 2, 5, 6) deliver through its bus.
   const webhooks = serviceEndpointDelivery(store, { messaging: messaging ?? null }),
     acceptedChains = new Set();
@@ -65,6 +69,8 @@ export async function createOrganizationBackend({
   pipeline.diagnostic = diagnostic;
   // A custom API main operation on uploaded bytes prepares them where the steps do (dataverse-customapi.mjs).
   pipeline.clrUploads = clrUploads;
+  // CLR plug-ins can explicitly post their own context, independently of registered endpoint steps.
+  pipeline.postServiceBusContext = webhooks.postServiceBusContext;
   store.setPluginPipeline(
     pipeline,
     ({ entity, operation, bypassCustomPlugins = false, bypassStepIds = [] }) =>
@@ -72,7 +78,7 @@ export async function createOrganizationBackend({
         (step) =>
           step.enabled &&
           step.contract?.supportedDeployment !== 1 &&
-          pluginStepMatchesEntity(step, entity) &&
+          pluginStepMatchesEntity(step, entity, store) &&
           [operation, multipleMessage(operation)].includes(String(step.message).toLowerCase()) &&
           !pluginStepBypassed(step, { bypassCustomPlugins, bypassStepIds }, diagnostic) &&
           (!['retrieve', 'retrievemultiple'].includes(operation) || !['placeholder', 'disabled'].includes(step.mode)),
@@ -99,7 +105,7 @@ export async function createOrganizationBackend({
       runtimes.set(item.id, runtime);
       if (!handedIn.has(runtime)) prepared.add(runtime);
     } catch (error) {
-      diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: error.message });
+      diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: buildFailureNote(error) });
     }
   // Row-triggered flows reach connector actions through the host's connector runtime (organization-host.mjs).
   const triggerRunner = createFlowTriggerRunner({
@@ -122,11 +128,12 @@ export async function createOrganizationBackend({
     diagnostic,
     acceptedChains,
     systemJobs,
+    ready,
     startDelayMs: asyncStartDelayMs,
   });
   // Delayed declarative rules (`after`): their outcome is written by a committed job after the triggering write.
   const ruleFollowUpRunner = createRuleFollowUpRunner({ store, diagnostic, acceptedChains });
-  // Ready jobs saved before a restart run once the organization exists (createOrganizationRuntime resumes them too).
+  // Ready jobs saved before a restart run once the organization exists. A host that is not `ready` yet resumes them itself.
   const resume = () => committedJobs(store).resume();
   if (systemJobs()) resume();
   const close = backendCloser({

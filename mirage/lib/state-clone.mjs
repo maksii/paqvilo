@@ -1,6 +1,6 @@
 import { types } from 'node:util';
-import { pagedRecordsOf, recordTablesCreated } from './record-tables.mjs';
-import { cloneRecordGraph } from './record-clone.mjs';
+import { materializeRecord, pagedRecordsOf, rawRecordOf, recordTablesCreated } from './record-tables.mjs';
+import { cloneRecordGraph, copyTarget, objectKeys } from './record-clone.mjs';
 import { untracked } from './state-tracking.mjs';
 
 const BULK_ROWS = 100000;
@@ -68,28 +68,36 @@ const bulkSourceComponents = (value) => {
   return baseline && typeof baseline === 'object' && !types.isProxy(baseline) && Object.keys(baseline).length >= 1000;
 };
 
+// The memo partition of an object: a hash of its first value, so that one collection does not hold every object.
+function memoBucket(source, keys) {
+  const sample = keys.length ? descriptorValue(source, keys[0]) : undefined;
+  if (typeof sample === 'number') return sample & 255;
+  let bucket = 0;
+  if (typeof sample === 'string')
+    for (let i = 0; i < Math.min(64, sample.length); i++) bucket = (bucket * 31 + sample.charCodeAt(i)) & 255; // NOSONAR: UTF-16 code unit semantics are required
+  return bucket;
+}
+
 function makePlainTarget(source, context) {
   const { memos, notPlain, setTop } = context;
   if (types.isProxy(source) || JSON.isRawJSON?.(source)) throw notPlain;
   const array = Array.isArray(source),
     prototype = Object.getPrototypeOf(source);
   if (!array && prototype !== Object.prototype && prototype !== null) throw notPlain;
-  const keys = Object.keys(source);
-  let bucket = 0;
-  const sample = keys.length ? descriptorValue(source, keys[0]) : undefined;
-  if (typeof sample === 'string')
-    for (let i = 0; i < Math.min(64, sample.length); i++) bucket = (bucket * 31 + sample.charCodeAt(i)) & 255; // NOSONAR: UTF-16 code unit semantics are required
-  else if (typeof sample === 'number') bucket = sample & 255;
+  const keys = Object.keys(source),
+    bucket = memoBucket(source, keys);
   for (let memo = memos[bucket]; memo; memo = memo.previous) {
     const target = memo.values.get(source);
     if (target !== undefined) return target;
   }
   if (!memos[bucket] || memos[bucket].count >= MEMO_PARTITION_LIMIT)
     memos[bucket] = { values: new Map(), count: 0, previous: memos[bucket] ?? null };
-  const target = array ? new Array(source.length) : {};
+  const objects = objectKeys(source, keys),
+    rest = objects ?? keys,
+    target = copyTarget(source, objects);
   memos[bucket].values.set(source, target);
   memos[bucket].count++;
-  setTop({ source, target, keys, index: 0 });
+  if (rest.length) setTop({ source, target, keys: rest, index: 0 });
   return target;
 }
 
@@ -177,6 +185,15 @@ const stateTables = (value) => {
   return false;
 };
 
+/**
+ * A private copy of a state, or a part of one, that shares the text of its source whatever its size. Native cloning, which
+ * cloneStateData uses for smaller states, copies every string as well.
+ */
+export const copyStateGraph = (value) =>
+  recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))
+    ? cloneRecordGraph(value, { forkTables: true })
+    : copyPlainGraph(untracked(value));
+
 // Native cloning is fast for small values. Large JSON state/metadata needs no
 // duplicated scalar strings or deserialized wire buffer. Record proxies are not
 // structured-cloneable: a graph holding one elsewhere is detected by that clone
@@ -186,6 +203,8 @@ export const cloneStateData = (source, options) => {
   // A state whose containers a running transaction tracks is read without handing its members out.
   const value = untracked(source);
   if (recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))) return cloneRecordGraph(value, options);
+  // A row of a paged table is a facade over the stored values.
+  if (recordTablesCreated && rawRecordOf(value)) return materializeRecord(value);
   try {
     return bulkRows(value) || bulkMetadata(value) || bulkSourceComponents(value)
       ? copyPlainGraph(value)

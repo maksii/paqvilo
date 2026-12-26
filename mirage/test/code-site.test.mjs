@@ -251,7 +251,9 @@ test('an exported code site renders application routes as its Page Not Found pag
       routeHtml.includes('<script type="module" src="/assets/app.js"></script>'),
       'external script without nonce',
     );
-    assert.ok(routeHtml.indexOf('<div id="antiforgerytoken"') < routeHtml.indexOf(inline(nonceOf(route))));
+    const holder = routeHtml.indexOf('<div id="antiforgerytoken"');
+    assert.ok(holder >= 0, 'the application route includes the anti-forgery holder');
+    assert.ok(holder < routeHtml.indexOf(inline(nonceOf(route))));
     assert.notEqual(nonceOf(route), nonceOf(home));
     // The raw landing file: its bytes, a fresh nonce and the literal 'inject-hashes'.
     const raw = await fetch(app.url + '/index.html');

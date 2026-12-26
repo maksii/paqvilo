@@ -1,0 +1,536 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-implicit-grant",
+  "suite": "localized-validation",
+  "oracle": {
+    "kind": "native",
+    "name": "Microsoft Power Pages",
+    "version": "site package 9.8.9.29",
+    "scope": "Two signed-in browser runs on the enhanced demo with English and German active. Capture five exact validation errors with English and German contact defaults and German or English page and locale. Both runs restored the test contact language."
+  },
+  "captures": [
+    {
+      "id": "native-implicit-grant-locale-1",
+      "sha256": "e6568ddf5a37201df5e1358afd21e563991c782b36076552f8f382ae38962779",
+      "capturedAt": "2026-12-11"
+    },
+    {
+      "id": "native-implicit-grant-locale-2",
+      "sha256": "964921e398a7855bfecce8648f3373ce152cbf949b16acfa2cccd995dab84dfc",
+      "capturedAt": "2026-12-11"
+    }
+  ],
+  "cases": [
+    {
+      "id": "englishContactGermanPage-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Die in der Anforderung genannte Client-ID ist keine in diesem Portal registrierte gültige Client-ID. Überprüfen Sie den Parameter, und versuchen Sie es erneut.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "englishContactGermanPage-stateTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "state": "sssssssssssssssssssss"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0005",
+        "message": "Die Länge des Statusparameters überschreitet die zulässige Höchstlänge von 20 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "englishContactGermanPage-nonceTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "nonce": "nnnnnnnnnnnnnnnnnnnnn"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0006",
+        "message": "Die Länge des Nonce-Parameters überschreitet die zulässige Höchstlänge von 20 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "englishContactGermanPage-responseType",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "response_type": "code"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0007",
+        "message": "Der für den Parameter des Antworttyps angegebene Wert wird nicht unterstützt. Überprüfen Sie den Wert, und versuchen Sie es erneut.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "englishContactGermanPage-clientTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1033,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "client_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0010",
+        "message": "Die in der Anforderung angegebene Client-ID überschreitet die für Client-IDs zulässige Höchstlänge. Verwenden Sie eine Client-ID mit weniger als 36 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactEnglishPage-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Client Id provided in the request is not a valid client Id registered for this portal. Please check the parameter and try again.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactEnglishPage-stateTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "state": "sssssssssssssssssssss"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0005",
+        "message": "Length of the state parameter exceeds the maximum allowed length of 20 characters",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactEnglishPage-nonceTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "nonce": "nnnnnnnnnnnnnnnnnnnnn"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0006",
+        "message": "Length of the nonce parameter exceeds the maximum allowed length of 20 characters.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactEnglishPage-responseType",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "response_type": "code"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0007",
+        "message": "Value provided for the response type parameter is not a supported value. Please check the value and try again.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactEnglishPage-clientTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "en-US",
+        "acceptLanguage": "en-US,en;q=0.9",
+        "pagePath": "/oauth-demo/",
+        "form": {
+          "client_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0010",
+        "message": "Client Id provided in the request is more than the maximum length for the Client Id parameter. Please use a client Id of length less than 36 characters.",
+        "timestampShape": "en-US",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactGermanPage-clientUnregistered",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "client_id": "unregistered-demo"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0001",
+        "message": "Die in der Anforderung genannte Client-ID ist keine in diesem Portal registrierte gültige Client-ID. Überprüfen Sie den Parameter, und versuchen Sie es erneut.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactGermanPage-stateTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "state": "sssssssssssssssssssss"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0005",
+        "message": "Die Länge des Statusparameters überschreitet die zulässige Höchstlänge von 20 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactGermanPage-nonceTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "nonce": "nnnnnnnnnnnnnnnnnnnnn"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0006",
+        "message": "Die Länge des Nonce-Parameters überschreitet die zulässige Höchstlänge von 20 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactGermanPage-responseType",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "response_type": "code"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0007",
+        "message": "Der für den Parameter des Antworttyps angegebene Wert wird nicht unterstützt. Überprüfen Sie den Wert, und versuchen Sie es erneut.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    },
+    {
+      "id": "germanContactGermanPage-clientTooLong",
+      "input": {
+        "method": "POST",
+        "path": "/_services/auth/token",
+        "ajax": true,
+        "signedIn": true,
+        "activeCertificate": "configured",
+        "settings": {
+          "Connector/ImplicitGrantFlowEnabled": "true",
+          "ImplicitGrantFlow/RegisteredClientId": "paqvilo-guide"
+        },
+        "view": "localizedError",
+        "contactLcid": 1031,
+        "languageCookie": "de-DE",
+        "acceptLanguage": "de-DE,de;q=0.9",
+        "pagePath": "/de-DE/oauth-demo/",
+        "form": {
+          "client_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      },
+      "output": {
+        "status": 400,
+        "errorId": "PortalSTS0010",
+        "message": "Die in der Anforderung angegebene Client-ID überschreitet die für Client-IDs zulässige Höchstlänge. Verwenden Sie eine Client-ID mit weniger als 36 Zeichen.",
+        "timestampShape": "de-DE",
+        "correlationIdIsUuid": true,
+        "contentType": "application/json; charset=utf-8",
+        "cacheControl": "no-cache, no-store, must-revalidate",
+        "pragma": "no-cache",
+        "expires": "-1"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

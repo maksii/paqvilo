@@ -89,8 +89,8 @@ function auditHarness(directory, override = () => undefined, now = beforeExpiry)
   return { calls, output, options };
 }
 
-test('the raw independently captured npm fixtures cover all ten existing contexts without altered severities', () => {
-  assert.equal(auditedProjects.length, 10);
+test('the raw independently captured npm fixtures cover all audited contexts without altered severities', () => {
+  assert.equal(auditedProjects.length, 11);
   assert.deepEqual(new Set(Object.keys(index.projects)), new Set(auditedProjects));
   let findings = 0;
   for (const project of auditedProjects) {
@@ -115,7 +115,7 @@ test('only the five exact captured development graphs receive the temporary risk
     assert.match(result.message, /TEMPORARY RISK ACCEPTANCE \(not fixed\)/);
     assert.match(result.message, /user-approved 2026-11-17; expires 2026-11-24T00:00:00Z/);
   }
-  for (const project of ['mirage', 'examples/other', '../', 'toString'])
+  for (const project of ['mirage', 'examples/implicit-grant/functions', 'examples/other', '../', 'toString'])
     assert.equal(
       temporaryRiskAcceptance(project, report(), 1, evidence(), { now: beforeExpiry, policy }).accepted,
       false,
@@ -289,7 +289,7 @@ test('missing/invalid audit output, counts or status cannot become a successful 
     );
 });
 
-test('the runner still performs all ten ordinary audits and reports risk acceptance without changing counts', (t) => {
+test('the runner performs every ordinary audit and reports risk acceptance without changing counts', (t) => {
   const directory = fixtureRoot(t);
   const harness = auditHarness(directory);
   assert.equal(auditAllProjects('fixture-npm-cli.js', harness.options), false);
@@ -342,7 +342,7 @@ test('expiry, unavailable data and unexpected advisories fail while the remainin
         scenario === 'expiry' ? () => expiry : beforeExpiry,
       );
       assert.equal(auditAllProjects('fixture-npm-cli.js', harness.options), true);
-      assert.equal(harness.calls.length, 10);
+      assert.equal(harness.calls.length, auditedProjects.length);
     });
 });
 
@@ -353,7 +353,7 @@ test('the actual generated root lock is checked before audit and input changes d
     assert.throws(() => readAuditInputs(directory, '.'), /differs from canonical/);
     const harness = auditHarness(directory);
     assert.equal(auditAllProjects('fixture-npm-cli.js', harness.options), true);
-    assert.equal(harness.calls.length, 9);
+    assert.equal(harness.calls.length, auditedProjects.length - 1);
     assert.ok(harness.calls.every((call) => call.project !== '.'));
   });
   await t.test('manifest changes during audit', (caseTest) => {
@@ -389,7 +389,11 @@ test('an unchanged approved graph cannot silently become clean through zero advi
         now,
       );
       assert.equal(auditAllProjects('fixture-npm-cli.js', harness.options), true);
-      assert.equal(harness.calls.length, 10, 'a changed report does not suppress the other audit contexts');
+      assert.equal(
+        harness.calls.length,
+        auditedProjects.length,
+        'a changed report does not suppress the other audit contexts',
+      );
       assert.ok(harness.output.some((line) => line.includes('requires re-evaluation')));
     });
 });

@@ -78,7 +78,7 @@ test('streamed presets retain CRUD, query, FetchXML, isolated rollback, checkpoi
   await store.init();
   await store.applyPreset('invented', { returnSnapshot: false });
   assert.ok(pagedRecordsOf(store.state.tables.item));
-  assert.match(await fs.readFile(file, 'utf8'), /^\{"\$paqvilo":"mirage-state-journal-v2"\}/);
+  assert.match(await fs.readFile(file, 'utf8'), /^\{"\$paqvilo":"mirage-state-journal-v3"\}/);
   assert.equal(store.get('items', 'row-5000', admin).name, 'Invented 5000');
   assert.deepEqual(
     store.query('items', { $select: 'name', $filter: 'quantity ge 5998' }, admin).value.map((row) => row.name),
@@ -429,8 +429,8 @@ test('a checkpoint followed by an unsupported directory sync still commits and l
   assert.equal(restarted.get('items', 'row-300', admin).name, 'Written after the first checkpoint');
 });
 
-test('a missing record page file fails the load and leaves the state file untouched', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'invented-record-missing-pages-'));
+async function storedRecords(t, label) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), `invented-record-${label}-`));
   ownedFixture(t).remove(() => removeFixtureDirectory(root));
   const file = path.join(root, 'state.json'),
     store = new DataStore({ file, presetLibrary: library() });
@@ -438,6 +438,11 @@ test('a missing record page file fails the load and leaves the state file untouc
   await store.init();
   await store.applyPreset('invented', { returnSnapshot: false });
   store.closeRecordStorage();
+  return file;
+}
+
+test('a missing record page file fails the load and leaves the state file untouched', async (t) => {
+  const file = await storedRecords(t, 'missing-pages');
   const before = await fs.readFile(file);
   const pages = (await fs.readdir(file + '.records')).filter((name) => name.endsWith('.pages'));
   assert.ok(pages.length > 0);
@@ -449,14 +454,7 @@ test('a missing record page file fails the load and leaves the state file untouc
 });
 
 test('a missing record directory fails the load and leaves the state file untouched', async (t) => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'invented-record-missing-directory-'));
-  ownedFixture(t).remove(() => removeFixtureDirectory(root));
-  const file = path.join(root, 'state.json'),
-    store = new DataStore({ file, presetLibrary: library() });
-  ownedFixture(t).add(() => store.closeRecordStorage());
-  await store.init();
-  await store.applyPreset('invented', { returnSnapshot: false });
-  store.closeRecordStorage();
+  const file = await storedRecords(t, 'missing-directory');
   const before = await fs.readFile(file);
   await fs.rm(file + '.records', { recursive: true, force: true });
   const restarted = new DataStore({ file, presetLibrary: library() });

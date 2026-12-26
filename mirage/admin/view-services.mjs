@@ -7,12 +7,15 @@ import { HELP } from './help-content.mjs';
 import { viewCommon } from './view-common.mjs';
 
 const ID = 'services';
-const { e, value, list, failure, failed, json, yes, activityCounts, fieldHelp, heading, panel, pending } = viewCommon({
-  id: ID,
-  label: 'Providers & services',
-  kit,
-  help: HELP,
-});
+const { e, value, list, failure, failed, yes, activityCounts, heading, panel, pending, reveal, renderCurrent } =
+  viewCommon({
+    id: ID,
+    label: 'Providers & services',
+    kit,
+    help: HELP,
+  });
+const OUTBOX_FORM = 'svc-outbox-form';
+const DEAD_LETTERS = '/$deadletterqueue';
 /** Panel summary of a route answer: its count when configured, "unavailable" on a failed read, "not configured" only when the host said so. */
 const configured = (answer, count) => {
   if (answer?.error) return 'unavailable';
@@ -115,57 +118,102 @@ function messagingPanel(ctx, d, node, activity) {
     'No service endpoint is mapped to the bus.',
     'Mapped service endpoints',
   );
+  const max =
+    '<div><label for="svc-peek-max">Messages to peek</label> ' +
+    `<input id="svc-peek-max" type="number" min="1" max="1000" step="1" value="${e(d.peekMax ?? 100)}" aria-describedby="svc-peek-max-help"></div>` +
+    '<p class="ui-help" id="svc-peek-max-help">Enter a whole number from 1 to 1,000. Peeking leaves messages in the queue.</p>';
   const entities = list(
     ctx,
     'svc-entities',
     messages.entities ?? [],
     [
-      { label: 'Entity', render: (item) => `<code>${e(item.entity)}</code>` },
-      { label: 'Active', render: (item) => e(item.stats?.active ?? 0) },
-      { label: 'Locked', render: (item) => e(item.stats?.locked ?? 0) },
-      { label: 'Scheduled', render: (item) => e(item.stats?.scheduled ?? 0) },
-      { label: 'Dead-lettered', render: (item) => e(item.stats?.deadLettered ?? 0) },
+      {
+        label: 'Queue',
+        render: (item) => {
+          const provider = item.provider ? `<div class="ui-help">Provider: ${e(item.provider)}</div>` : '';
+          return `<code>${e(item.entity)}</code>${provider}`;
+        },
+      },
+      { label: 'Active', render: (item) => e(item.stats?.active ?? '—') },
+      { label: 'Locked', render: (item) => e(item.stats?.locked ?? '—') },
+      { label: 'Scheduled', render: (item) => e(item.stats?.scheduled ?? '—') },
+      { label: 'Dead-lettered', render: (item) => e(item.stats?.deadLettered ?? '—') },
       {
         label: 'Actions',
-        render: (item) =>
-          `<button type="button" class="ui-button ui-small" data-svc-peek="${e(item.entity)}" aria-label="Peek ${e(item.entity)}">Peek</button> ` +
-          `<button type="button" class="ui-button ui-small" data-svc-purge="${e(item.entity)}" aria-label="Purge ${e(item.entity)}">Purge</button>`,
+        className: 'ui-actions',
+        render: (item) => {
+          if (item.management === 'external') return '<span class="ui-help">Manage with the provider</span>';
+          const entity = e(item.entity);
+          const deadLetters =
+            item.stats?.deadLettered === 0
+              ? ''
+              : `<button type="button" class="ui-button ui-small" data-svc-peek="${e(item.entity + DEAD_LETTERS)}" aria-label="Peek dead letters in ${entity}">Peek dead letters</button> `;
+          return (
+            `<button type="button" class="ui-button ui-small" data-svc-peek="${entity}" aria-label="Peek ${entity}">Peek</button> ` +
+            deadLetters +
+            `<button type="button" class="ui-button ui-small" data-svc-purge="${entity}" aria-label="Purge ${entity}">Purge</button>`
+          );
+        },
       },
     ],
-    'The bus has no entity yet.',
-    'Bus entities',
+    'No queues are known to the local bus.',
+    'Bus queues',
   );
-  const max =
-    `<p><label for="svc-peek-max">Messages to peek</label> <input id="svc-peek-max" type="number" min="1" max="1000" value="${e(d.peekMax ?? 100)}" aria-describedby="svc-peek-max-help">` +
-    `${kit.fieldHelp('svc-peek-max', 'Peek reads without locking, at most 1000 messages. Use <entity>/$deadletterqueue for dead letters.')}</p>`;
-  const peek = renderPeek(ctx, d.peek);
-  return `${summary}<h3>Endpoints</h3>${endpoints}<h3>Entities</h3>${max}${entities}${peek}`;
+  return `${summary}<h3>Endpoints</h3>${endpoints}<h3>Queues</h3><div id="svc-queue-tools" data-operation-scope="svc-queue-tools">${max}${entities}</div>${renderPeek(ctx, d)}`;
 }
 
-function renderPeek(ctx, peek) {
+function payloadDetail(id, title, close, payload) {
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+  const body = text
+    ? `<pre class="ui-example" tabindex="0" aria-label="Message content">${e(text)}</pre>`
+    : '<p class="ui-help">No message content was captured.</p>';
+  return `<section aria-labelledby="${id}"><h3 id="${id}">${e(title)}</h3><p><button type="button" class="ui-button ui-small" ${close}>Close message details</button></p>${body}</section>`;
+}
+
+function renderPeek(ctx, d) {
+  const peek = d.peek;
   if (!peek) return '';
-  let content;
-  if (peek.error) content = kit.notice(peek.error, 'bad');
-  else
-    content = list(
-      ctx,
-      'svc-peek',
-      peek.messages ?? [],
-      [
-        { label: 'Sequence', render: (item) => e(item.sequenceNumber ?? '') },
-        { label: 'Message id', render: (item) => `<code>${e(item.messageId ?? '')}</code>` },
-        {
-          label: 'State',
-          render: (item) => kit.badge(item.state ?? 'unknown', messageTone(item.state)),
-        },
-        { label: 'Enqueued', render: (item) => e(item.enqueuedTime ?? '') },
-        { label: 'Deliveries', render: (item) => e(item.deliveryCount ?? 0) },
-        { label: 'Body', render: (item) => `<code>${json(item.body)}</code>` },
-      ],
-      'The entity has no message.',
-      `Messages in ${peek.entity}`,
-    );
-  return `<h3>Messages in <code>${e(peek.entity)}</code></h3>${content}<p><button type="button" class="ui-button ui-small" data-svc-peek-close>Close messages</button></p>`;
+  const title = peek.entity.endsWith(DEAD_LETTERS)
+    ? `Dead letters in ${peek.entity.slice(0, -DEAD_LETTERS.length)}`
+    : `Messages in ${peek.entity}`;
+  const selected = d.message == null ? null : peek.messages?.[Number(d.message)];
+  const content = peek.error
+    ? kit.notice(`Messages could not be read: ${failed(peek)}`, 'bad')
+    : list(
+        ctx,
+        'svc-peek',
+        (peek.messages ?? []).map((item, index) => ({ ...item, index })),
+        [
+          { label: 'Sequence', render: (item) => e(item.sequenceNumber ?? '') },
+          { label: 'Message id', render: (item) => `<code>${e(item.messageId ?? '')}</code>` },
+          {
+            label: 'State',
+            render: (item) =>
+              kit.badge(
+                item.state === 'deadLettered' ? 'dead-lettered' : (item.state ?? 'unknown'),
+                messageTone(item.state),
+              ),
+          },
+          { label: 'Enqueued', render: (item) => kit.time(item.enqueuedTime) },
+          { label: 'Deliveries', render: (item) => e(item.deliveryCount ?? 0) },
+          {
+            label: 'Details',
+            render: (item) =>
+              `<button type="button" class="ui-button ui-small" data-svc-message="${item.index}" aria-label="Details of message ${e(item.messageId ?? item.sequenceNumber ?? item.index + 1)}">Details</button>`,
+          },
+        ],
+        'No messages in this queue.',
+        title,
+      );
+  const details = selected
+    ? payloadDetail(
+        'svc-message-detail',
+        `Message ${selected.messageId ?? selected.sequenceNumber ?? Number(d.message) + 1}`,
+        'data-svc-message-close',
+        selected,
+      )
+    : '';
+  return `<h3 id="svc-peek-result">${e(title)}</h3><p><button type="button" class="ui-button ui-small" data-svc-peek-close>Close messages</button></p>${content}${details}`;
 }
 
 const CHANNELS = ['email', 'teams', 'outlook', 'portal-email'];
@@ -177,8 +225,13 @@ const outboxTone = (state) => {
 function outboxPanel(ctx, d) {
   const filter = d.outboxFilter ?? {},
     outbox = d.outbox ?? {};
+  if (outbox.configured === false)
+    return kit.notice(
+      'No outbox is configured. Declare providers.outbox in /_setup/ (Providers & services) and restart.',
+      'info',
+    );
   const field = (id, name, label, help) =>
-    `<div><label for="${id}">${e(label)}</label><input id="${id}" name="${name}" type="text" value="${e(filter[name] ?? '')}" aria-describedby="${id}-help">${kit.fieldHelp(id, help)}</div>`;
+    `<div><label for="${id}">${e(label)}</label><input id="${id}" name="${name}" type="text" spellcheck="false" value="${e(filter[name] ?? '')}" aria-describedby="${id}-help">${kit.fieldHelp(id, help)}</div>`;
   const correlationField = field(
     'svc-outbox-correlation',
     'correlationId',
@@ -189,24 +242,32 @@ function outboxPanel(ctx, d) {
     (channel) => `<option value="${channel}"${filter.channel === channel ? ' selected' : ''}>${channel}</option>`,
   ).join('');
   const form =
-    `<form id="svc-outbox-form" class="ui-form" data-svc-outbox-form>${correlationField}` +
-    `<div><label for="svc-outbox-channel">Channel</label><select id="svc-outbox-channel" name="channel" aria-describedby="svc-outbox-channel-help"><option value="">Any channel</option>${channelOptions}</select>` +
-    `${fieldHelp(ctx, 'svc-outbox-channel', 'services.outbox', 'channel')}</div>` +
-    `${field('svc-outbox-since', 'since', 'Since', 'An ISO date and time; entries created at or after it are listed.')}` +
-    '<p><button type="submit" class="ui-button ui-primary ui-small">Filter outbox</button> <button type="button" class="ui-button ui-small" data-svc-outbox-clear>Clear filter</button></p></form>';
+    `<form id="${OUTBOX_FORM}" class="ui-form" data-svc-outbox-form>${correlationField}` +
+    `<div><label for="svc-outbox-channel">Channel</label><select id="svc-outbox-channel" name="channel" aria-describedby="svc-outbox-channel-help"><option value="">Any channel</option>${channelOptions}</select><span class="ui-sr-only" id="svc-outbox-channel-help">Filter by the channel that captured the message.</span></div>` +
+    `<div><label for="svc-outbox-since">Created since</label><input id="svc-outbox-since" name="since" type="datetime-local" value="${e(filter.since ?? '')}" aria-describedby="svc-outbox-since-help"><p class="ui-help" id="svc-outbox-since-help">Use the date and time in your browser’s time zone.</p></div>` +
+    '<p><button type="submit" class="ui-button ui-primary ui-small">Filter outbox</button> <button type="button" class="ui-button ui-small" data-svc-outbox-clear>Clear filters</button></p></form>';
   if (outbox.error) return form + kit.notice('The outbox could not be read: ' + failed(outbox), 'bad');
   if (!outbox.configured && outbox.configured !== false)
     return `${form}${kit.notice('This host did not report its outbox.', 'warn')}`;
-  if (!outbox.configured)
-    return `${form}${kit.notice('No outbox is configured. Declare providers.outbox in /_setup/ (Providers & services) and restart.', 'info')}`;
+  const selected = d.outboxEntry;
+  const details = selected?.error
+    ? `<h3 id="svc-outbox-detail">Outbox message</h3><p><button type="button" class="ui-button ui-small" data-svc-outbox-close>Close message details</button></p>${kit.notice(failed(selected.error), 'bad')}`
+    : selected?.data &&
+      payloadDetail(
+        'svc-outbox-detail',
+        selected.data.subject || 'Outbox message',
+        'data-svc-outbox-close',
+        selected.data,
+      );
   return (
     form +
+    '<div id="svc-outbox-list" data-operation-scope="svc-outbox-list">' +
     list(
       ctx,
       'svc-outbox',
       outbox.entries ?? [],
       [
-        { label: 'Created', render: (item) => e(item.createdOn ?? '') },
+        { label: 'Created', info: kit.timeZoneNote(), render: (item) => kit.time(item.createdOn) },
         { label: 'Channel', render: (item) => e(item.channel ?? '') },
         { label: 'To', render: (item) => e((item.to ?? []).join(', ')) },
         { label: 'Subject', render: (item) => e(item.subject ?? '') },
@@ -215,11 +276,28 @@ function outboxPanel(ctx, d) {
           render: (item) => kit.badge(item.state ?? 'queued', outboxTone(item.state)),
         },
         { label: 'Correlation id', render: (item) => `<code>${e(item.correlationId ?? '')}</code>` },
+        {
+          label: 'Details',
+          render: (item) =>
+            `<button type="button" class="ui-button ui-small" data-svc-outbox-entry="${e(item.id)}" aria-label="Details of outbox entry ${e(item.subject || item.id)}">Details</button>`,
+        },
       ],
-      'No captured entry matches.',
+      Object.values(filter).some(Boolean)
+        ? 'No captured message matches these filters.'
+        : 'No messages have been captured.',
       'Outbox entries',
-    )
+      { filters: null },
+    ) +
+    (details || '') +
+    '</div>'
   );
+}
+
+function loadOutbox(ctx, filter) {
+  const query = new URLSearchParams({ summary: '1' });
+  for (const [name, item] of Object.entries(filter ?? {})) if (item) query.set(name, item);
+  if (filter?.since) query.set('since', new Date(filter.since).toISOString());
+  return ctx.request(`/outbox?${query}`).catch(failure);
 }
 
 function connectorsPanel(ctx, d, node, byPrefix, activity) {
@@ -409,6 +487,77 @@ function sharepointPanel(ctx, node, byPrefix) {
   );
 }
 
+function filterOutbox(ctx, d, button, filter) {
+  return pending(ctx, button, async () => {
+    d.outboxFilter = filter;
+    d.outboxEntry = null;
+    d.outbox = await loadOutbox(ctx, filter);
+    ctx.pager('svc-outbox').page = 1;
+    renderCurrent(ctx);
+  });
+}
+
+function showServiceDetail(ctx, d, target) {
+  const message = target('[data-svc-message]');
+  const entry = target('[data-svc-outbox-entry]');
+  if (message) {
+    d.message = message.dataset.svcMessage;
+    reveal(ctx, '#svc-message-detail');
+  } else if (entry) {
+    return pending(ctx, entry, async () => {
+      const controller = new AbortController();
+      const selected = { id: entry.dataset.svcOutboxEntry, controller };
+      d.outboxEntry = selected;
+      try {
+        selected.data = await ctx.request(`/outbox/${encodeURIComponent(selected.id)}`, { signal: controller.signal });
+      } catch (error) {
+        selected.error = failure(error);
+      } finally {
+        selected.controller = null;
+      }
+      if (d.outboxEntry !== selected) return;
+      reveal(ctx, '#svc-outbox-detail');
+      renderCurrent(ctx);
+    });
+  } else if (target('[data-svc-message-close]')) {
+    reveal(ctx, `[data-svc-message="${CSS.escape(d.message ?? '')}"]`);
+    d.message = null;
+  } else if (target('[data-svc-outbox-close]')) {
+    reveal(ctx, `[data-svc-outbox-entry="${CSS.escape(d.outboxEntry?.id ?? '')}"]`);
+    d.outboxEntry = null;
+  } else return false;
+  renderCurrent(ctx);
+  return true;
+}
+
+function peekMessages(ctx, d, button) {
+  const entity = button.dataset.svcPeek;
+  const input = button.ownerDocument.getElementById('svc-peek-max');
+  if (!input.reportValidity()) return true;
+  const max = input.value === '' ? 100 : input.valueAsNumber;
+  d.peekMax = max;
+  return pending(ctx, button, async () => {
+    const controller = new AbortController();
+    d.peekRequest = controller;
+    try {
+      const result = await ctx.request(`/messages?entity=${encodeURIComponent(entity)}&max=${max}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      d.peek = result;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      d.peek = { entity, ...failure(error) };
+    } finally {
+      if (d.peekRequest === controller) d.peekRequest = null;
+    }
+    d.message = null;
+    Object.assign(ctx.pager('svc-peek'), { page: 1, search: '', filters: {} });
+    reveal(ctx, '#svc-peek-result');
+    renderCurrent(ctx);
+  });
+}
+
 export const view = {
   id: ID,
   label: 'Providers & services',
@@ -418,15 +567,24 @@ export const view = {
 
   async load(ctx) {
     const d = (ctx.data[ID] ??= {});
-    const filter = new URLSearchParams(Object.entries(d.outboxFilter ?? {}).filter(([, item]) => item));
+    const filter = d.outboxFilter;
     const [dashboard, messages, outbox, waits, environment] = await Promise.all([
       ctx.request('/dashboard'),
       ctx.request('/messages').catch(failure),
-      ctx.request('/outbox' + (filter.size ? '?' + filter : '')).catch(failure),
+      loadOutbox(ctx, filter),
       ctx.request('/flow-waits').catch(failure),
       ctx.request('/environment').catch(failure),
     ]);
-    Object.assign(d, { dashboard, messages, outbox, waits, environment });
+    Object.assign(d, { dashboard, messages, waits, environment });
+    if (filter === d.outboxFilter) d.outbox = outbox;
+  },
+
+  leave(ctx) {
+    const d = ctx.data[ID];
+    if (!d) return;
+    d.peekRequest?.abort();
+    d.outboxEntry?.controller?.abort();
+    d.peek = d.message = d.outboxEntry = null;
   },
 
   render(ctx) {
@@ -505,41 +663,40 @@ export const view = {
   handle(ctx, event) {
     const d = (ctx.data[ID] ??= {});
     const target = (selector) => event.target?.closest?.(selector);
-    if (event.type === 'submit' && target('[data-svc-outbox-form]')) {
+    if (event.type === 'input' && target('#svc-outbox-since')) event.target.setCustomValidity('');
+    const outbox = event.type === 'submit' ? target('[data-svc-outbox-form]') : null;
+    if (outbox) {
       event.preventDefault();
-      d.outboxFilter = Object.fromEntries(
-        [...new FormData(target('[data-svc-outbox-form]'))].map(([name, item]) => [name, String(item).trim()]), // NOSONAR: stringification is intentional here
+      const filter = Object.fromEntries(
+        [...new FormData(outbox)].map(([name, item]) => [name, String(item).trim()]), // NOSONAR: stringification is intentional here
       );
-      ctx.refresh();
-      return true;
+      if (filter.since && Number.isNaN(Date.parse(filter.since))) {
+        const input = outbox.elements.namedItem('since');
+        input.setCustomValidity('Choose a supported date and time.');
+        input.reportValidity();
+        return true;
+      }
+      return filterOutbox(ctx, d, event.submitter ?? outbox.querySelector('[type=submit]'), filter);
     }
     if (event.type !== 'click') return false;
+    if (showServiceDetail(ctx, d, target)) return true;
     const peek = target('[data-svc-peek]'),
       purge = target('[data-svc-purge]'),
       probe = target('[data-svc-probe]'),
-      storage = target('[data-svc-probe-storage]');
-    if (target('[data-svc-outbox-clear]')) {
-      d.outboxFilter = {};
-      ctx.refresh();
-      return true;
+      storage = target('[data-svc-probe-storage]'),
+      clear = target('[data-svc-outbox-clear]');
+    if (clear) {
+      ctx.forgetDraft?.(OUTBOX_FORM);
+      return filterOutbox(ctx, d, clear, {});
     }
     if (target('[data-svc-peek-close]')) {
+      reveal(ctx, `[data-svc-peek="${CSS.escape(d.peek?.entity ?? '')}"]`);
       d.peek = null;
-      ctx.refresh();
+      d.message = null;
+      renderCurrent(ctx);
       return true;
     }
-    if (peek) {
-      const entity = peek.dataset.svcPeek;
-      const max = Math.min(
-        1000,
-        Math.max(1, Number(event.target.ownerDocument?.getElementById('svc-peek-max')?.value) || 100),
-      );
-      d.peekMax = max;
-      return pending(ctx, peek, async () => {
-        d.peek = await ctx.request(`/messages?entity=${encodeURIComponent(entity)}&max=${max}`);
-        await ctx.refresh();
-      });
-    }
+    if (peek) return peekMessages(ctx, d, peek);
     if (purge) {
       const entity = purge.dataset.svcPurge;
       ctx.askConfirmation(
@@ -548,7 +705,7 @@ export const view = {
         async () => {
           const result = await ctx.request(`/messages/${encodeURIComponent(entity)}`, { method: 'DELETE' });
           if (d.peek?.entity === entity) d.peek = null;
-          await ctx.refresh();
+          await ctx.reloadView();
           ctx.notify(`Purged ${result.purged ?? 0} messages from ${entity}.`);
         },
         'Purge',
@@ -565,14 +722,14 @@ export const view = {
           status: 'missing',
           message: 'The preflight report has no row for this service.',
         };
-        await ctx.refresh();
+        renderCurrent(ctx);
       });
     }
     if (storage) {
       return pending(ctx, storage, async () => {
         const report = await ctx.request(`/preflight?requires=${encodeURIComponent('provider:storage/*')}`);
         d.storageProbe = (report.requirements ?? []).filter((row) => String(row.id).startsWith('provider:storage/'));
-        await ctx.refresh();
+        renderCurrent(ctx);
       });
     }
     return false;

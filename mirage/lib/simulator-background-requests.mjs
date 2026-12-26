@@ -6,6 +6,7 @@ export function simulatorBackgroundRequest(value, origin) {
     if (origin && url.origin !== new URL(origin).origin) return false;
     return (
       url.pathname === '/__sim/events' ||
+      url.pathname === '/__sim/footer-overlap' ||
       /^\/__sim\/frame-ready\/[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(url.pathname)
     );
   } catch {

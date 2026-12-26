@@ -77,7 +77,9 @@ test('a small budget checks even the final async node and remains a render error
     },
   });
   await assert.rejects(
-    renderer.renderString('{% fetchxml x %}<fetch><entity name="parent"/></fetch>{% endfetchxml %}'),
+    renderer.renderString(
+      '{% fetchxml x %}<fetch><entity name="parent"/></fetch>{% endfetchxml %}{% assign read = x.results %}',
+    ),
     (error) => error.renderLimit === true && /local render time limit of 20 ms exceeded/.test(error.message),
   );
   assert.equal(invoked, true);
@@ -228,6 +230,7 @@ test('runtime answers status after a render has begun and before a long Liquid l
     initial: fixture(),
     watch: false,
     render: { timeLimitMs: 5 },
+    observed: { pageErrorPresentation: 'diagnostic' },
   });
   ownedFixture(t).add(() => limited.close());
   const failed = await fetch(limited.url);

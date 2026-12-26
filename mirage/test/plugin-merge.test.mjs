@@ -3,17 +3,15 @@
 // @parity-evidence: native mergeAccount (native and native-r2) events 25-30 UserId SYSTEM; the merge helper also parses the observer's UserId field (no existing assertion changed)
 // An original CLR observer registered on Merge and the Updates it runs logs what each execution sees: images by
 // message property, the Updates' Targets and the parent chain. Invented loopback accounts and identities only.
-import { ownedFixture } from '../testing/owned-fixture.mjs';
+// @parity-evidence: mergeAccount (native and native-r2) as cited above. Shared observer setup preserves registration, drain order and assertions.
+import { startClrObserver } from './support/clr-observer.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { createOrganizationBackend } from '../lib/organization-backend.mjs';
-import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
-import { createScheduler } from '../lib/runtime-clock.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { ORDINARY_CLR_TIMEOUT_MS } from './fixtures/clr-budget.mjs';
 
@@ -104,23 +102,7 @@ async function mergeFixture(t, steps, { fields = {} } = {}) {
   });
   const runtime = await observer();
   await fs.writeFile(log, '');
-  const scheduler = createScheduler({ clock: f.store.clock, manual: true }),
-    runtimes = new Map(steps.map((entry) => [entry.id, runtime])),
-    descriptors = new Map(steps.map((entry) => [entry.id, runtime.descriptor])),
-    items = pluginCatalogue({
-      plugins: { steps },
-      runtimes,
-      descriptors,
-      overrides: Object.fromEntries(steps.map((entry) => ['plugin-step:' + entry.id, { mode: 'clr' }])),
-    });
-  const backend = await createOrganizationBackend({
-    store: f.store,
-    items: () => items,
-    runtimes,
-    descriptors,
-    scheduler,
-  });
-  ownedFixture(t).add(() => backend.close());
+  const drain = await startClrObserver(t, f.store, steps, runtime);
   const merge = async (body = {}, { tag } = {}) => {
     const answer = await f.request('POST', '/Merge' + (tag === undefined ? '' : `?tag=${encodeURIComponent(tag)}`), {
       Target: { '@odata.type': 'Microsoft.Dynamics.CRM.account', accountid: target },
@@ -130,8 +112,7 @@ async function mergeFixture(t, steps, { fields = {} } = {}) {
       ...body,
     });
     assert.equal(answer.status, 204, await answer.text());
-    await scheduler.runDue();
-    await backend.asyncPluginRunner.drain();
+    await drain();
     return (await fs.readFile(log, 'utf8'))
       .trim()
       .split(/\r?\n/)

@@ -1,0 +1,25 @@
+{
+  "version": "2.0",
+  "logging": {
+    "logLevel": {
+      "default": "Warning",
+      "Host.Results": "Information",
+      "Function.verifyToken.User": "Information",
+      "Function.contactAction.User": "Information"
+    },
+    "applicationInsights": {
+      "enableDependencyTracking": false,
+      "enableLiveMetrics": false,
+      "enablePerformanceCountersCollection": false,
+      "httpAutoCollectionOptions": {
+        "enableHttpTriggerExtendedInfoCollection": false
+      },
+      "snapshotConfiguration": {
+        "isEnabled": false
+      },
+      "samplingSettings": {
+        "isEnabled": false
+      }
+    }
+  }
+}

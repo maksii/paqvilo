@@ -1,6 +1,7 @@
 import { organizationRecord } from './organization-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
+import { cloneStateData } from './state-clone.mjs';
 // Workflows in the Dataverse API: workflow rows from the Solution's Workflows folder with their activation rows, the
 // activation rules on PATCH, ExecuteWorkflow, the run of a classic workflow and the classic triggers on writes (background
 // jobs from committed writes, real-time runs inside the write).
@@ -9,25 +10,54 @@ import { createRequestContext, currentRequest, runWithRequest } from './request-
 //    supported subset (classic-workflow-xaml.mjs; mode 'xaml'), else a placeholder that ends a background job Canceled
 //    (WORKFLOW_PLACEHOLDER, with WORKFLOW_XAML_UNSUPPORTED naming the first step outside the subset). An interpreted run
 //    writes through the records pipeline as its run-as user (Learn "Overview of using workflow processes", security
-//    context: an event-started background run as the owner, an on-demand one as the user who started it, a real-time one
-//    as the owner or the calling user per runas). Its writes are one store transaction, as a handler's are.
+//    context: an event-started background run as the owner, an event-started real-time one as the owner or the calling user
+//    per runas, an on-demand one of either kind as the user who started it). Its writes are one store transaction, as a
+//    handler's are.
 //  - A cloud flow (category 5) runs its exported definition through flow-runtime, as a job. Its activation is the workflow
 //    row's statecode, which workflowsWithActivation copies onto the exported flow map (the portal trigger path reads that map).
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
+import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
+import { createPayloadReader } from './dataverse-payload-reader.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
-import { descendants, parseSolutionXml } from './solution-xml.mjs';
-import { FAILED_STEP_CODE, parseClassicWorkflow, runClassicWorkflow } from './classic-workflow-xaml.mjs';
+import { descendants, describedIn, parseSolutionXml } from './solution-xml.mjs';
+import { isDeletedProcess, processKey, withKeptChanges } from './kept-source-columns.mjs';
+import { managedMark } from './solution-managed-source.mjs';
+import { workflowActivities, unsupportedActivity } from './classic-workflow-activities.mjs';
+import {
+  FAILED_STEP_CODE,
+  parseClassicWorkflow,
+  runClassicWorkflow,
+  stepsOfKind,
+  usesVariable,
+} from './classic-workflow-xaml.mjs';
+import { reportDeferredEffects } from './local-organization-service.mjs';
+import {
+  atPluginExecutionDepth,
+  clrContext,
+  nextOperationDepth,
+  pluginDepthLimit,
+  pluginOperationDepth,
+  WORKFLOW_JOB_MAX_DEPTH,
+} from './plugin-clr.mjs';
+import { executionFrames } from './plugin-execution-lifetime.mjs';
+import { clrSdkEntryContext } from './plugin-sdk-parent.mjs';
+import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
-import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { processFiles } from './solution-process-files.mjs';
+import { processActionMessage } from './custom-process-actions.mjs';
+import { seedLaterMessages, syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
 import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
 import v8 from 'node:v8';
+import { createHash } from 'node:crypto';
 import { runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
-import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
+import { answersWithResponse } from './exported-operations.mjs';
+import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
 
 // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
@@ -40,9 +70,9 @@ const STATE_ACTIVATED = 1;
 const STATUS = { draft: 1, activated: 2 };
 const JOB_TYPE = 10; // asyncoperation.operationtype: Workflow
 const JOB_STATUS = { succeeded: 30, failed: 31, canceled: 32 };
-const LOG_STATUS = { succeeded: 2, failed: 3, canceled: 4 }; // workflowlog.status
+const LOG_STATUS = { running: 1, succeeded: 2, failed: 3, canceled: 4, waiting: 5 }; // workflowlog.status
+const OPEN_LOG = new Set([LOG_STATUS.running, LOG_STATUS.waiting]);
 const DEPTH_LIMIT = 16; // a chain of workflow runs deeper than this is canceled (0x80044182)
-const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const workflowBypassFacts = new WeakMap();
 const FILE_LIMIT = 1024 * 1024;
 const COMMON = [
@@ -64,6 +94,7 @@ const COMMON = [
   'processtriggerscope',
   'processtriggerformid',
 ];
+const EXECUTE_MESSAGE = 'ExecuteWorkflow';
 const PLACEHOLDER_MESSAGE =
   'Simulator: classic workflow XAML is not executed; register a trusted pack workflow handler or a mock.';
 const DISABLED_MESSAGE = 'Simulator: classic workflow is disabled in this simulator.';
@@ -83,6 +114,11 @@ const EXECUTE_CSDL = `<Action Name="ExecuteWorkflow" IsBound="true">
   <Parameter Name="InputArguments" Type="mscrm.InputArgumentCollection" />
   <ReturnType Type="mscrm.asyncoperation" />
 </Action>`;
+
+const EXECUTE_PARAMETERS = [
+  { name: 'EntityId', type: 'Guid', required: true },
+  { name: 'InputArguments', required: false },
+];
 
 const bare = (value) =>
   String(value ?? '')
@@ -113,11 +149,21 @@ const stateOf = (value) => {
 const organizationIdOf = (store) => organizationRecord(store)?.organizationid;
 const rowsOf = (store, logical) => (store.state.tables[logical] ??= []);
 const workflowRow = (store, id) => rowsOf(store, 'workflow').find((row) => sameId(row.workflowid, id)) ?? null;
+const isEndedActivation = (row) => Number(row.type) === TYPE.activation && Number(row.statecode) !== STATE_ACTIVATED;
+// The activation record of an activated definition.
 const activationOf = (store, id) =>
   rowsOf(store, 'workflow').find(
-    (row) => Number(row.type) === TYPE.activation && sameId(lookupId(row.parentworkflowid), id),
+    (row) =>
+      Number(row.type) === TYPE.activation && !isEndedActivation(row) && sameId(lookupId(row.parentworkflowid), id),
   ) ?? null;
-const activationIdOf = (organizationId, id) => uuidV5(organizationId, `workflow-activation:${bare(id)}`);
+// The id of a seeded activation: the same on every start, and another one once earlier records of the definition ended.
+function activationIdOf(store, organizationId, id) {
+  const ended = rowsOf(store, 'workflow').filter(
+    (row) => isEndedActivation(row) && sameId(lookupId(row.parentworkflowid), id),
+  ).length;
+  const name = `workflow-activation:${bare(id)}`;
+  return uuidV5(organizationId, ended ? `${name}:${ended}` : name);
+}
 const errorNumber = (error) => {
   const code = dataverseError(error, {}).body?.error?.code;
   return /^0x[0-9a-f]+$/i.test(code ?? '') ? Number.parseInt(code, 16) | 0 : 0; // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
@@ -126,9 +172,23 @@ const errorNumber = (error) => {
 const canceled = (message, innerCode = '0x0') =>
   Object.assign(new DataError(message, 400, 'InvalidRequest', { innerCode }), { jobStatus: JOB_STATUS.canceled });
 const failure = (message) => new DataError(message, 400, 'InvalidRequest', { innerCode: '0x0' });
+// The platform's infinite-loop fault (plugin-clr.mjs pluginDepthFault, DEPTH_MESSAGE).
+const LOOP_CODE = '0x80044182';
+const isLoop = (error) => error?.details?.innerCode === LOOP_CODE;
+// The loop faults of an operation that a workflow itself started; a plug-in's own one is not among them.
+const ownLoops = new WeakSet();
+function stepDepth(store) {
+  try {
+    return nextOperationDepth(store);
+  } catch (error) {
+    ownLoops.add(error);
+    throw error;
+  }
+}
 // A real-time run's failure rejects the request: a DataError keeps its own code, anything else answers 0x80040265 with its
-// message (the code of a real-time workflow failure is a guess).
-const realtimeFailure = (error) => (error instanceof DataError ? error : native('0x80040265', error.message));
+// message (the code of a real-time workflow failure is a guess), and so does the end of a loop (hosted, two captures).
+const realtimeFailure = (error) =>
+  error instanceof DataError && !isLoop(error) ? error : native('0x80040265', error.message);
 // A failed mock run: a real-time one answers as every real-time failure does; a background one fails its job.
 const mockFailure = (run, message) => (run.realtime ? realtimeFailure(new Error(message)) : failure(message));
 
@@ -159,14 +219,14 @@ function companionText(files, fileName) {
 
 function workflowFiles(layer, diagnostic) {
   try {
-    return solutionLayerFiles(layer, /^workflows$/i).filter((file) => /^[^/]+\/[^/]+$/.test(file.name));
+    return processFiles(layer);
   } catch (error) {
     diagnostic({ code: 'SOLUTION_LAYER_COMPONENTS_UNREADABLE', source: layer.dir, message: error.message });
     return null;
   }
 }
 
-function workflowFact(file, byName) {
+function workflowFact(file, byName, publisherPrefix) {
   const name = file.name.slice(file.name.indexOf('/') + 1);
   if (!/\.data\.xml$/i.test(name)) return null;
   let xml;
@@ -182,12 +242,13 @@ function workflowFact(file, byName) {
   const xamlName = fieldOf(node, 'XamlFileName') ?? (/\.json$/i.test(stem) ? null : stem);
   const xaml = companionText(byName, xamlName);
   const json = companionText(byName, fieldOf(node, 'JsonFileName') ?? (/\.json$/i.test(stem) ? stem : null));
-  return {
+  const fact = {
     id,
     // The definition's file in its Solution (its XAML, else its data.xml; the same in a folder or a ZIP), for reports.
-    sourceFile: ((xaml !== null && companionFile(byName, xamlName)) || file).name,
+    sourceFile: (xaml !== null && companionFile(byName, xamlName)?.name) || (file.source ?? file.name),
     name: fieldOf(node, 'Name') ?? fieldOf(node, 'UniqueName') ?? id,
     uniquename: fieldOf(node, 'UniqueName'),
+    ...describedIn(node),
     customizationLevel: numeric(fieldOf(node, 'CustomizationLevel'), null),
     category: numeric(fieldOf(node, 'Category'), json !== null ? CATEGORY_MODERN_FLOW : CATEGORY_WORKFLOW),
     type: numeric(fieldOf(node, 'Type'), TYPE.definition),
@@ -211,73 +272,119 @@ function workflowFact(file, byName) {
     xaml,
     clientdata: json,
   };
+  const messageName = processActionMessage(fact, publisherPrefix);
+  return messageName ? { ...fact, messageName } : fact;
 }
 
-function workflowFacts(files) {
+function workflowFacts(files, publisherPrefix) {
   const byName = new Map(files.map((file) => [file.name.slice(file.name.indexOf('/') + 1).toLowerCase(), file]));
   const facts = [];
   for (const file of files) {
-    const fact = workflowFact(file, byName);
+    const fact = workflowFact(file, byName, publisherPrefix);
     if (fact) facts.push(fact);
   }
   return facts;
 }
 
+// What a later layer's definition can lack although an earlier layer has it: its XAML or JSON file, and the message name that
+// needs a publisher prefix.
+const OUTSIDE_DEFINITION = ['xaml', 'clientdata', 'messageName'];
+function laterFact(earlier, later) {
+  const missing = OUTSIDE_DEFINITION.filter(
+    (key) => (later[key] ?? null) === null && (earlier?.[key] ?? null) !== null,
+  );
+  return missing.length ? { ...later, ...Object.fromEntries(missing.map((key) => [key, earlier[key]])) } : later;
+}
+
 /**
- * The workflow facts of the Solution sources: every Workflows/*.data.xml with a WorkflowId, its XAML (classic) or JSON
- * (cloud flow) text. The folder name matches without case, in a directory or a Solution ZIP layer (solutionLayerFiles).
- * Facts are plain values; seedWorkflows turns them into rows.
+ * The workflow facts of the Solution sources, one per WorkflowId: every Workflows/*.data.xml with a WorkflowId and every
+ * <Workflow> of a customizations document (solution-process-files.mjs), its XAML
+ * (classic) or JSON (cloud flow) text. The later layer's definition wins, as for tables. The folder name matches without
+ * case, in a directory or a Solution ZIP layer (solutionLayerFiles). Facts are plain values; seedWorkflows turns them into
+ * rows.
  */
 export async function readSolutionWorkflows(layers = [], { diagnostic = () => {} } = {}) {
-  const facts = [];
+  const facts = new Map();
   for (const layer of layers) {
     if (!layer.dir) continue;
     const files = workflowFiles(layer, diagnostic);
     if (files) {
-      for (const fact of workflowFacts(files)) facts.push(fact);
+      for (const fact of workflowFacts(files, layer.publisherPrefix))
+        facts.set(fact.id, { ...laterFact(facts.get(fact.id), fact), ...managedMark(layer, facts.get(fact.id)) });
     }
   }
-  return facts;
+  return [...facts.values()];
 }
 
-// The definition row and, when activated, its activation row (type 2, parentworkflowid = the definition).
-function rowsOfFacts(facts, organizationId) {
+// The definition row as the source describes it.
+function definitionRowOf(fact, organizationId) {
+  return {
+    workflowid: fact.id,
+    workflowidunique: uuidV5(organizationId, `workflowidunique:${fact.id}`),
+    ...Object.fromEntries(COMMON.map((key) => [key, fact[key] ?? null])),
+    ...(fact.description === undefined ? {} : { description: fact.description }),
+    type: fact.type,
+    statecode: fact.state,
+    statuscode: fact.state === STATE_ACTIVATED ? STATUS.activated : STATUS.draft,
+    ...(fact.xaml !== null ? { xaml: fact.xaml } : {}),
+    ...(fact.clientdata !== null ? { clientdata: fact.clientdata } : {}),
+    ismanaged: fact.managed === true,
+  };
+}
+
+// The definition row, with the columns that a person changed, and, when activated, its activation row (type 2,
+// parentworkflowid = the definition). A reset (`restore`) keeps no change.
+function rowsOfFacts(store, facts, organizationId, restore) {
   const rows = [];
+  // Of a definition that a state holds twice, the first row is the one that was read and changed.
+  const stored = new Map(
+    restore
+      ? []
+      : rowsOf(store, 'workflow')
+          .map((row) => [bare(row.workflowid), row])
+          .toReversed(),
+  );
   for (const fact of facts) {
-    const activationId = activationIdOf(organizationId, fact.id);
-    const active = fact.state === STATE_ACTIVATED;
-    const common = Object.fromEntries(COMMON.map((key) => [key, fact[key] ?? null]));
-    rows.push({
-      workflowid: fact.id,
-      workflowidunique: uuidV5(organizationId, `workflowidunique:${fact.id}`),
-      ...common,
-      type: fact.type,
-      statecode: fact.state,
-      statuscode: active ? STATUS.activated : STATUS.draft,
-      ...(fact.xaml !== null ? { xaml: fact.xaml } : {}),
-      ...(fact.clientdata !== null ? { clientdata: fact.clientdata } : {}),
-      activeworkflowid: active ? lookup('workflow', activationId) : null,
-    });
-    if (active) rows.push(activationRowOf(fact, fact.id, activationId));
+    const activation = activationOf(store, fact.id);
+    const activationId = activation?.workflowid ?? activationIdOf(store, organizationId, fact.id);
+    const definition = withKeptChanges(definitionRowOf(fact, organizationId), stored.get(fact.id));
+    const active = Number(definition.statecode) === STATE_ACTIVATED;
+    rows.push({ ...definition, activeworkflowid: active ? lookup('workflow', activationId) : null });
+    if (active) rows.push({ ...(restore ? {} : activation), ...activationRowOf(definition, fact.id, activationId) });
   }
   return rows;
 }
 
-function removeWorkflowRows(store, table, ids, gone, counts) {
-  for (let index = table.length - 1; index >= 0; index -= 1) {
-    const row = table[index],
-      id = bare(row.workflowid),
-      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null;
-    if (ids.has(id) || (parent && ids.has(parent))) store.removeRow('workflow', table, index);
-    else if (gone.has(id) || (parent && gone.has(parent))) {
-      store.removeRow('workflow', table, index);
-      if (!parent) counts.removed += 1;
-    }
+// The rows a seed still has to insert, by id. A stored row that equals one of them stays where it is.
+class PendingRows {
+  constructor(rows) {
+    this.rows = new Set(rows);
+    this.byId = Map.groupBy(rows, (row) => bare(row.workflowid));
+  }
+  keeps(id, stored) {
+    const same = this.byId.get(id)?.find((row) => this.rows.has(row) && isDeepStrictEqual(row, stored));
+    return same !== undefined && this.rows.delete(same);
   }
 }
 
-function countMissingWorkflows(gone, present, counts) {
-  for (const id of gone) if (!present.has(id)) counts.removed += 1;
+// `replaced` collects the ids of the definitions that lost a row to a differing one.
+function removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts) {
+  for (let index = table.length - 1; index >= 0; index -= 1) {
+    const row = table[index];
+    // The record of an ended activation outlives its definition.
+    if (isEndedActivation(row)) continue;
+    const id = bare(row.workflowid),
+      parent = Number(row.type) === TYPE.activation ? lookupId(row.parentworkflowid) : null,
+      seeded = [id, parent].find((value) => ids.has(value));
+    if (seeded ? pending.keeps(id, row) : !gone.has(id) && !gone.has(parent)) continue;
+    store.removeRow('workflow', table, index);
+    if (seeded) replaced.add(seeded);
+    else if (!parent) counts.removed += 1;
+  }
+}
+
+function countMissingWorkflows(gone, present, counts, isDeleted) {
+  for (const id of gone) if (!present.has(id) && !isDeleted(id)) counts.removed += 1;
 }
 
 // An activation row copies the definition's trigger and execution columns, and points back at it.
@@ -289,13 +396,17 @@ function activationRowOf(definition, id, activationId) {
     parentworkflowid: lookup('workflow', bare(id)),
     statecode: STATE_ACTIVATED,
     statuscode: STATUS.activated,
+    ...(definition.ismanaged === undefined ? {} : { ismanaged: definition.ismanaged }),
   };
 }
 
-// Solution rows win on reseed: a Solution definition's row, and the activation rows of a Solution definition, are replaced.
+// A Solution definition's row, and the activation rows of a Solution definition, are replaced when they differ from what the
+// source and the changes of a person (rowsOfFacts) make of them. An unchanged row is not written, so a restart without
+// source changes leaves the table as it is.
 // A definition an earlier seed wrote (state.dataverse.sourceSeeded.workflow) that is gone from the sources is removed with its
-// activation rows, as a Solution upgrade removes absent components. Returns { added, changed, removed }.
-function seedWorkflows(store, facts) {
+// activation rows, as a Solution upgrade removes absent components. One that a person deleted stays deleted until a reset.
+// Returns { added, changed, removed }.
+function seedWorkflows(store, facts, restore) {
   const organizationId = organizationIdOf(store);
   const counts = { added: 0, changed: 0, removed: 0 };
   if (!organizationId) return counts;
@@ -310,17 +421,33 @@ function seedWorkflows(store, facts) {
     seeded = {};
     dataverse.sourceSeeded = seeded;
   }
+  const isDeleted = (id) => !restore && isDeletedProcess(store.state, id);
+  facts = facts.filter((fact) => !isDeleted(fact.id));
   const ids = new Set(facts.map((fact) => fact.id));
   const gone = new Set((seeded.workflow ?? []).filter((id) => !ids.has(id)));
   const present = new Set(
     table.filter((row) => Number(row.type) !== TYPE.activation).map((row) => bare(row.workflowid)),
   );
-  removeWorkflowRows(store, table, ids, gone, counts);
+  const pending = new PendingRows(rowsOfFacts(store, facts, organizationId, restore)),
+    replaced = new Set();
+  removeWorkflowRows(store, table, { ids, gone, pending, replaced }, counts);
   // A gone definition whose row the Solution data import already dropped still counts once (its activation was removed above).
-  countMissingWorkflows(gone, present, counts);
-  for (const fact of facts) counts[present.has(fact.id) ? 'changed' : 'added'] += 1;
-  for (const row of rowsOfFacts(facts, organizationId)) store.insertRow('workflow', table, structuredClone(row));
+  countMissingWorkflows(gone, present, counts, isDeleted);
+  for (const row of pending.rows) {
+    replaced.add(lookupId(row.parentworkflowid) || bare(row.workflowid));
+    store.insertRow('workflow', table, structuredClone(row));
+  }
+  for (const id of ids) {
+    if (!present.has(id)) counts.added += 1;
+    else if (replaced.has(id)) counts.changed += 1;
+  }
   seeded.workflow = [...ids];
+  // A process that is back, by an import, a request or a reset, is not deleted any more.
+  const changes = dataverse.sourceSolutionComponents?.overlays ?? {};
+  for (const id of ids) if (Object.hasOwn(changes, processKey(id))) delete changes[processKey(id)];
+  dataverse.processActionMessages = Object.fromEntries(
+    facts.filter((fact) => fact.messageName).map((fact) => [fact.id, fact.messageName]),
+  );
   return counts;
 }
 
@@ -402,9 +529,48 @@ function referencedRowExists(store, reference) {
   return store.tableRows(mapping.logicalName).some((item) => sameId(item[mapping.idColumn], reference.id));
 }
 
-function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
+// The process ids of the child flows that these actions, or the ones inside them, call.
+const childFlowIds = (actions) =>
+  Object.values(actions ?? {}).flatMap((action) => {
+    const branches = [action?.else, action?.default, ...Object.values(action?.cases ?? {})];
+    return [
+      ...(action?.type === 'Workflow' ? [action.inputs?.host?.workflowReferenceName] : []),
+      ...[action?.actions, ...branches.map((branch) => branch?.actions)].flatMap(childFlowIds),
+    ];
+  });
+// A cloud flow is not turned on while a child flow that it calls has no Response action, also not in a branch (recorded
+// 2026-12-24, two runs; the text of the service before its error object is not recorded). A child that the sources do not hold is
+// not checked.
+function assertChildFlowsAnswer(cloudFlow, row) {
+  if (Number(row.category) !== CATEGORY_MODERN_FLOW || typeof cloudFlow !== 'function') return;
+  const errors = [];
+  for (const id of new Set(childFlowIds(cloudFlow(bare(row.workflowid))?.definition?.actions).map(bare))) {
+    const child = cloudFlow(id);
+    if (!child?.definition || answersWithResponse(child.definition.actions)) continue;
+    errors.push({
+      code: 'ChildFlowMissingResponseOperation',
+      message: `The workflow with id '${id}', name ${child.name ?? id} cannot be used as a child workflow because it is missing a response action.`,
+    });
+  }
+  if (!errors.length) return;
+  const several = {
+    code: 'MultipleErrorsOccurred',
+    message: `Multiple errors occurred: '${errors.map(() => 'BadRequest').join(',')}'. Please see details.`,
+    details: errors,
+  };
+  throw native('0x80060467', JSON.stringify({ error: errors.length > 1 ? several : errors[0] }));
+}
+
+function workflowWriteRule(c, mapping, { operation, data, existing }, store, cloudFlow) {
   if (operation === 'delete') {
     if (Number(existing?.type) === TYPE.activation) throw native('0x80045004', 'Cannot delete a workflow activation.');
+    // Hosted, two captures of a classic workflow; the other categories are not recorded.
+    if (
+      Number(existing?.type) === TYPE.definition &&
+      Number(existing.category) === CATEGORY_WORKFLOW &&
+      Number(existing.statecode) === STATE_ACTIVATED
+    )
+      throw native('0x8004500f', 'Cannot delete an active workflow definition.');
     return;
   }
   if (operation === 'create') {
@@ -412,6 +578,7 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
     if (Number(data.statecode) === STATE_ACTIVATED) {
       assertTriggerableTable(store, data);
       assertLookupLiterals(store, data);
+      assertChildFlowsAnswer(cloudFlow, data);
     }
     return;
   }
@@ -421,46 +588,52 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store) {
     if (Number(data.statecode) === STATE_ACTIVATED && Number(existing.statecode) !== STATE_ACTIVATED) {
       assertTriggerableTable(store, { ...existing, ...data });
       assertLookupLiterals(store, { ...existing, ...data });
+      assertChildFlowsAnswer(cloudFlow, { ...existing, ...data });
     }
   }
 }
 
-// After a write: an activated definition has one activation row and points activeworkflowid at it; a deactivated one has none.
+// After a write (hosted, two captures): each activation of a definition gets a record of its own, which activeworkflowid
+// names. A deactivation ends that record (Draft) and clears activeworkflowid; the record stays, also after the definition
+// is deleted.
 function syncActivation(api, operation, id) {
   const { store } = api;
   if (operation === 'delete') return;
   const row = workflowRow(store, id);
-  const organizationId = organizationIdOf(store);
-  if (!row || Number(row.type) === TYPE.activation || !organizationId) return;
+  if (!row || Number(row.type) === TYPE.activation || !organizationIdOf(store)) return;
   const table = rowsOf(store, 'workflow');
   const activation = activationOf(store, id);
   if (Number(row.statecode) === STATE_ACTIVATED) {
-    const activationId = activation?.workflowid ?? activationIdOf(organizationId, id);
+    const activationId = activation?.workflowid ?? (api.ids ?? systemIds).uuid();
     if (!activation) store.insertRow('workflow', table, activationRowOf(row, id, activationId));
     store.mutateRow('workflow', table, table.indexOf(row), { activeworkflowid: lookup('workflow', activationId) });
   } else {
-    if (activation) store.removeRow('workflow', table, table.indexOf(activation));
+    if (activation)
+      store.mutateRow('workflow', table, table.indexOf(activation), { statecode: 0, statuscode: STATUS.draft });
     store.mutateRow('workflow', table, table.indexOf(row), { activeworkflowid: null });
   }
 }
 
 /**
- * The exported cloud flow map with each flow's `active` taken from its workflow row (statecode 1). Returns the map itself
- * when no row carries a cloud flow, so the portal reads what it read before. Memoized on the store revision.
+ * The exported cloud flow map with each flow's `active` taken from its workflow row (statecode 1), without the flows that a
+ * person deleted. Returns the map itself when there is no workflow row and none was deleted, so the portal reads what it
+ * read before. Memoized on the store revision.
  */
 const overlays = new WeakMap();
 export function workflowsWithActivation(workflows, store) {
-  const rows = store?.state?.tables?.workflow ?? [];
-  if (!rows.length) return workflows;
+  if (!store?.state) return workflows;
   const revision = store.dataRevision?.();
   const cached = overlays.get(workflows);
   if (cached && revision !== undefined && cached.revision === revision && cached.store === store) return cached.value;
+  const rows = store.state.tables?.workflow ?? [],
+    present = [...workflows].filter(([id]) => !isDeletedProcess(store.state, id));
+  if (!rows.length && present.length === workflows.size) return workflows;
   const active = new Map();
   for (const row of rows)
     if (Number(row.type) === TYPE.definition && Number(row.category) === CATEGORY_MODERN_FLOW)
       active.set(bare(row.workflowid), Number(row.statecode) === STATE_ACTIVATED);
   const value = new Map(
-    [...workflows].map(([id, workflow]) => [id, active.has(id) ? { ...workflow, active: active.get(id) } : workflow]),
+    present.map(([id, workflow]) => [id, active.has(id) ? { ...workflow, active: active.get(id) } : workflow]),
   );
   overlays.set(workflows, { revision, store, value });
   return value;
@@ -487,7 +660,7 @@ function xamlOf(row) {
 // Which run a classic workflow gets: an override (placeholder, mock or disabled), its pack handler, its XAML when the whole
 // definition is in the supported subset, or the placeholder (with the reason the XAML is not interpreted, when it has some).
 // config.overrides is a map or a function returning one, read per run so /_sim/ changes apply at once.
-function classicChoice(config, row) {
+function classicChoice(config, row, store) {
   const id = bare(row.workflowid);
   const names = [id, String(row.uniquename ?? '').toLowerCase()];
   const overrides = (typeof config.overrides === 'function' ? config.overrides() : config.overrides) ?? {};
@@ -507,6 +680,8 @@ function classicChoice(config, row) {
   // activate one); a waiting step in a real-time definition is not interpreted.
   if (program?.waits && Number(row.mode) === 1)
     return { mode: 'placeholder', unsupported: 'A real-time workflow cannot use wait conditions or Postpone.' };
+  const reason = unsupportedActivity(store, config, program);
+  if (reason) return { mode: 'placeholder', unsupported: reason };
   if (program) return { mode: 'xaml', program };
   return unsupported ? { mode: 'placeholder', unsupported } : { mode: 'placeholder' };
 }
@@ -522,7 +697,7 @@ export function classicWorkflowReadiness(store, config) {
         Number(row.statecode) === STATE_ACTIVATED,
     )
     .map((row) => {
-      const { mode, unsupported } = classicChoice(config, row);
+      const { mode, unsupported } = classicChoice(config, row, store);
       // A trusted handler and interpreted XAML both run the workflow: each names what resolves it (pack or xaml).
       const resolver = { handler: 'pack', xaml: 'xaml' }[mode] ?? null;
       const sourceFile = workflowBypassFacts.get(store)?.get(bare(row.workflowid))?.sourceFile ?? null;
@@ -541,13 +716,26 @@ export function classicWorkflowReadiness(store, config) {
 
 // The writes of one run of a classic workflow, inside the caller's transaction. A handler or mock run logs a workflowlog row.
 // A throw fails the job (or rejects the request for a real-time run); the caller writes the failure log.
-async function runClassic(api, config, run) {
+// It answers a promise only when something it calls does: a synchronous run (run.synchronous) answers its result.
+// The run has the Depth of the operation that started it (run.depth for a background job, which runs later), and its own
+// writes are one deeper (hosted F2 state 0, s0a/s0b workflow.json execute:realtime: Depth 2 below a request's write).
+function runClassic(api, config, run) {
   const { store } = api;
-  if (!store.hasOperationContext()) return store.withOperationContext(() => runClassic(api, config, run));
+  const work = () =>
+    atPluginExecutionDepth(
+      run.depth ?? pluginOperationDepth(store),
+      () => drivePluginIo(classicSteps(api, config, run)),
+      run.realtime ? pluginDepthLimit() : WORKFLOW_JOB_MAX_DEPTH,
+    );
+  return store.hasOperationContext() ? work() : store.withOperationContext(work);
+}
+function* classicSteps(api, config, run) {
+  const { store } = api;
   // run.chain: the chain of the committed write that triggered a background run (its job runs on a later tick).
   const outer = run.chain ?? store.flowChain;
-  if ((outer?.depth ?? 0) >= DEPTH_LIMIT) throw canceled(DEPTH_MESSAGE, '0x80044182');
-  const choice = classicChoice(config, run.row);
+  if ((outer?.depth ?? 0) >= DEPTH_LIMIT) throw canceled(DEPTH_MESSAGE, LOOP_CODE);
+  const choice = run.choice ?? classicChoice(config, run.row, api.store);
+  run.started = { xaml: run.row.xaml, asyncautodelete: flag(run.row.asyncautodelete) };
   const id = bare(run.row.workflowid);
   if (choice.mode === 'placeholder' || choice.mode === 'disabled') return placeholderRun(config, run, choice, id);
   const startedon = stampOf(api);
@@ -561,13 +749,22 @@ async function runClassic(api, config, run) {
     writeLog(store, api, run, { status: LOG_STATUS.succeeded, message: choice.message, startedon });
     return choice.message;
   }
-  const previous = store.flowChain;
-  store.flowChain = { id: outer?.id ?? (api.ids ?? systemIds).uuid(), depth: (outer?.depth ?? 0) + 1 };
+  const previous = store.flowChain,
+    previousOperation = store.workflowOperation;
+  const ids = api.ids ?? systemIds;
+  store.flowChain = {
+    id: outer?.id ?? ids.uuid(),
+    depth: (outer?.depth ?? 0) + 1,
+    // One CorrelationId from the operation that started the workflow to its last nested step (hosted, two captures).
+    correlationId: run.correlationId ?? outer?.correlationId ?? currentRequest()?.correlationId ?? ids.uuid(),
+  };
+  if (run.operation) store.workflowOperation = run.operation;
   let outcome;
   try {
-    outcome = await executeChoice(api, config, run, choice);
+    outcome = yield* executeChoice(api, config, run, choice);
   } finally {
     store.flowChain = previous;
+    store.workflowOperation = previousOperation;
   }
   if (choice.mode === 'xaml') return finishInterpreted(store, api, run, outcome);
   if (outcome.status === 'canceled') return stopCanceled(store, api, run, outcome.message, startedon);
@@ -578,9 +775,15 @@ async function runClassic(api, config, run) {
 // An interpreted run's end (summary-F6 OPS-01d). Real-time: no log rows; Stop Canceled refuses the write with 0x80040265
 // and the Stop message. Background: one log row per executed step; Stop Canceled ends the job Canceled (3/32) without a
 // message; a wait suspends it (run.waiting); a failing step suspends it with its error (run.failed). Earlier writes stay.
+// A loop that ends at an operation of the workflow itself ends the job Canceled too, without a code, a message or log rows
+// (recorded 2026-12-23, two runs, for a workflow that starts itself and for two that start each other).
 function finishInterpreted(store, api, run, outcome) {
   if (run.realtime) {
     if (outcome.status === 'canceled') throw native('0x80040265', outcome.message ?? STOP_CANCELED_MESSAGE);
+    return null;
+  }
+  if (outcome.status === 'failed' && ownLoops.has(outcome.error)) {
+    run.stopped = { message: null };
     return null;
   }
   writeStepLogs(store, api, run, outcome);
@@ -594,6 +797,7 @@ function finishInterpreted(store, api, run, outcome) {
 // row. A successful run of an async-autodelete workflow keeps none, as its job is deleted.
 function writeStepLogs(store, api, run, outcome) {
   if (run.row.asyncautodelete && outcome.status === 'succeeded') return;
+  if (run.resume) endOpenLogs(store, run.jobId, stampOf(api), outcome.reopened);
   const owner = definitionOwnerId(store, run.row);
   for (const entry of outcome.logs ?? []) {
     store.insertRow('workflowlog', rowsOf(store, 'workflowlog'), {
@@ -605,12 +809,34 @@ function writeStepLogs(store, api, run, outcome) {
       message: entry.message,
       errorcode: entry.errorcode,
       createdon: stampOf(api),
-      completedon: entry.status === LOG_STATUS.failed ? null : stampOf(api),
+      completedon: entry.status === LOG_STATUS.succeeded ? stampOf(api) : null,
       regardingobjectid: run.regarding ? lookup(run.regarding.logicalName, run.regarding.id) : null,
       regardingobjecttypecode: run.regarding?.logicalName ?? null,
       ...(owner ? ownerColumns(store, { id: owner, logical_name: 'systemuser' }) : {}),
     });
   }
+}
+
+// The rows of a job's wait and of the conditions around it end as `entries` say (the interpreter's reopened conditions of a
+// resumed run), else with `status`.
+function endOpenLogs(store, jobId, at, entries = [], status = LOG_STATUS.succeeded) {
+  const logs = rowsOf(store, 'workflowlog');
+  for (const [index, row] of logs.entries()) {
+    if (!OPEN_LOG.has(row.status) || !sameId(lookupId(row.asyncoperationid), jobId)) continue;
+    const { errorcode, message, ...entry } = entries.find((item) => item.stepname === row.stepname) ?? { status };
+    store.mutateRow('workflowlog', logs, index, {
+      status: entry.status,
+      ...(entry.status === LOG_STATUS.failed ? { errorcode, message } : {}),
+      ...(entry.status === LOG_STATUS.succeeded ? { completedon: at } : {}),
+    });
+  }
+}
+// A waiting job canceled by hand: its open rows are Canceled too (hosted, two captures).
+function endLogsOfCanceledJob(store, id, at) {
+  const { rows, index } = liveJob(store, bare(id));
+  const job = rows[index];
+  if (Number(job?.operationtype) === JOB_TYPE && Number(job.statuscode) === JOB_STATUS.canceled)
+    endOpenLogs(store, id, at, [], LOG_STATUS.canceled);
 }
 
 // A placeholder or disabled run: its diagnostics (and the reason its XAML is not interpreted); a background job ends Canceled.
@@ -627,23 +853,25 @@ function placeholderRun(config, run, choice, id) {
 
 // A handler or interpreted run inside the run's flow chain: { status: 'succeeded' | 'canceled', message }. Each trace() line
 // is also a trace event on the run's workflow span (current here; tracedRun), so it reads in the trace.
-async function executeChoice(api, config, run, choice) {
+function* executeChoice(api, config, run, choice) {
   const trace = [];
   const span = api.store.traces?.enabled ? api.store.traces.current() : null;
   const traced = (text) => {
     trace.push(String(text));
     span?.event('trace', { message: String(text) });
   };
-  if (choice.mode === 'xaml') return interpretXaml(api, config, run, choice.program, traced);
-  const result = await invokeTrustedHandler(
-    api,
-    choice.handler,
-    { workflow: run.row, target: run.target, caller: run.caller, inputs: run.inputs },
-    {
-      workingTarget: true,
-      label: `The data pack's workflows handler for "${run.row?.name ?? run.row?.workflowid ?? 'this workflow'}"`,
-      trace: traced,
-    },
+  if (choice.mode === 'xaml') return yield* interpretXaml(api, config, run, choice.program, traced);
+  const result = yield* awaitPluginIo(
+    invokeTrustedHandler(
+      api,
+      choice.handler,
+      { workflow: run.row, target: run.target, caller: run.caller, inputs: run.inputs },
+      {
+        workingTarget: true,
+        label: `The data pack's workflows handler for "${run.row?.name ?? run.row?.workflowid ?? 'this workflow'}"`,
+        trace: traced,
+      },
+    ),
   );
   return { status: 'succeeded', message: result?.message ?? (trace.join('\n') || null) };
 }
@@ -659,18 +887,17 @@ function stopCanceled(store, api, run, message, startedon) {
   return message;
 }
 
-// The run-as user's id (Learn "Overview of using workflow processes", security context): a real-time run as the calling user
-// when runas is 1 (Calling User) and as the owner otherwise; a background run as run.caller, which is the owner for an
-// event-started job (stageBackgroundRuns) and the starting user for ExecuteWorkflow.
-// Hosted runs (summary-F6 OPS-01d): a real-time run with runas 1 (calling user) writes as the request's user, on behalf of
-// the principal that called (an impersonating application: createdonbehalfby); with runas 0 as the workflow owner, on
-// behalf of no one. An event-started background run writes as the owner whatever runas says; an on-demand run as the
-// user who started it (Learn "Overview of using workflow processes"; not hosted-checked).
-// A calling-user run without a calling user fails (runAsContext) instead of running as the owner.
+// The run-as user's id. Recorded for hosted runs (summary-F6 OPS-01d; on demand 2026-12-23, two runs):
+//  - on demand (ExecuteWorkflow), background or real-time: the user who started it, whatever runas says;
+//  - event-started, real-time: the request's user when runas is 1 (calling user), else the workflow owner on behalf of no one;
+//  - event-started, background: the workflow owner whatever runas says (run.caller, from stageBackgroundRuns).
+// A real-time run as the request's user writes on behalf of the principal that called (an impersonating application:
+// createdonbehalfby). One without a calling user fails (runAsContext) instead of running as the owner.
+const asCallingUser = (run) => run.realtime && (run.onDemand || Number(run.row.runas) === 1);
 function runAsUserId(store, run) {
   const callerId = idOf(run.caller?.systemuserid);
   if (!run.realtime) return callerId || definitionOwnerId(store, run.row);
-  if (Number(run.row.runas) !== 1) return definitionOwnerId(store, run.row);
+  if (!asCallingUser(run)) return definitionOwnerId(store, run.row);
   return (run.portal && portalApplicationUserId(store)) || idOf(run.user?.systemuserid) || callerId;
 }
 
@@ -695,7 +922,7 @@ function runAsContext(api, run) {
   if (!user || user.isdisabled === true)
     throw failure(`The classic workflow's run-as user ${userId || '(none)'} is not available.`);
   const onBehalf =
-    run.realtime && Number(run.row.runas) === 1 && run.caller?.systemuserid && !sameId(run.caller.systemuserid, userId)
+    asCallingUser(run) && run.caller?.systemuserid && !sameId(run.caller.systemuserid, userId)
       ? userById(api, idOf(run.caller.systemuserid))
       : null;
   return organizationPrincipalContext(store, user, onBehalf ? { caller: onBehalf } : {});
@@ -708,7 +935,7 @@ const storedRowOf = (store, mapping, id) => {
 
 // One interpreted run (classic-workflow-xaml.mjs) over the primary row as stored now (the trigger's row when it is gone, as for
 // a delete). Each write gets its own copy of the run-as context: the record hooks key per-write state on the context object.
-function interpretXaml(api, config, run, program, trace) {
+function* interpretXaml(api, config, run, program, trace) {
   const { store } = api;
   const context = runAsContext(api, run);
   const write = () => ({ ...context });
@@ -716,7 +943,17 @@ function interpretXaml(api, config, run, program, trace) {
   // depth (hosted F2 state 0, s0a/s0b workflow.json execute:realtime); a background run's job does not (false, zero GUID).
   const portalWrite =
     run.realtime && run.portalCall ? { writeOptions: { inheritedPortalCall: run.portalCall } } : undefined;
-  const primary = store.resolveMapping(run.target.logicalName);
+  // A synchronous run writes on the synchronous record pipeline, as a synchronous SDK write does.
+  const written = (operation, entity, call) => {
+    stepDepth(store);
+    if (!run.synchronous) return call(portalWrite);
+    const deferred = [];
+    const row = call({ ...portalWrite, sync: true, deferred });
+    reportDeferredEffects(deferred, { entity, operation, diagnostic: config.diagnostic });
+    return row;
+  };
+  // An unbound process action has no primary row.
+  const primary = run.target && store.resolveMapping(run.target.logicalName);
   const known = (table) => {
     try {
       return Boolean(store.resolveMapping(table));
@@ -724,46 +961,127 @@ function interpretXaml(api, config, run, program, trace) {
       return false;
     }
   };
-  const stored = storedRowOf(store, primary, bare(run.target.id));
+  const stored = primary && storedRowOf(store, primary, bare(run.target.id));
   // A waiting run resumes against the record as it is now; a record deleted meanwhile ends the job Canceled (local model).
   if (run.resume && !stored) throw canceled('The record this workflow waits on no longer exists.');
-  return runClassicWorkflow(
-    program,
-    {
-      primary: {
-        logicalName: primary.logicalName,
-        id: bare(run.target.id),
-        row: stored ?? run.target.row,
-      },
-      // The store's runtime clock, which the committed-job runner also reads for postponeuntil.
-      now: () => clockFunction(store.clock ?? systemClock)(),
-      idColumn: (table) => store.resolveMapping(table).idColumn,
-      hasTable: known,
-      read: (table, id) => {
-        const mapping = store.resolveMapping(table);
-        const row = storedRowOf(store, mapping, id);
-        if (row)
-          api.principals.authorize({
-            user: context.user,
-            entity: mapping.logicalName,
-            operation: 'read',
-            row,
-            mapping,
-          });
-        return row;
-      },
-      create: (table, data) => api.records.createInternal(write(), table, data, portalWrite),
-      update: (table, id, data) => api.records.updateInternal(write(), table, id, data, portalWrite),
-      startChild: (request) => startChildWorkflow(api, config, run, context, request),
-      trace,
+  const host = {
+    primary: primary && {
+      logicalName: primary.logicalName,
+      id: bare(run.target.id),
+      row: stored ?? run.target.row,
     },
-    { resume: run.resume ?? null, suspendOnFailure: !run.realtime },
-  ).catch((error) => {
-    // A real-time run's failing step refuses the triggering write with 0x80040265 and the step's own message. The depth
-    // guard of a chain of runs (0x80044182) keeps its own code.
-    if (run.realtime && error?.details?.innerCode !== '0x80044182') throw native('0x80040265', error.message);
+    arguments: run.arguments,
+    // The store's runtime clock, which the committed-job runner also reads for postponeuntil.
+    now: () => clockFunction(store.clock ?? systemClock)(),
+    idColumn: (table) => store.resolveMapping(table).idColumn,
+    hasTable: known,
+    read: (table, id) => {
+      const mapping = store.resolveMapping(table);
+      const row = storedRowOf(store, mapping, id);
+      if (row)
+        api.principals.authorize({
+          user: context.user,
+          entity: mapping.logicalName,
+          operation: 'read',
+          row,
+          mapping,
+        });
+      return row;
+    },
+    trace,
+  };
+  const writes = {
+    create: (table, data) =>
+      written('create', table, (options) => api.records.createInternal(write(), table, data, options)),
+    update: (table, id, data) =>
+      written('update', table, (options) => api.records.updateInternal(write(), table, id, data, options)),
+    ...workflowActivities(api, config, run, context, trace, portalWrite),
+    startChild: (request) => drivePluginIo(childSteps(api, config, run, context, request)),
+  };
+  // A failing step of a background run suspends or ends its job, which keeps the writes of the earlier steps: what the
+  // failing one wrote is undone alone. A real-time run rolls back with the request.
+  for (const [name, call] of Object.entries(writes))
+    host[name] = run.realtime ? call : (...args) => store.sdkMutationAsync(async () => call(...args), { joined: true });
+  try {
+    const work = runClassicWorkflow(program, host, {
+      resume: run.resume ?? null,
+      suspendOnFailure: !run.realtime,
+      synchronous: run.synchronous,
+    });
+    return yield* awaitPluginIo(work);
+  } catch (error) {
+    // A real-time run's failing step refuses the triggering write with 0x80040265 and the step's own message.
+    if (run.realtime) throw native('0x80040265', error.message);
     throw error;
+  }
+}
+
+// The program of a process action, or why its steps are not run.
+const ENTITY_ARGUMENTS = new Set([3, 4]); // Entity and EntityCollection have no form in the interpreter
+function actionProgram(store, config, { row, specs, target, synchronous }) {
+  const { program, unsupported } = xamlOf(row);
+  if (!program) return { unsupported };
+  const entity = specs.find((spec) => ENTITY_ARGUMENTS.has(spec.type) && usesVariable(program, spec.uniquename));
+  if (entity) return { unsupported: `A step uses the argument ${entity.uniquename}, which holds rows.` };
+  if (program.waits) return { unsupported: 'A process action cannot use wait conditions or Postpone.' };
+  if (!target && program.activities.length)
+    return { unsupported: 'A custom workflow activity needs the record of a bound action.' };
+  const reason = unsupportedActivity(store, config, program);
+  return { program, unsupported: reason ?? (synchronous ? waitingStep(store, config, program) : null) };
+}
+
+// Why a synchronous SDK call cannot run a program: a step that answers later. Sending an e-mail stores its bytes, and a
+// pack handler of a real-time child workflow is asynchronous.
+function waitingStep(store, config, program, seen = new Set()) {
+  if (stepsOfKind(program, 'email').length) return 'A synchronous SDK call cannot run a step that sends an e-mail.';
+  for (const { workflowId } of stepsOfKind(program, 'child')) {
+    const child = workflowRow(store, workflowId);
+    if (!child || Number(child.mode) !== 1 || seen.has(workflowId)) continue;
+    seen.add(workflowId);
+    const choice = classicChoice(config, child, store);
+    if (choice.mode === 'handler')
+      return `A synchronous SDK call cannot run the pack handler of the child workflow ${workflowId}.`;
+    const reason = choice.program && waitingStep(store, config, choice.program, seen);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+/**
+ * The designer steps of a custom process action, its main operation. Learn "Use Custom Process Actions with code": the
+ * real-time workflow of the action runs in the main operation stage; "Create a custom process action": always as the calling
+ * user. Answers { unsupported } when a step is outside the interpreted subset, else { run }, which runs the steps and answers
+ * the output arguments they set (synchronous: at once, for a synchronous SDK call; else it may answer a promise).
+ */
+function processActionSteps(api, config, { workflowId, specs, outputs, target, synchronous }) {
+  const row = workflowRow(api.store, workflowId);
+  const { program, unsupported } = actionProgram(api.store, config, {
+    row,
+    specs: [...specs, ...outputs],
+    target,
+    synchronous,
   });
+  if (unsupported || !program) return { unsupported };
+  function* steps({ inputs, user, caller, portalCall }) {
+    const values = new Map([...specs, ...outputs].map(({ uniquename: name }) => [name, inputs[name] ?? null]));
+    const work = runClassic(api, config, {
+      row: { ...row, mode: 1, runas: 1 },
+      choice: { mode: 'xaml', program },
+      target,
+      regarding: target,
+      user,
+      caller,
+      inputs,
+      arguments: values,
+      realtime: true,
+      synchronous,
+      ...(portalCall && { portal: true, portalCall }),
+    });
+    yield* awaitPluginIo(work);
+    const set = outputs.map(({ uniquename: name }) => [name, values.get(name)]);
+    return Object.fromEntries(set.filter(([, value]) => value !== null && value !== undefined));
+  }
+  return { run: (call) => drivePluginIo(steps(call)) };
 }
 
 // Start child workflow (Learn "Configure real-time workflow stages and steps": it starts a workflow configured as a child;
@@ -774,8 +1092,9 @@ function interpretXaml(api, config, run, program, trace) {
 // parent's run-as user. A background child is a Ready job staged in the parent's transaction, so it commits or rolls back
 // with the parent's writes, and queued once that transaction commits; it runs as the child definition's owner, as an
 // event-started job does. Local model: the refusal of a missing, inactive or non-child definition is not hosted-checked.
-async function startChildWorkflow(api, config, run, context, { workflowId, table, id }) {
+function* childSteps(api, config, run, context, { workflowId, table, id }) {
   const { store } = api;
+  const depth = stepDepth(store);
   const definition = workflowRow(store, workflowId);
   if (
     !definition ||
@@ -791,22 +1110,25 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
   const row = storedRowOf(store, mapping, bare(id));
   if (!row) throw failure(`StartChildWorkflow: ${mapping.logicalName}(${bare(id)}) does not exist.`);
   if (Number(definition.mode) === 1) {
-    await runClassic(api, config, {
+    const work = runClassic(api, config, {
       row: definition,
+      synchronous: run.synchronous,
       target: { logicalName: mapping.logicalName, id: bare(id), row },
       caller: run.caller,
       user: context.user,
       inputs: {},
       regarding: { logicalName: mapping.logicalName, id: bare(id) },
+      messageName: EXECUTE_MESSAGE,
       realtime: true,
       ...(run.realtime && run.portal ? { portal: run.portal } : {}),
       ...(run.realtime && run.portalCall ? { portalCall: run.portalCall } : {}),
     });
+    yield* awaitPluginIo(work);
     return { queued: false };
   }
   const callerId = definitionOwnerId(store, definition);
   const activation = activationOf(store, definition.workflowid);
-  const systemUser = idOf(store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
   const start = stageCommittedJobs(store, {
     kind: JOB_KIND,
     entries: [
@@ -814,13 +1136,15 @@ async function startChildWorkflow(api, config, run, context, { workflowId, table
         definitionId: bare(definition.workflowid),
         callerId,
         chain: store.flowChain ?? null,
-        event: { entity: mapping.logicalName, row: structuredClone(row), operation: 'execute' },
+        depth,
+        event: { entity: mapping.logicalName, row: cloneStateData(row), operation: 'execute' },
         columns: {
           name: definition.name,
           operationtype: JOB_TYPE,
           regardingobjectid: lookup(mapping.logicalName, bare(id)),
           primaryentitytype: mapping.logicalName,
           workflowactivationid: activation ? lookup('workflow', activation.workflowid) : null,
+          ...chainColumns(depth, store.flowChain.correlationId),
           ...ownerColumns(store, { id: callerId, logical_name: 'systemuser' }),
           ...(systemUser ? { createdby: lookup('systemuser', systemUser) } : {}),
         },
@@ -842,6 +1166,63 @@ const encodeSnapshot = (snapshot) => v8.serialize(snapshot).toString('base64');
 const decodeSnapshot = (text) => v8.deserialize(Buffer.from(text, 'base64'));
 const WAITING_STATE = { statecode: 1, statuscode: 10 };
 
+// A suspended job continues with the steps its run started with, whatever is published in between, also after its
+// definition was deactivated or deleted (hosted, two captures). The job names the XAML by its hash (payload.definition) and
+// the text is kept once in state.dataverse.workflowDefinitions, however many jobs wait on it, until no unfinished job names it.
+const definitionKey = (xaml) => createHash('sha256').update(String(xaml)).digest('hex');
+const suspendedPayload = (payload, { started }) => ({
+  ...payload,
+  definition: definitionKey(started.xaml),
+  asyncautodelete: started.asyncautodelete,
+});
+const keptDefinition = (store, key) => store.state.dataverse?.workflowDefinitions?.[key] ?? null;
+function keepDefinition(store, { started: { xaml } }) {
+  const key = definitionKey(xaml);
+  if (keptDefinition(store, key)) return;
+  releaseDefinitions(store);
+  store.state.dataverse ??= {};
+  store.state.dataverse.workflowDefinitions ??= {};
+  store.state.dataverse.workflowDefinitions[key] = { xaml };
+}
+function releaseDefinitions(store) {
+  const kept = store.state.dataverse?.workflowDefinitions;
+  if (!kept) return;
+  const unfinished = rowsOf(store, 'asyncoperation').filter(
+    (row) => row.operationtype === JOB_TYPE && row.statecode !== 3 && typeof row.data === 'string',
+  );
+  for (const key of Object.keys(kept)) if (!unfinished.some((row) => row.data.includes(key))) delete kept[key];
+}
+// The definition row a background job runs: the current one, with the steps and options of its start for a job that was
+// suspended. A job suspended by an earlier version names no steps: it continues in the current ones, and has none (null)
+// once its definition is deleted.
+function jobDefinition(store, payload, jobName) {
+  const definition = workflowRow(store, payload.definitionId);
+  if (!payload.definition) return definition;
+  let steps = keptDefinition(store, payload.definition);
+  if (!steps && definition?.xaml && definitionKey(definition.xaml) === payload.definition) steps = definition;
+  if (!steps) return null;
+  // A definition that became real-time meanwhile still ends its background jobs.
+  const deleted = {
+    workflowid: payload.definitionId,
+    name: jobName,
+    owninguser: lookup('systemuser', payload.callerId),
+  };
+  const row = { ...(definition ?? deleted), xaml: steps.xaml, asyncautodelete: payload.asyncautodelete, mode: 0 };
+  parsedXaml.set(row, { xaml: row.xaml, parsed: xamlOf(steps) });
+  return row;
+}
+
+// The job of a succeeded run whose workflow deletes completed jobs (asyncautodelete) goes with the step logs it wrote before
+// a wait. A failed, canceled or waiting job stays.
+function removeSucceededJob(store, id) {
+  const { rows, index } = liveJob(store, id);
+  if (index < 0) return;
+  store.removeRow('asyncoperation', rows, index);
+  const logs = rowsOf(store, 'workflowlog');
+  for (let log = logs.length - 1; log >= 0; log -= 1)
+    if (sameId(lookupId(logs[log].asyncoperationid), id)) store.removeRow('workflowlog', logs, log);
+}
+
 // The row values of a run that suspended: Suspended/Waiting, the timeout, and the payload that resumes it.
 function waitingPatch(api, payload, waiting) {
   const until = waiting.wait.until;
@@ -860,18 +1241,38 @@ function waitingPatch(api, payload, waiting) {
   };
 }
 
+// The plug-in trace of a job whose step failed.
+function failedStepMessage(failed, text) {
+  const step = failed.logs.find((entry) => entry.status === LOG_STATUS.failed && entry.activityname);
+  const name = step?.activityname?.replace(/_step$/, '') ?? 'WorkflowStep0';
+  return `Plugin Trace:\r\n\r\n[${name}]\r\n\r\nError Message:\r\n\r\n${text}`;
+}
+// A failing step suspends its job, unless a loop or the exception of a plug-in failed it: these end the job Failed. Hosted, two
+// captures each, of the loop and of an InvalidPluginExecutionException (0x80040265); another exception of a plug-in
+// (0x80040224) is taken to end it too.
+const PLUGIN_EXCEPTION = '0x80040265';
+const JOB_ENDING_CODES = new Set([LOOP_CODE, PLUGIN_EXCEPTION, '0x80040224']);
+const endsJob = (failed) => JOB_ENDING_CODES.has(failed?.error?.details?.innerCode);
+// The message of such a job names the exception; the platform's stack trace after it is not reproduced.
+function endedJobMessage({ error, ...failed }) {
+  const { innerCode, sourceException } = error.details;
+  let type = sourceException?.type;
+  if (innerCode === LOOP_CODE)
+    type = 'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]';
+  if (innerCode === PLUGIN_EXCEPTION) type = 'Microsoft.Xrm.Sdk.InvalidPluginExecutionException';
+  return failedStepMessage(failed, type ? `${type}: ${error.message}` : error.message);
+}
+
 // A background run whose step failed (summary-F6 OPS-01d): the job is Suspended / Waiting with error code 0x80044331, the
 // step's message as friendlymessage and in the plug-in trace of message, wait-until 9999-12-30; a Resume retries the step.
 function failedPatch(payload, failed) {
-  const step = failed.logs.find((entry) => entry.status === LOG_STATUS.failed && entry.activityname);
-  const name = step?.activityname?.replace(/_step$/, '') ?? 'WorkflowStep0';
   const message = String(failed.error?.message ?? failed.error);
   return {
     ...WAITING_STATE,
     postponeuntil: WAIT_FOREVER,
     errorcode: FAILED_STEP_CODE,
     friendlymessage: message,
-    message: `Plugin Trace:\r\n\r\n[${name}]\r\n\r\nError Message:\r\n\r\n${message}`,
+    message: failedStepMessage(failed, message),
     data: JSON.stringify({
       ...payload,
       attempts: 0,
@@ -909,8 +1310,8 @@ function wakeWaitingRuns(store, events) {
     // A designer Timeout wait also names the columns its branches read: a write of one (the parallel branch's condition, or
     // the due date itself) wakes it before its time (summary-F6 DATA-04c2, OPS-01d). A Postpone names none.
     if (row.statecode === 1) return ['condition', 'timeout'].includes(payload.wait) ? (payload.columns ?? []) : [];
-    const program = xamlOf(workflowRow(store, payload.definitionId) ?? {}).program;
-    return program?.waitColumns ?? [];
+    const steps = keptDefinition(store, payload.definition) ?? workflowRow(store, payload.definitionId) ?? {};
+    return xamlOf(steps).program?.waitColumns ?? [];
   };
   return committedJobs(store).wake((row, payload) => {
     if (payload.kind !== JOB_KIND) return false;
@@ -942,7 +1343,8 @@ function writeLog(store, api, run, { status, message = null, error = null, start
   });
 }
 
-// processsession row for a real-time failure whose workflow asks for its log on failure (syncworkflowlogonfailure).
+// processsession row (Completed / Failed) for a real-time failure whose workflow asks for its log on failure
+// (syncworkflowlogonfailure).
 function writeProcessSession(store, api, run, error) {
   store.insertRow('processsession', rowsOf(store, 'processsession'), {
     processsessionid: (api.ids ?? systemIds).uuid(),
@@ -951,6 +1353,8 @@ function writeProcessSession(store, api, run, error) {
     processid: lookup('workflow', bare(run.row.workflowid)),
     regardingobjectid: run.regarding ? lookup(run.regarding.logicalName, run.regarding.id) : null,
     regardingobjecttypecode: run.regarding?.logicalName ?? null,
+    statecode: 1,
+    statuscode: 6,
     errorcode: errorNumber(error),
     comments: error.message,
     startedon: stampOf(api),
@@ -984,6 +1388,8 @@ function tracedRun(api, run, work, { cloud = false } = {}) {
     },
     async (span) => {
       const result = await work();
+      // A background run whose step failed returns: its job waits, or ends Failed.
+      if (run.failed) span.fail(run.failed.error);
       span.output(() => (cloud ? result : { message: result ?? null }));
       return result;
     },
@@ -1013,7 +1419,7 @@ async function attempt(api, config, run, prepare, verify) {
     // rolled back with its own error, and leaves no log or process session.
     if (error_?.code === 'SourceRefreshConflict') throw error_;
     const error = run.realtime ? realtimeFailure(error_) : error_;
-    const choice = classicChoice(config, run.row);
+    const choice = classicChoice(config, run.row, api.store);
     // A real-time interpreted run leaves no log row; its failure rolls back with the write (summary-F6 OPS-01d).
     const logged = choice.mode === 'handler' || choice.mode === 'mock' || (choice.mode === 'xaml' && !run.realtime);
     if (logged || (run.realtime && run.row.syncworkflowlogonfailure)) {
@@ -1045,9 +1451,7 @@ function runCloudFlow(api, config, run) {
     return null;
   }
   if (flow.mode !== 'exported' || !flow.definition) throw canceled(PLACEHOLDER_CANCEL);
-  const input = { ...structuredClone(run.target.row), SdkMessage: 'Update' }; // the message the flow receives is a guess
-  // Not isolated: each connector write is its own SDK boundary, so a later failed action keeps earlier completed writes
-  // (the HTTP and trigger paths do the same; mirage/docs/operations.md).
+  const input = { ...cloneStateData(run.target.row), SdkMessage: 'Update' }; // the message the flow receives is a guess
   // Connector actions go through the host's connector runtime and the flow's own connection references. With the host's
   // run store (api.flowRuns) the run is a tracked flowrun that can wait and resume (flow-runtime.mjs runTrackedFlow).
   // The flowrun triggertype text of an ExecuteWorkflow run is a guess.
@@ -1056,7 +1460,7 @@ function runCloudFlow(api, config, run) {
     processId: bare(run.row.workflowid),
     name: flow.name ?? run.row.name ?? null,
     trigger: 'ExecuteWorkflow',
-    wrap: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false })),
+    commit: (fn) => api.change(() => api.store.transact(async () => await fn(), { cloneResult: false, tracked: true })),
     definition: flow.definition,
     input,
     store: api.store,
@@ -1137,7 +1541,7 @@ async function portalListRun(api, config, { workflowId, entity, recordId, author
       500,
       'WorkflowRecordNotFound',
     );
-  if (!realtime || !row.ondemand || classicChoice(config, row).mode !== 'handler')
+  if (!realtime || !row.ondemand || classicChoice(config, row, api.store).mode !== 'handler')
     throw new DataError(
       'A portal list requires an on-demand real-time classic workflow with a trusted local handler for its table.',
       501,
@@ -1182,7 +1586,7 @@ function portalFormWorkflow(store, config, workflowId, entity) {
   const row = workflowRow(store, workflowId);
   const handler = config.handlers?.get(workflowId);
   if (!isPortalFormWorkflow(row, entity) || Number(row.statecode) !== STATE_ACTIVATED || !handler) return null;
-  return classicChoice(config, row).handler === handler ? row : null;
+  return classicChoice(config, row, store).handler === handler ? row : null;
 }
 
 async function portalFormRun(api, config, { authorize, principal }) {
@@ -1210,7 +1614,7 @@ function portalInvitationWorkflow(store, config, workflowId) {
     !row.ondemand ||
     bare(row.primaryentity) !== 'contact' ||
     !handler ||
-    classicChoice(config, row).handler !== handler
+    classicChoice(config, row, store).handler !== handler
   )
     return null;
   return row;
@@ -1293,18 +1697,19 @@ async function executeWorkflow(api, config, c, workflowId, body = {}) {
   const jobId = await startClassicRun(api, config, {
     row,
     target: { logicalName: regarding.logicalName, id: regarding.id, row: target },
-    caller,
+    // The impersonated user starts the workflow: a background job is that user's alone, a real-time run writes on behalf of
+    // the user who sent the request.
+    caller: realtime ? caller : (c.user ?? caller),
+    user: c.user,
     inputs,
     regarding,
     realtime,
   });
+  // A real-time run has no job to answer (hosted, two captures).
+  if (!jobId) return { status: 204 };
   return {
     status: 200,
-    body: {
-      '@odata.context': contextUrl(c.origin, c.version, 'asyncoperations/$entity'),
-      // the id of a real-time run is a guess
-      asyncoperationid: jobId ?? ZERO_GUID,
-    },
+    body: { '@odata.context': contextUrl(c.origin, c.version, 'asyncoperations/$entity'), asyncoperationid: jobId },
   };
 }
 
@@ -1312,29 +1717,37 @@ async function executeWorkflow(api, config, c, workflowId, body = {}) {
 // whose work runs on a later tick, after the job id is assigned (its id).
 async function startClassicRun(api, config, run) {
   const { store } = api;
+  run = { ...run, messageName: EXECUTE_MESSAGE, onDemand: true };
   if (run.realtime) {
     await attempt(api, config, { ...run, jobId: null });
     return null;
   }
+  const correlationId = currentRequest()?.correlationId ?? (api.ids ?? systemIds).uuid();
   const activation = activationOf(store, run.row.workflowid);
-  const systemUser = idOf(store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
+  const depth = pluginOperationDepth(store);
   let jobId = null;
   jobId = await api.systemJob(
     {
       name: run.row.name,
       operationtype: JOB_TYPE,
       callerId: run.caller.systemuserid,
+      ...(run.row.asyncautodelete ? { removeSucceeded: (id) => removeSucceededJob(store, id) } : {}),
       columns: {
         regardingobjectid: lookup(run.regarding.logicalName, run.regarding.id),
         primaryentitytype: run.regarding.logicalName,
         workflowactivationid: activation ? lookup('workflow', activation.workflowid) : null,
+        ...chainColumns(depth, correlationId),
         // An ExecuteWorkflow job is owned by its caller and created by SYSTEM (hosted session F4, invitation-send-*).
         ...(systemUser ? { createdby: lookup('systemuser', systemUser) } : {}),
       },
     },
     inRunContext(store, currentRequest()?.correlationId, run.caller, async () => {
-      const started = { ...run, jobId };
+      const started = { ...run, jobId, depth, correlationId };
       const message = await attempt(api, config, started);
+      // The earlier writes of the run have committed; the error ends the job Failed.
+      if (endsJob(started.failed))
+        throw Object.assign(started.failed.error, { jobMessage: endedJobMessage(started.failed) });
       if (started.waiting || started.failed)
         await handOverWaitingRun(api, started, currentRequest()?.correlationId ?? null);
       return message;
@@ -1350,18 +1763,22 @@ async function handOverWaitingRun(api, run, correlationId) {
   const { store } = api;
   const event = {
     entity: run.target.logicalName,
-    operation: 'update',
+    operation: 'execute',
     row: run.target.row,
     correlationId,
   };
-  const payload = {
-    kind: JOB_KIND,
-    definitionId: bare(run.row.workflowid),
-    callerId: run.caller?.systemuserid ?? null,
-    chain: null,
-    inputs: run.inputs ?? {},
-    event: encodeEvent(event),
-  };
+  const payload = suspendedPayload(
+    {
+      kind: JOB_KIND,
+      definitionId: bare(run.row.workflowid),
+      callerId: run.caller?.systemuserid ?? null,
+      chain: null,
+      depth: run.depth,
+      inputs: run.inputs ?? {},
+      event: encodeEvent(event),
+    },
+    run,
+  );
   // A failed step hands over as a waiting job too (failedPatch): Suspended / Waiting with its error.
   // The system job ends the row Suspended / Waiting itself (from Pausing); only the other columns are written here.
   const columns = run.failed ? failedPatch(payload, run.failed) : waitingPatch(api, payload, run.waiting);
@@ -1371,7 +1788,9 @@ async function handOverWaitingRun(api, run, correlationId) {
     store.transact(
       () => {
         const { rows, index } = liveJob(store, run.jobId);
-        if (index >= 0) Object.assign(rows[index], { ...columns, statuscode: PAUSING_STATUS });
+        if (index < 0) return;
+        keepDefinition(store, run);
+        Object.assign(rows[index], { ...columns, statuscode: PAUSING_STATUS });
       },
       { tracked: true },
     ),
@@ -1438,9 +1857,12 @@ const lowerNames = (text) =>
     .map((name) => name.trim().toLowerCase())
     .filter(Boolean);
 
-// The user an event-started run acts as: the definition's owner; a seeded definition has none, so the first systemuser.
+const systemUserId = (store) =>
+  idOf(store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM')?.systemuserid);
+
+// The user an event-started run acts as: the definition's owner; ownerless definitions use SYSTEM regardless of seed order.
 const definitionOwnerId = (store, definition) =>
-  idOf(definition.owninguser) || idOf(store.tableRows('systemuser')[0]?.systemuserid);
+  idOf(definition.owninguser) || systemUserId(store) || idOf(store.tableRows('systemuser')[0]?.systemuserid);
 
 // The activated classic definitions of a table, whatever their trigger (category 0, type 1, statecode 1). A virtual table's
 // definitions never run (virtualTableTarget): each is reported once through `report` and none is returned.
@@ -1557,12 +1979,18 @@ function workflowLogic(store, definition) {
     ...fact,
     ...definition,
     bypassOwnership:
-      store.observed?.businessLogicOwnership?.[bare(definition.workflowid)] ??
+      projectOwnership(store.observed?.businessLogicOwnership, bare(definition.workflowid)) ??
       definition.bypassOwnership ??
       fact?.bypassOwnership,
     id: definition.sdkmessageprocessingstepid,
   };
 }
+const TRIGGER_MESSAGES = { create: 'Create', update: 'Update', delete: 'Delete' };
+// The Depth and the CorrelationId of the write a committed event records.
+const triggerDepth = (event) => event.frame?.operationDepth ?? event.operationDepth ?? 1;
+const triggerCorrelation = (event) =>
+  event.frame?.correlationId ?? event.chain?.correlationId ?? event.correlationId ?? systemIds.uuid();
+const chainColumns = (depth, correlationid) => ({ depth, correlationid, retrycount: 0 });
 // Whether a committed event starts a background run of the definition: a background definition whose trigger fires, in
 // scope, and not bypassed by the write.
 function startsBackgroundRun(store, config, definition, event, changed) {
@@ -1582,7 +2010,7 @@ function startsBackgroundRun(store, config, definition, event, changed) {
 function stageBackgroundRuns(api, config, events) {
   const { store } = api;
   const entries = [];
-  const systemUser = idOf(store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM')?.systemuserid);
+  const systemUser = systemUserId(store);
   for (const event of events) {
     if (event.messageEvent) continue;
     const changed = (event.submittedAttributes ?? []).map((name) => String(name).toLowerCase());
@@ -1593,10 +2021,12 @@ function stageBackgroundRuns(api, config, events) {
         id = bare(event.row?.[mapping.idColumn]);
       const callerId = definitionOwnerId(store, definition);
       const activation = activationOf(store, definition.workflowid);
+      const depth = triggerDepth(event);
       entries.push({
         definitionId: bare(definition.workflowid),
         callerId,
         chain: event.chain ?? null,
+        depth,
         event,
         columns: {
           name: definition.name,
@@ -1604,6 +2034,7 @@ function stageBackgroundRuns(api, config, events) {
           regardingobjectid: lookup(logical, id),
           primaryentitytype: logical,
           workflowactivationid: activation ? lookup('workflow', activation.workflowid) : null,
+          ...chainColumns(depth, triggerCorrelation(event)),
           ...ownerColumns(store, { id: callerId, logical_name: 'systemuser' }),
           // The job is owned by the workflow owner and created by SYSTEM (summary-F6 OPS-01d).
           ...(systemUser ? { createdby: lookup('systemuser', systemUser) } : {}),
@@ -1624,8 +2055,18 @@ function stageBackgroundRuns(api, config, events) {
 // then complete it Succeeded, Failed or Canceled. A row that left Ready (canceled through the Web API) is not run.
 // The job row's end after a run that returned: waiting, failed at a step, or Succeeded.
 function runEndPatch(api, payload, run, message) {
-  if (run.waiting) return waitingPatch(api, payload, run.waiting);
-  if (run.failed) return failedPatch(payload, run.failed);
+  if (run.waiting) return waitingPatch(api, suspendedPayload(payload, run), run.waiting);
+  if (endsJob(run.failed))
+    return {
+      statecode: 3,
+      statuscode: JOB_STATUS.failed,
+      completedon: stampOf(api),
+      postponeuntil: null,
+      errorcode: errorNumber(run.failed.error),
+      friendlymessage: run.failed.error.message,
+      message: endedJobMessage(run.failed),
+    };
+  if (run.failed) return failedPatch(suspendedPayload(payload, run), run.failed);
   return { statecode: 3, statuscode: JOB_STATUS.succeeded, completedon: stampOf(api), message: message ?? null };
 }
 
@@ -1641,10 +2082,16 @@ function runErrorPatch(api, run, error) {
   };
 }
 
-async function runBackgroundJob(api, config, { id, payload, event }) {
+// The user whose write started a background run: its IWorkflowContext.InitiatingUserId (recorded 2026-12-23, two runs).
+function startingUser(event) {
+  const id = event.executionUserId ?? event.identity?.systemUserId;
+  return id ? { systemuserid: id } : null;
+}
+
+async function runBackgroundJob(api, config, { id, payload, event }, span) {
   const { store } = api;
   const stamp = () => stampOf(api);
-  let claimed = false;
+  let claimed = null;
   // The claim and the final state find the job row by id inside their transaction: each backs up only the tables it
   // reaches (DataStore#transact `tracked`), not the whole state.
   await api.change(() =>
@@ -1653,7 +2100,7 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
         const { rows, index } = liveJob(store, id);
         if (index < 0 || Number(rows[index].statecode) !== 0) return;
         Object.assign(rows[index], { statecode: 2, statuscode: 20, startedon: stamp() });
-        claimed = true;
+        claimed = { name: rows[index].name, correlationId: rows[index].correlationid ?? triggerCorrelation(event) };
       },
       { tracked: true },
     ),
@@ -1662,7 +2109,7 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
   let patch,
     current = null;
   try {
-    const definition = workflowRow(store, payload.definitionId);
+    const definition = jobDefinition(store, payload, claimed.name);
     if (!definition) throw canceled('The workflow definition is no longer available.');
     const mapping = store.resolveMapping(event.entity),
       logical = mapping.logicalName,
@@ -1671,10 +2118,15 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
       row: definition,
       target: { logicalName: logical, id: rowId, row: event.row },
       caller: { systemuserid: payload.callerId },
+      user: startingUser(event),
       inputs: payload.inputs ?? {},
       regarding: { logicalName: logical, id: rowId },
       realtime: false,
       chain: payload.chain ?? null,
+      // A job saved by an earlier version names no depth.
+      depth: payload.depth ?? triggerDepth(event),
+      correlationId: claimed.correlationId,
+      messageName: TRIGGER_MESSAGES[event.operation] ?? EXECUTE_MESSAGE,
       jobId: id,
       // A waiting run's snapshot: the run continues at its wait.
       ...(typeof payload.resume === 'string' ? { resume: decodeSnapshot(payload.resume) } : {}),
@@ -1684,14 +2136,21 @@ async function runBackgroundJob(api, config, { id, payload, event }) {
       attempt(api, config, run),
     )();
     patch = runEndPatch(api, payload, run, message);
+    if (run.failed) span?.fail(run.failed.error);
   } catch (error) {
     patch = runErrorPatch(api, current, error);
+    span?.end({ status: patch.statuscode === JOB_STATUS.canceled ? 'cancelled' : 'error', error });
   }
   await api.change(() =>
     store.transact(
       () => {
         const { rows, index } = liveJob(store, id);
-        if (index >= 0) Object.assign(rows[index], patch);
+        if (index < 0) return;
+        if (patch.statuscode === WAITING_STATE.statuscode) keepDefinition(store, current);
+        if (patch.statuscode === JOB_STATUS.canceled) endOpenLogs(store, id, stamp(), [], LOG_STATUS.canceled);
+        if (patch.statuscode === JOB_STATUS.succeeded && current.started.asyncautodelete) removeSucceededJob(store, id);
+        else Object.assign(rows[index], patch);
+        if (payload.definition && patch.statecode === 3) releaseDefinitions(store);
       },
       { tracked: true },
     ),
@@ -1708,6 +2167,7 @@ function noteWrite(c, mapping, { operation, data, existing }) {
     entity: mapping.logicalName,
     operation,
     changed: operation === 'update' ? Object.keys(data ?? {}).map((name) => name.toLowerCase()) : [],
+    data: data ?? {},
     existing: existing ?? null,
   });
   pendingWrites.set(c, list);
@@ -1732,15 +2192,18 @@ function realtimeRunForDefinition({ config, c, store, definition, operation, cha
     // A standard-model portal write (under enhanced authorization c.user is the visitor's mapped user).
     portal: c.portal === true && !store.portalAuthorization?.principalId?.(c.identity),
     portalCall: workflowPortalCall(store, c),
+    identity: c.identity,
     inputs: {},
     regarding: { logicalName: logical, id: rowId },
     realtime: true,
     jobId: null,
+    messageName: TRIGGER_MESSAGES[operation],
   };
 }
 
 function promoteRealtimeHandler(config, store, definition) {
-  if (classicChoice(config, definition).mode === 'handler') store.promoteRowTransaction();
+  const choice = classicChoice(config, definition, store);
+  if (choice.mode === 'handler' || choice.program?.activities.length) store.promoteRowTransaction();
 }
 
 function takePendingWrite(c, logical, operation) {
@@ -1759,11 +2222,41 @@ function realtimeRecord(store, mapping, operation, logical, rowId, entry) {
   return operation === 'delete' ? entry.existing : (rows[store.rowPositions(mapping, rows, rowId)?.[0]] ?? null);
 }
 
+// The write that started a real-time run: its CorrelationId and its PostOperation context, which steps on the run's own writes
+// see as their parent (plugin-sdk-parent.mjs workflowOperationParent).
+function startingOperation(store, run, { operation, data, existing }) {
+  if (!store.pluginPipeline) return {};
+  const { row: record, logicalName: entity } = run.target;
+  const frame = cloneStateData(store.pluginFrames?.get(record) ?? executionFrames.get(record) ?? {});
+  frame.callerIdentity ??= run.identity;
+  // As the background jobs of the same write take it (triggerCorrelation).
+  frame.correlationId ??= store.flowChain?.correlationId ?? currentRequest()?.correlationId;
+  const context = clrContext({
+    runtime: { descriptor: { context: {}, serviceProfile: { userId: run.user?.systemuserid ?? null } } },
+    store,
+    step: { id: bare(run.row.workflowid), name: run.row.name, contract: { mode: 0 } },
+    entity,
+    operation,
+    stage: 40,
+    target: data,
+    record,
+    previous: existing,
+    frame,
+    depth: pluginOperationDepth(store),
+  });
+  return { operation: clrSdkEntryContext(context), correlationId: context.context.CorrelationId.value };
+}
+
+function keepProcessSession(api, config, run, error) {
+  api.store
+    .transactLater(() => writeProcessSession(api.store, api, run, error), { tracked: true, cloneResult: false })
+    .catch((error_) => config.diagnostic?.({ code: 'WORKFLOW_LOG_FAILED', message: error_.message }));
+}
+
 // A real-time run is part of the write: a throw rejects the write, and the write's transaction rolls it back. Only handler and
 // mock runs act; a placeholder records its diagnostic and lets the write succeed. Every write through the record hooks runs
 // them: Web API, SDK and portal /_api writes alike.
-// ponytail: a real-time failure keeps no workflowlog or processsession row (the write's rollback removes them); write them
-// outside the rolled-back transaction when syncworkflowlogonfailure must be seen after a refusal.
+// A refused write keeps one processsession row per nested run that asks for its log on failure (hosted, two captures).
 async function afterWriteTriggers(api, config, c, mapping, { operation, id }) {
   const entry = takePendingWrite(c, mapping.logicalName, operation);
   if (!entry) return;
@@ -1791,10 +2284,14 @@ async function afterWriteTriggers(api, config, c, mapping, { operation, id }) {
     // A pack handler may change any state directly: promote the write's row journal to a full backup first (as an executing
     // plug-in step does), so its writes roll back and persist with the request. Core-only runs stay on the journal.
     promoteRealtimeHandler(config, store, definition);
+    Object.assign(run, startingOperation(store, run, entry));
     try {
       await runClassic(api, config, run);
-    } catch (error) {
-      throw realtimeFailure(error);
+    } catch (error_) {
+      const error = realtimeFailure(error_);
+      if (flag(definition.syncworkflowlogonfailure) && error.code !== 'SourceRefreshConflict')
+        store.onRollback(() => keepProcessSession(api, config, run, error));
+      throw error;
     }
   }
 }
@@ -1867,9 +2364,13 @@ export function workflowExtension(config = {}) {
     return facts;
   };
   const factsOf = (store, facts = solutionFacts()) => withInvitationProcesses(store, facts);
-  const seed = (api) =>
+  const seedRows = (api, facts, restore = false) =>
+    withUnchangedMetadata(api, () => seedWorkflows(api.store, indexBypass(api, facts), restore));
+  const seed = (api, restore = false) =>
     api.store.transact(() => {
-      seedWorkflows(api.store, indexBypass(api, factsOf(api.store)));
+      seedRows(api, factsOf(api.store), restore);
+      seedLaterMessages(api);
+      syncProcessActionMessages(api);
     });
   return {
     name: 'dataverse-workflows',
@@ -1893,13 +2394,16 @@ export function workflowExtension(config = {}) {
     },
     /** Reseeds definitions and activations from facts inside the caller's transaction; returns { workflow: { added, changed, removed } }. */
     sync(api, facts = solutionFacts()) {
-      return { workflow: seedWorkflows(api.store, indexBypass(api, factsOf(api.store, facts))) };
+      const workflow = seedRows(api, factsOf(api.store, facts));
+      syncProcessActionMessages(api);
+      return { workflow };
     },
     /** Indexes the current facts again: a transaction that held a sync rolled back. */
     index: (api) => void indexBypass(api, factsOf(api.store)),
     install(api) {
       api.executePortalListWorkflow = (input) =>
         attempt(api, settings, null, () => portalListRun(api, settings, input), input.verify);
+      api.processActionSteps = (request) => processActionSteps(api, settings, request);
       api.hasPortalFormWorkflow = (workflowId, entity) =>
         Boolean(portalFormWorkflow(api.store, settings, workflowId, entity));
       api.executePortalFormWorkflow = (input) =>
@@ -1908,11 +2412,17 @@ export function workflowExtension(config = {}) {
         Boolean(portalInvitationWorkflow(api.store, settings, workflowId));
       api.executePortalInvitationWorkflow = (input) => executePortalInvitationWorkflow(api, settings, input);
       api.recordHooks.add('beforeWrite', (c, mapping, info) => {
-        if (mapping.logicalName === 'workflow') return workflowWriteRule(c, mapping, info, api.store);
+        if (mapping.logicalName === 'workflow')
+          return workflowWriteRule(c, mapping, info, api.store, settings.cloudFlow);
         noteWrite(c, mapping, info);
       });
       api.recordHooks.add('afterWrite', (c, mapping, info) => {
-        if (mapping.logicalName === 'workflow') syncActivation(api, info.operation, info.id);
+        if (mapping.logicalName === 'workflow') {
+          syncActivation(api, info.operation, info.id);
+          syncProcessActionMessages(api);
+        }
+        if (mapping.logicalName === 'asyncoperation' && info.operation === 'update')
+          endLogsOfCanceledJob(api.store, info.id, stampOf(api));
         return afterWriteTriggers(api, settings, c, mapping, info);
       });
       // Background runs are durable committed jobs (committed-work.mjs): the stager writes their Ready rows inside the
@@ -1922,7 +2432,7 @@ export function workflowExtension(config = {}) {
       const unstage = api.store.addCommitStager((events) => stageBackgroundRuns(api, settings, events));
       const unregister = jobs.register(
         JOB_KIND,
-        (job) => traceJob(api.store, job, () => runBackgroundJob(api, settings, job)),
+        (job) => traceJob(api.store, job, (span) => runBackgroundJob(api, settings, job, span)),
         settings.diagnostic ? { diagnostic: settings.diagnostic } : {},
       );
       subscriptions.set(api.store, () => {
@@ -1951,16 +2461,19 @@ export function workflowExtension(config = {}) {
           method === 'POST' && EXECUTE_ROUTE.test(pathname) && isGuid(bare(EXECUTE_ROUTE.exec(pathname)[1])),
         (c) => {
           const id = bare(EXECUTE_ROUTE.exec(c.url.pathname)[1]);
+          // The OData reader reads the parameters before the workflow is looked up.
+          if (c.payload)
+            createPayloadReader(null, { set: '' }).parameters(c.payload, 'ExecuteWorkflow', EXECUTE_PARAMETERS);
           return executeWorkflow(api, settings, c, id, c.body).then((result) => ({
             ...result,
-            headers: { 'content-type': 'application/json; charset=utf-8' },
+            ...(result.body ? { headers: { 'content-type': 'application/json; charset=utf-8' } } : {}),
           }));
         },
       );
       return seed(api);
     },
     reset(api) {
-      return seed(api);
+      return seed(api, true);
     },
   };
 }

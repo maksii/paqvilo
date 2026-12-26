@@ -1,6 +1,7 @@
 // @test-kind unproven: the checks in this file exercise session with local fixtures; no native capture establishes the behaviour they assert.
 import { makeTemporaryDirectorySync, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
+import { EventEmitter } from 'node:events';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,6 +13,7 @@ import { OverlaySession } from '../lense/session.mjs';
 import { interceptOrigin } from '../lense/intercept.mjs';
 import { createFixture, SITE, ONLINE_HOME, HOME_ID } from './fixture.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
+import { inspectionFixture } from './source-inspection-fixture.mjs';
 import { watchSources } from '../lense/commands/dev.mjs';
 import { createSimulator } from '../mirage/server.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
@@ -109,16 +111,51 @@ test('document rewrite waits for its current source index and sends provenance o
   const answered = pause(tab, 'indexed-document', ORIGIN + '/document', { type: 'Document' });
   await requested;
   assert.equal(rewritten, 0);
-  assert.deepEqual(fake.answers('indexed-document'), []);
+  assert.deepEqual(fake.finalAnswers('indexed-document'), []);
   releaseIndex();
   // Provenance is published only after the browser acknowledged the fulfilled response.
   await Promise.all([answered, publication]);
   assert.equal(rewritten, 1);
   assert.deepEqual(published, [proof]);
   assert.equal(
-    Buffer.from(fake.answers('indexed-document')[0].body, 'base64').toString(),
+    Buffer.from(fake.finalAnswers('indexed-document')[0].body, 'base64').toString(),
     '<p>Changed local response</p>',
   );
+});
+
+// @test-kind contract: a session without the panel refreshes the inspected export including Solution-only edits
+test('document rewrite without a panel sees watched templates and Solution metadata after saves', async (t) => {
+  const local = inspectionFixture();
+  t.after(local.cleanup);
+  const current = new OverlaySession({
+    origin: ORIGIN,
+    sourceDir: local.portal,
+    site: structuredClone(SITE),
+    mirageConfig: { solutionRoots: [local.solution] },
+  });
+  const fake = fakeBrowser({ [ORIGIN + '/']: { headers: { 'content-type': 'text/html' }, body: '<p>Online</p>' } });
+  const tab = fake.openTab();
+  t.after(await interceptOrigin(fake.context, ORIGIN, current.route));
+  const rewrite = t.mock.method(current.rewriter, 'rewrite');
+  const sourceIndex = async (requestId) => {
+    await pause(tab, requestId, ORIGIN + '/', { type: 'Document' });
+    return rewrite.mock.calls.at(-1).arguments[2].sourceIndex;
+  };
+  const file = path.join(local.portal, 'web-templates/Partial.webtemplate.source.html');
+  assert.equal((await sourceIndex('initial')).portal.templates.Partial.source, fs.readFileSync(file, 'utf8'));
+  fs.appendFileSync(file, '<b>saved</b>');
+  await current.refreshAsync([file]);
+  assert.equal((await sourceIndex('after-save')).portal.templates.Partial.source, fs.readFileSync(file, 'utf8'));
+
+  // Form XML is not a browser asset, but the next document still needs its current source.
+  const original = path.join(local.solution, 'Entities/fx_widget/FormXml/main/widget-form.xml');
+  const moved = path.join(path.dirname(original), 'moved.xml');
+  fs.renameSync(original, moved);
+  assert.equal(current.refresh([original, moved]).ignored, true);
+  assert.equal((await sourceIndex('sync-form')).metadata.forms[0].file, moved);
+  fs.renameSync(moved, original);
+  assert.equal((await current.refreshAsync([moved, original])).ignored, true);
+  assert.equal((await sourceIndex('async-form')).metadata.forms[0].file, original);
 });
 
 // @test-kind contract: unavailable inspection metadata does not disable ordinary local overlays or invent response proof
@@ -151,7 +188,10 @@ test('unavailable inspection metadata does not disable ordinary local overlays o
   t.after(detach);
   tab.pause('unindexed-document', ORIGIN + '/document', { type: 'Document' });
   await handled;
-  assert.equal(Buffer.from(fake.answers('unindexed-document')[0].body, 'base64').toString(), '<p>Local overlay</p>');
+  assert.equal(
+    Buffer.from(fake.finalAnswers('unindexed-document')[0].body, 'base64').toString(),
+    '<p>Local overlay</p>',
+  );
   assert.deepEqual(published, []);
   assert.deepEqual(faults, ['Invented missing metadata']);
 });
@@ -543,10 +583,15 @@ test('a page is fetched online with the request as the browser made it, rewritte
     type: 'Document',
     headers: { Cookie: 'session=x', Accept: 'text/html', Host: 'portal.example.com' },
   });
-  // cookies come from the browser's own jar, not from the copied header
-  assert.deepEqual(b.fetched[0].headers, { accept: 'text/html' });
-  assert.equal(b.fetched[0].maxRedirects, 0);
-  const answers = b.answers('r1');
+  // The browser sends the request itself, once and as it made it: its own cookies, no header replaced, no redirect
+  // followed on its behalf.
+  assert.deepEqual(b.staged, [{ url: `${ORIGIN}/`, requestId: 'r1' }]);
+  assert.deepEqual(
+    b.sent.filter((entry) => entry.interceptResponse),
+    [{ method: 'Fetch.continueRequest', requestId: 'r1', interceptResponse: true }],
+  );
+  assert.equal(b.fetched.length, 0);
+  const answers = b.finalAnswers('r1');
   assert.equal(answers.length, 1);
   const body = Buffer.from(answers[0].body, 'base64').toString();
   assert.match(body, /color: blue;/);
@@ -586,9 +631,9 @@ test('a redirect is handed to the browser as it is', async () => {
   const tab = b.openTab();
   await interceptOrigin(b.context, ORIGIN, session().route);
   await pause(tab, 'r1', `${ORIGIN}/about-us`, { type: 'Document' });
-  const [answer] = b.answers('r1');
-  assert.equal(answer.responseCode, 301);
-  assert.ok(answer.responseHeaders.some((h) => h.name === 'location' && h.value === '/about-us/'));
+  // The browser holds the portal's own 301 with its Location; it goes on unread and unchanged.
+  assert.deepEqual(b.staged, [{ url: `${ORIGIN}/about-us`, requestId: 'r1' }]);
+  assert.deepEqual(b.finalAnswers('r1'), [{ method: 'Fetch.continueRequest', requestId: 'r1' }]);
 });
 
 // @test-kind security+contract: data requests, posts of data and sign-in pages go to the portal untouched
@@ -616,9 +661,10 @@ test('when the portal cannot be reached a page request goes back to the browser'
   await interceptOrigin(b.context, ORIGIN, session().route);
   await pause(tab, 'r1', `${ORIGIN}/gone/`, { type: 'Document' });
   assert.deepEqual(
-    b.answers('r1').map((a) => a.method),
+    b.finalAnswers('r1').map((a) => a.method),
     ['Fetch.continueRequest'],
   );
+  assert.equal(b.staged.length, 1, 'the request reaches the portal once at most');
 });
 
 // @test-kind contract: the first custom JavaScript file of a page is picked up when it is created
@@ -868,7 +914,7 @@ test('a session starts with HEAD unknown when Git does not answer the HEAD read'
   const replaced = t.mock.method(childProcess, 'execFile', function (file, args, options, callback) {
     if (!args.includes('--abbrev-ref')) return original.call(this, file, args, options, callback);
     queueMicrotask(() => callback(Object.assign(new Error('killed'), { killed: true, signal: 'SIGTERM', code: null })));
-    return {};
+    return new EventEmitter();
   });
   syncBuiltinESMExports();
   t.after(() => {

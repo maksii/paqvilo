@@ -128,13 +128,14 @@ test('the inventory lists category-4 flows with their stages and reports the unp
   assert.equal(diagnostics.filter((entry) => entry.code === 'BPF_DEFINITION_UNPARSED').length, 1);
 });
 
+// @test-kind unproven: the row that createInstance writes is the local model; one instance for a record and flow is recorded 2026-12-23, two runs
 test('createInstance writes the instance at the first stage when the instance table exists, and the existing message lists it', async (t) => {
   const { api, store, request, json } = await setup(t, { mappings: { ...MAPPINGS, ...INSTANCE_MAPPING } });
   const first = await createInstance(api, FLOW_OK, ORDER);
   const second = await createInstance(api, FLOW_OK, ORDER);
-  assert.notEqual(first.x_orderflowid, second.x_orderflowid);
+  assert.equal(first.x_orderflowid, second.x_orderflowid);
   const rows = store.state.tables.x_orderflow;
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 1);
   // The instance runs the record pipeline: it carries the audit stamps (SYSTEM, since a flow starts it) and the version.
   const {
     createdon,
@@ -170,8 +171,8 @@ test('createInstance writes the instance at the first stage when the instance ta
     200,
   );
   assert.deepEqual(
-    listed.value.map((row) => row.x_orderflowid).sort(),
-    [first.x_orderflowid, second.x_orderflowid].sort(),
+    listed.value.map((row) => row.x_orderflowid),
+    [first.x_orderflowid],
   );
   assert.equal(listed.value[0].processstageid, STAGE_ONE);
 });
@@ -197,15 +198,22 @@ test('createInstance refuses an unparsed, inactive or unknown flow with its diag
   await assert.rejects(createInstance(api, FLOW_OK, 'not-a-guid'), /GUID/);
 });
 
-test('SetProcess, which no BPF module here registers, answers 501 0x80040216; a pack dataverseMessages handler replaces it', async (t) => {
+// @test-kind unproven: the 501 for a process switch is the local model; recorded native SetProcess answers 400 naming Target when it is missing and 204 for a Target alone
+test('SetProcess of a flow without an instance table answers 501 0x80040216; a pack dataverseMessages handler replaces it', async (t) => {
   const { api, request, json } = await setup(t);
-  const response = await request('POST', '/SetProcess', {});
+  const target = { Target: { '@odata.type': 'Microsoft.Dynamics.CRM.x_order', x_orderid: ORDER } };
+  const payload = { ...target, NewProcess: { '@odata.type': 'Microsoft.Dynamics.CRM.workflow', workflowid: FLOW_OK } };
+  const missing = await request('POST', '/SetProcess', {});
+  assert.equal(missing.status, 400);
+  assert.match(await missing.text(), /The missing parameters are: Target\./);
+  assert.equal((await request('POST', '/SetProcess', target)).status, 204);
+  const response = await request('POST', '/SetProcess', payload);
   assert.equal(response.status, 501);
   assert.match(await response.text(), /0x80040216/);
   api.addonHandlers = addonHandlers([
     { id: 'invented-pack', dataverseMessages: { SetProcess: async () => ({ Replaced: true }) } },
   ]);
-  const replaced = await json(await request('POST', '/SetProcess', {}), 200);
+  const replaced = await json(await request('POST', '/SetProcess', payload), 200);
   assert.equal(replaced.Replaced, true);
 });
 
@@ -237,7 +245,7 @@ test('createInstance awaited inside an open store transaction joins it and rolls
   assert.equal(store.state.tables.x_orderflow?.length ?? 0, 0);
 });
 
-// @test-kind unproven: local stage-move model; assumes 0x80040203 and a comma-separated traversedpath, no native capture
+// @test-kind observation: recorded 2026-12-23, two runs: the refusal of a foreign stage and the comma-separated traversedpath
 test('a PATCH moves an instance only to a stage of its process, and each move keeps traversedpath', async (t) => {
   const instanceFields = {
     ...INSTANCE_MAPPING.x_orderflow.fields,
@@ -266,7 +274,7 @@ test('a PATCH moves an instance only to a stage of its process, and each move ke
     const refused = await request('PATCH', path, { activestageid: stage });
     const text = await refused.text();
     assert.equal(refused.status, 400, text);
-    assert.match(text, /0x80040203/);
+    assert.match(text, /0x80060458/);
   }
   assert.equal(stored().activestageid, STAGE_ONE);
   assert.equal(stored().traversedpath, STAGE_ONE);
@@ -435,7 +443,7 @@ test('RetrieveProcessInstances answers an admin with the instance rows and the s
 
 // @test-kind security: DV3b-4 RetrieveProcessInstances on the caller's own account returns only the instance rows the read filter passes
 test('RetrieveProcessInstances on the caller own account omits an instance row that the caller cannot read', async (t) => {
-  const { request } = await secureApi(t, { mappings: ACCOUNT_FLOW_MAPPINGS, tables: ACCOUNT_FLOW_TABLES });
+  const { store, request } = await secureApi(t, { mappings: ACCOUNT_FLOW_MAPPINGS, tables: ACCOUNT_FLOW_TABLES });
   const ownAccount = (await created(request, 'basic', 'accounts', { name: 'Basic account' })).accountid;
   await created(request, 'admin', 'x_acctflows', {
     x_acctflowid: ACCOUNT_INSTANCE,
@@ -449,8 +457,10 @@ test('RetrieveProcessInstances on the caller own account omits an instance row t
     processid: ACCOUNT_FLOW,
     activestageid: ACCOUNT_STAGE,
     traversedpath: ACCOUNT_STAGE,
-    bpf_accountid: ownAccount,
+    bpf_accountid: (await created(request, 'basic', 'accounts', { name: 'Another account' })).accountid,
   });
+  // Dataverse keeps one instance of a flow for a record, so the second one is moved to the account in the store.
+  store.state.tables.x_acctflow.find((row) => row.x_acctflowid === BASIC_INSTANCE).bpf_accountid = ownAccount;
   const listed = await request(
     'basic',
     'GET',

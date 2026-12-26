@@ -24,6 +24,7 @@ const DOCS = Object.freeze({
   capabilities: 'mirage/docs/capabilities-and-preflight.md',
   storageProviders: 'mirage/docs/storage-providers.md',
   messaging: 'mirage/docs/messaging-and-outbox.md',
+  azureSdkEndpoints: 'mirage/docs/azure-sdk-endpoints.md',
   serviceFixtures: 'mirage/docs/service-fixtures.md',
   operations: 'mirage/docs/operations.md',
   deploymentProfiles: 'mirage/docs/deployment-profiles.md',
@@ -39,6 +40,7 @@ const DOCS = Object.freeze({
   bootstrap: 'mirage/docs/bootstrap-and-sources.md',
   runtimePerformance: 'mirage/docs/runtime-performance.md',
   tracing: 'mirage/docs/tracing.md',
+  time: 'mirage/docs/time.md',
 });
 
 const label = (path) =>

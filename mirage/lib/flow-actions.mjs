@@ -1,6 +1,6 @@
 // Built-in data operations of the flow interpreter (flow-runtime.mjs) and the pack `flowActions` seam.
 // Each FLOW_ACTIONS entry is (action, ctx) => outputs, run synchronously with
-//   ctx = { resolve(value), each(values, fn), maxIterations, validate(value, schema, name) }.
+//   ctx = { name, resolve(value), resolveItem(expression), each(values, fn), maxIterations, validate(value, schema, name) }.
 // Native definitions: https://learn.microsoft.com/azure/logic-apps/logic-apps-workflow-actions-triggers#action-types-list
 // (ParseJson, Select, Query, Join, Table) and https://learn.microsoft.com/azure/logic-apps/logic-apps-perform-data-operations.
 // A pack `flowActions` export maps an action type to async (request: { type, inputs }, context) => outputs; the inputs are
@@ -8,6 +8,9 @@
 // Pack actions are a contract seam: the interpreter does not know their native semantics.
 import { DataError } from './data-error.mjs';
 import { parseExactJson, stringifyExactJson, isExactNumeric } from './exact-numeric.mjs';
+import { schemaErrors } from './flow-input-schema.mjs';
+import { columnsFailure, fromFailure, joinFailure } from './flow-template-errors.mjs';
+import { htmlEncode } from './liquid-dotnet.mjs';
 import { registerPackExport } from './pack-exports.mjs';
 
 const fail = (message, status = 400, code = 'LocalFlowExpression') => {
@@ -21,21 +24,47 @@ export const flowValueText = (value) => {
   return stringifyExactJson(value);
 };
 const array = (value, ctx, type) => {
-  if (!Array.isArray(value)) fail(`${type} requires a 'from' array.`);
+  if (!Array.isArray(value)) {
+    if (type === 'Join') throw joinFailure(ctx.name, value);
+    if (type === 'Query') fail("Query requires a 'from' array.");
+    throw fromFailure(type.toLowerCase(), value);
+  }
   if (value.length > ctx.maxIterations)
     fail(`${type} 'from' exceeds the local iteration limit.`, 501, 'LocalFlowUnsupported');
   return value;
 };
-const escapeHtml = (value) =>
-  flowValueText(value).replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  );
-// The native CSV quoting rule is not known; RFC 4180 quoting is applied (a value with a comma, quote or line break is quoted).
-const escapeCsv = (value) => {
-  const s = flowValueText(value);
-  return /[",\r\n]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
+// ---- The tables of a Table action (recorded 2026-12-24, two runs). A yes/no value is recorded for CSV; HTML writes it the same.
+const cellText = (value) => {
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  return flowValueText(value);
 };
+const csvCell = (value) => {
+  const text = cellText(value);
+  return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+};
+// A row without columns, as for an empty array, writes nothing.
+const csvTable = (headers, rows) =>
+  headers.length ? [headers, ...rows].map((row) => row.map(csvCell).join(',') + '\r\n').join('') : '';
+const htmlRow = (tag, cells) =>
+  '<tr>' + cells.map((cell) => `<${tag}>${htmlEncode(cellText(cell))}</${tag}>`).join('') + '</tr>';
+const htmlTable = (headers, rows) =>
+  '<table>' +
+  (headers.length ? '<thead>' + htmlRow('th', headers) + '</thead>' : '') +
+  '<tbody>' +
+  rows.map((row) => htmlRow('td', row)).join('') +
+  '</tbody></table>';
+// The header and the rows: of `columns` [{ header, value }], whose value is resolved per item, or of every key of the items in
+// the order of its first appearance.
+function tableCells(columns, from, ctx) {
+  if (columns !== undefined) {
+    if (!Array.isArray(columns) || columns.some((column) => !isMap(column) || typeof column.header !== 'string'))
+      fail("Table 'columns' must be [{ header, value }].");
+    return [columns.map(({ header }) => header), ctx.each(from, () => columns.map(({ value }) => ctx.resolve(value)))];
+  }
+  if (from.some((item) => !isMap(item) || isExactNumeric(item))) throw columnsFailure();
+  const keys = [...new Set(from.flatMap((item) => Object.keys(item)))];
+  return [keys, from.map((item) => keys.map((key) => (Object.hasOwn(item, key) ? item[key] : null)))];
+}
 
 /** The interpreter's own action types (flow-runtime.mjs runs them); the data operations are in FLOW_ACTIONS. */
 export const CONTROL_ACTIONS = Object.freeze([
@@ -70,7 +99,7 @@ const RESERVED = new Set([
 ]);
 
 export const FLOW_ACTIONS = Object.freeze({
-  // The native error code and message of a schema mismatch are not known; ValidationFailed is local.
+  // A content that does not match its schema has the errors as its outputs (recorded 2026-12-23).
   ParseJson(action, ctx) {
     const inputs = action.inputs ?? {},
       content = ctx.resolve(inputs.content);
@@ -88,7 +117,9 @@ export const FLOW_ACTIONS = Object.freeze({
         ctx.validate(body, inputs.schema, 'content');
       } catch (error) {
         if (error.code === 'LocalFlowUnsupported') throw error;
-        fail('The schema validation failed: ' + error.message, 400, 'ValidationFailed');
+        throw Object.assign(new DataError('The schema validation failed.', 400, 'ValidationFailed'), {
+          actionOutputs: { errors: schemaErrors(error, inputs.schema) },
+        });
       }
     }
     return { body };
@@ -96,13 +127,13 @@ export const FLOW_ACTIONS = Object.freeze({
   Select(action, ctx) {
     const inputs = action.inputs ?? {};
     if (inputs.select === undefined) fail("Select requires a 'select' map or expression.");
-    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolve(inputs.select)) };
+    return { body: ctx.each(array(ctx.resolve(inputs.from), ctx, 'Select'), () => ctx.resolveItem(inputs.select)) };
   },
   Query(action, ctx) {
     const inputs = action.inputs ?? {},
       from = array(ctx.resolve(inputs.from), ctx, 'Query');
     const keep = ctx.each(from, () => {
-      const test = ctx.resolve(inputs.where);
+      const test = ctx.resolveItem(inputs.where);
       if (typeof test !== 'boolean') fail("Query 'where' must be a boolean expression.");
       return test;
     });
@@ -115,33 +146,13 @@ export const FLOW_ACTIONS = Object.freeze({
     if (typeof joinWith !== 'string') fail("Join requires a 'joinWith' string.");
     return { body: from.map(flowValueText).join(joinWith) };
   },
-  // columns: [{ header, value }] (value resolved per item) or the keys of the first item (format CSV or HTML).
-  // The native HTML markup and the header row of automatic columns are a guess.
   Table(action, ctx) {
     const inputs = action.inputs ?? {},
       from = array(ctx.resolve(inputs.from), ctx, 'Table'),
       format = String(inputs.format ?? '').toUpperCase();
     if (!['CSV', 'HTML'].includes(format)) fail("Table 'format' must be CSV or HTML.");
-    let headers, rows;
-    if (inputs.columns !== undefined) {
-      if (!Array.isArray(inputs.columns) || inputs.columns.some((c) => !isMap(c) || typeof c.header !== 'string'))
-        fail("Table 'columns' must be [{ header, value }].");
-      headers = inputs.columns.map((c) => c.header);
-      rows = ctx.each(from, () => inputs.columns.map((c) => ctx.resolve(c.value)));
-    } else {
-      if (from.some((item) => !isMap(item))) fail('Table items must be objects when no columns are given.');
-      headers = Object.keys(from[0] ?? {});
-      rows = from.map((item) => headers.map((key) => item[key]));
-    }
-    if (format === 'CSV') return { body: [headers, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\r\n') };
-    return {
-      body:
-        '<table><thead><tr>' +
-        headers.map((h) => '<th>' + escapeHtml(h) + '</th>').join('') +
-        '</tr></thead><tbody>' +
-        rows.map((row) => '<tr>' + row.map((v) => '<td>' + escapeHtml(v) + '</td>').join('') + '</tr>').join('') +
-        '</tbody></table>',
-    };
+    const [headers, rows] = tableCells(inputs.columns, from, ctx);
+    return { body: format === 'CSV' ? csvTable(headers, rows) : htmlTable(headers, rows) };
   },
 });
 

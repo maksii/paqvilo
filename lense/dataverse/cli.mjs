@@ -1,17 +1,22 @@
 #!/usr/bin/env node
+import { printable } from '../printable.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { failedResult, helpText, jsonRequested, reportResult, unknownNameError } from '../cli-contract.mjs';
 import { parseOptions, DATAVERSE_OPTIONS, DATAVERSE_COMMAND_OPTIONS } from '../cli-options.mjs';
 import { dataverseCommandHelp } from '../cli-help.mjs';
-import fs from 'node:fs/promises';
+import { endOnLostReader } from '../signal-forwarding.mjs';
+
+endOnLostReader();
 
 // Operational modules load only once help is ruled out, so help reads no file and contacts nothing.
-let fileIdentity, sameFile, loadConnection, environmentOrigin, publicConnection, registerApplication;
+let fileIdentity, sameFile, readInputJson, loadConnection, environmentOrigin, publicConnection, registerApplication;
 let connectExistingApplication, privateJson, existingPathError, connectedClient, readManifest, planManifest;
 let applyManifest, publishManifest, checkKeys, exportSolution, completeLookupAuditing, scopeSolutionRoots;
 let readCatalogue, planData, applyData, compareData, runDataQueries;
 async function loadOperations() {
   ({ fileIdentity, sameFile } = await import('../file-identity.mjs'));
+  ({ readInputJson } = await import('./input-file.mjs'));
   ({
     loadConnection,
     environmentOrigin,
@@ -75,7 +80,7 @@ const HELP = `paqvilo dataverse — provision schema through Dataverse, then exp
 
 Run paqvilo dataverse <command> --help for what one command does, whether it changes
 the live environment, and exactly the options it accepts; any other option is refused (exit 1).
-All commands accept --json for machine-readable errors. Plans and data reports
+All commands accept --json for machine-readable errors and help. Plans and data reports
 print the full result alongside --out when --json is set.
 Credentials use Windows DPAPI or the macOS Keychain, or an environment-secret reference in
 a connection file. PAC output/tokens are never printed. Registration is not retried
@@ -122,40 +127,9 @@ async function dataverseCommand(words) {
   return paqviloCommand(['dataverse', ...words]);
 }
 
-const FILE_PROBLEMS = {
-  ENOENT: ['does not exist', 'check the path'],
-  EACCES: ['cannot be accessed (permission denied)', 'check its permissions'],
-  EPERM: ['cannot be accessed (operation not permitted)', 'check its permissions and that no program holds it open'],
-  EISDIR: ['is a directory', 'give a file path'],
-  ENOTDIR: ['has a parent that is not a directory', 'check the path'],
-  EEXIST: ['already exists', 'choose another path or remove it'],
-};
-
-/** A file-system failure as one line naming the option whose path failed, the path and what to do. */
-function fileFailureMessage(error, values) {
-  const problem = typeof error?.path === 'string' && FILE_PROBLEMS[error.code];
-  if (!problem) return null;
-  const failed = path.resolve(error.path);
-  const option = Object.keys(DATAVERSE_OPTIONS).find((key) => {
-    if (typeof values[key] !== 'string' || !values[key]) return false;
-    const selected = path.resolve(values[key]);
-    return (
-      failed === selected ||
-      failed.startsWith(selected + '.') || // its temporary sibling
-      failed.startsWith(selected + path.sep) || // inside a selected folder
-      selected.startsWith(failed + path.sep) // a parent folder
-    );
-  });
-  const subject = option ? `--${option} ${values[option]}` : failed;
-  return `${subject} ${problem[0]}; ${problem[1]}.`;
-}
-
 /* NOSONAR */ function validateCommandValues(command, contract, values) {
   for (const key of contract.required) {
     if (!values[key]?.trim()) throw new Error(`--${key} required for dataverse ${command}`);
-  }
-  for (const key of contract.allowed) {
-    if (typeof values[key] === 'string' && !values[key].trim()) throw new Error(`--${key} must not be empty`);
   }
   // Match exportSolution's identifier contract before loading credentials or contacting Dataverse.
   if (command === 'export' && !/^[a-z][a-z0-9_]*$/i.test(values.solution)) throw new Error('Invalid solution name.');
@@ -193,16 +167,20 @@ function executeEarlyCommand(command, values, output) {
 
 async function inspectDataverseConnection(values, output) {
   if (!values.connection) throw new Error('--connection required');
-  const details = publicConnection(JSON.parse(await fs.readFile(values.connection, 'utf8')));
-  if (details.environmentUrl != null) {
-    try {
-      const url = new URL(details.environmentUrl);
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid environment URL protocol');
-      details.environmentUrl = `${url.origin}${url.pathname === '/' ? '' : url.pathname}${url.search ? '?[redacted]' : ''}`;
-    } catch {
-      throw new Error('Connection environmentUrl is invalid.');
-    }
+  const details = publicConnection(await readInputJson(values.connection, 'connection'));
+  // A connection and the record of an unfinished registration both name their environment.
+  if (details.environmentUrl == null)
+    throw new Error(
+      `--connection ${values.connection} has no environmentUrl, so it is not a connection file. Pass the file that register or connect wrote.`,
+    );
+  try {
+    const url = new URL(details.environmentUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid environment URL protocol');
+    details.environmentUrl = `${url.origin}${url.pathname === '/' ? '' : url.pathname}${url.search ? '?[redacted]' : ''}`;
+  } catch {
+    throw new Error('Connection environmentUrl is invalid.');
   }
+  if (details.schemaVersion !== 1) throw new Error('Unsupported connection schema.');
   output(details);
 }
 
@@ -243,6 +221,7 @@ async function executeDataCommandBody(command, values, connection, client, outpu
           savedTo: path.resolve(values.out),
         }
       : result,
+    result.passed !== false,
   );
   if (result.passed === false) process.exitCode = 2;
 }
@@ -307,7 +286,7 @@ async function executeManifestCommand(command, values, connection, client, outpu
 function publishOrCheckKeys(command, manifest, client, output) {
   if (command === 'publish') return publishManifest(manifest, client).then(output);
   return checkKeys(manifest, client).then((result) => {
-    output(result);
+    output(result, Boolean(result.ready));
     if (!result.ready) process.exitCode = 2;
   });
 }
@@ -336,33 +315,38 @@ async function executeSolutionScoping(manifest, values, client, output) {
 }
 
 const [command, ...args] = process.argv.slice(2);
-let selectedValues = {};
 async function main() {
   if (command === undefined || ['--help', '-h'].includes(command)) {
-    console.log(HELP);
+    const { values } = parseOptions({
+      args,
+      options: { help: DATAVERSE_OPTIONS.help, json: DATAVERSE_OPTIONS.json },
+    });
+    console.log(helpText(HELP, values.json));
     return;
   }
   const options = Object.hasOwn(DATAVERSE_COMMAND_OPTIONS, command) ? DATAVERSE_COMMAND_OPTIONS[command] : null;
   if (!options)
-    throw Object.assign(
-      new Error(
-        `Unknown dataverse command ${JSON.stringify(command)}; choose ${Object.keys(DATAVERSE_COMMAND_OPTIONS).join(', ')}. ` +
-          `Run ${await dataverseCommand(['--help'])} for details.`,
-      ),
-      { code: 'unknown_command' },
+    throw unknownNameError(
+      `Unknown dataverse command ${JSON.stringify(command)}; choose ${Object.keys(DATAVERSE_COMMAND_OPTIONS).join(', ')}.`,
+      {
+        kind: 'command',
+        name: command,
+        names: Object.keys(DATAVERSE_COMMAND_OPTIONS),
+        code: 'unknown_command',
+        next: ` Run ${await dataverseCommand(['--help'])} for details.`,
+      },
     );
   const contract = { required: options.required, allowed: [...options.required, ...options.optional] };
-  const { values } = parseOptions({ args, options: DATAVERSE_OPTIONS });
+  const { values } = parseOptions({ args, options: DATAVERSE_OPTIONS }, { accepted: () => contract.allowed });
   await refuseUnsupportedOptions(command, contract, values);
   if (values.help) {
-    console.log(dataverseCommandHelp(command));
+    console.log(helpText(dataverseCommandHelp(command), values.json));
     return;
   }
-  selectedValues = values;
   await loadOperations();
   validateCommandValues(command, contract, values);
   await validateFileSelections(command, values);
-  const output = (value) => console.log(JSON.stringify(value, null, 2));
+  const output = (value, ok) => console.log(JSON.stringify(reportResult(value, ok), null, 2));
   const earlyCommand = executeEarlyCommand(command, values, output);
   /* NOSONAR: optional pending promise, awaited only when set */ if (earlyCommand) {
     await earlyCommand;
@@ -394,16 +378,16 @@ async function main() {
   }
   await executeManifestCommand(command, values, connection, client, output);
 }
-/* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
+/* NOSONAR: module-level promise chain must not block evaluation */ main().catch(async (error) => {
+  // Loaded for a failure only: help loads this file and nothing that reads paths.
+  const { fileFailureMessage } = await import('../file-failure.mjs');
   // JSON parser diagnostics can include credential-file contents.
   const message =
     error instanceof SyntaxError
       ? 'Invalid JSON input.'
-      : (fileFailureMessage(error, selectedValues) ?? error.message.replace(/[\r\n]+/g, ' '));
-  const terminator = args.indexOf('--');
-  const json = args.slice(0, terminator < 0 ? args.length : terminator).includes('--json');
-  if (json)
-    console.log(JSON.stringify({ ok: false, error: { code: error.code ?? 'DATAVERSE_COMMAND_FAILED', message } }));
-  else console.error(`paqvilo dataverse: ${message}`);
+      : (fileFailureMessage(error, args) ?? error.message.replace(/[\r\n]+/g, ' '));
+  if (jsonRequested(args))
+    console.log(JSON.stringify(failedResult(error, error.code ?? 'DATAVERSE_COMMAND_FAILED', message)));
+  else console.error(printable(`paqvilo dataverse: ${message}`));
   process.exitCode = 1;
 });

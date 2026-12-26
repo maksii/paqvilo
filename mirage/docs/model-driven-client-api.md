@@ -14,7 +14,9 @@ Every client object is bounded: reading a member that is not listed below throws
 
 ## Events and commands
 
-- **Form libraries** load in exported order. Enabled OnLoad, attribute OnChange and OnSave handlers receive the
+- **Form libraries** load in parallel. Move initialization that depends on other libraries into OnLoad, which runs
+  after all form libraries load. Handlers and ribbon actions still run in the order declared in the export.
+  Enabled OnLoad, attribute OnChange and OnSave handlers receive the
   execution context when the export asks for it, then the exported parameters. Parameters must be primitive constants;
   JavaScript expressions are rejected. Promise-returning handlers are awaited.
 - **OnLoad** runs once per loaded form, not per tab switch. A save or `data.refresh()` reloads the open form in place:
@@ -22,10 +24,20 @@ Every client object is bounded: reading a member that is not listed below throws
 - **OnChange.** `setValue` marks the field dirty without firing OnChange; `fireOnChange()` fires it.
 - **OnSave.** `preventDefault()` cancels the local save, including Save & Close. Saving from inside an active
   lifecycle handler rejects; finish the handler first.
-- **Ribbon commands.** Classic JavaScript actions support `PrimaryControl`, `SelectedControlSelectedItemIds`,
-  `SelectedEntityTypeName` and primitive parameters, and the rules `FormStateRule`, `EntityRule`, `ValueRule` and
-  `SelectionCountRule`. Modern AppAction exports support a JavaScript web resource with the `PrimaryControl` parameter;
-  an explicit zero-sequence modern form action appears before the standard form actions. Unsupported actions,
+- **Ribbon commands.** Classic JavaScript actions and `CustomRule` enable functions receive the same exported
+  arguments. Use `PrimaryControl` for the form or `SelectedControl` for the main grid. The grid exposes `getGrid()`,
+  `getEntityName()` and `refreshRibbon()`. Pass the selected, unselected or all loaded rows as IDs, counts or references
+  (for example, `SelectedControlSelectedItemIds`). References include `Id`, `Name` and `TypeName`. Mirage also accepts
+  `SelectedEntityTypeName`, `PrimaryEntityTypeName`, `FirstPrimaryItemId`, `PrimaryItemIds` and primitive parameters.
+- **Enable rules.** Return a Boolean or a Promise of a Boolean. Mirage starts the handlers in export order before
+  OnLoad and lets their promises settle independently. After a script changes a field, call
+  `formContext.ui.refreshRibbon()` to run the page commands' rules again. The latest evaluation wins.
+  The [documented ten-second limit](https://learn.microsoft.com/power-apps/developer/model-driven-apps/define-ribbon-enable-rules#custom-rule)
+  applies to each returned promise. A false result or timeout hides the command. A rejected promise leaves the
+  command disabled with a reason. The local ordering and rejection behavior have no native recording. Built-in
+  checks include `FormStateRule`, `EntityRule`, `ValueRule` and `SelectionCountRule`.
+- **Other commands.** Modern AppAction exports support a JavaScript web resource with the `PrimaryControl` parameter.
+  An explicit zero-sequence modern form action appears before the standard form actions. Unsupported actions,
   parameters, rules and missing libraries leave the command disabled with the reason. `$LocLabels:` labels use the
   imported Solution LCID, falling back to the first exported label.
 - **Inactive records.** A two-state row in state 1 opens as disabled form type 4 with Save hidden. A script can call
@@ -44,7 +56,7 @@ Every client object is bounded: reading a member that is not listed below throws
 | Control             | `getName`, `getAttribute`, `getControlType`, `getParent`, `getDisabled`, `setDisabled`, `getVisible`, `setVisible`, `getLabel`, `setLabel`, `setFocus`, `setNotification`, `clearNotification`; Choice and Choices controls add `getOptions`, `addOption`, `removeOption`, `clearOptions`                                                                          |
 | `data`              | `entity`, `getIsDirty`, `isValid`, `save(saveOptions?)`, `refresh(save?)`, `addOnLoad`, `removeOnLoad`                                                                                                                                                                                                                                                             |
 | `data.entity`       | `getId`, `getEntityName`, `getPrimaryAttributeValue`, `getIsDirty`, `isValid`, `attributes`, `addOnSave`, `removeOnSave`, `save(mode?)`                                                                                                                                                                                                                            |
-| `ui`                | `controls`, `getFormType` (1 create, 2 existing, 4 disabled inactive), `formSelector` (`getCurrentItem`, `items`; an item has `getId`, `getLabel`), `tabs` (`getName`, `getLabel`, `setLabel`, `getVisible`, `setVisible`, `sections`), `setFormNotification`, `clearFormNotification`, `close`                                                                    |
+| `ui`                | `controls`, `getFormType` (1 create, 2 existing, 4 disabled inactive), `formSelector` (`getCurrentItem`, `items`; an item has `getId`, `getLabel`), `tabs` (`getName`, `getLabel`, `setLabel`, `getVisible`, `setVisible`, `sections`), `setFormNotification`, `clearFormNotification`, `refreshRibbon`, `close`                                                   |
 | Tab section         | `getName`, `getLabel`, `setLabel`, `getParent`, `getVisible`, `setVisible`                                                                                                                                                                                                                                                                                         |
 | Collections         | `get(name \| index \| predicate)`, `getLength`, `forEach`                                                                                                                                                                                                                                                                                                          |
 | `Xrm.Page`          | The current `formContext`                                                                                                                                                                                                                                                                                                                                          |
@@ -55,6 +67,14 @@ Every client object is bounded: reading a member that is not listed below throws
 | `Xrm.WebApi`        | `retrieveRecord`, `retrieveMultipleRecords`, `createRecord`, `updateRecord`, `deleteRecord`, `execute`, `executeMultiple`, `isAvailableOffline`, `online`, `offline`                                                                                                                                                                                               |
 
 ### Attributes and controls
+
+- Use `formContext.getControl('<subgrid ID>')` for a native read-only subgrid. It exposes `getName`, `getLabel`,
+  `getControlType`, `getGridType`, `getEntityName`, `refresh`, `addOnLoad` and `removeOnLoad`. Register a load handler
+  before opening the tab. In the handler, `executionContext.getEventSource().getGrid()` reports the loaded page
+  (`getRows`, `getSelectedRows`) and the filtered count across pages (`getTotalRecordCount`). Closing the tab
+  clears the page. Read `row.data.entity` for `getId`, `getEntityName`, `getPrimaryAttributeValue`,
+  `getEntityReference` and `attributes.get('<view column>').getValue()`. Inline editing, editable grid events
+  and dataset PCF controls are outside this API.
 
 - Only columns bound on the selected form (body, header and footer controls) are attributes; `getAttribute` and
   `getControl` return `null` for any other column, including an unbound primary key. Header and footer controls are
@@ -70,6 +90,8 @@ Every client object is bounded: reading a member that is not listed below throws
   `attribute.getOptions()` keeps returning the source options. Changes survive tab re-rendering. They apply to the
   calling control, and to every control of the column when a PCF control binds it. Calling them on a read-only text
   control throws the unsupported-API error.
+- `getValue` of a date-only or time-zone-independent column answers a `Date` whose local parts are the stored day and
+  clock; `setValue` stores the local parts of the `Date` it gets. A user-local column is an instant both ways.
 - `formSelector.items.get(id)` accepts GUIDs regardless of casing and braces. Switching forms from a script is not
   supported (`item.navigate` throws).
 - `data.entity.isValid()` checks visible, enabled controls against their source-derived constraints (requiredness,
@@ -87,8 +109,13 @@ Every client object is bounded: reading a member that is not listed below throws
 | `data.entity.save('saveandnew')`   | 59                             | Returns nothing; saves, then opens a blank create form                |
 
 - A refused save rejects with `{ errorCode, code, message, title }`: 2200000005 when OnSave prevents it, 2200000007
-  when a required column is empty, 2200000003 when another save is in flight (the first one still resolves). The form
+  when a visible, enabled required column is empty, 2200000003 when another save is in flight (the first one still resolves). The form
   stays dirty.
+- An empty required column on another visible tab refuses the save too, and the form opens that tab at the field. A
+  required column that is hidden, disabled or not on the form does not refuse it, and `Xrm.WebApi` writes do not check
+  the business requirement level; an explicit null in a system-required column is refused everywhere.
+- `Xrm.WebApi.updateRecord` and `deleteRecord` write to whatever version is stored; only the open form refuses a row
+  that changed since it was loaded.
 - A save the staff user cannot make, or one whose changes cannot be carried locally, rejects with an `Error` whose
   `code` is `SaveDenied` or `SaveUnsupported`. A failed server write rejects.
 - After `saveandnew`, the old context keeps answering with its record ID, form type 2 and saved values, refuses every
@@ -126,7 +153,8 @@ Every client object is bounded: reading a member that is not listed below throws
   table. `maxPageSize` is 1–5000. Records keep lookup properties such as `_parentid_value`.
 - Writes accept scalar values, comma-separated multiselect values and `@odata.bind` lookups to imported single-valued
   relationships with exact entity-set names (`/entityset(guid)` or `null`). Unknown relationships, conflicting values
-  and external URLs fail before any request. Many-to-many associations and deep inserts are unsupported.
+  and external URLs fail before any request. These record methods do not do many-to-many associations or deep inserts;
+  `execute` sends `Associate` and `Disassociate`.
 - `Xrm.WebApi.offline` reads and writes the staff session's offline copy of the app's mobile offline profile
   (capability record `model-driven:offline`); the server refuses its CRUD while online. While offline, `Xrm.WebApi`'s
   record methods use that copy.

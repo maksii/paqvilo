@@ -11,6 +11,7 @@ import {
   retrieveFetchXml,
 } from '../lense/dataverse/data.mjs';
 import { loopbackServer } from './fixture.mjs';
+import { dataverseCli, dataverseResult } from './helpers/dataverse-cli.mjs';
 const ids = {
   company: '11111111-1111-5111-8111-111111111111',
   one: '22222222-2222-5222-8222-222222222222',
@@ -271,6 +272,22 @@ test('data plan is read only; loader resolves external IDs, cycles and navigatio
   s.links.clear();
   assert.equal((await applyData(s.catalogue, { client: s.client })).state, 'Linked', 'only associations were written');
   assert.equal(s.links.size, 2);
+});
+// @test-kind contract: docs/cli.md (output and exit status): a data command against a connection prints `schemaVersion` and an `ok` that says what its exit status says
+test('every data command against a connection prints its result with the envelope', async (t) => {
+  const { client } = await serverFixture(t);
+  const { file, write, run } = await dataverseCli(t, { origin: client.origin, organisationId: ids.company });
+  const catalogue = await write('catalogue.json', fixture());
+  const result = async (command, status, ...args) => {
+    const answer = await run(command, '--catalogue', catalogue, ...args);
+    assert.equal(answer.status, status, `${command}: ${answer.stdout}${answer.stderr}`);
+    return dataverseResult(assert, answer);
+  };
+  assert.equal((await result('data-plan', 0)).summary.create, 3);
+  assert.equal((await result('data-compare', 2)).passed, false, 'missing rows fail the command');
+  assert.equal((await result('data-apply', 0, '--out', file('data-journal.json'))).state, 'Created');
+  assert.equal((await result('data-compare', 0)).passed, true);
+  assert.equal((await result('data-query', 0)).passed, true);
 });
 test('comparison detects scalar/relationship drift and loading blocks writes rather than repairing foreign data', async (t) => {
   const s = await serverFixture(t);

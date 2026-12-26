@@ -6,14 +6,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { MODES, WIDGET, b64, routingApi, tempRoot, widgetRef } from './storage-routing-fixture.mjs';
+import { MODES, WIDGET, b64, routingApi, tempRoot } from './storage-routing-fixture.mjs';
 
 const NOTE = '77777777-7777-4777-8777-7777777777d1';
+const ATTACHMENT = '77777777-7777-4777-8777-7777777777d2';
+const EMAIL = '77777777-7777-4777-8777-7777777777d3';
 const FILE_BYTES = Buffer.from('legacy inline file bytes '.repeat(30));
 const NOTE_BODY = b64('legacy inline note body '.repeat(30));
 
-async function legacyState(t, root, file) {
-  const h = await routingApi(t, { storage: false, root, file });
+async function legacyState(t, root, file, persistence) {
+  const h = await routingApi(t, { storage: false, root, file, persistence });
   await h.call('PATCH', `fx_widgets(${WIDGET})/fx_doc`, FILE_BYTES, {
     'content-type': 'application/octet-stream',
     'x-ms-file-name': 'legacy.txt',
@@ -25,17 +27,28 @@ async function legacyState(t, root, file) {
     mimetype: 'text/plain',
     documentbody: NOTE_BODY,
   });
-  const init = await h.call('POST', 'InitializeAttachmentBlocksUpload', { Target: widgetRef });
+  // The block messages name the new attachment itself as Target, with its file name: the commit declares no FileName
+  // parameter (live operations-actions CommitAnnotationBlocksUpload.success, $metadata open25 document.012).
+  // The Target names the attachment's activity, without which the commit is refused (live cov12-writes/1797712228306
+  // writes.r12-note-blocks-update-existing.attachment): a draft email of the fixture.
+  await h.call('POST', 'emails', { activityid: EMAIL, subject: 'carrier' });
+  const target = {
+    '@odata.type': 'Microsoft.Dynamics.CRM.activitymimeattachment',
+    activitymimeattachmentid: ATTACHMENT,
+    'objectid_activitypointer@odata.bind': `/activitypointers(${EMAIL})`,
+    objecttypecode: 'email',
+    filename: 'a.txt',
+  };
+  const init = await h.call('POST', 'InitializeAttachmentBlocksUpload', { Target: target });
   await h.call('POST', 'UploadBlock', {
     BlockId: b64('b0'),
     BlockData: b64('legacy attachment'),
     FileContinuationToken: init.json.FileContinuationToken,
   });
   const attachment = await h.call('POST', 'CommitAttachmentBlocksUpload', {
-    Target: widgetRef,
+    Target: target,
     BlockList: [b64('b0')],
     FileContinuationToken: init.json.FileContinuationToken,
-    FileName: 'a.txt',
   });
   await h.close();
   return attachment.json.ActivityMimeAttachmentId;
@@ -50,18 +63,23 @@ async function reads(h, attachmentId) {
 }
 const expected = { file: FILE_BYTES.toString(), note: NOTE_BODY, attachment: b64('legacy attachment') };
 
-for (const mode of MODES) {
+for (const mode of [
+  ...MODES,
+  { label: 'with a storage router and a journaled state', storage: true, persistence: { journalThresholdBytes: 0 } },
+]) {
+  // @test-kind observation: live operations-actions CommitAnnotationBlocksUpload.success: the block commit's Target is the new row
+  // with its file name, and the message declares no FileName parameter (open25 document.012); the migration itself is Paqvilo's.
   test(`a legacy state file loads ${mode.storage ? 'migrated once and idempotently' : 'unchanged'} ${mode.label}`, async (t) => {
     const root = await tempRoot(t);
     const file = path.join(root, 'state.json');
-    const attachmentId = await legacyState(t, root, file);
+    const attachmentId = await legacyState(t, root, file, mode.persistence);
     assert.equal(
       (await fs.readFile(file, 'utf8')).includes(NOTE_BODY.slice(0, 40)),
       true,
       'the legacy file holds inline bytes',
     );
 
-    const first = await routingApi(t, { storage: mode.storage, root, file });
+    const first = await routingApi(t, { ...mode, root, file });
     assert.deepEqual(await reads(first, attachmentId), expected);
     const migrated = first.diagnostics.filter((d) => d.code === 'STORAGE_MIGRATED');
     const saved = await fs.readFile(file, 'utf8');

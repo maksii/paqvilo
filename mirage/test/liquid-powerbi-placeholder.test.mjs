@@ -1,3 +1,4 @@
+// @test-kind contract: Power BI placeholders expose redacted tag inputs, respect observed empty output and accept trusted fixture markup.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPortalRenderer } from '../lib/liquid.mjs';
@@ -45,7 +46,10 @@ test('native powerbi tag renders a labelled placeholder with redacted query valu
     throw new Error('powerbi placeholder must not fetch');
   });
   const html = await fixture(diagnostics).renderString(`a${SOURCE}b`);
-  assert.match(html, /^a<div class="paqvilo-powerbi-placeholder" data-mirage-component="powerbi" /);
+  assert.match(
+    html,
+    /^a<div class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder" data-mirage-component="powerbi" /,
+  );
   assert.match(
     html,
     /data-powerbi-path="https:\/\/app\.powerbi\.example\.test\/groups\/g1\/reports\/r1\?ctid=\[redacted\]&amp;rp=\[redacted\]"/,
@@ -63,8 +67,8 @@ test('native powerbi tag renders a labelled placeholder with redacted query valu
   assert.equal(diagnostics[0].component, 'powerbi');
 });
 
-test('site-observed empty Power BI output requires evidence and does not infer integration state', async () => {
-  assert.throws(() => observedConfig({ powerBiOutput: 'empty' }), /evidence/);
+test('site-observed empty Power BI output does not infer integration state', async () => {
+  assert.doesNotThrow(() => observedConfig({ powerBiOutput: 'empty' }));
   assert.throws(() => observedConfig({ powerBiOutput: 'enabled', evidence: 'invented capture' }), /powerBiOutput/);
   const diagnostics = [];
   const observed = observedConfig({ powerBiOutput: 'empty', evidence: 'invented capture of five native outputs' });
@@ -140,7 +144,7 @@ test('a named powerbi tag renders the same placeholder as the native unnamed tag
   const html = await fixture(diagnostics).renderString(
     "{% powerbi name: 'Report', path: 'https://app.powerbi.example.test/reports/r1' %}",
   );
-  assert.match(html, /class="paqvilo-powerbi-placeholder"/);
+  assert.match(html, /class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder"/);
   assert.deepEqual(
     diagnostics.map((entry) => entry.code),
     ['LIQUID_POWERBI_PLACEHOLDER'],
@@ -155,6 +159,6 @@ test('powerbi placeholder escapes attribute values and omits absent inputs', asy
   const bare = await fixture([]).renderString('{% powerbi %}');
   assert.equal(
     bare,
-    '<div class="paqvilo-powerbi-placeholder" data-mirage-component="powerbi">Power BI report is not rendered locally.</div>',
+    '<div class="powerbi portal-pbi-embedded paqvilo-powerbi-placeholder" data-mirage-component="powerbi">Power BI report is not rendered locally.</div>',
   );
 });

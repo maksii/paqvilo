@@ -12,15 +12,22 @@
 // Results use the flow output envelope { statusCode, headers?, body, nextLink? }. Diagnostics never carry parameter
 // values, URLs, headers or bodies.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { isUtf8 } from 'node:buffer';
 import http from 'node:http';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { DataError } from './data-error.mjs';
 import { compileDefinition, markConnectorDataverseSpan, validateDefinition } from './connector-definition.mjs';
+import { OUTBOX_OPERATIONS, outboxMessage } from './connector-outbox.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
+import { runOwned } from './dataverse-transaction-context.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
+import { contentBytes, contentFields } from './service-bus-message.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
+import { isElastic, samePartition } from './dataverse-elastic.mjs';
+import { scalar } from './dataverse-values.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
+import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
 import { shapeOwnerAnnotations } from './dataverse-records.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
@@ -40,6 +47,10 @@ import { flowVault } from './flow-vault.mjs';
 import { packFlowActions } from './flow-actions.mjs';
 import { effectiveEnvironmentVariables } from './secret-resolver.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
+import { stringifyExactJson } from './exact-numeric.mjs';
+import { contentText, headerValue, isContentObject, readContent, sendContent } from './http-content.mjs';
+import { cloneStateData } from './state-clone.mjs';
+import { sentHeaders } from './sent-header-names.mjs';
 
 // Own properties only, for the maps keyed by flow-author, connector or request text: a name such as constructor, __proto__
 // or toString is then not found, and a write defines that name as data instead of replacing a prototype.
@@ -62,8 +73,9 @@ const CODES = {
   ProviderFailed: 502,
 };
 const connectorError = (code, message) => new DataError(message, CODES[code], code);
-const fail = (code, message) => {
-  throw connectorError(code, message);
+// noAnswer: { kind, host? }, why an Http or connector action of a flow got no answer (flow-template-errors.mjs httpActionFailure).
+const fail = (code, message, noAnswer) => {
+  throw Object.assign(connectorError(code, message), noAnswer && { noAnswer });
 };
 // The span error of a provider's own exception (connector-runtime invoke): its code (else the mapped one), message and cause.
 const providerFailure = (error, mapped, secure) => ({
@@ -90,7 +102,8 @@ function answerError(answer, secure) {
 }
 const same = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const clone = (value) => (value === undefined ? null : structuredClone(value));
+// Rows of a paged table are facades that native cloning refuses.
+const clone = (value) => (value === undefined ? null : cloneStateData(value));
 
 /** The connector id at the end of an action apiId (`/providers/Microsoft.PowerApps/apis/<id>`). */
 export const connectorOf = (apiId) =>
@@ -127,18 +140,29 @@ const capability = (
 // and reads through the organization's internal entries (store.recordPipeline); nothing here writes the store directly.
 // Out of scope (listed in the capability record at inventory): GetRelevantRows (no relevance search), PerformBackgroundOperation,
 // the *WithOrganization variants (other environments) and InvokeMCP*.
+const FULL_METADATA = 'x-ms-odata-metadata-full';
 export const DATAVERSE_OPERATION_SPEC = Object.freeze({
-  CreateRecord: { parameters: ['entityName'], item: true, level: 'behaviour' },
+  CreateRecord: { parameters: ['entityName', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Upsert a row": updates the row with this id, or creates it with this id when it does not exist.
-  UpdateRecord: { parameters: ['entityName', 'recordId'], item: true, level: 'behaviour' },
+  UpdateRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Update a row": the row must exist (NotFound otherwise).
-  UpdateOnlyRecord: { parameters: ['entityName', 'recordId'], item: true, level: 'behaviour' },
+  UpdateOnlyRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
   DeleteRecord: { parameters: ['entityName', 'recordId', 'partitionId'], level: 'behaviour' },
-  GetItem: { parameters: ['entityName', 'recordId', '$select', 'partitionId'], level: 'behaviour' },
+  GetItem: { parameters: ['entityName', 'recordId', '$select', 'partitionId', FULL_METADATA], level: 'behaviour' },
   // fetchXml runs through the SDK service's secured fetch(); $expand reads each related table through the SDK service
   // (grants, predicates, the Web API read projection); pages of 5,000 rows continue through $skiptoken / @odata.nextLink.
   ListRecords: {
-    parameters: ['entityName', '$select', '$filter', '$orderby', '$top', '$expand', 'fetchXml', '$skiptoken'],
+    parameters: [
+      'entityName',
+      '$select',
+      '$filter',
+      '$orderby',
+      '$top',
+      '$expand',
+      'fetchXml',
+      '$skiptoken',
+      FULL_METADATA,
+    ],
     level: 'behaviour',
   },
   AssociateEntities: {
@@ -208,29 +232,53 @@ function expandRows(store, service, entity, rows, specs, select) {
         ['$orderby', spec.orderby],
       ].filter(([, v]) => v != null),
     );
-    const targets = service.query(rel.entity, query).value,
-      keys = targets.map((target) => target[rel.to]);
+    const targets = service.query(rel.entity, query).value;
+    // Retain the join keys before the nested projection drops lookup columns or their companion partition IDs.
+    const targetMapping = store.resolveMapping(rel.entity);
+    const keys = targets.map((target) => joinKey(target, rel.to, targetMapping, mapping, rel.many !== false));
+    const targetsById = groupById(keys);
     expandRows(store, service, rel.entity, targets, spec.expand, spec.select);
     for (const row of rows) {
-      let linked = row[rel.from] == null ? [] : targets.filter((_, i) => same(keys[i], row[rel.from]));
+      const from = joinKey(row, rel.from, mapping, targetMapping, rel.many === false);
+      let linked = (from.id == null ? [] : (targetsById.get(String(from.id).toLowerCase()) ?? []))
+        .filter((i) => samePartition(keys[i].partition, from.partition))
+        .map((i) => targets[i]);
       if (spec.top != null) linked = linked.slice(0, Number(spec.top));
       row[spec.navigation] = rel.many === false ? (linked[0] ?? null) : linked;
     }
   }
-  if (select)
+  if (select && select !== '*')
     rows.splice(
       0,
       rows.length,
       ...rows.map((row) =>
         selected(
-          store,
-          entity,
+          mapping,
           row,
           select,
           specs.map((s) => s.navigation),
         ),
       ),
     );
+}
+// The indexes of the join keys by their id without case, in order, so a parent finds its rows without reading every one.
+function groupById(keys) {
+  const groups = new Map();
+  for (const [index, { id }] of keys.entries()) {
+    if (id == null) continue;
+    const key = String(id).toLowerCase(),
+      group = groups.get(key);
+    if (group) group.push(index);
+    else groups.set(key, [index]);
+  }
+  return groups;
+}
+function joinKey(row, name, mapping, other, lookup) {
+  const value = row[name];
+  let partition;
+  if (lookup && isElastic(other)) partition = row[`${name}pid`] ?? value?.partitionid;
+  if (!lookup && isElastic(mapping)) partition = row.partitionid;
+  return { id: scalar(value), partition };
 }
 function expandable(relationships, navigation, mapping) {
   const rel = Object.hasOwn(relationships, navigation) ? relationships[navigation] : null;
@@ -245,10 +293,17 @@ function expandable(relationships, navigation, mapping) {
 }
 // A selected lookup property (_<name>_value) names the stored lookup column <name>.
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
-const selected = (store, logical, row, select, navigations) => {
+const identityColumns = (mapping) => (isElastic(mapping) ? [mapping.idColumn, 'partitionid'] : [mapping.idColumn]);
+function includeRowIdentity(mapping, select) {
+  const columns = typeof select === 'string' ? parseSelect(select) : null;
+  if (!columns) return select;
+  for (const key of identityColumns(mapping)) if (!columns.includes(key)) columns.push(key);
+  return columns.join(',');
+}
+const selected = (mapping, row, select, navigations) => {
   const keep = new Set([
     ...parseSelect(select).flatMap((name) => [name, lookupColumn(name)]),
-    store.resolveMapping(logical).idColumn,
+    ...identityColumns(mapping),
     ...navigations,
   ]);
   return Object.fromEntries(Object.entries(row).filter(([key]) => keep.has(key.split('@')[0])));
@@ -260,7 +315,9 @@ const selected = (store, logical, row, select, navigations) => {
 // annotations, choice, state and status columns as integers with a FormattedValue, the table id column and the row's
 // @odata.etag. The shared Web API formatter (webapi-format.mjs) shapes the stored-shape row the SDK service answered, after
 // that service's read projection (column security, computed columns); FetchXML rows keep the Web API FetchXML shape.
-function dataverseConnectorRows(store) {
+// A connector can run without a listening Dataverse host. Its row links, like its nextLink, are local relative URLs.
+const fullRowContext = { headers: { accept: 'application/json;odata.metadata=full' }, origin: '', version: 'v9.2' };
+function dataverseConnectorRows(store, full = false) {
   const settings = store.state?.settings ?? {};
   const formatter = createWebApiFormatter({
     store,
@@ -271,11 +328,36 @@ function dataverseConnectorRows(store) {
     shapeOwnerAnnotations(out);
     return out;
   };
+  const readDefinition = (mapping, key) =>
+    store.fieldDefinition(mapping.logicalName, key, store.recordPipeline?.readFields);
+  const annotate = (row, mapping) => {
+    // Keep the connector's values. The Web API also converts numbers to HTTP serialization tokens.
+    const annotated = httpRow(fullRowContext, mapping, { ...row }, readDefinition);
+    for (const key of Object.keys(annotated)) if (key.includes('@odata.')) row[key] = annotated[key];
+    const relationships = mapping.relationships ?? {};
+    if (row['@odata.id']) linkNavigations(row, row['@odata.id'], Object.keys(relationships));
+  };
+  const present = (row, mapping, expand, select) => {
+    if (full) annotate(row, mapping);
+    // The partition participates in the ETag and row address even when the caller omitted it from $select.
+    if (isElastic(mapping) && parseSelect(select)?.includes('partitionid') === false) delete row.partitionid;
+    const relationships = mapping.relationships ?? {};
+    for (const spec of expand) {
+      const value = row[spec.navigation];
+      const relationship = relationships[spec.navigation];
+      if (!value || !relationship) continue;
+      const target = formatter.mappingFor(relationship.entity);
+      for (const item of Array.isArray(value) ? value : [value]) present(item, target, spec.expand ?? [], spec.select);
+    }
+    return row;
+  };
   return {
-    row: (entity, value, expand = []) =>
-      value == null || typeof value !== 'object'
-        ? value
-        : owned(formatter.formatEntity(value, store.resolveMapping(entity), { etag: true, expand })),
+    row(entity, value, expand = [], select) {
+      if (value == null || typeof value !== 'object') return value;
+      const mapping = formatter.mappingFor(entity);
+      const row = owned(formatter.formatEntity(value, mapping, { etag: true, expand }));
+      return present(row, mapping, expand, select);
+    },
     fetched: (answer) =>
       answer.columns
         ? answer.entities.map((row) => owned(formatter.formatFetchRow(row, answer.columns)))
@@ -390,6 +472,8 @@ function getDataverseItem(service, entity, p, rows) {
         selected ? { allColumns: false, columns: selected } : undefined,
         p.partitionId != null ? { partitionId: p.partitionId } : {},
       ),
+      [],
+      p.$select,
     ),
   };
 }
@@ -434,18 +518,22 @@ function listDataverseRecords(store, service, entity, p, shape) {
     const fetched = service.fetch(xml);
     return answer(shape.fetched(fetched), fetched.more_records === true);
   }
+  // The connector sends the options to the Web API, which refuses an unknown name (recorded for $filter 2026-12-24, two runs).
+  const options = ['$filter', '$orderby', '$top', '$select', '$expand'].filter((key) => (p[key] ?? '') !== '');
+  store.recordPipeline?.checkCollectionOptionsInternal?.(
+    entity,
+    Object.fromEntries(options.map((key) => [key, p[key]])),
+  );
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
-  // A selected row keeps its id column, as a Web API row does.
-  const idColumn = store.resolveMapping(entity).idColumn;
-  if (typeof q.$select === 'string' && !parseSelect(q.$select).includes(idColumn)) q.$select += `,${idColumn}`;
+  if (q.$select != null) q.$select = includeRowIdentity(store.resolveMapping(entity), q.$select);
   const { value: all, ...rest } = service.query(entity, q);
   const rows = all.slice((page - 1) * LIST_PAGE, page * LIST_PAGE);
   const expand = p.$expand ? parseExpand(p.$expand) : [];
   if (p.$expand) expandRows(store, service, entity, rows, expand, p.$select);
   return answer(
-    rows.map((row) => shape.row(entity, row, expand)),
+    rows.map((row) => shape.row(entity, row, expand, p.$select)),
     all.length > page * LIST_PAGE,
     rest,
   );
@@ -466,19 +554,26 @@ function associateDataverseEntities(store, service, operationId, entity, p) {
   ).then(() => ({ statusCode: 204, body: {} }));
 }
 
+// The file columns and the messages of the organization open transactions of their own. In a flow run that joined its
+// caller's transaction they join it too, and they do not wait for the change slot: its holder can wait for this run.
+const inRun = (store, fn) =>
+  store.inTransaction?.() && store.joinTransaction ? runOwned(() => store.joinTransaction(fn)) : fn();
+
 function runDataverseFileAction(store, operationId, context, entity, p, notWired) {
   const entry = store.recordPipeline?.fileContentInternal;
   if (typeof entry !== 'function') notWired('A Dataverse file or image column action');
-  return entry({
-    principal: context.principal,
-    operation: operationId === 'GetEntityFileImageFieldContent' ? 'download' : 'upload',
-    entity,
-    id: p.recordId,
-    column: p.fileImageFieldName,
-    size: p.size ?? null,
-    content: p.item ?? null,
-    fileName: p['x-ms-file-name'] ?? null,
-  });
+  return inRun(store, () =>
+    entry({
+      principal: context.principal,
+      operation: operationId === 'GetEntityFileImageFieldContent' ? 'download' : 'upload',
+      entity,
+      id: p.recordId,
+      column: p.fileImageFieldName,
+      size: p.size ?? null,
+      content: p.item ?? null,
+      fileName: p['x-ms-file-name'] ?? null,
+    }),
+  );
 }
 
 function runDataverseBoundAction(store, operationId, context, entity, p, values, notWired) {
@@ -486,12 +581,15 @@ function runDataverseBoundAction(store, operationId, context, entity, p, values,
   if (typeof entry !== 'function') notWired('A Dataverse bound or unbound action');
   if (typeof p.actionName !== 'string' || !p.actionName)
     throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
-  return entry({
-    principal: context.principal,
-    name: p.actionName,
-    target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
-    parameters: values,
-  });
+  return inRun(store, () =>
+    entry({
+      principal: context.principal,
+      // The designer exports the namespace-qualified name; messages are registered by their bare names.
+      name: p.actionName.replace(/^Microsoft\.Dynamics\.CRM\./i, ''),
+      target: operationId === 'PerformBoundAction' ? { entity, id: p.recordId } : null,
+      parameters: values,
+    }),
+  );
 }
 
 function executeDataverseChangeset(store, service, p, context, run) {
@@ -585,6 +683,13 @@ function invokeDataverseFlow(store, diagnostic, run, { operationId, parameters, 
   return traceDataverseCall(traces, operationId, p, context, call, store, entity);
 }
 
+const DATAVERSE_READS = new Set(['GetItem', 'ListRecords']),
+  ORGANIZATION_REQUESTS = new Set([
+    'GetEntityFileImageFieldContent',
+    'UpdateEntityFileImageFieldContent',
+    'PerformBoundAction',
+    'PerformUnboundAction',
+  ]);
 function dataverseProvider(store, diagnostic) {
   const notWired = (what) => {
     throw new DataError(
@@ -605,8 +710,12 @@ function dataverseProvider(store, diagnostic) {
           .map(([k, v]) => [k.slice(5), v]),
       ),
     });
-    // Answer rows in the connector's Web API row shape (dataverseConnectorRows).
-    const rows = dataverseConnectorRows(store);
+    // Full metadata is the observed read default. Keep the existing write shape unless explicitly requested.
+    // FetchXML has its own projection independent of this setting.
+    const full = p[FULL_METADATA] ?? (operationId === 'GetItem' || operationId === 'ListRecords');
+    if (typeof full !== 'boolean')
+      throw new DataError('Return Full Metadata requires a boolean.', 400, 'LocalFlowExpression');
+    const rows = dataverseConnectorRows(store, full);
     switch (operationId) {
       // Row writes run on the asynchronous pipeline (a flow action is not nested inside a plug-in): a synchronous service
       // endpoint step's post is awaited in process, so Mirage keeps serving while it waits and an in-process receiver answers.
@@ -678,7 +787,11 @@ function dataverseProvider(store, diagnostic) {
       // Module dataverse with the canonical operation (D-R3-9), so module/operation/entity filters find flow writes; the
       // connector span above it stays module connectors. At level full the written values and the query are its input and
       // { statusCode, id, rowCount, moreRecords } its output (none for a sealed run: context.secure).
-      return invokeDataverseFlow(store, diagnostic, run, request, context);
+      const call = () => invokeDataverseFlow(store, diagnostic, run, request, context);
+      // An action of a flow run is a request of its own (flow-runtime.mjs flowCommit). Files and messages commit as any
+      // request for them does, in the organization's entry.
+      if (!context.commit || ORGANIZATION_REQUESTS.has(request.operationId)) return call();
+      return DATAVERSE_READS.has(request.operationId) ? store.readOperation(call) : context.commit(call);
     },
   };
 }
@@ -688,10 +801,10 @@ export { rewrite };
 function appendHttpQueries(url, queries) {
   try {
     const parsed = new URL(url);
-    for (const [key, value] of Object.entries(queries)) parsed.searchParams.append(key, String(value));
+    for (const [key, value] of Object.entries(queries)) parsed.searchParams.append(key, contentText(value));
     return parsed.href;
   } catch {
-    fail('ProviderFailed', 'The http request uri is invalid.');
+    fail('ProviderFailed', 'The http request uri is invalid.', { kind: 'uri' });
   }
 }
 // The Http action request: method, uri, headers, body, queries (nextLink replaces uri for later pages, on the uri's host
@@ -708,18 +821,42 @@ function appendHttpQueries(url, queries) {
     }
   let url = rewrite(raw, settings?.rewrites);
   if (!nextLink && isMap(p.queries)) url = appendHttpQueries(url, p.queries);
-  const headers = isMap(p.headers) ? Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k, String(v)])) : {};
-  const json = p.body !== undefined && p.body !== null && typeof p.body !== 'string';
-  if (json && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type'))
-    headers['content-type'] = 'application/json';
-  let requestBody;
-  if (p.body != null) requestBody = json ? JSON.stringify(p.body) : p.body;
+  const headers = isMap(p.headers)
+    ? Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k, contentText(v)]))
+    : {};
+  const authorization = httpAuthorization(p.authentication);
+  if (authorization !== null && headerValue(headers, 'authorization') === undefined)
+    headers.Authorization = authorization;
   return {
     method: String(nextLink ? 'GET' : (p.method ?? 'GET')).toUpperCase(),
     url,
     headers,
-    body: requestBody,
+    body: httpBody(p.body, headers),
   };
+}
+// Text goes as it is, a content object as its bytes and anything else as JSON; headers take the type unless they name one.
+function httpBody(body, headers) {
+  let sent = body ?? undefined;
+  if (isContentObject(body)) sent = sendContent(body, headers);
+  else if (sent !== undefined && typeof body !== 'string') {
+    if (headerValue(headers, 'content-type') === undefined) headers['content-type'] = 'application/json';
+    sent = stringifyExactJson(body);
+  }
+  return sent;
+}
+// The Http action's own authentication: Basic (UTF-8 user name and password) and Raw (the header value) are sent. Every other
+// type needs an identity this runtime does not have; the flow contract warns about it (flow-runtime.mjs).
+export const HTTP_AUTHENTICATION_TYPES = Object.freeze(['basic', 'raw']);
+function httpAuthorization(authentication) {
+  if (!isMap(authentication)) return null;
+  const text = (value) => (value == null ? '' : contentText(value)),
+    type = String(authentication.type).toLowerCase();
+  if (type === 'basic')
+    return (
+      'Basic ' +
+      Buffer.from(`${text(authentication.username)}:${text(authentication.password)}`, 'utf8').toString('base64')
+    );
+  return type === 'raw' && authentication.value != null ? text(authentication.value) : null;
 }
 const nextLinkOf = (body) => (isMap(body) ? (body['@odata.nextLink'] ?? body.nextLink ?? undefined) : undefined);
 
@@ -748,7 +885,12 @@ async function packAnswer(call, context, what) {
   let disarm;
   const expired = new Promise((_resolve, reject) => {
     disarm = armDeadline(
-      () => reject(connectorError('ProviderTimeout', what + ' did not answer within the action time limit.')),
+      () =>
+        reject(
+          Object.assign(connectorError('ProviderTimeout', what + ' did not answer within the action time limit.'), {
+            noAnswer: { kind: 'timeout' },
+          }),
+        ),
       timeBudgetMs(context?.timeoutMs),
     );
   });
@@ -769,11 +911,26 @@ const isRedirectRefusal = (error) => error?.code === 'LoopbackRedirect' || error
 // the caller's cancellation is not.
 function failLoopbackCall(error, deadline, callerSignal) {
   if (deadline.signal.aborted)
-    fail('ProviderTimeout', 'The local http service did not answer within the action time limit.');
+    fail('ProviderTimeout', 'The local http service did not answer within the action time limit.', { kind: 'timeout' });
   if (callerSignal?.aborted) throw aborted(callerSignal);
   if (isRedirectRefusal(error))
     fail('ProviderFailed', 'The local http service answered with a redirect; redirects are refused.');
-  fail('ProviderUnavailable', 'The local http service is unreachable.');
+  const tls = String(error?.cause?.code).startsWith('ERR_SSL_');
+  fail('ProviderUnavailable', 'The local http service is unreachable.', tls ? { kind: 'tls' } : undefined);
+}
+
+// A flow run that joined its caller's transaction keeps it open while it waits; any other run holds none (flow-runtime.mjs
+// flowCommit). Before a wait for something outside it (a service, a pack handler, a script, a retry), record requests of
+// others get to commit beside that transaction, as beside a waiting CLR step.
+export const waitOutside = (store) => {
+  if (store?.inTransaction?.()) store.isolatePluginTransaction?.();
+};
+
+// A URL that no service answers anywhere: text that is no URL, or a host of the reserved domain .invalid (RFC 2606).
+function unreachable(url) {
+  if (!URL.canParse(url)) return { kind: 'uri' };
+  const { hostname } = new URL(url);
+  return hostname.endsWith('.invalid') ? { kind: 'host', host: hostname } : undefined;
 }
 
 // Sends one built request to a loopback URL (the http provider and compiled custom connectors share it).
@@ -782,12 +939,13 @@ async function sendLoopback({ method, url, headers, body }, context) {
     fail(
       'ProviderUnavailable',
       'The http provider reaches only loopback URLs; declare a connection rewrite to a local service.',
+      unreachable(url),
     );
   // A timer rather than AbortSignal.timeout, so the budget is a setTimeout that is cleared once the call settles.
   const deadline = new AbortController();
   const disarm = armDeadline(() => deadline.abort(), timeBudgetMs(context.timeoutMs));
   const signal = AbortSignal.any([deadline.signal, ...(context.signal ? [context.signal] : [])]);
-  let response, text;
+  let response, bytes;
   try {
     response = await loopbackFetch(url, {
       method,
@@ -795,25 +953,30 @@ async function sendLoopback({ method, url, headers, body }, context) {
       ...(body === undefined || ['GET', 'HEAD'].includes(method) ? {} : { body }),
       signal,
     });
-    text = await response.text();
+    bytes = await response.arrayBuffer();
   } catch (error) {
     failLoopbackCall(error, deadline, context.signal);
   } finally {
     disarm();
   }
-  let parsed = text;
-  if (/json/i.test(response.headers.get('content-type') ?? '') && text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      fail('ProviderFailed', 'The local http service answered with invalid JSON.');
-    }
+  // The Http action of a flow; a code app, a canvas app and a custom connector read the answer in their own way.
+  const flowAction = context.httpAction === true && context.caller === 'flow';
+  let answer;
+  try {
+    // A flow computes with exact numbers; a code app or canvas call reads plain JSON.
+    answer = readContent(new Uint8Array(bytes), response.headers.get('content-type'), {
+      exact: context.caller === 'flow',
+      raw: context.rawContent === true,
+      flow: flowAction,
+    });
+  } catch {
+    fail('ProviderFailed', 'The local http service answered with invalid JSON.');
   }
-  const nextLink = nextLinkOf(parsed);
+  const nextLink = nextLinkOf(answer);
   return {
     statusCode: response.status,
-    headers: Object.fromEntries(response.headers),
-    body: text ? parsed : null,
+    headers: flowAction ? sentHeaders(response) : Object.fromEntries(response.headers),
+    body: answer,
     ...(nextLink ? { nextLink } : {}),
   };
 }
@@ -830,13 +993,18 @@ const pollRequest = (statusUrl, settings) => ({
 function httpProvider() {
   return {
     id: 'http',
+    outside: true,
     connectors: ['http'],
     operations: ['Http'],
     capability: capability('http', { operations: ['Http'], requires: ['loopback-network'] }),
-    invoke: (request, context) => sendLoopback(httpRequest(request, context.settings), context),
+    invoke: (request, context) =>
+      sendLoopback(httpRequest(request, context.settings), { ...context, httpAction: true }),
     async poll(location, request, context) {
       const statusUrl = statusUrlOf(location, request);
-      return { ...(await sendLoopback(pollRequest(statusUrl, context.settings), context)), statusUrl };
+      return {
+        ...(await sendLoopback(pollRequest(statusUrl, context.settings), { ...context, httpAction: true })),
+        statusUrl,
+      };
     },
   };
 }
@@ -844,6 +1012,7 @@ function httpProvider() {
 function fixtureProvider(fixtures) {
   return {
     id: 'fixture',
+    outside: true,
     connectors: ['http'],
     operations: ['Http'],
     capability: capability('fixture', { operations: ['Http'], requires: ['pack:httpFixtures'] }),
@@ -933,7 +1102,7 @@ const SCRIPT_RESTORE =
     const time = context.clock?.now?.() ?? now();
     if (auth.flow === 'accessCode') {
       const key = context.connectionId ?? connector.name,
-        current = tokens.get(key);
+        current = await tokens.latest(key);
       if (!current) return credentials;
       if (current.expiresAt == null || current.expiresAt > time + 5000)
         return { ...credentials, token: current.access_token };
@@ -949,7 +1118,7 @@ const SCRIPT_RESTORE =
       await tokens.set(key, {
         access_token: body.access_token,
         refresh_token: body.refresh_token ?? current.refresh_token,
-        expiresAt: body.expires_in ? time + Number(body.expires_in) * 1000 : null,
+        expiresAt: tokenExpiry(body, time),
       });
       return { ...credentials, token: body.access_token };
     }
@@ -1033,6 +1202,7 @@ const SCRIPT_RESTORE =
   const exchange = (req, context) => send({ ...req, url: rewrite(req.url, context.settings?.rewrites) }, context);
   return {
     id: 'custom-connector:' + connector.name,
+    outside: true,
     connectors: connector.connectorIds,
     operations,
     blocked: connector.blocked,
@@ -1098,7 +1268,9 @@ const SCRIPT_RESTORE =
               request: req,
               timeoutMs: context.timeoutMs ?? DEFAULT_CONNECTOR_TIMEOUT_MS,
               signal: context.signal ?? null,
-              send: (outgoing) => exchange(outgoing, context),
+              exact: context.caller === 'flow',
+              // The script reads the answer's own bytes, never a content object.
+              send: (outgoing) => exchange(outgoing, { ...context, rawContent: true }),
             })
           : await exchange(req, context);
       return applyResponsePolicies(connector, operationId, answer, connection);
@@ -1206,12 +1378,13 @@ async function beginAuthorization(
       page(res, 200, 'The connection is signed in. You can close this window.');
       finish(null, {
         connectionId,
-        expiresAt: stored.expiresAt == null ? null : new Date(stored.expiresAt).toISOString(),
+        expiresAt: expiryText(stored.expiresAt),
       });
     };
     const answer = async (req, res) => {
-      const query = new URL(req.url, redirectUri).searchParams;
-      if (new URL(req.url, redirectUri).pathname !== '/callback') return page(res, 404, 'Not found.');
+      const query = callbackQuery(req.url, redirectUri);
+      if (query === undefined) return page(res, 400, 'The request target is not valid.');
+      if (query === null) return page(res, 404, 'Not found.');
       if (query.get('state') !== state) return page(res, 400, 'The sign-in answer does not belong to this request.');
       if (query.get('error')) {
         page(res, 400, 'The sign-in was refused.');
@@ -1220,7 +1393,7 @@ async function beginAuthorization(
       try {
         await exchange(res, query.get('code') ?? '');
       } catch (error) {
-        page(res, 401, 'The sign-in could not be completed.');
+        if (!res.headersSent) page(res, 401, 'The sign-in could not be completed.');
         finish(exchangeFailure(error));
       }
     };
@@ -1243,7 +1416,13 @@ async function beginAuthorization(
     );
     timer.unref?.();
     server.on('request', (req, res) => {
-      const run = answer(req, res).finally(() => inFlight.delete(run));
+      // A failed answer ends its own request only: an unhandled rejection would end the whole runtime.
+      const run = answer(req, res)
+        .catch(() => {
+          if (res.headersSent) res.destroy();
+          else page(res, 500, 'The request could not be answered.');
+        })
+        .finally(() => inFlight.delete(run));
       inFlight.add(run);
     });
   });
@@ -1270,8 +1449,28 @@ function storedToken(body, at) {
   return {
     access_token: body.access_token,
     refresh_token: body.refresh_token ?? null,
-    expiresAt: body.expires_in ? at + Number(body.expires_in) * 1000 : null,
+    expiresAt: tokenExpiry(body, at),
   };
+}
+
+// The time a token answer expires, or null when it names none or one that is no date (expires_in "soon").
+function tokenExpiry(body, at) {
+  const expiresAt = body.expires_in ? at + Number(body.expires_in) * 1000 : null;
+  return isDateTime(expiresAt) ? expiresAt : null;
+}
+const isDateTime = (ms) => ms != null && !Number.isNaN(new Date(ms).getTime());
+// A token stored by an earlier version can hold a time that is no date.
+const expiryText = (expiresAt) => (isDateTime(expiresAt) ? new Date(expiresAt).toISOString() : null);
+
+// The query of a request to the sign-in's redirect address: null for another path, undefined for a target that is no URL.
+function callbackQuery(target, redirectUri) {
+  let url;
+  try {
+    url = new URL(target, redirectUri);
+  } catch {
+    return undefined;
+  }
+  return url.pathname === '/callback' ? url.searchParams : null;
 }
 
 // A pack connector's outbox: it records what a stand-in for a messaging connector (Teams, Outlook, e-mail) would send
@@ -1290,17 +1489,53 @@ const connectorOutbox = (outbox, request, context) =>
           ),
       })
     : null;
+// The chat and mail actions that only send are captured, never sent: by default, or by `provider: outbox` on a project
+// connection.
+function outboxProvider(outbox) {
+  const operations = [...new Set(Object.values(OUTBOX_OPERATIONS).flat())];
+  return {
+    id: 'outbox',
+    connectors: Object.keys(OUTBOX_OPERATIONS),
+    operations: null, // per connector, checked in supportsOperation
+    capability: capability('outbox', { operations, stateOwner: 'outbox' }),
+    supportsOperation: (connectorId, operationId) => Boolean(OUTBOX_OPERATIONS[connectorId]?.includes(operationId)),
+    async invoke(request, context) {
+      const capture = connectorOutbox(outbox, request, context)?.capture;
+      if (!capture) fail('ProviderUnavailable', 'The outbox provider needs the organization outbox.');
+      const entry = await capture(outboxMessage(request.connectorId, request.operationId, request.parameters));
+      // Teams answers the message id; the mail actions answer no content.
+      return { statusCode: 200, body: request.connectorId === 'shared_teams' ? { id: entry.id } : null };
+    },
+  };
+}
+// Providers that never are a connector's default for all its operations: a project connection names them, and the outbox
+// also takes the operations that only send.
+const EXPLICIT_PROVIDERS = new Set(['fixture', 'outbox']);
+// The chat and mail connectors, whose project connection may be keyed by connection ID, logical name or connector ID.
+const isMessaging = (connectorId) => Object.hasOwn(OUTBOX_OPERATIONS, connectorId);
+/** The connection IDs by logical name in lower case; null where two keys differ by case only. */
+function connectionIdsByName(connections) {
+  const ids = new Map();
+  for (const id of Object.keys(connections)) {
+    const key = id.toLowerCase();
+    ids.set(key, ids.has(key) ? null : id);
+  }
+  return ids;
+}
+// A reference row that names another connector than the action rules every local connection out.
+const rowServes = (row, connectorId) => !row?.connectorid || connectorOf(row.connectorid) === connectorId;
 function packProvider(pack, outbox = null) {
   const connectors = Object.keys(pack.connectors);
   const operations = [...new Set(connectors.flatMap((id) => Object.keys(pack.connectors[id].operations)))];
   return {
     id: 'pack:' + pack.id,
+    outside: true,
     connectors,
     operations: null, // per connector, checked in supportsOperation
     capability: capability('pack:' + pack.id, { operations, requires: ['pack:' + pack.id] }),
     supportsOperation: (connectorId, operationId) =>
       Object.hasOwn(pack.connectors[connectorId]?.operations ?? {}, operationId),
-    async invoke(request, context) {
+    async invoke(request, { commit: _commit, ...context }) {
       const answer = await packAnswer(
         () =>
           pack.connectors[request.connectorId].operations[request.operationId](
@@ -1450,7 +1685,7 @@ const responderOf = (value) =>
 function approvalsProvider(store, { now, uuid }) {
   const requireStore = () =>
     store?.transact ? store : fail('ProviderUnavailable', 'The approvals provider needs the organization store.');
-  const write = (fn) => requireStore().transact(() => fn(approvalsOf(store)), { nested: true });
+  const write = (fn) => requireStore().transact(() => fn(approvalsOf(store)), { nested: true, tracked: true });
   // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
   const stamp = () => new Date(stampMs(store, now)).toISOString();
   const canWait = (context) => context.canSuspend || fail501();
@@ -1526,6 +1761,11 @@ function approvalsProvider(store, { now, uuid }) {
       const approval = approvalNamed(store?.state?.simulator?.approvals, id);
       return approval ? structuredClone(approval) : null;
     },
+    /** The outputs a completed approval gives its waiting action; null when it does not exist. */
+    outputs: (id) => {
+      const approval = approvalNamed(store?.state?.simulator?.approvals, id);
+      return approval ? approvalOutputs(approval) : null;
+    },
     list: ({ status } = {}) =>
       Object.values(store?.state?.simulator?.approvals ?? {})
         .filter((a) => !status || a.status === status)
@@ -1577,8 +1817,7 @@ function approvalsProvider(store, { now, uuid }) {
 // Service Bus (shared_servicebus) queue actions over the local message bus (api.providers.messaging). Topic actions are
 // not mapped.
 // Assumed: the action status codes and that SendMessage/settlement answer an empty body.
-// ponytail: ContentType, Label, CorrelationId, SessionId, To/ReplyTo and TimeToLive are not kept (the bus has body,
-// properties, messageId and schedule only); extend the bus row when a scenario reads them back.
+// Broker metadata is separate from application Properties. A message can carry a SessionId; session actions and message expiry are not simulated.
 const QUEUE_OPERATIONS = [
   'SendMessage',
   'SendMessages',
@@ -1587,15 +1826,34 @@ const QUEUE_OPERATIONS = [
   'AbandonMessageInQueue',
   'DeadLetterMessageInQueue',
 ];
+// ContentData is base64 on the wire of the connector; a file that another action answered stands for its bytes too. Text that
+// is not base64 is taken as it is, and so is text whose bytes would be no text although its content type says so: the word
+// `test` is base64 too.
+const TEXT_TYPE = /^(?:text\/|application\/(?:[a-z0-9.-]+\+)?(?:json|xml)\s*(?:;|$))/i;
+function serviceBusContent(data, contentType) {
+  if (isContentObject(data)) return contentFields(Buffer.from(sendContent(data, {})), contentType);
+  if (typeof data !== 'string' || data === '') return { body: data ?? null };
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data) return { body: data };
+  if (TEXT_TYPE.test(contentType ?? '') && !isUtf8(bytes)) return { body: data };
+  return contentFields(bytes, contentType);
+}
 const serviceBusMessage = (m) => ({
-  ContentData: m.body,
-  ContentType: null,
+  ContentData: contentBytes(m)?.toString('base64') ?? null,
+  ContentType: m.contentType ?? null,
+  Label: m.label ?? null,
+  CorrelationId: m.correlationId ?? null,
+  To: m.to ?? null,
+  ReplyTo: m.replyTo ?? null,
+  SessionId: m.sessionId ?? null,
+  ReplyToSessionId: m.replyToSessionId ?? null,
   Properties: m.properties ?? {},
   MessageId: m.messageId,
   SequenceNumber: m.sequenceNumber,
   LockToken: m.lockToken ?? null,
   ScheduledEnqueueTimeUtc: m.scheduledEnqueueTime ?? null,
 });
+// Service Bus takes no part in the transaction of the flow's Dataverse rows: every action commits at once.
 function queueProvider(messaging) {
   const busOf = () =>
     (typeof messaging === 'function' ? messaging() : messaging) ??
@@ -1604,17 +1862,28 @@ function queueProvider(messaging) {
     if (typeof name !== 'string' || !name) fail('ProviderFailed', 'The queue or topic name is missing.');
     return type === 'DeadLetter' ? name + DEAD_LETTER_SUFFIX : name;
   };
-  const send = (bus, name, m) =>
-    bus.send(entity(name), m.ContentData ?? null, {
-      messageId: m.MessageId,
-      properties: m.Properties ?? {},
-      scheduledEnqueueTime: m.ScheduledEnqueueTimeUtc,
-      nested: true,
+  // An exported flow names the fields `message/ContentData` and so on; a `message` object and plain fields work too.
+  const send = (bus, name, m) => {
+    const field = (key) => param(m, key, 'message');
+    const { body, ...content } = serviceBusContent(field('ContentData'), field('ContentType'));
+    return bus.send(entity(name), body, {
+      ...content,
+      messageId: field('MessageId'),
+      contentType: field('ContentType'),
+      label: field('Label'),
+      correlationId: field('CorrelationId'),
+      to: field('To'),
+      replyTo: field('ReplyTo'),
+      sessionId: field('SessionId'),
+      replyToSessionId: field('ReplyToSessionId'),
+      properties: field('Properties') ?? {},
+      scheduledEnqueueTime: field('ScheduledEnqueueTimeUtc'),
     });
+  };
   const settled = { statusCode: 200, body: null };
   const operations = {
     SendMessage: async (bus, p) => {
-      await send(bus, p.entityName, isMap(p.message) ? p.message : p);
+      await send(bus, p.entityName, p);
       return settled;
     },
     // Assumed: the batch body; both a `messages` array and a single message's flat keys are accepted.
@@ -1628,23 +1897,22 @@ function queueProvider(messaging) {
         await bus.receive(entity(p.queueName, p.queueType), {
           mode: 'peekLock',
           maxMessages: p.maxMessageCount ?? 20,
-          nested: true,
+          amqp: true, // with the bytes a client sent
         })
       ).map(serviceBusMessage),
     }),
     CompleteMessageInQueue: async (bus, p) => {
-      await bus.complete(p.lockToken, { nested: true });
+      await bus.complete(p.lockToken);
       return settled;
     },
     AbandonMessageInQueue: async (bus, p) => {
-      await bus.abandon(p.lockToken, { nested: true });
+      await bus.abandon(p.lockToken);
       return settled;
     },
     DeadLetterMessageInQueue: async (bus, p) => {
       await bus.deadLetter(p.lockToken, {
         reason: p.deadLetterReason,
         description: p.deadLetterErrorDescription,
-        nested: true,
       });
       return settled;
     },
@@ -1791,7 +2059,8 @@ function dispatchConnectorCall({
   validateOperation,
   definitions,
   connections,
-  defaultProvider,
+  store,
+  defaultProviderId,
   resolve,
   registry,
   supportsOperation,
@@ -1810,10 +2079,10 @@ function dispatchConnectorCall({
     !connection &&
     definitions.has(connectorId) &&
     !Object.hasOwn(connections, connectorId) &&
-    !defaultProvider(connectorId)
+    !defaultProviderId(connectorId, operationId)
   )
     fail('ConnectorNotSimulated', 'The connector operation has a definition but no simulated behaviour.');
-  const resolved = connection ?? resolve({ connectorId, principal: context.principal });
+  const resolved = connection ?? resolve({ connectorId, operationId, principal: context.principal });
   setResolved(resolved);
   const provider = registry.get(resolved.provider);
   if (!provider) fail('ConnectorNotConfigured', 'The connection names a provider that is not registered.');
@@ -1832,6 +2101,7 @@ function dispatchConnectorCall({
   };
   const request = { connectorId, operationId, parameters };
   const once = connectorCallOnce(provider, request, ctx, context, followAsync);
+  if (provider.outside) waitOutside(store); // the providers that answer from outside the transaction
   const dispatch = () =>
     dispatchConnectorResponse({ provider, request, ctx, pagination, retry, span, retried, paginate, once });
   return span ? traces.run(span, dispatch) : dispatch();
@@ -1893,7 +2163,8 @@ export function createConnectorRuntime({
   };
   const fixtures = packs.flatMap((pack) => pack.httpFixtures ?? []);
   // Connection OAuth tokens (authorization code flow) per connection id: sealed in state.simulator.connectionTokens (flow-vault.mjs),
-  // or in this runtime's memory without a store.
+  // or in this runtime's memory without a store. A change commits on its own, also inside a flow run (service-state.mjs):
+  // a run that fails keeps the refresh token that the authorization server gave it in exchange for the old one.
   const vault = flowVault(stateDirectory),
     memoryTokens = new Map();
   const tokens = {
@@ -1901,21 +2172,20 @@ export function createConnectorRuntime({
       const sealed = store?.state ? ownValue(store.state.simulator?.connectionTokens, id) : memoryTokens.get(id);
       return sealed ? (vault.open(sealed) ?? null) : null;
     },
+    /** The committed token of a connection, for a call: a flow run's own copy of the state can hold an older one. */
+    latest: async (id) => (store?.serviceRead ? store.serviceRead(() => tokens.get(id)) : tokens.get(id)),
     set(id, value) {
       if (!store?.transact) {
         value ? memoryTokens.set(id, vault.seal(value)) : memoryTokens.delete(id);
         return Promise.resolve();
       }
-      return store.transact(
-        () => {
-          store.state.simulator ??= {};
-          store.state.simulator.connectionTokens ??= {};
-          const all = store.state.simulator.connectionTokens;
-          if (value) setOwn(all, id, vault.seal(value));
-          else delete all[id];
-        },
-        { nested: true },
-      );
+      return store.serviceTransact(() => {
+        store.state.simulator ??= {};
+        store.state.simulator.connectionTokens ??= {};
+        const all = store.state.simulator.connectionTokens;
+        if (value) setOwn(all, id, vault.seal(value));
+        else delete all[id];
+      });
     },
   };
   const scripts = createScriptHost({ stateDirectory, command: dotnet, trusted: trustedScripts });
@@ -1928,6 +2198,7 @@ export function createConnectorRuntime({
     queueProvider(messaging),
     approvals,
     childFlowProvider(),
+    outboxProvider(outbox),
   ].forEach(add);
   let ownScheduler = null;
   const tasks = () => {
@@ -1940,6 +2211,7 @@ export function createConnectorRuntime({
   const pause = (ms, signal = null, name = 'connector-retry') =>
     new Promise((resolve, reject) => {
       if (signal?.aborted) return reject(aborted(signal));
+      waitOutside(store);
       const onAbort = () => {
         tasks().cancel(handle);
         reject(aborted(signal));
@@ -1950,7 +2222,7 @@ export function createConnectorRuntime({
           resolve();
         },
         ms,
-        { name },
+        { name, real: true },
       );
       if (handle === null) return reject(connectorError('ProviderUnavailable', 'The runtime is closing.'));
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -2050,7 +2322,9 @@ export function createConnectorRuntime({
 
   // The built-in or pack provider for a connector id (pack connectors never shadow built-ins).
   const defaultProvider = (connectorId) => {
-    const owners = [...registry.values()].filter((p) => p.id !== 'fixture' && p.connectors.includes(connectorId));
+    const owners = [...registry.values()].filter(
+      (p) => !EXPLICIT_PROVIDERS.has(p.id) && p.connectors.includes(connectorId),
+    );
     const builtIn = owners.find((p) => !p.id.startsWith('pack:'));
     if (!builtIn && owners.length > 1)
       fail(
@@ -2059,8 +2333,29 @@ export function createConnectorRuntime({
       );
     return builtIn ?? owners[0] ?? null;
   };
-  const principalOf = (value) => {
+  const localReferences = connectionIdsByName(connections);
+  const localReference = (logicalName) => localReferences.get(String(logicalName).toLowerCase());
+  /** An action that only sends, of a connector that no pack or other provider serves, goes to the outbox. */
+  const capturedByDefault = (connectorId, operationId) =>
+    Boolean(outbox) && Boolean(OUTBOX_OPERATIONS[connectorId]?.includes(operationId)) && !defaultProvider(connectorId);
+  const defaultProviderId = (connectorId, operationId) =>
+    defaultProvider(connectorId)?.id ?? (capturedByDefault(connectorId, operationId) ? 'outbox' : null);
+  const roleProfiles = new WeakSet();
+  const principalOf = (value, provider, connectorId) => {
     if (value == null) return null;
+    if (value.objectId != null) {
+      const user = store?.recordPipeline?.organizationApi?.principals?.byObjectId(value.objectId);
+      if (provider !== 'dataverse' || connectorId !== DATAVERSE_CONNECTOR || !user || user.isdisabled)
+        fail('ConnectionUnauthorized', 'A Dataverse connection requires an enabled local organization user.');
+      const profile = {
+        userId: user.systemuserid,
+        evidence: 'Dataverse connection user roles',
+        grants: [],
+        dataverseSecurity: user,
+      };
+      roleProfiles.add(profile);
+      return profile;
+    }
     const name = typeof value === 'string' ? value : value.identity,
       pack = typeof value === 'string' ? null : (value.pack ?? null);
     const found = named.filter((p) => p.name === name && (!pack || p.pack === pack));
@@ -2087,13 +2382,17 @@ export function createConnectorRuntime({
     connectionReferences,
     connectionId = null,
     principal = null,
+    operationId = null,
   } = {}) {
     syncCustom();
+    if (principal?.unresolved) fail('ConnectionUnauthorized', principal.unresolved);
     const referenceLogicalName = referenceOf(connectionReferences, connectionName);
+    // A row trigger passes its profile through the run. Only a pack override may replace an action’s own binding.
+    if (connectionName != null && roleProfiles.has(principal)) principal = null;
     const result = (provider, connection, id) => {
       if (!registry.has(provider))
         fail('ConnectorNotConfigured', 'The connection names a provider that is not registered.');
-      const resolvedPrincipal = principal ?? principalOf(connection?.principal);
+      const resolvedPrincipal = principal ?? principalOf(connection?.principal, provider, connectorId);
       // A token-only connector warning applies while the connection declares no static token reference.
       const warnings = connection?.settings?.auth?.token ? [] : (registry.get(provider).tokenWarnings ?? []);
       return {
@@ -2111,36 +2410,69 @@ export function createConnectorRuntime({
       if (principal && connectorId === DATAVERSE_CONNECTOR) return result('dataverse', null, null); // flowIdentities override
       fail('ConnectionNotBound', message);
     };
-    const selection = selectConnectionId(connectionId, connectionName, referenceLogicalName, connectorId, unbound);
+    const call = { connectorId, operationId };
+    const selection = selectConnectionId(connectionId, connectionName, referenceLogicalName, call, unbound);
     if (selection.result) return selection.result;
     connectionId = selection.connectionId;
-    if (connectionId != null) return resolveBoundConnection(connectionId, connectorId, result, unbound);
-    const provider = defaultProvider(connectorId);
+    if (connectionId != null) return resolveBoundConnection(connectionId, call, result, unbound);
+    const provider = defaultProviderId(connectorId, operationId);
     if (!provider) fail('ConnectorNotConfigured', 'No local provider or project connection serves this connector.');
-    return result(provider.id, null, null);
+    return result(provider, null, selection.deployed ?? null);
   }
 
-  function selectConnectionId(connectionId, connectionName, referenceLogicalName, connectorId, unbound) {
-    if (connectionId == null && connectionName != null) {
-      if (!referenceLogicalName)
-        return { result: unbound('The action connection is not declared in the flow connectionReferences.') };
-      const row = (store?.state?.tables?.connectionreference ?? []).find((item) =>
-        same(item.connectionreferencelogicalname, referenceLogicalName),
-      );
-      if (!row?.connectionid) return { result: unbound('The connection reference has no bound connection id.') };
-      connectionId = row.connectionid;
-    } else if (connectionId == null && Object.hasOwn(connections, connectorId)) connectionId = connectorId;
-    return { connectionId };
+  function selectConnectionId(connectionId, connectionName, referenceLogicalName, call, unbound) {
+    if (connectionId != null) return { connectionId };
+    if (connectionName == null)
+      return { connectionId: Object.hasOwn(connections, call.connectorId) ? call.connectorId : null };
+    if (!referenceLogicalName)
+      return { result: unbound('The action connection is not declared in the flow connectionReferences.') };
+    const row = (store?.state?.tables?.connectionreference ?? []).find((item) =>
+      same(item.connectionreferencelogicalname, referenceLogicalName),
+    );
+    const local = isMessaging(call.connectorId)
+      ? messagingConnection(row, referenceLogicalName, call, unbound)
+      : dataverseReference(row, referenceLogicalName, call);
+    if (local) return local;
+    if (!row?.connectionid) return { result: unbound('The connection reference has no bound connection id.') };
+    return { connectionId: row.connectionid };
   }
 
-  function resolveBoundConnection(connectionId, connectorId, result, unbound) {
+  // A local Dataverse identity keyed by the logical name needs no deployment row. An explicit deployment still wins.
+  function dataverseReference(row, logicalName, { connectorId }) {
+    if (row?.connectionid || connectorId !== DATAVERSE_CONNECTOR || !rowServes(row, connectorId)) return null;
+    const id = localReference(logicalName);
+    return id && connections[id]?.provider === 'dataverse' ? { connectionId: id } : null;
+  }
+
+  /**
+   * The connection of a chat or mail action, whether a deployment binds an ID or not. The entry of the connection ID comes
+   * before that of the logical name, and that before the one of the connector; the first one decides, also when it does not
+   * serve the action. Without an entry, an action that only sends is captured and null leaves the others refused.
+   */
+  function messagingConnection(row, logicalName, { connectorId, operationId }, unbound) {
+    const other = 'The connection reference belongs to another connector.';
+    if (!rowServes(row, connectorId)) return { result: unbound(other) };
+    if (row?.connectionid && Object.hasOwn(connections, row.connectionid)) return { connectionId: row.connectionid };
+    const named = localReference(logicalName);
+    if (named === null) return { result: unbound('Two project connections have this logical name in another case.') };
+    const id = named ?? (Object.hasOwn(connections, connectorId) ? connectorId : null);
+    if (id !== null) {
+      const provider = registry.get(connections[id]?.provider);
+      return provider && !provider.connectors.includes(connectorId)
+        ? { result: unbound('The provider of the project connection does not serve this connector.') }
+        : { connectionId: id };
+    }
+    return capturedByDefault(connectorId, operationId) ? { connectionId: null, deployed: row?.connectionid } : null;
+  }
+
+  function resolveBoundConnection(connectionId, { connectorId, operationId }, result, unbound) {
     const connection = Object.hasOwn(connections, connectionId) ? connections[connectionId] : null;
     if (!connection) return unbound('The bound connection id is not declared in the project connections.');
     if (connection.connector && connection.connector !== connectorId)
       return unbound('The bound connection belongs to another connector.');
     return result(
       connection.provider ??
-        defaultProvider(connectorId)?.id ??
+        defaultProviderId(connectorId, operationId) ??
         fail(
           definitions.has(connectorId) ? 'ConnectorNotSimulated' : 'ConnectorNotConfigured',
           'No provider serves this connector.',
@@ -2152,9 +2484,11 @@ export function createConnectorRuntime({
 
   const supports = (connectorId, operationId, providerId) => {
     syncCustom();
-    return providerId
-      ? supportsOperation(registry.get(providerId), connectorId, operationId)
-      : supportsOperation(defaultProvider(connectorId), connectorId, operationId);
+    return supportsOperation(
+      registry.get(providerId ?? defaultProviderId(connectorId, operationId)),
+      connectorId,
+      operationId,
+    );
   };
   // Why a connector operation is not served, when a compiled custom connector says so (its blocking diagnostic).
   const unsupportedReason = (connectorId, operationId) => {
@@ -2282,7 +2616,8 @@ export function createConnectorRuntime({
         validateOperation,
         definitions,
         connections,
-        defaultProvider,
+        store,
+        defaultProviderId,
         resolve,
         registry,
         supportsOperation,
@@ -2390,7 +2725,7 @@ export function createConnectorRuntime({
         return {
           connectionId,
           signedIn: Boolean(token),
-          expiresAt: token?.expiresAt == null ? null : new Date(token.expiresAt).toISOString(),
+          expiresAt: expiryText(token?.expiresAt),
           refreshable: Boolean(token?.refresh_token),
         };
       },
@@ -2411,7 +2746,13 @@ export function createConnectorRuntime({
       },
     },
     /** Approval records (state.simulator.approvals); respond() answers the outputs of the waiting action. */
-    approvals: { get: approvals.get, list: approvals.list, respond: approvals.respond, close: approvals.close },
+    approvals: {
+      get: approvals.get,
+      outputs: approvals.outputs,
+      list: approvals.list,
+      respond: approvals.respond,
+      close: approvals.close,
+    },
     /** Cancels every pending sign-in: its completion rejects, and the close answers once each sign-in's loopback listener has
      * closed and its token exchange has returned. */
     async close() {

@@ -25,7 +25,11 @@ paqvilo mirage start --project ./mirage.project.yml --simulation dry-run
 
 `simulation` takes only `level`; any other key, or another value, fails at startup. Source and bootstrap imports
 establish the initial schema at every level. Creating a table, adding a column or importing schema through a running API
-is a schema change, including one made by trusted extension code inside the transaction.
+is a schema change, including one made by trusted extension code inside the transaction. The tables that the portal
+runtime adds itself on first use are not: multistep form sessions (`adx_webformsession`), external identities
+(`adx_externalidentity`), invitation redemptions (`adx_inviteredemption`) and stored web role memberships. The
+import of a state that has them is none either. A changed column or key of such a table is a schema change again. The
+order in which a state lists its tables and columns is no part of the schema.
 
 A configuration that omits `simulation` keeps the older private local-state persistence: every write goes to the ignored
 state file and schema changes are allowed. Administration labels it `local-state`; it is not pack writeback. New guided
@@ -114,22 +118,29 @@ The control plane is private runtime state at every level, so only business tabl
   references, and the Power Pages configuration tables of both data models (including
   `powerpagesite`/`powerpagecomponent`/`mspp_*`);
 - the deployment-profile pin and operation choices (`/_sim/api/operations`, including local flow activation);
+- multistep form sessions, external identities, invitation redemptions, web role memberships and time zones; a pack that
+  declares a DATA owner for `adx_inviteredemption`, a membership table or a time zone table gets those rows;
 - run history (`workflowlog`, `processsession`, `asyncoperation`, `plugintracelog`).
 
-Flow activation, a profile switch and a preset apply therefore work at `simulation`. A preset applied through `/_sim/`
-needs a DATA owner for each business table it writes (`SimulationDataTargetRequired` otherwise). Its table mappings are
-declared schema and are accepted at every level. Any other schema it carries (custom API definitions, request
-parameters, response properties, metadata) keeps the level's rule: below `deep` the apply answers 403
-`SimulationSchemaDisabled` and nothing of the preset is applied; in `deep` that schema is written, with the preset's
-mappings and the rest of the normalized schema, to the declared `schemaPath`, so it is authoritative after a restart
-even without the private checkpoint. In `dry-run` the apply changes memory only. Solution definitions seed workflow rows
-(with their exported activation state) and the component rows of forms, views, site maps and apps; a `/_sim/` state
-replacement keeps them, and a preset that replaces an organization table such as `customapi` wins by id while the
-Solution's other rows stay.
+Flow activation, a profile switch, a reset and a preset apply therefore work at `simulation`. What the platform adds
+to its own tables is no schema change either, so it does not stop a changed environment variable, also one that a
+companion service sets at the start. Rows that belong to a business record are business rows too: creating a contact
+or an account also creates `customeraddress` rows, so declare an owner for that table beside `contact` or `account`. A
+preset applied through `/_sim/` needs a DATA owner for each business table it writes (`SimulationDataTargetRequired`
+otherwise). Its table mappings are declared schema and are accepted at every level. Any other schema it carries
+(custom API definitions, request parameters, response properties, metadata) keeps the level's rule: below `deep` the
+apply answers 403 `SimulationSchemaDisabled` and nothing of the preset is applied; in `deep` that schema is written,
+with the preset's mappings and the rest of the normalized schema, to the declared `schemaPath`, so it is authoritative
+after a restart even without the private checkpoint. In `dry-run` the apply changes memory only. Solution definitions
+seed workflow rows (with their exported activation state) and the component rows of forms, views, site maps and apps;
+a `/_sim/` state replacement keeps them, and a preset that replaces an organization table such as `customapi` wins by
+id while the Solution's other rows stay.
 
 `dry-run` neither loads nor saves the checkpoint and disables persistent source, asset, evidence and certificate caches;
 record edits, local registrations and password or secret hashes stay in memory, and `start` prints
-`State: not persisted (dry-run keeps state in memory)`. Configuration explicitly saved through Setup is still saved.
+`State: not persisted (dry-run keeps state in memory)`. The JSON reports of `serve`, `start`, `status` and `stop` then
+have `stateFile: null`; `stateKey` is the path that `--state` selects this runtime with, and no file exists there.
+Configuration explicitly saved through Setup is still saved.
 
 ## Publication, conflicts and recovery
 

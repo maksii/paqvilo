@@ -2,12 +2,13 @@
 
 `npm run review:code` runs inside `npm run quality`, the pre-commit hook and CI. It first checks that the five generated
 jQuery compatibility watchers match their single authored fragment (`scripts/generate-compat-watchers.mjs --check`),
-then runs `scripts/code-review.mjs --check` (`--help` lists its modes):
+then runs `scripts/code-review.mjs --check`. Make watcher changes in `scripts/compat/jquery-watcher.mjs`, regenerate the
+five blocks with `node scripts/generate-compat-watchers.mjs` and review the diff.
 
 | Analysis   | Tool        | Scopes                                                                                                      |
 | ---------- | ----------- | ----------------------------------------------------------------------------------------------------------- |
-| Dead code  | Knip 6.49.0 | `runtime` (product entries only) and `full` (product and test entries)                                      |
-| Duplicates | jscpd 5.4.3 | `runtime` (`bin/`, `lense/`, `mirage/`), `tests`, `support` (scripts, example components and build support) |
+| Dead code  | Knip 6.57.0 | `runtime` (product entries only) and `full` (product and test entries)                                      |
+| Duplicates | jscpd 5.4.4 | `runtime` (`bin/`, `lense/`, `mirage/`), `tests`, `support` (scripts, example components and build support) |
 
 Findings are written to `.paqvilo/code-review/findings.json` with per-scope reports beside it, and compared with the
 reviewed baseline `scripts/code-review-baseline.json`. New files, exports, unresolved imports and clone occurrences
@@ -25,10 +26,9 @@ the real manifest is never changed, inspected code is never executed, and ignore
 `node_modules/`, junctions) are refused. Named and wildcard reexports of the public entries are followed statically to
 their declarations, so public names are preserved.
 
-Runtime-only findings include exported test seams that only the full unit, browser or SDK graph consumes; such a seam
-may keep a reviewed baseline disposition when removing the export would weaken a direct assertion. The three fake
-modules named below have test consumers and intentionally no product caller. `dashboard-icons.icon` is a namespace false
-positive: both apps pass the module to the renderer, which calls `icons.icon`.
+The runtime scan can flag an export that only unit, browser or SDK tests use. Keep it if removing it would weaken a
+direct assertion. Record the reason for each exception in the baseline, including test-only modules and namespace
+references that static analysis cannot follow.
 
 ## Updating the baseline
 

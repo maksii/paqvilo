@@ -1,3 +1,4 @@
+import { expectedKeys } from '../mirage/lib/close-matches.mjs';
 const table = { name: 'entity', label: 'Table logical name', type: 'table', required: true };
 const guid = { name: 'id', label: 'Record ID', type: 'guid', required: true };
 const definitions = [
@@ -324,8 +325,9 @@ export function validateModelDrivenAction(id, params = {}) {
   )
     throw new Error('Action parameters must be an object.');
   const result = {};
+  const names = action.inputs.map((input) => input.name);
   for (const key of Object.keys(params))
-    if (!action.inputs.some((input) => input.name === key)) throw new Error(`Unknown action parameter: ${key}`);
+    if (!names.includes(key)) throw new Error(`Unknown action parameter: ${key}${expectedKeys(names)}`);
   for (const input of action.inputs) {
     const value = params[input.name] ?? input.default;
     if (value === undefined && !input.required) continue;
@@ -397,7 +399,7 @@ export function modelDrivenDiagnosticUrl(value, action) {
       ([key, item]) =>
         !(key === 'flags' && flags.has(item)) && !(['monitor', 'ribbondebug', 'perf'].includes(key) && item === 'true'),
     );
-    url.search = new URLSearchParams(retained).toString();
+    if (retained.length !== url.searchParams.size) url.search = new URLSearchParams(retained).toString();
   } else {
     const change = changes[action];
     if (!change) throw new Error('Unknown diagnostic action.');

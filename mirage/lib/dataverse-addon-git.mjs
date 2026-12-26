@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { argsOf, registerAddon } from './dataverse-addon-common.mjs';
-import { componentsOf } from './dataverse-solution-messages.mjs';
+import { componentsOf, membersWithParts } from './dataverse-solution-messages.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
 
 const CONNECTED = 0,
@@ -118,9 +118,11 @@ function connectionOf(api, solutionName) {
   return { branch, repo: remoteOf(api, config) };
 }
 
-function solutionOf(api, name) {
+const invalidSolution = (name) =>
+  gitError(`The given solution unique name (${name}) is not valid`, 404, 'NotFound', '0x80040217');
+function solutionOf(api, name, refusal = invalidSolution) {
   const row = rowsOf(api, 'solution').find((s) => lower(s.uniquename) === lower(name) && s.parentsolutionid == null);
-  if (!row) throw new DataError(`Solution with UniqueName '${name}' does not exist.`, 404, 'NotFound'); // native message not known
+  if (!row) throw refusal(name);
   return row;
 }
 
@@ -259,8 +261,8 @@ function installGit(api) {
         const branches = tableOf(api, 'sourcecontrolbranchconfiguration');
         let branch = branches.find((b) => lower(b.name) === lower(name));
         if (!branch) {
-          branch = { sourcecontrolbranchconfigurationid: randomUUID(), partitionid: null, ttlinseconds: null };
-          branches.push(branch);
+          branches.push({ sourcecontrolbranchconfigurationid: randomUUID(), partitionid: null, ttlinseconds: null });
+          branch = branches.at(-1); // the stored row: a paged table keeps a copy of what it takes
         }
         Object.assign(branch, {
           name,
@@ -287,6 +289,7 @@ function installGit(api) {
     handle: async (c) => {
       importPriv(c);
       const name = argsOf(c).SolutionUniqueName;
+      if (name) solutionOf(api, name);
       await write(api, () => {
         for (const b of tableOf(api, 'sourcecontrolbranchconfiguration'))
           if (!name || lower(b.name) === lower(name)) b.statuscode = DISCONNECTED;
@@ -377,7 +380,7 @@ function installGit(api) {
         : undefined;
       const localChanged = (await exportZips(c, api, solution.uniquename)).unmanaged !== syncedZips?.unmanaged;
       const members = new Set(
-        rowsOf(api, 'solutioncomponent')
+        membersWithParts(api.store.state)
           .filter((r) => lower(r.solutionid) === lower(solution.solutionid))
           .map((r) => lower(r.objectid)),
       );
@@ -405,6 +408,7 @@ function installGit(api) {
     handle: async (c) => {
       importPriv(c);
       const name = argsOf(c).SolutionUniqueName;
+      solutionOf(api, name);
       await applyPull(c, api, name, pullOf(api, name));
     },
   });
@@ -415,6 +419,7 @@ function installGit(api) {
     handle: async (c) => {
       importPriv(c);
       const name = argsOf(c).SolutionUniqueName;
+      solutionOf(api, name);
       const pull = pullOf(api, name);
       const asyncId = await api.systemJob(
         { name: `Pull ${name} from Git`, operationtype: null, callerId: c.caller.systemuserid },
@@ -440,7 +445,11 @@ function installGit(api) {
     },
     handle: (c) => {
       exportPriv(c);
-      const { file, commitId } = exportFromGit(api, argsOf(c));
+      const a = argsOf(c);
+      solutionOf(api, a.SolutionName, () =>
+        gitError('An unexpected error occurred.', 400, 'InvalidRequest', '0x80040216'),
+      );
+      const { file, commitId } = exportFromGit(api, a);
       return { SolutionZip: file, CommitId: commitId };
     },
   });
@@ -461,6 +470,9 @@ function installGit(api) {
     handle: async (c) => {
       exportPriv(c);
       const a = argsOf(c);
+      solutionOf(api, a.SolutionName, (name) =>
+        gitError(`Solution with unique name ${name} not found`, 400, 'InvalidRequest', '0x80040216'),
+      );
       const { file } = exportFromGit(api, a);
       const exportJobId = randomUUID();
       const asyncId = await api.systemJob(
@@ -499,9 +511,10 @@ function installGit(api) {
   op({
     name: 'ValidateSourceControlConnection',
     signature: { params: [], response: [['IsValid', 'Edm.Boolean']] },
+    // Valid without any connection (recorded 2026-12-23, two runs); a connection to a missing branch is not (a guess).
     handle: () => ({
-      IsValid: rowsOf(api, 'sourcecontrolbranchconfiguration').some((b) => {
-        if (b.statuscode !== CONNECTED) return false;
+      IsValid: rowsOf(api, 'sourcecontrolbranchconfiguration').every((b) => {
+        if (b.statuscode !== CONNECTED) return true;
         const config = findRow(
           api,
           'sourcecontrolconfiguration',

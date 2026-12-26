@@ -46,11 +46,15 @@ property and `$value` reads, expanded rows, FetchXML, `$filter`, `$orderby`, `$a
 all use the computed value. The stored value is never returned. A calculated column that reads another calculated column
 reads it computed; a chain deeper than five calculated columns reads null with `CALCULATED_UNSUPPORTED`. An `$orderby`
 or FetchXML `<order>` on a calculated column whose definition references a parent column or another calculated column is
-ignored without an error, and so is one on a column that reads `Now`; Microsoft documents sorting as unavailable on
-such columns, and the native answer is not captured. The value comes from the column's `FormulaDefinition`, evaluated
-against the stored row. A field reference can follow one N:1 lookup to the parent row. That parent row is read without
-the caller's read privilege, on the assumption that the platform computes the value itself. A decimal or money result
-is rounded to the column's precision (`Accuracy` in the export, 2 when absent) and a whole number result to an integer.
+ignored without an error, and so is one on a column that reads `Now`; the next order column still sorts. A column that
+reads only its own row sorts, null first when ascending, and `$filter` works on all of them (recorded 2026-12-23, two
+runs). Add an order on an ordinary column when a list must have a fixed order. The value comes from the column's `FormulaDefinition`, evaluated
+against the stored row. A field reference can follow one N:1 lookup to the parent row. The value is the
+same for a caller who may not read that parent row, also in `$filter`; an `$expand` of the lookup is still refused with
+403 `0x80040220` (recorded 2026-12-23, two runs). A decimal result is rounded to the column's precision (`Accuracy` in the
+export, 2 when absent) and a whole number result to an integer. A money result is not rounded: 0.125 stays 0.125, only its
+formatted value shows the decimals of the column, and its `_base` column reads null (recorded 2026-12-24, two runs, for a
+column with `PrecisionSource` 2 in rows of the base currency; other currencies and precision sources are not recorded).
 
 **Designer XAML.** The calculated-column designer stores `FormulaDefinition` as Windows Workflow XAML, and a Solution
 export writes it to `Formulas/<table>-<column>.xaml`. Mirage compiles that XAML (`mirage/lib/calculated-xaml.mjs`) with
@@ -72,12 +76,17 @@ classic calculated-field designer itself add every `Add`/`Subtract` and `DiffIn`
 function, `TrimLeft`, `TrimRight`, `Concat` with a null, a Yes/No column (the designer writes its value as `"1"`/`"0"`),
 And/Or, column-to-column and text conditions and ELSE IF chains: a `DiffIn` function counts unit boundaries (23:30 to
 00:29 is one hour, one day and one year; weeks start on Sunday), and a text condition on a null column does not hold.
-`Now` was not observed.
+`Now` is the time of the request in UTC, cut to whole seconds and the same for every row of an answer; a comparison of a
+null date with it does not hold (recorded 2026-12-23, two runs). It is UTC also for a user in another time zone, whose
+formatted value shows the user's time (recorded 2026-12-24, two runs).
 
 **Definition.** Creating a calculated column through `EntityDefinitions(...)/Attributes` refuses designer XAML in which
 an arithmetic, date or text function reads a `CreateCrmType` literal directly, with 400 `0x80060424` "The \<column\>
 field has an invalid XAML formula definition."; the designer wraps every literal in `SelectFirstNonNull`, as
-hosted creates show. Other definitions are accepted.
+hosted creates show. It also refuses `Now` as the value of a time-zone-independent column (400 `0x8006043b`) or a date-only
+one (400 `0x8006043a`), and `DiffInMinutes` from `Now` to a time-zone-independent column (500 `0x8006042c`), as recorded
+2026-12-24. Other definitions are accepted; whether a hosted environment refuses another function in the same way is not
+recorded.
 
 **Stored text.** A column loaded from a Solution serves its `Formulas` file unchanged as `FormulaDefinition`: the
 exported text with its line ends and indentation and without an XML declaration, as an imported column reads on a
@@ -141,6 +150,20 @@ the request payload applied on top. A rule can change only the payload. It canno
 increases plug-in depth. If a rule fails, the whole write is rolled back. The hook runs for every write surface: the Web
 API, SDK calls from plug-ins, flow Dataverse actions, the portal `/_api` and portal forms, and the rows messages create.
 
+**Order of an error.** The error of a rule is raised after the stage 10 steps and before the stage 20 steps of a single
+create or update. A step that throws at stage 10 therefore wins over the rule, and the rule sees the values that stage 10
+left. A value that a stage 20 step sets is not checked again. When several rules hit, the first one answers and the others do
+not run. With `Prefer: odata.include-annotations="*"` the answer names `SyncWorkflowExecutionPlugin`, the message name
+`IsvAborted` and, in the trace text, each rule that ran (recorded 2026-12-24, two runs, for the Web API). Not recorded:
+
+- rules that set a value. Mirage runs them before the stage 10 steps, as before;
+- the order in a bulk request, where Mirage raises the error before the steps, and in a portal write, where it is the same as
+  for a single write;
+- the order of several rules (Mirage uses the order of the workflow table) and the full wording of the trace lines.
+
+A handler of a pack runs a second time after stage 10 of a single write. The second run counts only for its error. In both
+runs a rule sees what the rules before it set, not what a later one sets, as in a bulk request.
+
 | Action (XAML step)                                                                                          | Server behaviour                                                                                     |
 | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `<SetAttributeValueStep Attribute Value/>`                                                                  | Sets the value in the payload; without `Value` it clears the column                                  |
@@ -194,8 +217,22 @@ gives a money value or a currency:
 1. `transactioncurrencyid` is the payload's currency (sent as `transactioncurrencyid@odata.bind`), else the currency the
    stored row already holds, else the organization base currency.
 2. `exchangerate` is that currency's rate. The base currency is 1, whatever its stored value.
-3. `<column>_base` is `<column> / exchangerate`, rounded half away from zero to the currency's `currencyprecision`
-   (fallback: the column's precision, then 2), for each money column that holds a value.
+3. `<column>_base` is `<column> / exchangerate`, rounded half away from zero, for each money column that holds a value.
+
+The number of decimals follows the `PrecisionSource` of the column, as in a hosted organization:
+
+| `PrecisionSource` | Stored value                              | `<column>_base`                          |
+| ----------------- | ----------------------------------------- | ---------------------------------------- |
+| 0 (column)        | the column's precision                    | the column's precision                   |
+| 1 (organization)  | `organization.pricingdecimalprecision`    | `organization.pricingdecimalprecision`   |
+| 2 (currency)      | `currencyprecision` of the row's currency | `currencyprecision` of the base currency |
+
+A value is rounded once, when it is written, and the base amount is computed from the rounded value: with a currency of one
+decimal, 1.25 is stored as 1.3. When the organization or the currency gives no precision, the column's precision applies,
+then 2. In the recording the base currency and the organization both had two decimals, so it does not show which of them
+rounds `<column>_base` with `PrecisionSource` 2.
+
+A currency with `exchangerate` 0, below 0 or null is refused with 400, on create and on update.
 
 The base currency is `organization.basecurrencyid` when set, else the first `transactioncurrency` row. Tables without a
 money column are not touched.
@@ -203,7 +240,7 @@ money column are not touched.
 | Operation              | Supported subset                                                                                                                      |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `CurrencyStamp`        | create and update: currency, rate and `_base` on money tables                                                                         |
-| `BaseAmount`           | `_base` = column / rate, at the currency precision                                                                                    |
+| `BaseAmount`           | `_base` = column / rate, at the base currency precision                                                                               |
 | `RetrieveExchangeRate` | executed by `dataverse-predefined.mjs` (not registered again here): 200 with `ExchangeRate`, 404 `0x80040217` for an unknown currency |
 
 **Inventory / contract.** Nothing is retained that is not executed. An unknown currency on an update is refused with the
@@ -247,12 +284,28 @@ compiled in `mirage/lib/dataverse-conditions.mjs`. The organization runtime sets
 which asks that resolver first. Every other caller (portal FetchXML, Liquid and the portal Web API) resolves them
 through the runtime's query scope (`runWithQueryResolvers`), which the organization host enters per request. `not-under`
 selects the rows outside the `under` set. On a table that is not hierarchical the query is refused with 400, inner code
-`0x80040203` and reason `HIERARCHY_NOT_HIERARCHICAL`; the Web API body reads "The entity does not have a hierarchical
-relationship.". Outside any query scope the operators keep the
+`0x80047020` and reason `HIERARCHY_NOT_HIERARCHICAL`; the message reads "This query uses a hierarchical operator, but the
+<table> entity doesn't have a hierarchical relationship.". Outside any query scope the operators keep the
 unsupported-operator refusal.
+
+**A condition that is joined.** Dataverse joins one `under`, `eq-or-under`, `above` or `eq-or-above` condition of a table to
+the query instead of testing it in its filter (recorded 2026-12-25, two runs each). Every row must then meet the condition,
+also when it stands in an `or` with a link, a nested filter or an OData `any`, and Mirage answers the same rows
+(`mirage/lib/hierarchy-query.mjs`). The condition is tested where it stands
+
+- when the table has two hierarchy conditions, or only `not-under`,
+- when its `or` filter has another plain condition directly beside it,
+- when the table has a `link-entity` outside its filters, an OData request expands a lookup, or the query aggregates.
+
+Inside a link that only tests for rows (`any`, `not any`, `all`, `not all`, `exists`, `in`,
+`matchfirstrowusingcrossapply`, and an OData lambda) the joined condition fails with 500, inner code `0x80044150`. To get the
+rows of either part, write the hierarchy condition twice in the `or` filter, or read the ids first and use `in`. How a
+portal converts an OData `$filter` with such a condition is not recorded; Mirage evaluates that one as written.
 
 **Diagnostics.**
 
+- `HIERARCHY_CONDITION_JOINED` (warning): once per table and column when a joined condition stands in an `or`, so that rows
+  are missing without an error.
 - `HIERARCHY_DEPTH_EXCEEDED`: once per table when a walk exceeds `maxDepth` (default 100, a local bound: the native
   limit is not known). The walk stops there and returns the records found so far; it never throws.
 - `HIERARCHY_CYCLE`: once per table when a lookup loops back to a record already visited. The loop is not followed.
@@ -266,16 +319,26 @@ flag and wins over the flag for that table. Passed as `install(api, { hierarchie
 Module: `mirage/lib/dataverse-state-transitions.mjs`. Capability record: level `behaviour`, requires
 `metadata:TransitionData`.
 
-**Behaviour.** On a table that enforces status transitions, a write that changes `statuscode` is checked before the row
-is stored (update, and an upsert that updates; creates are not transitions). A status change is allowed only to a status
-the current status allows, whichever state the target status belongs to. A state change through Update (a PATCH of
-`statecode` and `statuscode`) is the Web API's way to change state, so the state change itself is not refused; Mirage's
-SOAP `SetState` is such a PATCH and gets the same check. A refused write answers 400 with inner code `0x8004f00e` and
-stores nothing (the code is the documented `InvalidStateTransition`; the 400 status is assumed).
-`IsValidStateTransition` stays registered by `dataverse-record-messages.mjs`; when this module is installed its handler
-asks `api.stateTransitions.isValid` first. On an enforced table that answer uses the same targets (the state must match
-the target status option and the target must be allowed; a state change is valid there). Other tables keep the
-record-messages answer.
+**Behaviour.** On a table that enforces status transitions, an update is checked before the row is stored. The answers
+were recorded 2026-12-23 in two runs, with and without `If-Match`:
+
+| Body of the update                        | Answer                                                                                  |
+| ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| `statecode` and `statuscode`, allowed     | 204                                                                                     |
+| `statecode` and `statuscode`, not allowed | 400 `0x8004f00e` "Entity: `<table>` does not have valid status code"; nothing is stored |
+| `statecode` and the current `statuscode`  | the same 400, because a status does not list itself                                     |
+| `statuscode` alone, of the row's state    | 204, stored without a check of the transition                                           |
+| `statuscode` alone, of the other state    | 400 `0x80048408` "`<status>` is not a valid status code for state code …"               |
+| `statecode` alone                         | 204 with the default status of that state                                               |
+
+A create is stored with any status. SOAP `SetState` names both columns and gets the same check: a change that is not
+allowed is a fault with `0x8004f00e`. Send `statecode` with `statuscode` when a client relies on the check.
+
+Not recorded: `statecode` alone when the transitions do not allow the default status of that state. Mirage stores it.
+
+`IsValidStateTransition` answers 200 with `"IsValid": null` on an enforced table, for an allowed target, a refused one,
+the current status and a status of the other state. Do not use it to decide on a change. A table that does not enforce
+transitions refuses the message with 405.
 
 A table enforces transitions when the install option `transitions` names it, or when its metadata has
 `EnforceStateTransitions` true (`dataverseMetadata.EnforceStateTransitions`). Other tables are untouched.
@@ -486,8 +549,17 @@ every formula column, else `contract`; requires `provider:power-fx`.
 store's computed-column seam, so `$filter`, `$orderby`, `$apply` and FetchXML use the computed value too: a pack
 `formulaColumns['<table>.<column>']` function wins; otherwise the evaluator's `evaluateSync(formula, ctx)` evaluates the
 stored formula text against a copy of the stored row, with `symbols: { table, columns }` and `principal: null`, and its
-`{ value }` is used. Writes that set a formula column are refused with a 400 (`0x80048d19`, read-only) and store
-nothing. The column is evaluated as the system user, so the caller's identity is not passed.
+`{ value }` is used. The column is evaluated as the system user, so the caller's identity is not passed.
+
+**Writes.** No write of a formula column is refused, and its value is ignored: a create, an update, an upsert, a `PUT` or
+`DELETE` of the property, the bulk messages and SOAP succeed, the other columns are written, and the formula keeps its
+value (recorded 2026-12-24, two runs). `FORMULA_WRITE_IGNORED` (warning) names each table and column once, so that the
+lost value is visible locally. Not recorded: a write through the portal, and whether a plug-in step finds the value in its
+`Target`. Here it does not, as for a calculated column.
+
+**Blanks.** A blank input counts as 0 in arithmetic and as empty text, so `x_num * 2` is never null and a filter
+`x_num * 2 eq null` finds no row. A division by zero or blank, `If` without a value and `Error()` read `null`; an aggregate leaves these
+rows out (recorded 2026-12-24, two runs).
 
 **Evaluator.** The evaluator is the install option, else the host's `api.providers.powerFx` (the core Power Fx engine,
 or a pack `powerFx` adapter), else `createPowerFxEvaluator()` from `canvas-power-fx.mjs`, the core engine. The formula
@@ -722,25 +794,47 @@ functions (see **SDK reads** above); the other operations may be async.
 Module: `mirage/lib/dataverse-bpf.mjs`. Capability record: level `contract`, requires `workflow:category=4`.
 
 **Behaviour.** A business process flow is a workflow row of category 4, with `primaryentity` set to the table it runs on
-and `uniquename` naming its instance table. The module reads these rows in two places:
+and `uniquename` naming its instance table. `api.businessProcessFlows.list()`, `.for(table)` and `.diagnostics()` expose
+the inventory (read only, computed from the store on each call).
 
-- `api.businessProcessFlows.list()`, `.for(table)` and `.diagnostics()` expose the inventory (read only, computed from
-  the store on each call).
-- `createInstance(api, workflowid, targetId)` (exported) inserts one instance row for a record, at the flow's first
-  stage, through `api.records.createInternal` with the platform's admin identity, inside `api.change` and a nested
-  transaction. Awaited inside an open write it joins that write and rolls back with it; on its own it is one committed
-  transaction. It runs only when the instance table exists in the store. The row goes through the records pipeline, so
-  plug-in steps and write hooks run for it. No runtime path calls `createInstance`; it is contract-only, and a caller
-  invokes it directly.
+Instances behave as recorded on 2026-12-23, in two runs, for a table with two flows:
 
-The module registers no message. `RetrieveProcessInstances`, `RetrieveActivePath` and `SetProcess` are already answered
-by `mirage/lib/dataverse-misc-messages.mjs`. `RetrieveProcessInstances` and `RetrieveActivePath` read the instance rows
-that `createInstance` writes. `SetProcess` answers 501 (see below).
+| Write                                                       | Answer and result                                                                                                          |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| A new row of the table                                      | It gets an instance of the first active flow, at the first stage. `traversedpath` holds that stage.                        |
+| A move forward (`activestageid`)                            | `traversedpath` gets every stage up to the new one, skipped stages too.                                                    |
+| A move back, or to the same stage                           | The path ends at that stage.                                                                                               |
+| A move that also sends a `traversedpath`                    | The sent path is stored.                                                                                                   |
+| An empty `activestageid`                                    | 204, nothing changes.                                                                                                      |
+| A stage of another flow, or one that does not exist         | 400 `0x80060458`; the message lists the valid stages.                                                                      |
+| A `traversedpath` that is wrong                             | 400 `0x80040216`: the last entry is not a GUID, a stage is not in the flow, or the path does not begin at the first stage. |
+| Finish (`statecode` 1, `statuscode` 2)                      | At the last stage 204, and `completedon` is set. At an earlier stage 400 `0x80092002`.                                     |
+| Abandon (`statecode` 1, `statuscode` 3)                     | 204, and `completedon` is set.                                                                                             |
+| A move of a finished or abandoned instance                  | 400 `0x80060377`.                                                                                                          |
+| Reactivate (`statecode` 0, `statuscode` 1)                  | 204, and `completedon` is empty.                                                                                           |
+| A second instance of the flow for the same row              | 204 with the ID of the first one. No row is added or changed.                                                              |
+| A new instance at a later stage, after the first is deleted | 204, and the path holds every stage up to it.                                                                              |
+| `SetProcess` with a `NewProcess`                            | 204. The row gets an instance of that flow at its first stage. Instances of other flows stay.                              |
 
-| Operation                      | Level       | Meaning                                                                                                                                                                                                      |
-| ------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `BusinessProcessFlowInventory` | `inventory` | Lists category-4 workflow rows as `{ workflowid, name, uniquename, primaryentity, stages: [{ id, name, entity }] }`.                                                                                         |
-| `BusinessProcessFlowInstance`  | `contract`  | `createInstance`: inserts `{ <pk>, businessprocessflowinstanceid, processid, activestageid, traversedpath, bpf_<primaryentity>id }`. Executes only when the instance table exists. No runtime path calls it. |
+A second instance needs the same privileges as a first one. The PreValidation steps on the Create run before the stored
+instance answers, and later steps do not. This order was not recorded. The bulk messages and an upsert were not recorded
+either: they store the row they are sent, after the same checks of its stage and path.
+
+A flow whose stages cannot be read (`BPF_DEFINITION_UNPARSED`, and no `processstage` rows) was not recorded. Its
+instances can be finished at any time, and a sent `traversedpath` is stored without a check. A stage is refused.
+
+`createInstance(api, workflowid, targetId)` (exported) does the same as `SetProcess`: it returns the stored instance of
+the record or inserts one, with the platform's admin identity, in a nested transaction. Inside an open write it joins
+that write and rolls back with it. The row goes through the records pipeline, so plug-in steps and write hooks run for
+it.
+
+`RetrieveProcessInstances`, `RetrieveActivePath` and `SetProcess` are answered by
+`mirage/lib/dataverse-misc-messages.mjs`.
+
+| Operation                      | Level       | Meaning                                                                                                                                                                                  |
+| ------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BusinessProcessFlowInventory` | `inventory` | Lists category-4 workflow rows as `{ workflowid, name, uniquename, primaryentity, stages: [{ id, name, entity }] }`.                                                                     |
+| `BusinessProcessFlowInstance`  | `contract`  | Instance rows `{ <pk>, businessprocessflowinstanceid, processid, activestageid, traversedpath, bpf_<primaryentity>id }`, made and checked as above. Only when the instance table exists. |
 
 **Inventory / contract.**
 
@@ -748,35 +842,42 @@ that `createInstance` writes. `SetProcess` answers 501 (see below).
   `{ "stages": [{ "stageid", "stagename", "entityname"? }] }`, or XAML with `stage` elements that carry `stageid` (or
   `id`) and `stagename` (or `name`). A stage without an entity takes the flow's primary entity. A flow without a simple
   list has `stages: []`.
-- A `beforeWrite` hook on each instance table (a table named by the `uniquename` of a category-4 flow) checks a write
-  that sets `activestageid`. The stage must belong to the instance's process: it is a stage of the simple stage list, or
-  a `processstage` row with that `processid`. Otherwise the write answers `400 InvalidRequest` with inner code
-  `0x80040203` and changes nothing. An update that moves the instance sets `traversedpath` to comma-separated stage ids:
-  a stage new to the path is appended, and a stage already on the path truncates the path after it. A `traversedpath`
-  that the same write carries is replaced. The refusal code and the path format are assumed; no native capture is cited.
-- Finish, abandon and reactivate (`statecode` and `statuscode` of an instance) are not modelled. There is no `moveStage`
-  operation.
+- The stages of a flow are those of the simple stage list, then its other `processstage` rows. A flow without a simple
+  stage list gets no instance by itself, because its first stage is not known.
+
+These cases are not recorded, so the rules are local:
+
+- With several active flows, the first is the one with the lowest `processorder`, then the first stored one. The
+  recording did not look at the security roles of a flow, and Mirage does not either.
+- A flow with branches: a move forward adds every stage of the list between the two, also those of another branch.
+- `CreateMultiple` and an upsert do not look for a stored instance of the record.
+- `SetProcess` was recorded as an administrator. Mirage asks for write on the row and create on the instance table.
+- Rows that are in the store when Mirage starts get no instance.
+
+Notes:
+
 - `createInstance` does not create `processstage` rows. `RetrieveActivePath` reads those rows, so an instance whose
   stages are not in the store has an empty path.
-- Instances take the store defaults for `statecode` (0) and `statuscode` (1), and no operation here sets them. The store
-  stamps `createdon` and `modifiedon` as for any created row.
+- The store stamps `createdon` and `modifiedon` as for any created row.
 
 **Diagnostics.** Each fires once per flow (per code and workflow id) until reset.
 
-| Code                         | When                                                                                                                                      |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `BPF_DEFINITION_UNPARSED`    | A category-4 flow has no primary entity or no simple stage list. Its `stages` is `[]`. Reported by the inventory and by `createInstance`. |
-| `BPF_DEFINITION_MISSING`     | `createInstance` names a workflow id that is not a category-4 row. Creates nothing.                                                       |
-| `BPF_DEFINITION_NOT_ACTIVE`  | `createInstance` names a flow whose `statecode` is not activated. Creates nothing.                                                        |
-| `BPF_INSTANCE_TABLE_MISSING` | No mapping exists for the flow's `uniquename`. `createInstance` returns `null` and creates nothing.                                       |
+| Code                         | When                                                                                                                                           |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BPF_DEFINITION_UNPARSED`    | A category-4 flow has no primary entity or no simple stage list. Its `stages` is `[]`. Reported by the inventory and when an instance is made. |
+| `BPF_DEFINITION_MISSING`     | `createInstance` names a workflow id that is not a category-4 row. Creates nothing.                                                            |
+| `BPF_DEFINITION_NOT_ACTIVE`  | `createInstance` names a flow whose `statecode` is not activated. Creates nothing.                                                             |
+| `BPF_INSTANCE_TABLE_MISSING` | No mapping exists for the flow's `uniquename`. `createInstance` returns `null` and creates nothing.                                            |
 
 `createInstance` throws a `TypeError` when the target id is not a GUID (a programming error, not a Dataverse answer).
 
 **Pack override.** None in this module. The existing `dataverseMessages` seam (`addonHandlers`) replaces the
 `SetProcess` default.
 
-**Messages.** `SetProcess` answers `501 NotImplemented`, inner code `0x80040216`, "SetProcess is for internal use only
-and is not simulated." A pack `dataverseMessages.SetProcess` handler replaces that answer.
+**Messages.** `SetProcess` without a new process answers 204 and changes nothing. It answers `501 NotImplemented`, inner
+code `0x80040216`, "SetProcess is for internal use only and is not simulated." when Mirage cannot start the flow: it is
+not active, has no simple stage list or no instance table, runs on another table, or only `NewProcessInstance` is sent. A
+pack `dataverseMessages.SetProcess` handler replaces the answer.
 
 **Limits.** The instance primary key is `businessprocessflowinstanceid` unless the mapping names an `idColumn`, and the
 lookup to the record is `bpf_<primaryentity>id`. A flow whose stage list has another layout has `stages: []` and reports

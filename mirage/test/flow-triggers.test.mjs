@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of row-triggered flow runs, their filters and activation; no recording of a hosted run is cited
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -191,7 +192,7 @@ test('Explicit mock/disabled choices do not require original activation or backe
   assert.ok(notes.some((n) => n.code === 'FLOW_TRIGGER_ACTIVATION_OVERRIDE'));
   assert.equal(workflow.active, false);
 });
-test('Empty source select list means no filter; lookup fields and unknown kinds do not become scalar filters', async (t) => {
+test('Empty source select list means no filter, a cleared lookup counts as a written column, and an unknown column fails', async (t) => {
   const { store, runner, workflow, notes } = setup(t, { filter: '' }),
     parameters = workflow.definition.properties.definition.triggers.row.inputs.parameters;
   parameters['subscriptionRequest/filteringattributes'] = '';
@@ -200,15 +201,16 @@ test('Empty source select list means no filter; lookup fields and unknown kinds 
   await store.update('widget', row.widgetid, { description: 'No select filter' }, { admin: true });
   await runner.drain();
   assert.equal(store.snapshot().tables.audit.length, 2);
+  // A lookup among the select columns counts, also when it is cleared (recorded on hosted flows, 2026-12-24, two runs).
   parameters['subscriptionRequest/filteringattributes'] = 'parentid';
   await store.update('widget', row.widgetid, { parentid: null }, { admin: true });
   await runner.drain();
-  assert.equal(store.snapshot().tables.audit.length, 2);
+  assert.equal(store.snapshot().tables.audit.length, 3);
   parameters['subscriptionRequest/filteringattributes'] = 'unknown';
   await store.update('widget', row.widgetid, { unknown: 'No metadata' }, { admin: true });
   await runner.drain();
   assert.ok(notes.some((n) => n.code === 'FLOW_TRIGGER_FAILED' && /field kind/.test(n.error.message)));
-  assert.equal(store.snapshot().tables.audit.length, 2);
+  assert.equal(store.snapshot().tables.audit.length, 3);
 });
 
 test('committed Dataverse trigger conditions filter before flow history or connector effects without rolling back the source row', async (t) => {
@@ -237,4 +239,35 @@ test('committed Dataverse trigger conditions filter before flow history or conne
   assert.equal(store.state.tables.audit.length, 1);
   assert.equal(runs.list().length, 1);
   assert.ok(notes.some((note) => note.code === 'FLOW_TRIGGER_FAILED' && note.error.code === 'LocalFlowExpression'));
+});
+// @test-kind contract: a job whose start is not committed stays Ready and runs again (lib/committed-work.mjs)
+test('A run whose start cannot be committed runs once when its job is tried again', async (t) => {
+  const { store, runner, notes } = setup(t);
+  const runs = createHostFlowRuns({ store, flowOf: () => null });
+  runs.attach({ store });
+  t.after(() => runs.close());
+  const transact = store.transact.bind(store);
+  let failures = 0;
+  store.transact = (fn, options) =>
+    transact(async () => {
+      const result = await fn();
+      if (!options?.nested && !failures && runs.list({}).some((run) => run.status === 'Running')) {
+        failures++;
+        throw new Error('Invented commit failure');
+      }
+      return result;
+    }, options);
+  await store.create('widget', { title: 'Allowed' }, { admin: true });
+  await runner.drain();
+  assert.equal(failures, 1);
+  assert.deepEqual(
+    notes.filter((n) => n.code === 'FLOW_TRIGGER_QUEUE_FAILED').map((n) => n.error.message),
+    ['Invented commit failure'],
+  );
+  assert.equal(store.state.tables.audit.length, 1);
+  assert.deepEqual(
+    runs.list({}).map((run) => run.status),
+    ['Succeeded'],
+  );
+  assert.equal(store.tableRows('asyncoperation').filter((job) => job.statecode === 0).length, 0);
 });

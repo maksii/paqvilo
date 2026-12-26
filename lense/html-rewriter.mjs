@@ -14,8 +14,14 @@ import { racyStat } from './file-cache.mjs';
 import { readLocalFile } from './local-file.mjs';
 import { diffLines } from './line-diff.mjs';
 import { urlKey, sourceText, createSourceReader, isSourceFile, indexingPass, isPageSource } from './portal-model.mjs';
-import { applyRenderEdits, finalizePortalProvenance } from '../mirage/lib/render-provenance.mjs';
+import { applyRenderEdits, finalizePortalProvenance, TOOLKIT_MARKUP } from '../mirage/lib/render-provenance.mjs';
+import { antiXssHtmlEncode, htmlDecode, htmlEncode } from '../mirage/lib/liquid-dotnet.mjs';
 import { alignDocument, scanLiquidTokens as liquidTokens } from './response-alignment.mjs';
+
+// A local Mirage marks the elements of its documents with their sources. The overlay names elements itself, and a
+// mark inside a start tag would keep that tag, and its line, from matching the source that wrote it.
+const SOURCE_MARKS = new RegExp(String.raw` (?:${TOOLKIT_MARKUP.annotations.join('|')})="[\w-]{1,64}"`, 'g');
+const withoutSourceMarks = (text, html = true) => (html ? text.replace(SOURCE_MARKS, '') : text);
 
 /** URL prefix of everything the overlay answers itself; nothing under it exists on the portal. */
 export const LOCAL_PREFIX = '/__paqvilo/';
@@ -589,6 +595,11 @@ function markLogicRange(normalized, lines, starts, from, to) {
 }
 
 function liquidTokenEnd(normalized, start, delimiter) {
+  // A tag ends at its first end mark, also inside a quoted text (Mirage liquid-engine.mjs).
+  if (delimiter === '%}') {
+    const close = normalized.indexOf(delimiter, start + 2);
+    return close < 0 ? normalized.length : close;
+  }
   let quote = null;
   let end = start + 2;
   for (; end < normalized.length; end++) {
@@ -740,7 +751,7 @@ function buildPattern(baseLines, hunk, before, after) {
   };
 }
 
-/** All non-overlapping matches of `pattern` in LF-normalised `text` (at most `max`). */
+// The next occurrence of `lit` at or after `pos`; the last answer for each literal is remembered in `memo`.
 function nextLiteral(text, memo, lit, pos) {
   const cached = memo.get(lit);
   if (cached && cached.from <= pos && (cached.at < 0 || pos <= cached.at)) return cached.at;
@@ -760,7 +771,11 @@ function tightenMatch(tokens, text, start, match, first, next) {
   return { match, start };
 }
 
-function findMatches(pattern, text, max = Infinity) {
+/**
+ * All matches of `pattern` in LF-normalised `text` (at most `max`). They do not overlap, unless `overlapping` asks for
+ * every place the pattern stands at: two of three equal lines stand at two places that share a line.
+ */
+function findMatches(pattern, text, max = Infinity, overlapping = false) {
   const out = [];
   if (!pattern.anchored) return out;
   for (const piece of pattern.literal) if (!text.includes(piece)) return out;
@@ -783,7 +798,7 @@ function findMatches(pattern, text, max = Infinity) {
     // the real one. Keep the tightest match: the last start that still ends at the same place.
     ({ match, start } = tightenMatch(tokens, text, start, match, first, next));
     out.push(match);
-    from = Math.max(match.end, start + 1);
+    from = overlapping ? start + 1 : Math.max(match.end, start + 1);
   }
   return out;
 }
@@ -797,6 +812,10 @@ function findMatches(pattern, text, max = Infinity) {
     const found = next(tok.lit, state.pos);
     if (found < 0 || found - state.pos > MAX_VALUE_LENGTH) return false;
     const value = text.slice(state.pos, found);
+    // A value that fills an attribute ends at its closing quote: text beyond it is another tag's.
+    const quote = tok.lit[0];
+    if ((quote === '"' || quote === "'") && text.startsWith('=' + quote, state.pos - 2) && value.includes(quote))
+      return false;
     if (state.values.has(state.pending) && state.values.get(state.pending) !== value) return false;
     state.values.set(state.pending, value);
     state.pos = found;
@@ -888,18 +907,38 @@ function externalScriptTag(m, src) {
   return `<${m[1]}${attrs} src="${inlineScriptUrl(src.rel)}"></${m[1]}>`;
 }
 
+// How many of the ascending `values` are below `limit`.
+function countBelow(values, limit) {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid] < limit) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 // The tags an edit replaces; for a change of text only, the tag it stands in.
 function editBindings(edit, starts, aligned) {
-  const bindings = starts
-    .filter((start) => start >= edit.start && start < edit.end)
-    .map((start) => aligned.byStart.get(start));
-  if (bindings.length) return bindings;
-  let before = -1;
-  for (const start of starts) {
-    if (start >= edit.start) break;
-    before = start;
-  }
-  return before >= 0 ? [aligned.byStart.get(before)] : bindings;
+  const first = countBelow(starts, edit.start);
+  const inside = starts.slice(first, countBelow(starts, edit.end));
+  if (!inside.length && first > 0) inside.push(starts[first - 1]);
+  return inside.map((start) => aligned.byStart.get(start));
+}
+
+/**
+ * The place of an edit whose tags no source is named for, between two tags of one other source: that source's binding,
+ * else undefined. A line that the page shows elsewhere for certain has only a look-alike there.
+ */
+function enclosingForeign(edit, bindings, { named, mine }) {
+  const ofFile = (binding) => [binding.sourceRefId, ...(binding.sourceRefIds ?? [])].some((id) => mine(id));
+  if (!bindings.length || bindings.some((binding) => binding.mapping === 'aligned' || ofFile(binding)))
+    return undefined;
+  const at = countBelow(named.starts, edit.start);
+  const before = named.bindings[at - 1];
+  const after = named.bindings[countBelow(named.starts, edit.end)];
+  return before && after && before.sourceRefId === after.sourceRefId && !mine(before.sourceRefId) ? before : undefined;
 }
 
 const driftRel = (source) => (source.ref ?? source.file ?? source.id).replaceAll('\\', '/');
@@ -929,14 +968,25 @@ function notePatchedCounts(counts, applied) {
 
 const hasLiquid = (text) => text.includes('{{') || text.includes('{%');
 
+// The places where the page differs from the baseline, by source: their starts in order, and how far the places up to
+// each one reach.
+function servedPlaces(against) {
+  const places = new Map();
+  for (const { sourceRefId, served } of [...against].sort((a, b) => a.served.start - b.served.start)) {
+    if (!places.has(sourceRefId)) places.set(sourceRefId, { starts: [], reach: [] });
+    const { starts, reach } = places.get(sourceRefId);
+    starts.push(served.start);
+    reach.push(Math.max(served.end, reach.at(-1) ?? 0));
+  }
+  return places;
+}
+
 // Whether the page differs from the baseline at the place of a difference as well.
-const servedElsewhere = (against, difference) =>
-  against.some(
-    (other) =>
-      other.sourceRefId === 'baseline:' + difference.sourceRefId &&
-      other.served.start <= difference.served.end &&
-      difference.served.start <= other.served.end,
-  );
+function servedElsewhere(places, { sourceRefId, served }) {
+  const other = places.get('baseline:' + sourceRefId);
+  const last = other ? countBelow(other.starts, served.end + 1) - 1 : -1;
+  return last >= 0 && other.reach[last] >= served.start;
+}
 
 // The edit that puts the text of a changed file where the page differs from it.
 function literalEdit(difference, own, changed, text) {
@@ -1024,6 +1074,23 @@ function collectDrift(body, scope, aligned, stand, { settled, unrooted }) {
   return { files, places, truncated };
 }
 
+/**
+ * Adds the edits of one hunk to `edits`. Two lines of a file that hold the same text and are changed alike find the same
+ * place: it is changed once (`laid` keeps the places by what they become).
+ */
+function addEdits(edits, added, alike, laid) {
+  for (const edit of added) {
+    const key = JSON.stringify([edit.start, edit.end, edit.text]);
+    if (alike && laid.has(key)) continue;
+    laid.add(key);
+    edits.push(edit);
+  }
+}
+
+/** Whether the page shows a tag of the changed file (`view` of #patchView). */
+const showsFile = ({ aligned, mine }) =>
+  [...aligned.byStart.values()].some((binding) => binding.mapping === 'aligned' && mine(binding.sourceRefId));
+
 // Whether the outer tags of a file (as the ids name it) are found in the page: true, false, or undefined when no
 // coverage row says.
 function rootedState(aligned, ids) {
@@ -1083,17 +1150,88 @@ function prepareLogicHunk(oldCore, added, { where, place, baseText, otherLanguag
   };
 }
 
-// A text field (encoding 'html-text', a page title) stands in the page HTML-encoded, as Mirage's document shell writes
-// it into <title> (inferred: no hosted capture of a title holding markup). Its changes are matched and laid over in
-// that form.
+// A text field (encoding 'html-text', a page title) is compared as text. Hosted pages write its characters in more than
+// one form: <title> holds numeric references from U+0370 up, a heading that prints the title holds the characters
+// themselves, an attribute of a server control holds &#32; for a space. So both sides are brought to one form, the
+// source here and the page in referenceView: every character as itself, only the five markup characters as references.
+// Markup of the page can therefore never match a text that spells the same.
 const TEXT_ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const encodeMarkup = (text) => text.replace(/[&<>"']/g, (c) => TEXT_ENTITIES[c]);
 function renderedText(src, text) {
-  return src.encoding === 'html-text' && typeof text === 'string'
-    ? text.replace(/[&<>"']/g, (c) => TEXT_ENTITIES[c])
-    : text;
+  return src.encoding === 'html-text' && typeof text === 'string' ? encodeMarkup(text) : text;
 }
 
-function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
+const LINE_BREAK_REFERENCE = '&#(?:13|x0*d);(?:&#(?:10|x0*a);)?';
+const CHARACTER_REFERENCE = new RegExp(String.raw`${LINE_BREAK_REFERENCE}|&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);`, 'gi');
+
+/** The normalised page text with its character references brought to the form of renderedText, and the way back. */
+function referenceView(page) {
+  let text = '';
+  let last = 0;
+  // Where each replaced reference ends, in the view and in the page.
+  const ends = [];
+  const pageEnds = [];
+  for (const { 0: reference, index } of page.matchAll(CHARACTER_REFERENCE)) {
+    const plain = encodeMarkup(htmlDecode(reference).replace(/\r\n?/, '\n'));
+    // An unknown name stays the text it is; a markup character in its usual form needs no change.
+    if (plain === reference || htmlDecode(reference) === reference) continue;
+    text += page.slice(last, index) + plain;
+    last = index + reference.length;
+    ends.push(text.length);
+    pageEnds.push(last);
+  }
+  text += page.slice(last);
+  const inPage = (offset) => {
+    const at = countBelow(ends, offset + 1) - 1;
+    return at < 0 ? offset : pageEnds[at] + offset - ends[at];
+  };
+  return { text, inPage };
+}
+
+// The text of the document's <title> that `offset` stands in, up to that offset; null outside it. The <title> of an
+// icon comes later in the page and is not it.
+function titleTextBefore(page, offset) {
+  const open = page.lastIndexOf('<', offset - 1);
+  const text = /^<title(?:\s[^>]*)?>([^>]*)$/i.exec(page.slice(open, offset))?.[1];
+  return text !== undefined && page.search(/<title[\s>]/i) === open ? text : null;
+}
+
+/**
+ * Whether a match is a whole line of the title in <title>. The hosted element holds line breaks and tabs around the
+ * title, so a short one ("Home") is not next to the tag.
+ */
+function fillsTitle(page, match) {
+  const before = titleTextBefore(page, match.start);
+  if (before === null) return false;
+  const space = before.slice(before.trimEnd().length);
+  if (space !== before && !space.includes('\n')) return false;
+  return page[match.end - 1] === '\n' || /^[^\S\n]*(?:[<\n]|$)/.test(page.slice(match.end));
+}
+
+/**
+ * How a place of the page writes text, told from the text it holds now (`start` to `end`): a function from the form of
+ * renderedText to the place's form, with the line break it uses. Null where the place writes characters as themselves.
+ * The encoders are the hosted ones: Microsoft AntiXSS for <title> and server controls (attributes with &#32; for a
+ * space), WebUtility.HtmlEncode for the Liquid filter escape.
+ */
+function referenceForm(page, start, end) {
+  const served = page.slice(start, end);
+  const references = [...served.matchAll(CHARACTER_REFERENCE)].map(([reference]) => htmlDecode(reference));
+  const written = references.filter((char) => !Object.hasOwn(TEXT_ENTITIES, char) && !char.startsWith('&'));
+  if (!written.length && (titleTextBefore(page, start) === null || /[\u0370-\u{10ffff}]/u.test(served))) return null;
+  const eol = written.some((char) => char.startsWith('\r')) ? '\r\n' : '\n';
+  let encode = antiXssHtmlEncode;
+  if (written.includes(' ')) encode = (text) => antiXssHtmlEncode(text).replaceAll(' ', '&#32;');
+  else if (written.some((char) => /[\u00a1-\u00ff]/.test(char))) encode = htmlEncode;
+  return { eol, write: (text) => encode(htmlDecode(text)) };
+}
+
+// With less literal text than this a change is not looked for in a page.
+const LEAST_WEIGHT = 3;
+// A page title of one or two characters is found by its element: <title> holds nothing else on that line.
+const leastWeightOf = (src) => (src.encoding && src.pageField ? 1 : LEAST_WEIGHT);
+
+function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages, leastWeight) {
   const oldCore = baseLines.slice(hunk.aStart, hunk.aEnd);
   const added = newLines.slice(hunk.bStart, hunk.bEnd);
   const where = `line ${hunk.bStart + 1}`;
@@ -1118,8 +1256,8 @@ function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
     otherLanguages.some((text) => findMatches(pattern, text).some((match) => standsAlone(pattern, text, match)));
   const good = () =>
     pattern.anchored &&
-    pattern.weight >= 3 &&
-    findMatches(pattern, baseText, 2).length === 1 &&
+    pattern.weight >= leastWeight &&
+    findMatches(pattern, baseText, 2, true).length === 1 &&
     !sharedLanguageAnchor();
   let unique = good();
   let turn = 0;
@@ -1130,14 +1268,39 @@ function prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages = []) {
     pattern = buildPattern(baseLines, hunk, before, after);
     unique = good();
   }
-  if (!pattern.anchored || pattern.weight < 3) return { where, error: noAnchorReason(baseText, baseLines, hunk) };
+  if (!pattern.anchored || pattern.weight < leastWeight)
+    return { where, error: noAnchorReason(baseText, baseLines, hunk) };
   if (sharedLanguageAnchor())
     return {
       where,
       error:
         'the literal anchor also occurs in another localized Value or language source; the portal language cannot be determined safely from this response',
     };
-  return { where, ...place, pattern, added, unique };
+  return { where, ...place, pattern, added, unique, ...(unique ? {} : twinPlaces(baseLines, hunk, pattern, baseText)) };
+}
+
+// The other places of the baseline that hold the text of a changed line which is not unique in its file: their first
+// lines, and their offsets in the text as committed.
+function twinPlaces(baseLines, hunk, pattern, baseText) {
+  const starts = [0];
+  for (const line of baseLines) starts.push(starts.at(-1) + lineKey(line).length);
+  const twinLines = findMatches(pattern, baseText, Infinity, true)
+    .map((match) => lineAtOffset(starts, starts, match.core))
+    .filter((line) => line !== hunk.aStart);
+  return { twinLines, twins: twinLines.map((line) => baseLines[line]?.sourceStart ?? Number.MAX_SAFE_INTEGER) };
+}
+
+// Whether every other place of the file with the text of hunk `index` is changed in the same way: whichever of them
+// the page shows, the change is the same.
+function changedAlike(baseLines, newLines, hunks, index, twinLines) {
+  const change = (hunk) =>
+    JSON.stringify([
+      baseLines.slice(hunk.aStart, hunk.aEnd).map(lineKey),
+      newLines.slice(hunk.bStart, hunk.bEnd).map(lineKey),
+    ]);
+  const byLine = new Map(hunks.map((hunk) => [hunk.aStart, hunk]));
+  const own = change(hunks[index]);
+  return twinLines.every((line) => byLine.has(line) && change(byLine.get(line)) === own);
 }
 
 /** A single changed literal gap may share a line with unchanged server-rendered logic. */
@@ -1181,7 +1344,8 @@ function prepareLiteralSegment(oldLines, newLines, baseText, otherLanguages) {
     anchored: !!oldText,
     weight: oldText.replace(/\s+/g, '').length,
   };
-  if (!pattern.anchored || pattern.weight < 3 || findMatches(pattern, baseText, 2).length !== 1) return null;
+  if (!pattern.anchored || pattern.weight < LEAST_WEIGHT || findMatches(pattern, baseText, 2, true).length !== 1)
+    return null;
   if (otherLanguages.some((text) => findMatches(pattern, text).some((match) => standsAlone(pattern, text, match))))
     return null;
   const gapStart = after.gaps
@@ -1220,6 +1384,23 @@ function normalise(html) {
     return offset + lo;
   };
   return { text, original, crlf: removed.length * 2 > text.split('\n').length - 1 };
+}
+
+/**
+ * The page as a patch is matched against it, the way back to offsets of the response, and the line break it uses. A
+ * text field sees the page in the form of renderedText; `formOf` says how the place of a match writes text.
+ */
+function pageText(html, patch) {
+  const { text, original, crlf } = normalise(html);
+  const eol = crlf ? '\r\n' : '\n';
+  if (patch.encoding !== 'html-text') return { text, original, eol };
+  const { text: view, inPage } = referenceView(text);
+  return {
+    text: view,
+    original: (offset) => original(inPage(offset)),
+    eol,
+    formOf: (match) => referenceForm(text, inPage(match.start), inPage(match.end)),
+  };
 }
 
 // ---- rewriter
@@ -1356,6 +1537,8 @@ export class HtmlRewriter {
     this.blocks = [];
     /** markup files with a prepared patch */
     this.patches = [];
+    /** the same changes for the places that write a value with character references (#prepareReferencePatch) */
+    this.referencePatches = [];
     /** every markup source that differs from the baseline, with the baseline's text: [{...src, baseText}] */
     this.changedMarkup = [];
     /** changes that cannot be previewed locally: [{rel, reason}] */
@@ -1482,7 +1665,16 @@ export class HtmlRewriter {
     if (markupKinds.has(src.kind) && isChanged && !this.disabled.has(src.rel)) {
       const text = read(src);
       if (text != null) this.#preparePatch(src, text, baseOf(src));
+      this.#prepareReferencePatch(src, text, baseOf(src));
     }
+  }
+
+  // The value of a snippet or record field can stand in the page as text as well: a server control writes a web link's
+  // name into title="…" and a snippet into an element with character references. Those places get a patch of their own.
+  #prepareReferencePatch(src, text, base) {
+    if (src.encoding || !['content-snippet', 'metadata-markup'].includes(src.kind)) return;
+    if (text == null || base == null || hasLiquid(text) || hasLiquid(base)) return;
+    this.#preparePatch({ ...src, encoding: 'html-text', referencesOnly: true }, encodeMarkup(text), encodeMarkup(base));
   }
 
   #refreshBlockSource(src, isChanged, state) {
@@ -1592,17 +1784,19 @@ export class HtmlRewriter {
         ? []
         : this.model.inlineSources
             .filter((other) => other !== src && differentLocalizedVariants(src, other))
-            .map((other) => renderedText(other, this.baselineReader(other)))
+            .map((other) => renderedText(src, this.baselineReader(other)))
             .filter((value) => value != null)
             .map(normEol);
     const prepared = [];
-    for (const hunk of hunks) {
-      const p = prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages);
-      if (p.error) this.unsupported.push({ rel: src.rel, reason: `${p.where}: ${p.error}` });
-      else prepared.push(p);
+    for (const [index, hunk] of hunks.entries()) {
+      const p = prepareHunk(baseLines, newLines, hunk, baseText, otherLanguages, leastWeightOf(src));
+      if (p.twinLines) p.alike = changedAlike(baseLines, newLines, hunks, index, p.twinLines);
+      if (!p.error) prepared.push(p);
+      // The patch of the value itself has said so.
+      else if (!src.referencesOnly) this.unsupported.push({ rel: src.rel, reason: `${p.where}: ${p.error}` });
     }
     if (prepared.length)
-      this.patches.push({
+      (src.referencesOnly ? this.referencePatches : this.patches).push({
         ...src,
         hunks: prepared,
         contentRevision: createHash('sha256').update(text).digest('hex'),
@@ -1665,6 +1859,7 @@ export class HtmlRewriter {
     // The export's own view of the document, when the session has one: which script and style elements a markup
     // source wrote, and (for a changed markup file) whether a place in the document is that file's or another's.
     const scope = sourceIndex && html ? { index: sourceIndex, route: pageKey(urlPath, this.model) } : null;
+    body = withoutSourceMarks(body, html);
     // The response as the portal sent it against what the baseline says the portal has.
     const served = scope ? this.#servedState(body, scope) : null;
     const markupBlocks = served && this.blocks.length ? served.markupBlocks : null;
@@ -2078,8 +2273,10 @@ export class HtmlRewriter {
     return whole;
   }
 
-  #appendPatchLiteral(rendered, text, from, line, sourceRef, state) {
-    if (text && sourceRef)
+  #appendPatchLiteral(rendered, source, from, line, sourceRef, state) {
+    const text = state.write(source);
+    // Text written with references has no character-by-character place in the source.
+    if (text && sourceRef && text.length === source.length)
       state.intervals.push({
         start: state.outputOffset + rendered.length,
         end: state.outputOffset + rendered.length + text.length,
@@ -2096,42 +2293,64 @@ export class HtmlRewriter {
     for (const output of line.outputs) {
       rendered = this.#appendPatchLiteral(rendered, line.text.slice(at, output.index), at, line, sourceRef, state);
       at = output.index + output.text.length;
-      rendered += this.#patchValue(output.text, output.expr, match, state);
+      rendered += state.write(this.#patchValue(output.text, output.expr, match, state));
     }
     rendered = this.#appendPatchLiteral(rendered, line.text.slice(at), at, line, sourceRef, state);
-    const result = rendered + (line.eol ? eol : '');
+    const result = rendered + (line.eol ? state.write(eol) : '');
     state.outputOffset += result.length;
     return result;
   }
 
-  #renderPatchReplacement(hunk, match, sourceRef, eol) {
-    const state = { unresolved: null, unresolvedLanguage: false, intervals: [], outputOffset: 0 };
+  #renderPatchReplacement(hunk, match, sourceRef, eol, write = (text) => text) {
+    const state = { write, unresolved: null, unresolvedLanguage: false, intervals: [], outputOffset: 0 };
     let replacement = '';
     for (const line of hunk.added) replacement += this.#renderAddedLine(line, match, sourceRef, eol, state);
     return { replacement, ...state };
   }
 
-  #patchHunkEdits(patch, hunk, { text, original, eol }, sourceRef, notes, locate = null) {
-    const all = findMatches(hunk.pattern, text);
-    if (!all.length) return [];
-    let found = all.filter((match) => standsAlone(hunk.pattern, text, match));
-    if (!found.length) return [];
-    if ((!hunk.unique || hunk.literalSegment) && found.length > 1) {
-      // The text stands in the page more than once. Where the export's view of the page shows which of those places
-      // this line of this file wrote, the change goes there; otherwise nowhere.
-      const placed = locate ? locate(found, hunk, original) : [];
-      if (!placed.length) {
+  /**
+   * The matches of a hunk this line of this file wrote. Its text can stand in the page more than once, or in the file
+   * (another branch of a condition that prints the same markup around another value). Where the export's view of the
+   * page shows which of those places the line wrote, the change goes there; otherwise nowhere, with a note.
+   */
+  #ownMatches(patch, hunk, found, original, notes, { locate, absent }) {
+    const certain = (hunk.unique || hunk.alike) && !(hunk.literalSegment && found.length > 1);
+    if (!found.length || certain) return found;
+    const { placed, unsure } = locate?.(found, hunk, original) ?? { placed: [], unsure: 0 };
+    if (placed.length) {
+      if (unsure)
         notes.push({
           rel: patch.rel,
-          reason: `${hunk.where}: the surrounding text occurs ${found.length} times in the page, change not applied`,
+          reason: `${hunk.where}: changed in ${placed.length} of ${placed.length + unsure} places; for the others the page does not show that this line wrote them`,
         });
-        return [];
-      }
-      found = placed;
+      return placed;
     }
+    // One look-alike in a page that shows nothing of this file is another source's text: no word about it.
+    if (found.length === 1 && absent()) return [];
+    notes.push({
+      rel: patch.rel,
+      reason:
+        found.length > 1
+          ? `${hunk.where}: the surrounding text occurs ${found.length} times in the page, change not applied`
+          : `${hunk.where}: the same text stands at several places of this file and the page does not show that this one wrote it, change not applied`,
+    });
+    return [];
+  }
+
+  #patchHunkEdits(patch, hunk, { text, original, eol, formOf }, sourceRef, notes, places) {
+    let all = findMatches(hunk.pattern, text);
+    if (patch.referencesOnly) all = all.filter((match) => formOf(match));
+    if (!all.length) return [];
+    const alone = all.filter(
+      (match) =>
+        (hunk.pattern.weight >= LEAST_WEIGHT && standsAlone(hunk.pattern, text, match)) ||
+        (patch.encoding && fillsTitle(text, match)),
+    );
+    const found = this.#ownMatches(patch, hunk, alone, original, notes, places);
     const edits = [];
     for (const match of found) {
-      const rendered = this.#renderPatchReplacement(hunk, match, sourceRef, eol);
+      const form = formOf?.(match);
+      const rendered = this.#renderPatchReplacement(hunk, match, sourceRef, form?.eol ?? eol, form?.write);
       if (rendered.unresolved) {
         notes.push({
           rel: patch.rel,
@@ -2177,8 +2396,7 @@ export class HtmlRewriter {
     if (provenance)
       provenance.intervals = applyRenderEdits({ text: out, intervals: provenance.intervals }, acceptedEdits).intervals;
     const next = pieces.toReversed().join('');
-    if (hits)
-      applied.push({ kind: patch.kind, rel: patch.rel, action: `patched ${hits} change${hits > 1 ? 's' : ''}` });
+    if (hits) notePatchedCounts([[patch, hits]], applied);
     return next;
   }
 
@@ -2196,18 +2414,31 @@ export class HtmlRewriter {
     const own = this.#indexSource(scope.index, patch);
     if (!own || typeof patch.baseText !== 'string') return null;
     const baseline = 'baseline:' + own.id;
+    const extra = [{ id: baseline, text: patch.baseText, like: own.id }];
     let aligned;
     try {
-      aligned = alignDocument(out, scope.index, scope.route, {
-        extra: [{ id: baseline, text: patch.baseText, like: own.id }],
-      });
+      // The portal has the baseline: a tag both versions hold is the baseline's. Only where the page does not show the
+      // baseline's outer tags (the portal serves the changed ones already) may the working copy name tags as well.
+      aligned = alignDocument(out, scope.index, scope.route, { extra, exclude: [own.id] });
+      if (rootedState(aligned, [baseline]) !== true) aligned = alignDocument(out, scope.index, scope.route, { extra });
     } catch {
       return null;
     }
+    const bindings = [...aligned.byStart.values()];
+    const starts = [...aligned.byStart.keys()].sort((a, b) => a - b);
+    // The tags of the page that one source is named for.
+    const named = starts.filter((start) => aligned.byStart.get(start).mapping === 'aligned');
     return {
       aligned,
       baseline,
-      starts: [...aligned.byStart.keys()].sort((a, b) => a - b),
+      starts,
+      named: { starts: named, bindings: named.map((start) => aligned.byStart.get(start)) },
+      // The places of the baseline (offsets) whose tags the page shows. A tag the baseline holds in several identical
+      // places, shown fewer times than that, names no place.
+      shown: bindings
+        .filter((binding) => binding.mapping === 'aligned' && binding.sourceRefId === baseline && !binding.oneOf)
+        .map((binding) => binding.region.start)
+        .sort((a, b) => a - b),
       mine: (id) => id === own.id || id === baseline,
       // false: tags of the file are found, none of them one of its outer tags (the file is not shown to render here)
       rooted: rootedState(aligned, [own.id, baseline]),
@@ -2234,12 +2465,10 @@ export class HtmlRewriter {
     if (!edits.length) return out;
     edits.sort((a, b) => b.start - a.start || b.end - a.end);
     const { accepted, counts } = acceptLiteralEdits(edits, out.length, notes);
-    let next = out;
-    for (const change of accepted) next = next.slice(0, change.start) + change.text + next.slice(change.end);
-    if (provenance)
-      provenance.intervals = applyRenderEdits({ text: out, intervals: provenance.intervals }, accepted).intervals;
+    const { text, intervals } = applyRenderEdits({ text: out, intervals: provenance?.intervals ?? [] }, accepted);
+    if (provenance) provenance.intervals = intervals;
     notePatchedCounts(counts, applied);
-    return next;
+    return text;
   }
 
   // The stretches of the page that differ from a changed file and that its text is laid over (empty: none).
@@ -2259,7 +2488,7 @@ export class HtmlRewriter {
     // another version of that place: neither the baseline's nor the working copy's text is the page's there.
     let against;
     try {
-      against = this.#servedAlignment(out, scope).aligned.differences;
+      against = servedPlaces(this.#servedAlignment(out, scope).aligned.differences);
     } catch {
       return [];
     }
@@ -2341,7 +2570,8 @@ export class HtmlRewriter {
     if (!source) return null;
     let aligned;
     try {
-      ({ aligned } = this.#servedAlignment(body, scope, new Map([[sourceRefId, text ?? source.text]])));
+      const versions = new Map([[sourceRefId, text ?? source.text]]);
+      ({ aligned } = this.#servedAlignment(withoutSourceMarks(body), scope, versions));
     } catch {
       return null;
     }
@@ -2427,43 +2657,36 @@ export class HtmlRewriter {
   }
 
   /**
-   * Of several places where a changed line's text stands in the page, the ones this line wrote. A place that holds
-   * tags is this line's when those tags are the baseline's tags of exactly these lines. A place of text only is this
-   * line's when the tag before it is the last tag the baseline has before these lines.
+   * Of the places where a changed line's text stands in the page, the ones this line wrote. A place that holds tags is
+   * this line's when those tags are the baseline's tags of exactly these lines. A place of text only is this line's
+   * when the tag before it is the last tag shown that the baseline has before these lines, and no other place of the
+   * file with the same text follows that tag. `unsure` counts the other places whose tags are this file's, or printed by
+   * its Liquid code, without a line named for any of them.
    */
   #placedMatches(view, matches, hunk, original) {
-    if (!view) return [];
-    const { aligned, baseline, starts } = view;
+    if (!view) return null;
+    const { aligned, baseline, starts, shown } = view;
     const ofBaseline = (start) => {
       const binding = aligned.byStart.get(start);
-      // A tag the baseline holds in several identical places, shown fewer times than that, names no line.
-      return binding.mapping === 'aligned' && binding.sourceRefId === baseline && !binding.oneOf ? binding : null;
+      return binding?.mapping === 'aligned' && binding.sourceRefId === baseline && !binding.oneOf ? binding : null;
     };
-    let closest = -1;
-    for (const start of starts) {
-      const binding = ofBaseline(start);
-      if (binding && binding.region.start < hunk.baseStart) closest = Math.max(closest, binding.region.start);
-    }
-    return matches.filter((match) => {
-      const from = original(match.core);
-      const to = original(match.after);
-      const inside = starts.filter((start) => start >= from && start < to).map(ofBaseline);
-      if (inside.length)
-        return inside.every(
+    const tagBefore = (place) => shown[countBelow(shown, place) - 1] ?? -1;
+    const closest = tagBefore(hunk.baseStart);
+    const alone = closest >= 0 && !hunk.twins?.some((place) => tagBefore(place) === closest);
+    let unsure = 0;
+    const placed = matches.filter((match) => {
+      const first = countBelow(starts, original(match.core));
+      const inside = starts.slice(first, countBelow(starts, original(match.after)));
+      if (!inside.length) return alone && ofBaseline(starts[first - 1])?.region.start === closest;
+      const own = inside.map(ofBaseline);
+      if (own.some(Boolean))
+        return own.every(
           (binding) => binding && binding.region.start >= hunk.baseStart && binding.region.start < hunk.baseEnd,
         );
-      let before = null;
-      for (const start of starts) {
-        if (start >= from) break;
-        before = aligned.byStart.get(start);
-      }
-      return (
-        closest >= 0 &&
-        before?.mapping === 'aligned' &&
-        before.sourceRefId === baseline &&
-        before.region.start === closest
-      );
+      if (inside.every((start) => aligned.byStart.get(start).sourceRefId === baseline)) unsure++;
+      return false;
     });
+    return { placed, unsure };
   }
 
   #scopedEdits(view, patch, edits, scope, notes) {
@@ -2474,16 +2697,22 @@ export class HtmlRewriter {
     if (view.rooted === false) return [];
     // A page that shows nothing of this file has no place for its change: the look-alike text of another source is
     // left alone without a word. A page that shows the file is told where a change was held back.
-    const present = [...aligned.byStart.values()].some(
-      (binding) => binding.mapping === 'aligned' && mine(binding.sourceRefId),
-    );
+    const present = showsFile(view);
     const kept = [];
-    for (const edit of edits) {
-      const foreign = editBindings(edit, starts, aligned).find(
-        (binding) =>
-          (binding.mapping === 'aligned' && !mine(binding.sourceRefId)) ||
-          (binding.mapping === 'conflict' && binding.sourceRefIds.some(mine) && !binding.sourceRefIds.every(mine)),
-      );
+    const placed = edits.map((edit) => editBindings(edit, starts, aligned));
+    // The lines that the page shows this file wrote somewhere.
+    const proven = new Set();
+    placed.forEach((bindings, index) => {
+      if (bindings.some((binding) => binding.mapping === 'aligned' && mine(binding.sourceRefId) && !binding.oneOf))
+        proven.add(edits[index].where);
+    });
+    for (const [index, edit] of edits.entries()) {
+      const foreign =
+        placed[index].find(
+          (binding) =>
+            (binding.mapping === 'aligned' && !mine(binding.sourceRefId)) ||
+            (binding.mapping === 'conflict' && binding.sourceRefIds.some(mine) && !binding.sourceRefIds.every(mine)),
+        ) ?? (proven.has(edit.where) ? enclosingForeign(edit, placed[index], view) : undefined);
       if (!foreign) {
         kept.push(edit);
         continue;
@@ -2507,19 +2736,22 @@ export class HtmlRewriter {
     if (patch.pageUrl && urlKey(patch.pageUrl) !== pageKey(urlPath, this.model)) return out;
     // each file is applied to the result of the previous one, so two files changing the same
     // spot (a template line and the snippet printed on it) both take effect
-    const { text, original, crlf } = normalise(out);
-    const eol = crlf ? '\r\n' : '\n';
+    const page = pageText(out, patch);
     const edits = [];
+    const laid = new Set();
     // The export's view of this document, worked out once and only when a hunk or the scoping needs it.
     let view;
     const viewOf = () => {
       if (view === undefined) view = scope && isHtml ? this.#patchView(out, patch, scope) : null;
       return view;
     };
-    const locate = scope && isHtml ? (matches, hunk, at) => this.#placedMatches(viewOf(), matches, hunk, at) : null;
+    const places = {
+      locate: scope && isHtml ? (matches, hunk, at) => this.#placedMatches(viewOf(), matches, hunk, at) : null,
+      absent: () => /<[a-z]/i.test(patch.baseText ?? '') && viewOf() !== null && !showsFile(viewOf()),
+    };
     for (const hunk of patch.hunks) {
-      const hunkEdits = this.#patchHunkEdits(patch, hunk, { text, original, eol }, sourceRef, notes, locate);
-      for (const edit of hunkEdits) edits.push(edit);
+      const hunkEdits = this.#patchHunkEdits(patch, hunk, page, sourceRef, notes, places);
+      addEdits(edits, hunkEdits, hunk.alike, laid);
     }
     const scoped = scope && isHtml && edits.length ? this.#scopedEdits(viewOf(), patch, edits, scope, notes) : edits;
     return this.#applyPatchEdits(out, patch, scoped, applied, notes, provenance);
@@ -2528,7 +2760,7 @@ export class HtmlRewriter {
   #applyPatches(body, record, page) {
     const { scope = null, deployed = null } = page;
     let out = body;
-    for (const patch of this.patches) {
+    for (const patch of [...this.patches, ...this.referencePatches]) {
       let current = patch;
       const places = deployed?.size && scope ? deployed.get(this.#indexSource(scope.index, patch)?.id) : null;
       if (places?.length && typeof patch.baseText === 'string') {

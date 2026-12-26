@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT } from '../mirage/tool-registry.mjs';
+import { TOOL_SCHEMAS } from '../mirage/tool-options.mjs';
 import { boundedCommand, COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { routes } from './helpers/cli-inventory.mjs';
 import { operationBudget } from './helpers/operation-budget.mjs';
 import { tempDirSync } from './fixture.mjs';
 
@@ -28,6 +30,50 @@ const run = (t, args) => {
   return command;
 };
 const commandBatch = (commands) => ({ timeout: operationBudget(commands, COMMAND_HANG_GUARD_MS) });
+
+const invalidHelp = [
+  ['dataverse --help --invented-bogus', /--invented-bogus/],
+  ['lense model-driven dev --event-cursor 0 --help', /--event-cursor.*model-driven dev/],
+  ['mirage render --rows 1 --help', /--rows.*mirage render/],
+  ['mirage data bad --help', /bad.*generate/],
+  ['mirage trace bad --help', /bad.*spans/],
+  ['mirage baseline-suite bad --help', /bad.*compare/],
+];
+test(
+  'selected help validates action and option names without running the operation',
+  commandBatch(invalidHelp.length + 4),
+  async (t) => {
+    for (const [command, message] of invalidHelp) {
+      const { status, stdout, stderr } = await run(t, command.split(' '));
+      assert.equal(status, 1, command);
+      assert.equal(stdout, '', command);
+      assert.match(stderr, message, command);
+    }
+    const agent = await run(t, ['lense', 'agent', 'bad', '--help']);
+    assert.equal(agent.status, 1);
+    assert.equal(agent.stderr, '');
+    assert.match(JSON.parse(agent.stdout).error.message, /bad.*sessions/);
+    const dev = await run(t, ['lense', 'dev', '--help', '--json']);
+    assert.equal(dev.status, 0, dev.stderr);
+    assert.equal(dev.stderr, '');
+    assert.match(JSON.parse(dev.stdout).usage, /Usage: paqvilo lense dev/);
+    const analyze = await run(t, [
+      'analyze',
+      '--analysis-limit',
+      'bytes=200',
+      '--analysis-limit',
+      'files=10',
+      '--help',
+    ]);
+    assert.equal(analyze.status, 0, analyze.stderr);
+    assert.equal(analyze.stderr, '');
+    assert.match(analyze.stdout, /--analysis-limit CEILING=N/);
+    const overview = await run(t, ['dataverse', '--help', '--json']);
+    assert.equal(overview.status, 0, overview.stderr);
+    assert.equal(overview.stderr, '');
+    assert.match(overview.stdout, /paqvilo dataverse/);
+  },
+);
 
 // Every command group with subcommands, and the word that names one of its valid subcommands in the message.
 const UNKNOWN_COMMANDS = [
@@ -216,5 +262,55 @@ test(
     assert.match(list.stdout, /^paqvilo lense list/);
     assert.equal(events.status, 0, events.stderr);
     assert.equal(JSON.parse(events.stdout).command, 'help');
+  },
+);
+
+// Every command of the CLI, so that one added later is held to the same contract.
+test(
+  'every command answers an unknown option beside --help --json with one JSON document and an empty error stream',
+  commandBatch(routes.length),
+  async (t) => {
+    const results = await Promise.all(
+      routes.map((route) => run(t, [...route.split(' '), '--invented-bogus', '--help', '--json'])),
+    );
+    for (const [index, route] of routes.entries()) {
+      const { status, stdout, stderr } = results[index];
+      assert.equal(stderr, '', route);
+      assert.equal(status, usageExit(route.split(' ')), `${route}: ${stdout}`);
+      const document = JSON.parse(stdout);
+      assert.deepEqual([document.schemaVersion, document.ok], [1, false], route);
+      assert.equal((document.error ?? document.errors[0]).code, 'unsupported_option', route);
+    }
+  },
+);
+
+// The commands whose --json formats their help alone.
+const JSON_HELP_ONLY = [
+  'demo',
+  ...Object.entries(TOOL_SCHEMAS)
+    .filter(([, schema]) => !schema.json)
+    .map(([name]) => name),
+];
+
+test(
+  '--json without --help is refused the same way by every command whose --json formats its help alone',
+  commandBatch(JSON_HELP_ONLY.length + 2),
+  async (t) => {
+    assert.equal(JSON_HELP_ONLY.length, 8);
+    const results = await Promise.all(JSON_HELP_ONLY.map((name) => run(t, ['mirage', name, '--json'])));
+    for (const [index, name] of JSON_HELP_ONLY.entries()) {
+      const prefix = name === 'demo' ? 'Mirage demo: ' : '';
+      const stderr = `${prefix}--json applies only with --help, where mirage ${name} prints its help as JSON.\n`;
+      const { status, stdout, stderr: said } = results[index];
+      assert.deepEqual([status, stdout, said], [1, '', stderr], name);
+    }
+    // A wrong option beside it is named first, wherever --json stands.
+    for (const args of [
+      ['--invented-bogus', '--json'],
+      ['--json', '--invented-bogus'],
+    ]) {
+      const wrong = await run(t, ['mirage', 'verify', ...args]);
+      assert.match(wrong.stderr, /^Unknown option '--invented-bogus'\./, args.join(' '));
+    }
   },
 );

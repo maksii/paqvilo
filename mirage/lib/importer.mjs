@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { orderedMap as mapLimit } from '../../lense/async-map.mjs';
 import { directoryFiles } from '../../lense/directory-files.mjs';
@@ -17,6 +18,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { duplicateYamlDiagnostics } from '../../lense/yaml-diagnostics.mjs';
+import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { portalLanguage } from './portal-languages.mjs';
@@ -24,9 +26,20 @@ import { detectSourceDialect, portalSourceDir, unrecognisedSourceMessage } from 
 import { platformChangeDiagnostics } from './platform-changes.mjs';
 import { createHash } from 'node:crypto';
 import { requiredArgument } from './required-argument.mjs';
+import { validatePagesProfile } from './deployment-profiles.mjs';
+import { isPagesModule, pagesModulePatches } from './pages-profile-module.mjs';
+import { PortalSourceCache } from './portal-source-cache.mjs';
+import { DamagedRecords, reportRulesWithoutPage } from './protective-records.mjs';
 const sourceRevisionOf = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 const execFileAsync = promisify(execFile);
+// The last character of a commit time that was read whole: a part of the number is another time.
+const TIME_END = ';';
+async function gitOutput(cwd, args, options) {
+  const reading = execFileAsync('git', args, { cwd, windowsHide: true });
+  releaseOutputAtExit(reading.child, options);
+  return (await reading).stdout.trim();
+}
 const slugOf = (value) =>
   String(value ?? '')
     .normalize('NFKD')
@@ -53,11 +66,9 @@ export function guidOrderKey(value) {
 /** Last commit time of a file (ms) when it is tracked by git, else null. Read-only. */
 async function committedAt(file) {
   try {
-    const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%ct', '--', path.basename(file)], {
-      cwd: path.dirname(file),
-      windowsHide: true,
-    });
-    const seconds = Number(stdout.trim());
+    const args = ['log', '-1', `--format=%ct${TIME_END}`, '--', path.basename(file)];
+    const time = await gitOutput(path.dirname(file), args, { endMark: TIME_END });
+    const seconds = time.endsWith(TIME_END) ? Number(time.slice(0, -TIME_END.length)) : 0;
     return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
   } catch {
     return null;
@@ -66,11 +77,8 @@ async function committedAt(file) {
 /** The checked-out commit of the repository containing `dir`, else null. Read-only. */
 async function checkedOutCommit(dir) {
   try {
-    const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
-      cwd: dir,
-      windowsHide: true,
-    });
-    return /^[0-9a-f]{40,64}$/.test(stdout.trim()) ? stdout.trim() : null;
+    const commit = await gitOutput(dir, ['rev-parse', 'HEAD']);
+    return /^[0-9a-f]{40,64}$/.test(commit) ? commit : null;
   } catch {
     return null;
   }
@@ -149,8 +157,11 @@ export const normalizePortalPath = (value) => {
 };
 
 const IO_CONCURRENCY = 32;
+// Listing a folder and resolving a path hold no file open between turns of the event loop.
+const LOOKUP_CONCURRENCY = 1024;
 /** Source files in name order (lense/directory-files.mjs), with the importer's skip policy. */
-const walk = (dir) => directoryFiles(dir, { skip: new Set(['.git', '.portalconfig']), concurrency: IO_CONCURRENCY });
+const walk = (dir) =>
+  directoryFiles(dir, { skip: new Set(['.git', '.portalconfig']), concurrency: LOOKUP_CONCURRENCY });
 // Text sources are prefetched concurrently; reads fall back to disk for other files.
 async function read(file, contents) {
   if (contents?.has(file)) return contents.get(file);
@@ -160,27 +171,52 @@ async function read(file, contents) {
     return '';
   }
 }
+async function unlistedText(file, absent) {
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') absent.add(file);
+    return '';
+  }
+}
 const TEXT_SOURCE =
   /(?:\.ya?ml|\.(?:copy|summary|source|value)\.html|\.custom_(?:css\.css|javascript\.js)|powerpagecomponent\.xml|powerpagesites\.xml)$/i;
-async function prefetch(files) {
-  const selected = files.filter((file) => TEXT_SOURCE.test(file));
-  const contents = await mapLimit(selected, IO_CONCURRENCY, async (file) => {
-    try {
-      return await fs.readFile(file, 'utf8');
-    } catch {
-      return '';
-    }
-  });
-  return new Map(selected.map((file, index) => [file, contents[index]]));
-}
-async function containedFile(root, file) {
+// The text files that can lie beside a record's YAML file, by record kind.
+const SIDECARS = {
+  webpage: ['copy.html', 'custom_css.css', 'custom_javascript.js', 'summary.html'],
+  webtemplate: ['source.html'],
+  contentsnippet: ['value.html'],
+  weblinkset: ['copy.html'],
+  basicform: ['custom_javascript.js'],
+  list: ['custom_javascript.js'],
+  advancedformstep: ['custom_javascript.js'],
+};
+const isText = (file) => TEXT_SOURCE.test(file);
+async function containedFile(root, file, resolvedRoot = fs.realpath(root)) {
   try {
-    const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(file)]);
+    const [realRoot, realFile] = await Promise.all([resolvedRoot, fs.realpath(file)]);
     const rel = path.relative(realRoot, realFile);
     return !rel.startsWith('..') && !path.isAbsolute(rel) && (await fs.stat(realFile)).isFile() ? realFile : null;
   } catch {
     return null;
   }
+}
+/**
+ * The title of a page from its records, in order: the first title or name that is not blank, with the spaces the record
+ * holds around it (the portal writes them out). `ownTitle` is what `<title>` shows: the same, but nothing for a title that is
+ * stored as an empty text (recorded 2026-12-24, two runs). A page without a title shows its name there (live captures of the
+ * Search, Page Not Found and Access Denied pages of five sites).
+ */
+function pageTitles(records, lcid) {
+  let empty = false;
+  for (const record of records)
+    for (const key of ['title', 'name']) {
+      const value = field(record, key);
+      const title = String(localized(value, lcid) ?? '');
+      if (title.trim()) return { title, ownTitle: empty ? '' : title };
+      if (key === 'title' && value != null) empty = true;
+    }
+  return { title: '', ownTitle: '' };
 }
 const localized = (value, lcid = 1033) => {
   if (typeof value !== 'string') return value ?? '';
@@ -247,6 +283,72 @@ function pageUrlFor(pageId, aliases, rootMap, urls, seen = new Set()) {
   const url = partial ? `${base.replace(/\/$/, '')}/${partial}/` : base;
   urls.set(pageId, url);
   return url;
+}
+
+/**
+ * Why a page has no URL (pageUrlFor answers null), for the diagnostics of a page or web file left out of the site:
+ * page(id) for a page's own parents, parent(id) for the parent page a record names. `records` are all exported records,
+ * so an inactive parent is not called missing.
+ */
+function unservedPages({ aliases, rootMap, records }) {
+  // Built for the first page or web file that is not served.
+  let webpages = null;
+  const recordOf = (pageId) => {
+    if (!webpages) {
+      webpages = new Map();
+      for (const item of records) if (item.kind === 'webpage' && !webpages.has(item.id)) webpages.set(item.id, item);
+    }
+    return webpages.get(pageId);
+  };
+  const label = (record, pageId) => {
+    const name = String(field(record, 'name') ?? '').trim();
+    return name ? `'${name}' (${pageId})` : pageId;
+  };
+  const unavailable = (owner, target, correct = 'the parent page') => {
+    const record = recordOf(target);
+    if (!record) return `${owner} ${target} is not in the export; download the whole site or correct ${correct}`;
+    if (!active(record)) return `${owner} ${label(record, target)} is inactive`;
+    return `${owner} ${label(record, target)} is a content page without a root page`;
+  };
+  const unavailableParent = (pageId) => {
+    const root = aliases.get(pageId);
+    return root
+      ? unavailable(`the root page of its parent page ${pageId},`, root)
+      : unavailable('its parent page', pageId);
+  };
+  // The parents of a root page, up to the one that is not there or repeats.
+  const above = (pageId) => {
+    const chain = [];
+    let current = pageId;
+    while (!chain.includes(current)) {
+      const record = rootMap.get(current);
+      chain.push(current);
+      const parent = id(field(record, 'parentpageid'));
+      const next = aliases.get(parent) ?? parent;
+      if (!rootMap.has(next)) {
+        const reason = unavailableParent(parent);
+        return current === pageId ? reason : `the page ${label(record, current)} above it is not served: ${reason}`;
+      }
+      current = next;
+    }
+    if (chain.length === 1) return 'it is its own parent page';
+    const cycle = [...chain.slice(chain.indexOf(current)), current].map((item) => label(rootMap.get(item), item));
+    return `its parent pages form a cycle (${cycle.join(' > ')})`;
+  };
+  // A page record that names a root page has the URL of that root, also when the record does not say it is a content page.
+  const page = (pageId) => {
+    const root = aliases.get(pageId) ?? pageId;
+    if (root === pageId) return above(pageId);
+    if (!rootMap.has(root)) return unavailable('its root page', root, 'the root page');
+    return `its root page ${label(rootMap.get(root), root)} is not served: ${above(root)}`;
+  };
+  const parent = (value) => {
+    const pageId = id(value);
+    const root = aliases.get(pageId) ?? pageId;
+    if (!rootMap.has(root)) return unavailableParent(pageId);
+    return `its parent page ${label(rootMap.get(root), root)} is not served: ${above(root)}`;
+  };
+  return { label, page, parent };
 }
 
 function applyWebRoleDefaultFlag(flag, defaultName, roles, diagnostics, flagOf) {
@@ -375,13 +477,29 @@ function restoreNameText(rows, text) {
   });
 }
 
+function yamlSourceRows(text, file) {
+  let rows,
+    duplicateKeys = [];
+  try {
+    rows = YAML.parse(text);
+  } catch (error) {
+    if (!/Map keys must be unique/.test(error.message)) throw error;
+    duplicateKeys = duplicateYamlDiagnostics(text, file);
+    rows = YAML.parse(text, { uniqueKeys: false });
+  }
+  if (!Array.isArray(rows)) rows = [rows];
+  restoreNameText(rows, text);
+  return { rows, duplicateKeys, sourceRevision: sourceRevisionOf(text) };
+}
+
 function enhancedComponentRecord(file, xml, siteIds) {
   const envelope = componentEnvelope(xml);
   if (!envelope) throw new Error('Malformed Power Pages component XML.');
   siteIds.push(envelope.powerpagesiteid || envelope.websiteid);
   const type = Number(envelope.powerpagecomponenttype);
-  const payload = componentPayload(xml);
-  if (payload.status !== 'record' && payload.status !== 'absent')
+  const payload = componentPayload(xml, file);
+  if (payload.status === 'placeholder') return null;
+  if (!['record', 'absent'].includes(payload.status))
     throw new Error('Power Pages component content must contain one JSON object.');
   const content = payload.value ?? {};
   const attachment = xml.includes('<filecontent') ? child(parseSolutionXml(xml), 'filecontent') : null;
@@ -416,16 +534,21 @@ function enhancedWebsiteRecord(site) {
     ...JSON.parse(childText(site, 'content') || '{}'),
     id: id(site.attrs.powerpagesiteid),
     name: child(site, 'name')?.text ?? '',
+    // Columns of the site row that are no settings of the site.
+    _siteColumns: {
+      datamodelversion: childText(site, 'datamodelversion') ?? null,
+      primarydomainname: childText(site, 'primarydomainname') ?? null,
+    },
     ...(auth && /^\d+$/.test(auth) ? { enhancedauthorization: Number(auth) } : {}),
   };
 }
 
-function enhancedLanguageRecord(language, file, diagnostics) {
+function enhancedLanguageRecord(language, file, damaged) {
   let content = {};
   try {
     content = JSON.parse(childText(language, 'content') || '{}');
   } catch (error) {
-    diagnostics.push({ code: 'invalid-enhanced-content', file, message: error.message });
+    damaged.file('websitelanguage', 'invalid-enhanced-content', file, error);
   }
   const name = childText(language, 'name');
   const displayName = childText(language, 'displayname');
@@ -473,20 +596,20 @@ async function readEnhancedSites(metadata, contents, siteIds, diagnostics) {
 }
 
 // Collects the site IDs and the language records of the powerpagesitelanguages.xml files.
-async function readEnhancedSiteLanguages(metadata, contents, siteIds, records, diagnostics) {
+async function readEnhancedSiteLanguages(metadata, contents, siteIds, records, damaged) {
   for (const file of metadata.filter((name) => /(?:^|[\\/])powerpagesitelanguages\.xml$/i.test(name))) {
     try {
       for (const language of enhancedPortalRecords(await read(file, contents), 'powerpagesitelanguage')) {
         siteIds.push(enhancedSiteLookup(language));
-        records.push(enhancedLanguageRecord(language, file, diagnostics));
+        records.push(enhancedLanguageRecord(language, file, damaged));
       }
     } catch (error) {
-      diagnostics.push({ code: 'invalid-enhanced-content', file, message: error.message });
+      damaged.file('websitelanguage', 'invalid-enhanced-content', file, error);
     }
   }
 }
 
-async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics) {
+async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics, damaged) {
   // Site metadata is read only where Lense reads it: Assets/ (or the root) of each folder that holds
   // powerpagecomponents/, which may sit below sourceDir. Files arrive in name order.
   const roots = [
@@ -502,8 +625,152 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   const ignored = candidates.filter((file) => !metadata.includes(file));
   reportIgnoredSiteMetadata(sourceDir, ignored, metadata.length, diagnostics);
   const website = await readEnhancedSites(metadata, contents, siteIds, diagnostics);
-  await readEnhancedSiteLanguages(metadata, contents, siteIds, records, diagnostics);
+  await readEnhancedSiteLanguages(metadata, contents, siteIds, records, damaged);
   return website ?? {};
+}
+
+const profileField = (key) => key.replace(/^(?:adx|mspp)_/, '');
+
+const profileKind = new Map(Object.values(TYPES).map((kind) => [componentIdField(kind).slice(0, -2), kind]));
+
+// The bytes that a patch holds itself, as `{ text }` or `{ base64 }`; null for any other value.
+function inlineContent(value) {
+  const [[encoding, content] = [], ...others] = Object.entries(value instanceof Object ? value : {});
+  if (others.length || typeof content !== 'string') return null;
+  if (encoding === 'text') return Buffer.from(content);
+  if (encoding !== 'base64') return null;
+  const bytes = Buffer.from(content, 'base64');
+  // The decoder skips what is not base64.
+  return bytes.toString('base64') === content.replace(/\s/g, '') ? bytes : null;
+}
+
+async function profileWebFile(recordId, value, file, profileName) {
+  const content = inlineContent(value);
+  if (content) return { content, source: file, path: null };
+  if (value instanceof Object)
+    throw new Error(
+      `Deployment profile '${profileName}' web file ${recordId} filecontent must be a file path, { text: '...' } or { base64: '...' } with valid base64`,
+    );
+  // Resolve bytes against the declaring file, even if a later patch changes the URL.
+  if (typeof value !== 'string' || !value) {
+    const text = /\.json$/i.test(file) ? 'JSON' : 'YAML',
+      format = isPagesModule(file) ? 'module' : text;
+    throw new Error(
+      `Deployment profile '${profileName}' web file filecontent needs a ${format} profile and a file path`,
+    );
+  }
+  const root = path.dirname(file);
+  const supplied = await containedFile(root, path.resolve(root, value));
+  if (!supplied)
+    throw new Error(
+      `Deployment profile '${profileName}' web file ${recordId} filecontent ${value} is not a file below the profile's folder`,
+    );
+  return { file: supplied, root, path: value };
+}
+
+async function applyProfilePatch(record, patch, table, { file, profileName, revision, effective }) {
+  record._originalName ??= record.name;
+  record._profileFields ??= {};
+  record._profileSourceFiles ??= {};
+  record._profileRevisions ??= {};
+  record._profileRevisions[file] = revision;
+  record._deploymentProfile = profileName;
+  for (const [key, value] of Object.entries(patch)) {
+    const bare = profileField(key);
+    if (bare.startsWith('_') || ['id', 'kind', table + 'id', 'constructor', 'prototype'].includes(bare)) continue;
+    // A later file can use the other spelling of the same portal field.
+    for (const alias of [`adx_${bare}`, `mspp_${bare}`, bare])
+      if (alias !== key && Object.hasOwn(record, alias)) delete record[alias];
+    let shown = value;
+    if (record.kind === 'webfile' && key === 'filecontent') {
+      delete record.filecontent;
+      record._suppliedFile = await profileWebFile(record.id, value, file, profileName);
+      shown = record._suppliedFile.path; // The bytes of a web file stay out of its metadata.
+    } else record[key] = value;
+    record._profileFields[bare] = shown;
+    record._profileSourceFiles[bare] = file;
+    effective.set(bare, { key, file });
+  }
+  record.name = field(record, 'name', record.name);
+}
+
+// A web file with bytes from a profile has no file whose name tells its type. The display name comes last: it can hold a
+// dot that starts no extension ("Theme 1.5").
+function contentFileName(record, partialUrl) {
+  const exported = /^(.+)\.webfile\.ya?ml$/i.exec(path.basename(record._file ?? ''))?.[1];
+  const names = [record.filename, record._attachment?.name, path.posix.basename(partialUrl), exported, record.name]
+    .filter(Boolean)
+    .map(String);
+  return names.find((name) => path.extname(name)) ?? names[0];
+}
+
+function profileRecord(records, kind, targetId, patch, selectedProfileFile) {
+  let record = records.find((r) => r.kind === kind && (targetId ? r.id === targetId : r.name === field(patch, 'name')));
+  // Local files can also supply complete web-file records absent from the export.
+  if (
+    !record &&
+    kind === 'webfile' &&
+    targetId &&
+    Object.hasOwn(patch, 'filecontent') &&
+    field(patch, 'name') &&
+    field(patch, 'partialurl') &&
+    field(patch, 'parentpageid')
+  ) {
+    record = { kind, id: targetId, _file: selectedProfileFile };
+    records.push(record);
+  }
+  return record;
+}
+
+// The patches of one pages profile file and the revision its provenance names.
+async function pagesProfileValues(file, profile, computed) {
+  // A module's patches can change while its own text does not.
+  if (computed) return { values: computed, revision: sourceRevisionOf(JSON.stringify(computed)) };
+  const text = await fs.readFile(file, 'utf8');
+  const values = /\.json$/i.test(profile) ? JSON.parse(text.replace(/^\uFEFF/, '')) : YAML.parse(text);
+  return { values, revision: sourceRevisionOf(text) };
+}
+
+async function applyPagesProfile(profile, { profileName, computed, records, diagnostics, changes }) {
+  const selectedProfileFile = await fs.realpath(profile);
+  const { values, revision } = await pagesProfileValues(selectedProfileFile, profile, computed);
+  if (!values || typeof values !== 'object' || Array.isArray(values))
+    throw new Error('Deployment profile must map tables to record patches');
+  for (const [entity, rows] of Object.entries(values ?? {})) {
+    const raw = profileField(entity);
+    const kind = profileKind.get(raw) ?? raw;
+    for (const patch of Array.isArray(rows) ? rows : [rows]) {
+      const targetId = id(patch?.[`${entity}id`] ?? field(patch, raw + 'id', patch.id));
+      const record = profileRecord(records, kind, targetId, patch, selectedProfileFile);
+      if (!record) {
+        diagnostics.push({
+          code: 'DEPLOYMENT_PROFILE_TARGET_UNRESOLVED',
+          profile: profileName,
+          entity,
+          id: targetId,
+          message: 'Profile override has no matching exported record',
+        });
+        continue;
+      }
+      const effective = changes.get(record) ?? new Map();
+      await applyProfilePatch(record, patch, raw, { file: selectedProfileFile, profileName, revision, effective });
+      changes.set(record, effective);
+    }
+  }
+  return selectedProfileFile;
+}
+
+function effectiveProfileChanges(changes, profile) {
+  const result = [];
+  for (const [{ id: recordId, kind }, fields] of changes) {
+    const byFile = new Map();
+    for (const { key, file } of fields.values()) {
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push(key);
+    }
+    for (const [file, names] of byFile) result.push({ recordId, kind, fields: names, profile, file });
+  }
+  return result;
 }
 
 /**
@@ -518,6 +785,11 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
  * model (PAC 2.13.1 also downloads enhanced data model sites with adx_ keys, so set dataModel for
  * them), and short-key YAML, which does not record it, defaults to the enhanced data model with
  * a DATA_MODEL_ASSUMED diagnostic (code sites require it).
+ *
+ * `sources` (a PortalSourceCache) keeps what this import read and parsed for the next one.
+ *
+ * `deploymentProfileFile` can name .mjs modules (pages-profile-module.mjs). They run project code: pass only files that
+ * the project's configuration registers.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function importPortal(
   sourceDir = requiredArgument('importPortal(sourceDir, options)', 'a portal source directory'),
@@ -528,10 +800,40 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     deploymentProfileFile,
     dataModel: requestedDataModel,
     cache = null,
+    sources = null,
     git = gitQueries,
     recordOverrides = {},
+    // Internal: the patches the pages modules of this import have computed, by file.
+    modulePatches = new Map(),
+    ...unknown
   } = {},
 ) {
+  assertKnownOptions('importPortal(sourceDir, options)', unknown, [
+    'languageId',
+    'lcid',
+    'deploymentProfile',
+    'deploymentProfileFile',
+    'dataModel',
+    'cache',
+    'git',
+    'recordOverrides',
+  ]);
+  // A pages module sees the portal as the export and the profile files before it make it. Each module runs once per import.
+  const options = { languageId, lcid, dataModel: requestedDataModel, cache, sources, git, modulePatches };
+  const requestedDir = sourceDir;
+  const computedPatches = async (file, profile) => {
+    if (!isPagesModule(file)) return null;
+    if (!modulePatches.has(file)) {
+      const files = [deploymentProfileFile].flat();
+      const before = files.slice(0, files.indexOf(file));
+      const portal = await importPortal(requestedDir, {
+        ...options,
+        ...(before.length ? { deploymentProfile, deploymentProfileFile: before } : {}),
+      });
+      modulePatches.set(file, await pagesModulePatches(file, { profile, portal, validate: validatePagesProfile }));
+    }
+    return modulePatches.get(file);
+  };
   if (requestedDataModel != null && !DATA_MODELS.includes(requestedDataModel))
     throw new Error(`dataModel must be standard or enhanced, not ${JSON.stringify(requestedDataModel)}`);
   sourceDir = await fs.realpath(path.resolve(sourceDir));
@@ -565,11 +867,19 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     if (!head) return null;
     return cache ? cache.remember(file, 'git-commit@1', head, () => git.commitTime(file)) : git.commitTime(file);
   };
-  const files = compiledOnly ? [] : await walk(sourceDir);
-  const contents = await prefetch(files);
+  const { files, contents, absent } = await (sources ?? new PortalSourceCache()).folder(
+    sourceDir,
+    compiledOnly ? () => [] : walk,
+    isText,
+  );
+  // Resolved once for all files. Without a real folder no file is inside it (path.relative refuses null).
+  const realSourceDir = fs.realpath(sourceDir).catch(() => null);
+  const containedSource = (file) => containedFile(sourceDir, file, realSourceDir);
+  const derive = (file, text, key, compute) => (sources ? sources.derive(file, text, key, compute) : compute());
   const enhanced = files.some((f) => path.basename(f) === 'powerpagecomponent.xml');
   const records = [];
   const diagnostics = [...layoutNotes];
+  const damaged = new DamagedRecords(diagnostics);
   const codeSite = await readCodeSite(sourceDir, diagnostics);
   let website = compiledOnly && codeSite?.siteName ? { name: codeSite.siteName } : {};
   // The data model: the enhanced layout is the enhanced data model; a YAML layout uses the
@@ -607,16 +917,17 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     for (const file of files.filter((f) => path.basename(f) === 'powerpagecomponent.xml')) {
       const xml = await read(file, contents);
       try {
-        records.push(enhancedComponentRecord(file, xml, siteIds));
-      } catch (error) {
-        diagnostics.push({
-          code: 'invalid-enhanced-content',
-          file,
-          message: error.message,
+        const component = derive(file, xml, 'component', () => {
+          const ids = [];
+          return { record: enhancedComponentRecord(file, xml, ids), ids };
         });
+        siteIds.push(...component.ids);
+        if (component.record) records.push(component.record);
+      } catch (error) {
+        damaged.component(file, xml, error);
       }
     }
-    website = await readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics);
+    website = await readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, records, diagnostics, damaged);
     assertSingleEnhancedSite(sourceDir, siteIds);
   } else {
     for (const file of files.filter((f) => /\.ya?ml$/i.test(f) && !/[\\/]deployment-profiles[\\/]/i.test(f))) {
@@ -629,18 +940,10 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
       const kind = originalKind === 'webpagerule' ? 'webpageaccesscontrolrule' : originalKind;
       try {
         const text = await read(file, contents);
-        let rows;
-        try {
-          rows = YAML.parse(text);
-        } catch (error) {
-          if (!/Map keys must be unique/.test(error.message)) throw error;
-          diagnostics.push(...duplicateYamlDiagnostics(text, file));
-          rows = YAML.parse(text, { uniqueKeys: false });
-        }
-        if (!Array.isArray(rows)) rows = [rows];
-        restoreNameText(rows, text);
         // Every row of a multi-record file shares the file's revision.
-        const sourceRevision = sourceRevisionOf(text);
+        const { rows, duplicateKeys, sourceRevision } = derive(file, text, 'rows', () => yamlSourceRows(text, file));
+        diagnostics.push(...duplicateKeys);
+        damaged.rows(kind, file, rows);
         for (const row of rows) {
           if (!row || typeof row !== 'object') continue;
           const record = {
@@ -660,14 +963,12 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
           if (kind === 'website') website = record;
         }
       } catch (error) {
-        diagnostics.push({
-          code: 'invalid-yaml',
-          file,
-          message: error.message,
-        });
+        damaged.file(kind, 'invalid-yaml', file, error);
       }
     }
   }
+  damaged.assertNoneProtective();
+  reportRulesWithoutPage(records, field, diagnostics);
   // NOSONAR: keep deduplication and profile reads on their original await boundaries.
   // A record exported twice with identical content is one record (the first copy).
   // Differing copies of one record ID are resolved deterministically: the copy whose file
@@ -725,7 +1026,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     }
   }
   if (dropped.size) records.splice(0, records.length, ...records.filter((record) => !dropped.has(record)));
-  const profileChanges = [];
+  let profileChanges = [];
   let selectedProfileFile = null;
   if (deploymentProfile) {
     if (!/^[\w.-]+$/.test(deploymentProfile)) throw new Error('Select a deployment profile by its exported name');
@@ -741,82 +1042,20 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
             .toLowerCase() === profileName.toLowerCase(),
       );
     if (!profile) throw new Error(`Deployment profile '${deploymentProfile}' is absent in the export`);
-    selectedProfileFile = await fs.realpath(profile);
-    const profileSource = await fs.readFile(profile, 'utf8');
-    const values = /\.json$/i.test(profile)
-      ? JSON.parse(profileSource.replace(/^\uFEFF/, ''))
-      : YAML.parse(profileSource);
-    if (!values || typeof values !== 'object' || Array.isArray(values))
-      throw new Error('Deployment profile must map tables to record patches');
-    for (const [entity, rows] of Object.entries(values ?? {})) {
-      const raw = entity.replace(/^(?:adx|mspp)_/, '');
-      const kind =
-        {
-          entityform: 'basicform',
-          webform: 'advancedform',
-          entitylist: 'list',
-          entitypermission: 'tablepermission',
-        }[raw] ?? raw;
-      for (const patch of Array.isArray(rows) ? rows : [rows]) {
-        const targetId = id(
-          patch?.[`${entity}id`] ??
-            Object.entries(patch ?? {}).find(([k]) => k === `adx_${raw}id` || k === `mspp_${raw}id`)?.[1],
-        );
-        const record = records.find(
-          (r) => r.kind === kind && (targetId ? r.id === targetId : r.name === field(patch, 'name')),
-        );
-        if (!record) {
-          diagnostics.push({
-            code: 'DEPLOYMENT_PROFILE_TARGET_UNRESOLVED',
-            profile: profileName,
-            entity,
-            id: targetId,
-            message: 'Profile override has no matching exported record',
-          });
-          continue;
-        }
-        const fields = Object.keys(patch).filter((k) => !k.endsWith('id'));
-        record._originalName ??= record.name;
-        Object.assign(record, patch);
-        // A JSON profile (Mirage only) may supply the content of a web file the export holds without it: `filecontent`
-        // names a file below the profile's folder, for bytes captured from the environment that serves them.
-        if (kind === 'webfile' && Object.hasOwn(patch, 'filecontent')) {
-          if (!/\.json$/i.test(profile) || typeof patch.filecontent !== 'string' || !patch.filecontent)
-            throw new Error(
-              `Deployment profile '${profileName}' web file filecontent needs a JSON profile and a file path`,
-            );
-          const root = await fs.realpath(path.dirname(selectedProfileFile));
-          const supplied = await containedFile(root, path.resolve(root, patch.filecontent));
-          if (!supplied)
-            throw new Error(
-              `Deployment profile '${profileName}' web file ${targetId} filecontent ${patch.filecontent} is not a file below the profile's folder`,
-            );
-          delete record.filecontent;
-          record._suppliedFile = { file: supplied, root };
-        }
-        record.name = field(record, 'name', record.name);
-        record._profileFields = {
-          ...record._profileFields,
-          ...Object.fromEntries(fields.map((k) => [k.replace(/^(?:adx|mspp)_/, ''), patch[k]])),
-        };
-        record._deploymentProfile = profileName;
-        record._profileSourceFiles = {
-          ...record._profileSourceFiles,
-          ...Object.fromEntries(fields.map((k) => [k.replace(/^(?:adx|mspp)_/, ''), selectedProfileFile])),
-        };
-        record._profileRevisions = {
-          ...record._profileRevisions,
-          [selectedProfileFile]: sourceRevisionOf(profileSource),
-        };
-        profileChanges.push({
-          recordId: record.id,
-          kind,
-          fields,
-          profile: profileName,
-          file: profile,
-        });
-      }
-    }
+    const changes = new Map();
+    const selected = [];
+    for (const file of Array.isArray(profile) ? profile : [profile])
+      selected.push(
+        await applyPagesProfile(file, {
+          profileName,
+          computed: await computedPatches(file, profileName),
+          records,
+          diagnostics,
+          changes,
+        }),
+      );
+    selectedProfileFile = Array.isArray(profile) ? selected : selected[0];
+    profileChanges = effectiveProfileChanges(changes, profileName);
   }
   // Local model-driven edits are record overlays. Reuse the normal compiler so page
   // hierarchy, language, forms and templates stay consistent without rewriting exports.
@@ -847,6 +1086,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   const rootMap = new Map(roots.map((r) => [r.id, r]));
   const urls = new Map();
   const pageUrl = (pageId, seen) => pageUrlFor(pageId, aliases, rootMap, urls, seen);
+  const unserved = unservedPages({ aliases, rootMap, records });
   // Preserve the exact imported field origin for lazy provenance indexes. Later disk
   // edits must not relabel already imported/rendered bytes with a newer revision.
   for (const record of records) record._fieldOrigins = {};
@@ -867,6 +1107,18 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     if (value) origins[fallbackField] = { value, file: sidecar, sidecar: true };
     return value || String(localized(fallback, lcid));
   }
+  // A sidecar the listing lacks (most records have none) is looked up on disk. All those lookups start together: one after
+  // the other, each would take a turn of a process that also answers requests.
+  const unlisted = enhanced
+    ? []
+    : records.flatMap((record) =>
+        (SIDECARS[record.kind] ?? [])
+          .map((suffix) => `${String(record._file ?? '').replace(/\.ya?ml$/i, '')}.${suffix}`)
+          .filter((sidecar) => !contents.has(sidecar)),
+      );
+  await mapLimit([...new Set(unlisted)], LOOKUP_CONCURRENCY, async (sidecar) => {
+    sidecars.set(sidecar, absent.has(sidecar) ? '' : await unlistedText(sidecar, absent));
+  });
   const pageBindings = (record) => ({
     pageTemplateId: id(field(record, 'pagetemplateid')),
     formId: id(field(record, 'entityformid', field(record, 'entityform'))),
@@ -874,8 +1126,10 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     listId: id(field(record, 'entitylistid', field(record, 'entitylist'))),
   });
   const pages = [];
+  // The language content pages of each root page, in export order.
+  const copiesOf = Map.groupBy(rawPages, (record) => id(field(record, 'rootwebpageid')));
   for (const r of roots) {
-    const copies = rawPages.filter((c) => id(field(c, 'rootwebpageid')) === r.id);
+    const copies = copiesOf.get(r.id) ?? [];
     const copy =
       copies.find((c) => id(field(c, 'webpagelanguageid')) === language) ??
       copies.find((c) => /en-US/i.test(c._file)) ??
@@ -891,10 +1145,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
       const metadata = { ...r, ...variant };
       translations[variantLanguage] = {
         ...pageBindings(metadata),
-        title:
-          [field(variant, 'title'), field(variant, 'name'), field(r, 'title'), field(r, 'name')]
-            .map((value) => String(localized(value, lcid) ?? ''))
-            .find((value) => value.trim()) ?? '',
+        ...pageTitles([variant, r], lcid),
         html: await source(variant, 'copy.html', 'copy'),
         css: await source(variant, 'custom_css.css', 'customcss'),
         js: await source(variant, 'custom_javascript.js', 'customjavascript'),
@@ -907,19 +1158,16 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
       diagnostics.push({
         code: 'page-hierarchy',
         pageId: r.id,
-        message: 'Missing parent or cycle',
+        file: r._file,
+        message: `Web page ${unserved.label(r, r.id)} is not served: ${unserved.page(r.id)}.`,
       });
       continue;
     }
     pages.push({
       id: r.id,
       name: field(r, 'name', ''),
-      // The node title is adx_title, else adx_name, of the language content page: the first that is not blank, with
-      // the spaces the record holds around it (the portal writes them out).
-      title:
-        [field(copy, 'title'), field(copy, 'name'), field(r, 'title'), field(r, 'name')]
-          .map((value) => String(localized(value, lcid) ?? ''))
-          .find((value) => value.trim()) ?? '',
+      // The language content page comes first.
+      ...pageTitles([copy, r], lcid),
       url,
       parentId: id(field(r, 'parentpageid')),
       ...pageBindings(merged),
@@ -963,9 +1211,14 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     templates[t.id] = t;
     templates[t.name] = t;
   }
-  const snippets = {};
-  const snippetRank = snippetLanguageRank(language, id(field(website, 'defaultlanguage')));
+  const snippetRank = pageSnippetRank(language, field(website, 'defaultlanguage'));
   const snippetRows = byKind('contentsnippet').sort((a, b) => snippetRank(a) - snippetRank(b));
+  // The preferred record's name comes first: a lookup that ignores letter case takes the first name (snippetNames).
+  const snippets = Object.fromEntries(
+    snippetRows
+      .toSorted((a, b) => snippetRank(b) - snippetRank(a))
+      .flatMap((r) => [r.name, r._originalName ?? r.name].map((name) => [name, undefined])),
+  );
   const snippetTranslations = {};
   for (const r of snippetRows) {
     const value = await source(r, 'value.html', 'value');
@@ -991,51 +1244,68 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
   const settings = {};
   // Enhanced data model: a site setting can name an environment variable instead of a static value. The binding is
   // recorded here (no environment variable state exists at import time); secret-resolver.mjs bindSiteSettings applies
-  // the effective value, or resolves a Secret type through the secrets resolver. The export field names
-  // (`environmentvariable` lookup, `source` 1 = Environment variable) are a guess not yet checked against a real export.
+  // the effective value. The mspp_sitesetting table defines source 0 (Table) and 1 (Environment Variable).
+  // Keep the schema name too, as Solution seeding generates local definition IDs.
   const settingEnvironmentVariables = {};
   for (const r of byKind('sitesetting')) {
     settings[r.name] = String(field(r, 'value', ''));
-    const bound = id(field(r, 'environmentvariable'));
-    // Assumed native default for adx_sitesetting source: the static value (0).
-    if (bound && Number(field(r, 'source', 0)) === 1) settingEnvironmentVariables[r.name] = bound;
+    if (Number(field(r, 'source', 0)) !== 1) continue;
+    const lookup = id(field(r, 'environmentvariable', r._mspp_environmentvariable_value));
+    const schemaName = String(field(r, 'envvar_schema', '')).trim();
+    settingEnvironmentVariables[r.name] = lookup && schemaName ? { id: lookup, schemaName } : lookup || schemaName;
   }
   const webFiles = [];
+  // Active web files that nothing is served for: the platform still links a bootstrap.min.css among them (liquid.mjs).
+  const webFilesWithoutContent = [];
   const webFileRecords = byKind('webfile');
   // Attachment lookups are independent; resolve them concurrently, then keep record order.
-  const attachments = await mapLimit(webFileRecords, IO_CONCURRENCY, async (r) => {
-    if (r._suppliedFile) return r._suppliedFile.file;
+  const attachments = await mapLimit(webFileRecords, LOOKUP_CONCURRENCY, async (r) => {
+    if (r._suppliedFile) return r._suppliedFile.file ?? null;
     if (enhanced)
       return r._attachment?.name
-        ? containedFile(sourceDir, path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
+        ? containedSource(path.join(path.dirname(r._file), 'filecontent', r._attachment.name))
         : null;
     const candidates = [path.basename(r._file).replace(/\.webfile\.ya?ml$/i, ''), r.filename, r.name].filter(Boolean);
     for (const candidate of candidates) {
-      const found = await containedFile(sourceDir, path.join(path.dirname(r._file), String(candidate)));
+      const found = await containedSource(path.join(path.dirname(r._file), String(candidate)));
       if (found) return found;
     }
     return null;
   });
+  const webFileUrl = (parent, partial) => `${parent.replace(/\/$/, '')}/${partial}`;
   for (const [index, r] of webFileRecords.entries()) {
     const parent = pageUrl(field(r, 'parentpageid'));
     const file = attachments[index];
     // Partial URLs are relative to the parent page; leading slashes are dropped as for pages.
     const partial = field(r, 'partialurl') == null ? null : String(field(r, 'partialurl')).replace(/^\/+/, '');
-    if (!file || parent === null || partial == null) {
+    // A Cloud Blob Address can be the entire content reference. Keep its route even if PAC exported no attachment.
+    const hasBlob = Boolean(String(field(r, 'cloudblobaddress', '')).trim());
+    const content = r._suppliedFile?.content;
+    const hasSource = Boolean(file || content || hasBlob);
+    if (!hasSource || parent === null || partial == null) {
+      const reasons = [
+        !hasSource && 'its attachment file is not in the export',
+        parent === null && unserved.parent(field(r, 'parentpageid')),
+        partial == null && 'it has no partial URL',
+      ].filter(Boolean);
       diagnostics.push({
         code: 'webfile-missing',
         file: r._file,
-        message: 'Attachment or parent missing',
+        message: `Web file ${unserved.label(r, r.id)} is not served: ${reasons.join('; ')}.`,
       });
+      if (reasons.length === 1 && !hasSource)
+        webFilesWithoutContent.push({ id: r.id, name: r.name, url: webFileUrl(parent, partial), metadata: r });
       continue;
     }
     webFiles.push({
       id: r.id,
       name: r.name,
-      url: `${parent.replace(/\/$/, '')}/${partial}`,
+      url: webFileUrl(parent, partial),
       file,
       // The folder a profile-supplied file is served from instead of the export (see the deployment profile loop).
-      ...(r._suppliedFile ? { root: r._suppliedFile.root } : {}),
+      ...(r._suppliedFile?.root ? { root: r._suppliedFile.root } : {}),
+      // Bytes that the profile holds itself, the name that tells their type, and the profile's file.
+      ...(content ? { content, fileName: contentFileName(r, partial), contentSource: r._suppliedFile.source } : {}),
       mimeType: field(r, 'mimetype', r._attachment?.mimeType ?? null),
       metadata: r,
     });
@@ -1336,7 +1606,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
         ];
     let file = null;
     for (const candidate of candidates.filter(Boolean)) {
-      const contained = await containedFile(sourceDir, candidate);
+      const contained = await containedSource(candidate);
       if (contained) {
         file = contained;
         break;
@@ -1359,6 +1629,11 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
       file,
     };
   });
+  // A deactivated server logic is not found on the hosted site (recorded, two runs), also when a Solution layer has an
+  // active copy of it (operation-catalogue.mjs withSolutionOperations).
+  const inactiveServerLogicIds = records
+    .filter((record) => record.kind === 'serverlogic' && !active(record))
+    .map((record) => record.id);
   // Cloud flows (component type 33, adx_cloudflowconsumer): the trigger URL path, the flow and
   // its web roles. Local execution requires a trusted pack registration; otherwise a trigger is 501.
   const relationshipOf = (record, name) => {
@@ -1415,6 +1690,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     settings,
     settingEnvironmentVariables,
     webFiles,
+    webFilesWithoutContent,
     pageTemplates,
     inactivePageTemplates,
     weblinks,
@@ -1429,6 +1705,7 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     websiteLanguages,
     portalLanguages,
     serverLogics,
+    inactiveServerLogicIds,
     cloudFlows,
     language: language
       ? (websiteLanguages.find((entry) => entry.id === language) ?? {
@@ -1446,6 +1723,9 @@ async function readEnhancedSiteMetadata(sourceDir, files, contents, siteIds, rec
     diagnostics,
     deploymentProfile: deploymentProfile ?? null,
     deploymentProfileFile: selectedProfileFile,
+    ...(modulePatches.size
+      ? { computedProfileRevision: sourceRevisionOf(JSON.stringify([...modulePatches.values()])) }
+      : {}),
     profileChanges,
   };
 }
@@ -1473,26 +1753,43 @@ export function snippetLanguageRank(languageId, defaultLanguageId = null) {
   };
 }
 
-/** Shared effective snippet identity, matching last-wins importer language selection. */
-export function effectiveSnippetRecords(records, languageId, defaultLanguageId) {
-  const website = records.find((record) => record.kind === 'website');
-  const rank = snippetLanguageRank(
-    languageId,
-    defaultLanguageId === undefined ? field(website ?? {}, 'defaultlanguage') : defaultLanguageId,
-  );
+/**
+ * Order of preference on a page in `languageId`: a snippet in that language, else the one the site's default language
+ * shows (snippetLanguageRank for that language). A local model as well: no hosted page has settled the order.
+ */
+export function pageSnippetRank(languageId, defaultLanguageId) {
+  const selected = id(languageId),
+    rank = snippetLanguageRank(defaultLanguageId, defaultLanguageId);
+  return (record) => (selected && id(field(record, 'contentsnippetlanguageid')) === selected ? 4 : rank(record));
+}
+
+const websiteDefaultLanguage = (records) =>
+  field(records.find((record) => record.kind === 'website') ?? {}, 'defaultlanguage');
+
+/** Shared effective snippet identity: per name the record of the highest rank. */
+export function effectiveSnippetRecords(
+  records,
+  languageId,
+  defaultLanguageId = websiteDefaultLanguage(records),
+  rank = snippetLanguageRank(languageId, defaultLanguageId),
+) {
   const winners = new Map(),
     exact = new Map();
   const rows = records
     .filter((record) => record.kind === 'contentsnippet' && Number(field(record, 'statecode', 0)) !== 1)
     .sort((a, b) => rank(a) - rank(b));
-  for (const record of rows) {
-    exact.set(String(record.name), record);
-    if (record._originalName) exact.set(record._originalName, record);
-  }
-  for (const [name, record] of exact) if (!winners.has(name.toLowerCase())) winners.set(name.toLowerCase(), record);
-  Object.defineProperty(winners, 'resolve', {
-    value: (name) => exact.get(String(name)) ?? winners.get(String(name).toLowerCase()),
-  });
+  const names = (record) => [String(record.name), record._originalName ?? String(record.name)];
+  for (const record of rows) for (const name of names(record)) exact.set(name, record);
+  for (const name of rows.toSorted((a, b) => rank(b) - rank(a)).flatMap(names))
+    if (!winners.has(name.toLowerCase())) winners.set(name.toLowerCase(), exact.get(name));
+  // Names that differ only in case are one snippet: a record in a selected language (rank 3 and above) wins before the
+  // exact spelling of a lower one.
+  const resolve = (name) => {
+    const same = exact.get(String(name)),
+      best = winners.get(String(name).toLowerCase());
+    return same && (rank(best) < 3 || rank(same) === rank(best)) ? same : best;
+  };
+  Object.defineProperty(winners, 'resolve', { value: resolve });
   Object.defineProperty(winners, 'records', { value: () => [...new Set(exact.values())] });
   return winners;
 }

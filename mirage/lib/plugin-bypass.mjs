@@ -23,12 +23,24 @@ export function bypassStepIds(store, value) {
   return [...new Set(ids.filter((id) => /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id)))];
 }
 
+const PROJECT_SETTING = 'project-setting';
+
+/**
+ * The ownership that observed.businessLogicOwnership states for the id of a step, workflow or expression, or undefined.
+ * The project decides it, so it counts as it stands. A row or a pack that claims an owner needs its own evidence.
+ */
+export function projectOwnership(settings, id) {
+  const stated = settings?.[id];
+  return stated && { kind: stated.kind, source: PROJECT_SETTING };
+}
+
+const claimsEvidence = ({ evidence }) => typeof evidence === 'string' && Boolean(evidence.trim());
+
 export function pluginBypassOwnership(item) {
   const ownership = item.bypassOwnership;
   if (
     ['microsoft', 'custom', 'system'].includes(ownership?.kind) &&
-    typeof ownership.evidence === 'string' &&
-    ownership.evidence.trim()
+    (ownership.source === PROJECT_SETTING || claimsEvidence(ownership))
   )
     return { ...ownership, qualification: 'evidenced-classification' };
   return {

@@ -11,6 +11,7 @@ import { hashSecret } from '../lib/dataverse-auth.mjs';
 import {
   install,
   overlayRegisteredSteps,
+  resyncMessageFilters,
   solutionPluginExtension,
   solutionPluginRows,
 } from '../lib/dataverse-plugin-registration.mjs';
@@ -30,7 +31,7 @@ import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-record
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { createOperationRegistry } from '../lib/dataverse-operations.mjs';
 import { handleSoap } from '../lib/dataverse-soap.mjs';
-import { NS } from '../lib/dataverse-soap-xml.mjs';
+import { pair, str, int, refValue, entityValue, execute } from './support/soap-requests.mjs';
 import { runAtomic } from '../lib/dataverse-api.mjs';
 import { createHash } from 'node:crypto';
 import { assemblyBase64, fakePublicKey, certificateInspectionFixture } from './clr-assembly-fixture.mjs';
@@ -311,7 +312,7 @@ describe('plug-in registration over HTTP', () => {
     assert.equal(assembly.publickeytoken, '0123456789abcdef');
     assert.equal(assembly.major, 1);
     const images = (
-      await (await call(`sdkmessageprocessingstepimages?$filter=sdkmessageprocessingstepid eq ${STEP}`)).json()
+      await (await call(`sdkmessageprocessingstepimages?$filter=_sdkmessageprocessingstepid_value eq ${STEP}`)).json()
     ).value;
     assert.equal(images.length, 1);
     assert.equal(images[0].messagepropertyname, 'Target');
@@ -584,7 +585,13 @@ describe('plug-in registration over HTTP', () => {
   it('builds the assembly, type and step chain; refuses to delete the assembly or type while a step uses it', async () => {
     const assembly = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'Contoso.Probe', version: '2.0.0.0', culture: 'neutral', publickeytoken: 'fedcba9876543210' },
+      body: {
+        isolationmode: 2,
+        name: 'Contoso.Probe',
+        version: '2.0.0.0',
+        culture: 'neutral',
+        publickeytoken: 'fedcba9876543210',
+      },
     });
     assert.equal(assembly.status, 204);
     const probeAssembly = idFromLocation(assembly);
@@ -633,14 +640,26 @@ describe('plug-in registration over HTTP', () => {
     const error = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Plugins', version: '1.0.0.9', culture: 'neutral', publickeytoken: '0123456789abcdef' },
+        body: {
+          isolationmode: 2,
+          name: 'Contoso.Plugins',
+          version: '1.0.0.9',
+          culture: 'neutral',
+          publickeytoken: '0123456789abcdef',
+        },
       }),
     );
     // The Web API envelope writes the hex code in lower case; the module keeps the documented spelling.
     assert.equal(error.code.toLowerCase(), '0x8004417b');
     const other = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'Contoso.Plugins', version: '2.0.0.0', culture: 'neutral', publickeytoken: '0123456789abcdef' },
+      body: {
+        isolationmode: 2,
+        name: 'Contoso.Plugins',
+        version: '2.0.0.0',
+        culture: 'neutral',
+        publickeytoken: '0123456789abcdef',
+      },
     });
     assert.equal(other.status, 204);
   });
@@ -648,7 +667,7 @@ describe('plug-in registration over HTTP', () => {
   it('takes the identity from supplied content over HTTP, and refuses unsigned content with 0x80081114', async () => {
     const created = await call('pluginassemblies', {
       method: 'POST',
-      body: { name: 'ignored', version: '0.0.0.1', content: SIGNED },
+      body: { isolationmode: 2, name: 'ignored', version: '0.0.0.1', content: SIGNED },
     });
     assert.equal(created.status, 204);
     const row = await (await call(`pluginassemblies(${idFromLocation(created)})`)).json();
@@ -659,14 +678,14 @@ describe('plug-in registration over HTTP', () => {
     const unsigned = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Unsigned', version: '1.0.0.0', content: UNSIGNED },
+        body: { isolationmode: 2, name: 'Contoso.Unsigned', version: '1.0.0.0', content: UNSIGNED },
       }),
     );
     assert.equal(unsigned.code.toLowerCase(), '0x80081114');
     const helpers = await errorOf(
       await call('pluginassemblies', {
         method: 'POST',
-        body: { name: 'Contoso.Helpers', version: '1.0.0.0', content: HELPERS },
+        body: { isolationmode: 2, name: 'Contoso.Helpers', version: '1.0.0.0', content: HELPERS },
       }),
     );
     assert.equal(helpers.code.toLowerCase(), '0x8004418b');
@@ -718,7 +737,7 @@ describe('plug-in registration: unit rules and mirror shape', () => {
       registry: { names: () => ['WhoAmI'] },
       recordHooks: { add: (name, fn) => hooks.push({ name, fn }) },
       principals: {
-        roles: () => roles.map((name) => ({ name })),
+        holdsRole: (_user, ...names) => names.some((name) => roles.includes(name)),
         privileges: () => new Map(privileges.map((name) => [name, 1])),
         deniedError: privilegeDeniedError,
       },
@@ -780,7 +799,7 @@ describe('plug-in registration: unit rules and mirror shape', () => {
     await assert.rejects(run('plugintype', 'create', { name: 'x' }), {
       message: "The 'typename' attribute is required.",
     });
-    await assert.rejects(run('pluginassembly', 'create', { name: 'Contoso.Nov' }), {
+    await assert.rejects(run('pluginassembly', 'create', { isolationmode: 2, name: 'Contoso.Nov' }), {
       message: "The 'version' attribute is required.",
     });
   });
@@ -816,23 +835,7 @@ describe('plug-in registration over SOAP', () => {
     version: '9.2.25041.00000',
     users: [{ objectId: ADMIN_OID, upn: 'admin@example.test', displayName: 'Admin', roles: ['System Administrator'] }],
   };
-  const DECL = Object.entries(NS)
-    .map(([p, uri]) => `xmlns:${p}="${uri}"`)
-    .join(' ');
-  const envelope = (body) => `<s:Envelope ${DECL}><s:Body>${body}</s:Body></s:Envelope>`;
-  const valueEl = (type, inner) => `<b:value i:type="${type}">${inner}</b:value>`;
-  const pair = (key, valueXml) =>
-    `<a:KeyValuePairOfstringanyType><b:key>${key}</b:key>${valueXml}</a:KeyValuePairOfstringanyType>`;
-  const str = (value) => valueEl('c:string', value);
-  const int = (value) => valueEl('c:int', value);
-  const refValue = (logical, id) =>
-    valueEl('a:EntityReference', `<a:Id>${id}</a:Id><a:LogicalName>${logical}</a:LogicalName><a:Name i:nil="true"/>`);
-  const entityValue = (logical, attributes) =>
-    valueEl('a:Entity', `<a:Attributes>${attributes.join('')}</a:Attributes><a:LogicalName>${logical}</a:LogicalName>`);
-  const createRequest = (entity) =>
-    envelope(
-      `<Execute xmlns="${NS.svc}"><request i:type="a:CreateRequest"><a:Parameters>${pair('Target', entity)}</a:Parameters><a:RequestName>Create</a:RequestName></request></Execute>`,
-    );
+  const createRequest = (entity) => execute('CreateRequest', 'Create', [pair('Target', entity)]);
   const faultCode = (xml) => Number(/<(?:a:)?ErrorCode>(-?\d+)<\/(?:a:)?ErrorCode>/.exec(xml)?.[1]);
 
   it('a SOAP Create with a stage outside the custom stages faults with the signed decimal of 0x80044184', async () => {
@@ -945,6 +948,26 @@ describe('plug-in registration: zero API writes keep the Solution step list', ()
     );
     assert.deepStrictEqual(overlayRegisteredSteps(RESOLVED, store).steps, RESOLVED.steps);
   });
+
+  // @test-kind contract: the comment of overlayRegisteredSteps: rows are the source of truth of what the pipeline runs
+  it('a Solution step that a person moved to another message or renamed runs as its row says', async () => {
+    const steps = store.state.tables.sdkmessageprocessingstep;
+    const { sdkmessageid, sdkmessagefilterid, name } = steps[0];
+    const { entity } = RESOLVED.steps[0];
+    const message = store.tableRows('sdkmessage').find((row) => row.name === 'Delete').sdkmessageid;
+    const filter = store
+      .tableRows('sdkmessagefilter')
+      .find((row) => row.sdkmessageid === message && row.primaryobjecttypecode === entity).sdkmessagefilterid;
+    const change = (columns) => store.transact(() => store.mutateRow('sdkmessageprocessingstep', steps, 0, columns));
+    const running = () =>
+      overlayRegisteredSteps(RESOLVED, store).steps.map((step) => [step.id, step.name, step.message]);
+    await change({ name: 'Own name' });
+    assert.deepEqual(running(), [[STEP, 'Own name', RESOLVED.steps[0].message]]);
+    await change({ sdkmessageid: { id: message }, sdkmessagefilterid: { id: filter } });
+    assert.deepEqual(running(), [[STEP, 'Own name', 'Delete']]);
+    await change({ sdkmessageid, sdkmessagefilterid, name });
+    assert.deepStrictEqual(overlayRegisteredSteps(RESOLVED, store).steps, RESOLVED.steps);
+  });
 });
 
 // API-registered steps run through the pipeline the server installs (store.setPluginPipeline). Trusted pack handlers are
@@ -988,7 +1011,10 @@ describe('plug-in registration: pipeline', () => {
   });
   async function createType(typename, assemblyName) {
     const assembly = idFromLocation(
-      await call('pluginassemblies', { method: 'POST', body: { name: assemblyName, version: '1.0.0.0' } }),
+      await call('pluginassemblies', {
+        method: 'POST',
+        body: { isolationmode: 2, name: assemblyName, version: '1.0.0.0' },
+      }),
     );
     return idFromLocation(
       await call('plugintypes', {
@@ -1383,7 +1409,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       store,
       registry: { names: () => ['WhoAmI', 'OnExternalCreated', 'OnExternalUpdated', 'OnExternalDeleted'] },
       recordHooks: { add: (name, fn) => hooks.push({ name, fn }) },
-      principals: { roles: () => [], privileges: () => new Map() },
+      principals: { holdsRole: () => false, privileges: () => new Map() },
     };
     await install(api);
     const hook = hooks.find((entry) => entry.name === 'beforeWrite').fn;
@@ -1393,6 +1419,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     };
     // async: the hook throws synchronously, and assert.rejects needs the rejection as a promise.
     return {
+      api,
       store,
       run: async (logical, operation, data, existing = null) =>
         hook({ user, identity: {} }, { logicalName: logical }, { operation, data, existing }),
@@ -1431,14 +1458,14 @@ describe('plug-in registration: assembly content and plug-in types', () => {
 
   it('supplied content sets the name, version, culture, token and major and minor, so a content-only create works', async () => {
     const { run } = await registry();
-    const data = { name: 'Ignored', version: '9.9.9.9', content: SIGNED };
+    const data = { isolationmode: 2, name: 'Ignored', version: '9.9.9.9', content: SIGNED };
     await run('pluginassembly', 'create', data);
     assert.deepEqual(
       [data.name, data.version, data.culture, data.major, data.minor],
       ['Contoso.Signed', '1.2.3.4', 'en-US', 1, 2],
     );
     assert.equal(data.publickeytoken, tokenOf(fakePublicKey));
-    const bare = { content: SIGNED };
+    const bare = { isolationmode: 2, content: SIGNED };
     await run('pluginassembly', 'create', bare);
     assert.equal(bare.name, 'Contoso.Signed');
   });
@@ -1446,22 +1473,79 @@ describe('plug-in registration: assembly content and plug-in types', () => {
   // @test-kind contract: the isolation refusal names the assembly by its content identity, or "unknown", never "undefined"
   it('the isolation-mode refusal of a content-only create names the identity its content carries', async () => {
     const { run } = await registry();
-    await assert.rejects(run('pluginassembly', 'create', { content: SIGNED, isolationmode: 1 }), (error) =>
+    const packaged = { 'packageid@odata.bind': `/pluginpackages(${PACKAGE})` };
+    await assert.rejects(run('pluginassembly', 'create', { content: SIGNED, isolationmode: 1, ...packaged }), (error) =>
       error.message.startsWith(
         `Action failed for assembly 'Contoso.Signed, Version=1.2.3.4, Culture=en-US, PublicKeyToken=${tokenOf(fakePublicKey)}': No publisher is found`,
       ),
     );
     await assert.rejects(
-      run('pluginassembly', 'create', { isolationmode: 1 }),
+      run('pluginassembly', 'create', { isolationmode: 1, ...packaged }),
       (error) =>
         error.message ===
         "Action failed for assembly 'unknown, Version=unknown, Culture=neutral, PublicKeyToken=null': No publisher is found, assembly must be registered in isolation.",
     );
   });
 
+  // @test-kind observation: recorded on a hosted environment (2026-12-23, two runs): creates of an assembly that no package owns, with the isolation mode None, left out and External
+  it('an assembly no package owns is refused outside the sandbox, also when the create names no isolation mode', async () => {
+    const { run } = await registry();
+    const fullTrust = (name) => [
+      403,
+      '0x80040256',
+      `'${name}' is not allowed to be registered in full-trust mode, assembly must be registered in isolation.`,
+    ];
+    const assembly = { name: 'Contoso.Other', version: '1.0.0.0', culture: 'neutral', sourcetype: 0 };
+    for (const [change, expected] of [
+      [{ isolationmode: 1 }, fullTrust('Contoso.Other')],
+      [{}, fullTrust('Contoso.Other')],
+      [{ isolationmode: 1, sourcetype: 1, path: 'Contoso.Other.dll' }, fullTrust('Contoso.Other')],
+      [{ isolationmode: 1, name: undefined, content: SIGNED }, fullTrust('Contoso.Signed')],
+      [
+        { isolationmode: 3 },
+        [400, '0x8004417D', 'The given plugin assembly source type is not supported for isolated plugin assemblies.'],
+      ],
+    ])
+      await assert.rejects(run('pluginassembly', 'create', { ...assembly, ...change }), (error) => {
+        assert.deepEqual([error.status, error.details.innerCode, error.message], expected, JSON.stringify(change));
+        return true;
+      });
+  });
+
+  // @test-kind observation: recorded on a hosted environment (2026-12-24, two runs): PATCH isolationmode of an assembly that no package owns; the value read back was 2 after each
+  it('a change of the isolation mode of an assembly no package owns is refused as recorded', async () => {
+    const { store, run } = await registry();
+    const row = {
+      ...{ pluginassemblyid: ASSEMBLY, name: 'Contoso.Other', version: '1.0.0.0', culture: 'neutral' },
+      ...{ publickeytoken: '0123456789abcdef', isolationmode: 2, sourcetype: 0 },
+    };
+    store.insertRow('pluginassembly', store.state.tables.pluginassembly, row);
+    for (const [isolationmode, expected] of [
+      [
+        1,
+        [
+          403,
+          '0x80040256',
+          "Action failed for assembly 'Contoso.Other, Version=1.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef': No publisher is found, assembly must be registered in isolation.",
+        ],
+      ],
+      [
+        3,
+        [400, '0x8004417D', 'The given plugin assembly source type is not supported for isolated plugin assemblies.'],
+      ],
+      [null, [400, '0x80040203', 'Attribute: isolationmode cannot be set to NULL']],
+    ])
+      await assert.rejects(run('pluginassembly', 'update', { isolationmode }, row), (error) => {
+        assert.deepEqual([error.status, error.details.innerCode, error.message], expected);
+        return true;
+      });
+    await run('pluginassembly', 'update', { isolationmode: 2 }, row);
+    await run('pluginassembly', 'update', { description: 'Invented' }, row);
+  });
+
   it('content that declares no plug-in or workflow activity, or is not an assembly, is refused with 0x8004418b', async () => {
     const { run } = await registry();
-    const data = (content) => ({ name: 'x', version: '1.0.0.0', content });
+    const data = (content) => ({ isolationmode: 2, name: 'x', version: '1.0.0.0', content });
     await assert.rejects(
       run('pluginassembly', 'create', data(HELPERS)),
       (error) => error.details?.innerCode === '0x8004418b',
@@ -1475,7 +1559,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
   it('unsigned content is refused with 0x80081114 unless a package owns the assembly', async () => {
     const { run } = await registry();
     await assert.rejects(
-      run('pluginassembly', 'create', { name: 'x', version: '1.0.0.0', content: UNSIGNED }),
+      run('pluginassembly', 'create', { isolationmode: 2, name: 'x', version: '1.0.0.0', content: UNSIGNED }),
       (error) =>
         error.details?.innerCode === '0x80081114' && error.message === 'Plug-in assembly is not strong name signed.',
     );
@@ -1566,10 +1650,14 @@ describe('plug-in registration: assembly content and plug-in types', () => {
       (error) => error.details?.innerCode === '0x8004417C',
     );
     const assembly = { name: 'Contoso.Other', version: '1.0.0.0' };
-    // Evidence: native N3 package trial (native-trial/n3-package.json): PATCH isolationmode of an assembly answers 403 0x80040256 "Action failed for assembly
-    // '<full name>': No publisher is found, assembly must be registered in isolation."
+    // Evidence: native N3 package trial (native-trial/n3-package.json): PATCH isolationmode of a package's assembly answers 403 0x80040256 "Action failed for
+    // assembly '<full name>': No publisher is found, assembly must be registered in isolation."
     await assert.rejects(
-      run('pluginassembly', 'create', { ...assembly, isolationmode: 1 }),
+      run('pluginassembly', 'create', {
+        ...assembly,
+        isolationmode: 1,
+        'packageid@odata.bind': `/pluginpackages(${PACKAGE})`,
+      }),
       (error) =>
         error.status === 403 &&
         error.details?.innerCode === '0x80040256' &&
@@ -1577,7 +1665,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
           "Action failed for assembly 'Contoso.Other, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null': No publisher is found, assembly must be registered in isolation.",
     );
     await assert.rejects(
-      run('pluginassembly', 'create', { ...assembly, sourcetype: 1 }),
+      run('pluginassembly', 'create', { ...assembly, isolationmode: 2, sourcetype: 1 }),
       (error) => error.details?.innerCode === '0x8004417D',
     );
     await run('pluginassembly', 'create', { ...assembly, isolationmode: 2, sourcetype: 0 });
@@ -1677,6 +1765,46 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     assert.equal(typesOf().length, 0);
   });
 
+  // @test-kind observation: recorded on a hosted environment (2026-12-23, three uploads): the export key of a package's type has 64 upper-case hexadecimal digits, one per type, the same after the package is deleted and uploaded again, and another one in another package; its value is Mirage's own
+  it('a type of a plug-in package has an export key that stays the same for the same file', async () => {
+    const { api, store, run } = await registry();
+    const types = ['Contoso.Plugins.First', 'Contoso.Plugins.Second'];
+    const nuspec = '<package><metadata><id>Contoso.Package</id><version>1.0.0</version></metadata></package>';
+    const content = (name) => {
+      const assembly = assemblyBase64({
+        ...{ name, version: '1.0.0.0', typeRefs: ['Microsoft.Xrm.Sdk.IPlugin'] },
+        typeDefs: types.map((full) => ({ full, interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] })),
+      });
+      return zipOf([
+        { name: 'Contoso.Package.nuspec', data: Buffer.from(nuspec) },
+        { name: `lib/net462/${name}.dll`, data: Buffer.from(assembly, 'base64') },
+      ]).toString('base64');
+    };
+    const upload = async (name, assembly) => {
+      const pkg = { name, version: '1.0.0', content: content(assembly) };
+      await run('pluginpackage', 'create', pkg);
+      const rows = store.tableRows('plugintype').filter((row) => row.assemblyname === assembly);
+      return { pkg, rows, keys: Object.fromEntries(rows.map((row) => [row.typename, row.plugintypeexportkey])) };
+    };
+    const first = await upload('Contoso.One', 'Contoso.Shared');
+    const other = await upload('Contoso.Two', 'Contoso.Separate');
+    const keys = [...Object.values(first.keys), ...Object.values(other.keys)];
+    for (const key of keys) assert.match(key, /^[0-9A-F]{64}$/);
+    assert.equal(new Set(keys).size, 4);
+    await run('pluginpackage', 'delete', {}, { pluginpackageid: first.pkg.pluginpackageid });
+    const again = await upload('Contoso.Three', 'Contoso.Shared');
+    assert.notEqual(again.rows[0].plugintypeid, first.rows[0].plugintypeid);
+    assert.deepEqual(again.keys, first.keys);
+    const [row] = again.rows;
+    const change = { friendlyname: 'Contoso', plugintypeexportkey: 'other-key' };
+    await run('plugintype', 'update', change, row);
+    assert.equal(Object.hasOwn(change, 'plugintypeexportkey'), false, 'a write does not change the key');
+    // A row that an earlier release saved has no key: the next start adds it.
+    delete row.plugintypeexportkey;
+    resyncMessageFilters(api);
+    assert.equal(row.plugintypeexportkey, first.keys[row.typename]);
+  });
+
   // The record pipeline stores the hook's validated data after the hook returns: a new row on create, the patch over the
   // stored row on update. The registry helper only runs the hook, so the tests write the row the same way.
   const packageRow = (store, id) => store.tableRows('pluginpackage').find((row) => row.pluginpackageid === id);
@@ -1720,6 +1848,44 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     assert.deepEqual(
       [renamed.name, renamed.uniquename, renamed.version],
       ['contoso_PackageProbeRenamed', 'contoso_PackageProbeRenamed', '1.0.1'],
+    );
+  });
+
+  // @test-kind observation: recorded on a hosted environment (2026-12-23 and 2026-12-24, two runs of eight packages): a package whose plug-in assembly has no TargetFrameworkAttribute is refused with this code and text; with .NETFramework,Version=v4.6.2 it is accepted
+  it('a plug-in package whose assembly states no target framework is refused and stores nothing', async () => {
+    const { store, run } = await registry();
+    const assembly = (targetFramework) =>
+      Buffer.from(
+        assemblyBase64({ name: 'Contoso.Unsigned', version: '1.0.0.0', ...PLUGIN_TYPES, targetFramework }),
+        'base64',
+      );
+    const helpers = assemblyBase64({ typeDefs: [{ full: 'Contoso.Helpers.Util' }], targetFramework: null });
+    const content = (targetFramework) =>
+      zipOf([
+        {
+          name: 'Contoso.Package.nuspec',
+          data: Buffer.from('<package><metadata><id>Contoso.Package</id><version>1.0.0</version></metadata></package>'),
+        },
+        { name: 'lib/net462/Contoso.Unsigned.dll', data: assembly(targetFramework) },
+        { name: 'lib/net462/Contoso.Plugins.dll', data: Buffer.from(helpers, 'base64') },
+      ]).toString('base64');
+    const owned = () => store.tableRows('pluginassembly').filter((row) => row.packageid);
+    await assert.rejects(run('pluginpackage', 'create', { content: content(null) }), (error) => {
+      assert.deepEqual(
+        [error.status, error.details?.innerCode, error.message],
+        [
+          400,
+          '0x80040265',
+          'This plugin assembly targets version is null that is not supported. Rebuild this assembly using .NET Framework version 4.8 and try again.',
+        ],
+      );
+      return true;
+    });
+    assert.deepEqual(owned(), []);
+    await run('pluginpackage', 'create', { content: content('.NETFramework,Version=v4.6.2') });
+    assert.deepEqual(
+      owned().map((row) => row.name),
+      ['Contoso.Unsigned'],
     );
   });
 

@@ -30,7 +30,8 @@
 //   User()); host.language (Language(), default "en-US"); host.timeZone (IANA name for local date/time parts, default
 //   "UTC"); host.numberIsFloat (optional explicit Power Fx numeric literal mode); host.now() (ms, default Date.now); host.guid() (GUID() text, default crypto.randomUUID); host.dataRowLimit (non-delegated reads, default 500); host.diagnostic(entry)
 //   (delegation warnings); host.regexGuardMs (hang guard in ms for a pattern that can backtrack without bound, default 10000);
-//   host.self / host.parent records; host.app ('canvas' makes IsMatch default to Complete).
+//   host.self / host.parent records; host.rowMember(record, name) (a value beside the row's columns, such as a gallery row's
+//   control; undefined when there is none); host.app ('canvas' makes IsMatch default to Complete).
 import { DataError } from './data-error.mjs';
 import { canvasColorNames } from './power-fx-colors.mjs';
 import {
@@ -43,6 +44,7 @@ import {
   numericPair,
 } from './exact-numeric.mjs';
 import { FUNCTIONS } from './power-fx-functions.mjs';
+import { carryRow, placeRow } from './power-fx-rows.mjs';
 
 // ---- Values
 
@@ -90,6 +92,25 @@ export class FxError {
 export const fxError = (kind, message) => new FxError([{ Kind: kind, Message: message }]);
 // The data source's own refusal (a DataError: privilege, validation, not found) behind an error record.
 export const CAUSE = Symbol('power-fx.cause');
+// Where in the formula an error record arose: [start, end], or null for a record that the formula wrote itself.
+export const SPAN = Symbol('power-fx.span');
+/**
+ * The error that a function or an operator answers for an operand: the operand itself when it is an error, all errors of a
+ * table that holds a row in error, else null. The table itself is no error (Learn, "Errors in tables").
+ */
+export function operandError(value) {
+  if (value instanceof FxError) return value;
+  const failed = Array.isArray(value) ? value.filter((row) => row instanceof FxError) : [];
+  if (failed.length === 0) return null;
+  return failed.length === 1 ? failed[0] : new FxError(failed.flatMap((error) => error.errors));
+}
+/** Gives the records of an error value the place of the node that made them; a record keeps its first place. */
+export function located(value, span = null) {
+  if (value instanceof FxError)
+    for (const record of value.errors)
+      if (!Object.hasOwn(record, SPAN)) Object.defineProperty(record, SPAN, { value: span });
+  return value;
+}
 
 // kind 'datetime': ms is the UTC instant; tzi marks a time zone independent value (UTCNow, a TimeZoneIndependent column) whose
 // parts read in UTC. kind 'date': ms is UTC midnight of the calendar date. kind 'time': ms since midnight.
@@ -180,7 +201,7 @@ export function toFx(value) {
   if (isRecord(value)) {
     const record = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, toFx(item)]));
     if (value[ALIASES]) record[ALIASES] = value[ALIASES];
-    return record;
+    return carryRow(value, record);
   }
   return value;
 }
@@ -189,7 +210,7 @@ export function toFx(value) {
 // { id, logical_name }, a data source read in full. An error throws (the host decides its envelope).
 export function fromFx(value, fx = null) {
   if (value === null || value === undefined) return null;
-  if (value instanceof FxError) throw runtimeError(value);
+  if (value instanceof FxError) throw runtimeError(value, true);
   if (value instanceof FxDate) return isoOf(value);
   if (value instanceof FxFloat) return value.value;
   if (value instanceof FxChoice) return value.value;
@@ -203,7 +224,7 @@ export function fromFx(value, fx = null) {
 }
 
 /** The DataError a host answers for an error value: 400 PowerFxError with the first Learn error record. */
-function runtimeError(error) {
+function runtimeError(error, nested = false) {
   const first = error.errors[0] ?? { Kind: ErrorKind.Unknown, Message: 'Unknown error.' };
   // A refused data-source write answers the data source's own error (the Web API envelope), not a generic formula error.
   if (first[CAUSE]) return first[CAUSE];
@@ -212,6 +233,7 @@ function runtimeError(error) {
     kind,
     errorKind: first.Kind,
     errors: error.errors,
+    ...(nested ? { nested } : {}),
   });
 }
 
@@ -438,7 +460,7 @@ export function toNumber(v) {
 // interpret , and . differently"; the language tag argument, else the current user's language): group separators, a
 // currency symbol, a trailing or leading percent sign, an exponent. The language's decimal and group separators come from
 // Intl.NumberFormat parts. Power Fx ignores only the current language's currency symbol; $ € £ ¥ are ignored here.
-function numberSeparators(language = 'en-US') {
+export function numberSeparators(language = 'en-US') {
   let parts;
   try {
     parts = new Intl.NumberFormat(language || 'en-US', { useGrouping: true }).formatToParts(1234567.5);
@@ -615,8 +637,28 @@ export function toDate(v, kind, fx, dayFirst) {
     case 'a/p':
       return d.getUTCHours() < 12 ? 'a' : 'p';
     default:
-      return pad(d.getUTCMilliseconds(), 3).slice(0, tok.length); // f, ff, fff
+      return pad(d.getUTCMilliseconds(), 3).padEnd(tok.length, '0').slice(0, tok.length); // f, ff, fff, 0, 00...
   }
+}
+
+// A date format as { text } and { token } parts. A letter placeholder is read in either case (the open-source formatter lists
+// both), so "dd/MM/yyyy HH:mm" is what it looks like; the case of AM/PM is the case of the result. A language tag
+// ([$-en-US]) names the language of the format and prints nothing; the result language is Text's third argument.
+function dateFormatTokens(format) {
+  const tokens = [];
+  const re = new RegExp(FORMAT_QUOTED_PATTERN + FORMAT_TAG_PATTERN + FORMAT_TOKEN_PATTERN + FORMAT_OTHER_PATTERN, 'gs');
+  for (const { groups } of String(format).matchAll(re)) {
+    if (groups.token) tokens.push({ token: dateToken(groups.token) });
+    else if (!groups.tag)
+      tokens.push({ text: groups.quoted ?? groups.escaped ?? groups.other, literal: !groups.other });
+  }
+  return tokens;
+}
+const dateToken = (token) => (token.startsWith('A') ? token.toUpperCase() : token.toLowerCase());
+/** Whether a custom format of Text describes a date/time: date placeholders, and no digit placeholder beside a second's fraction. */
+export function isDateFormat(format) {
+  const tokens = dateFormatTokens(format);
+  return tokens.some((part) => part.token) && !tokens.some((part) => /[0#]/.test(part.text ?? '') && !part.literal);
 }
 
 // Learn, "Text function" date/time placeholders: yyyy yy mmmm mmm mm m dddd ddd dd d hh h mm(minutes) ss s f.. AM/PM am/pm
@@ -625,14 +667,7 @@ export function formatDate(date, format, timeZone, language = 'en-US') {
   const wall = wallOf(date, timeZone);
   const d = new Date(wall);
   const name = (options) => new Intl.DateTimeFormat(language || 'en-US', { timeZone: 'UTC', ...options }).format(d);
-  const tokens = [];
-  const re = new RegExp(FORMAT_QUOTED_PATTERN + FORMAT_TOKEN_PATTERN + FORMAT_OTHER_PATTERN, 'gs');
-  for (const match of String(format).matchAll(re)) {
-    if (match[1] !== undefined) tokens.push({ text: match[1] });
-    else if (match[2] !== undefined) tokens.push({ text: match[2] });
-    else if (match[3] !== undefined) tokens.push({ token: match[3] });
-    else tokens.push({ text: match[4] });
-  }
+  const tokens = dateFormatTokens(format);
   const ampm = tokens.some((t) => t.token && /\//.test(t.token));
   const out = tokens.map((t, i) => formatDateToken(t, i, tokens, d, name, ampm));
   return out.join('');
@@ -712,8 +747,13 @@ function compareDates(a, b, fx) {
   if (ta < tb) return -1;
   return ta > tb ? 1 : 0;
 }
+// Two JavaScript numbers of ordinary size order as their decimal digits do, without taking the digits apart. The bound keeps
+// the difference clear of underflow and leaves extreme exponents to the exact comparison.
+const isPlainNumber = (value) =>
+  typeof value === 'number' && (value === 0 || (Math.abs(value) > 1e-100 && Math.abs(value) < 1e100));
 // Numbers compare exactly (decimal digits, not doubles); a value that is not a number is an error.
 /* NOSONAR: mixed return values are part of the contract */ function numericOrder(a, b) {
+  if (isPlainNumber(a) && isPlainNumber(b)) return Math.sign(a - b);
   const da = toDecimal(a),
     db = toDecimal(b);
   if (da instanceof FxError) return da;
@@ -725,7 +765,7 @@ function compareDates(a, b, fx) {
 
 class FxSyntaxError extends DataError {
   constructor(message, position) {
-    super(`${message} (position ${position + 1}).`, 400, 'PowerFxSyntaxError', { position });
+    super(`${message} (position ${position + 1}).`, 400, 'PowerFxSyntaxError', { position, reason: message });
   }
 }
 
@@ -874,10 +914,11 @@ function lex(text, numberIsFloat, depth) {
       continue;
     }
     const next = lexToken(text, i, numberIsFloat, depth);
+    next.token.end = next.end;
     tokens.push(next.token);
     i = next.end;
   }
-  tokens.push({ k: 'eof', at: text.length });
+  tokens.push({ k: 'eof', at: text.length, end: text.length });
   return tokens;
 }
 
@@ -961,9 +1002,11 @@ const PREFIX = 9;
 const KEYWORD_OPERATORS = new Set(['As', 'Or', 'And', 'in', 'exactin', 'Not']);
 
 const parsed = new Map();
-const FORMAT_QUOTED_PATTERN = String.raw`"([^"]*)"|\\(.)`;
-const FORMAT_TOKEN_PATTERN = String.raw`|(yyyy|yy|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s|f{1,3}|AM\/PM|am\/pm|A\/P|a\/p)`;
-const FORMAT_OTHER_PATTERN = String.raw`|(.)`; // NOSONAR: escaping is intentional
+const FORMAT_QUOTED_PATTERN = String.raw`"(?<quoted>[^"]*)"|\\(?<escaped>.)`;
+const FORMAT_TAG_PATTERN = String.raw`|(?<tag>\[\$-[^\]]*\])`;
+// Zeros after a seconds placeholder ("ss.000") are digits of the second, as f is.
+const FORMAT_TOKEN_PATTERN = String.raw`|(?<token>[yY]{4}|[yY]{2}|[mM]{1,4}|[dD]{1,4}|[hH]{1,2}|[sS]{1,2}|f{1,3}|(?<=[sS]\.?)0+|[aA][mM]\/[pP][mM]|[aA]\/[pP])`;
+const FORMAT_OTHER_PATTERN = String.raw`|(?<other>.)`; // NOSONAR: escaping is intentional
 // Parser nesting limit: every nested expression (parenthesis, call argument, prefix operator, interpolation island) counts one.
 const MAX_NESTING = 500;
 // Terms in one left-deep chain (`a + b + c`, `a.b.c`, `x As a As b`): the evaluator walks a chain in a loop, and this bound keeps
@@ -995,6 +1038,8 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
   const peek = () => tokens[pos];
   const next = () => tokens[pos++];
   const isOp = (v) => peek().k === 'op' && peek().v === v;
+  // The place of a node in the text, from `start` to the last token read. A nested island does not know its own place.
+  const placed = (node, start) => (depth === 0 ? { ...node, span: [start, tokens[pos - 1].end] } : node);
   const expect = (v) => {
     if (!isOp(v)) throw new FxSyntaxError(`Expected '${v}'`, peek().at);
     return next();
@@ -1039,7 +1084,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       const op = binaryOp();
       if (!op || BINARY[op] < min) return left;
       terms = countTerm(terms);
-      next();
+      const token = next();
       if (op === 'As') {
         left = { t: 'as', e: left, name: identifier() };
         continue;
@@ -1049,7 +1094,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       let operator = op;
       if (op === 'Or') operator = '||';
       else if (op === 'And') operator = '&&';
-      left = { t: 'bin', op: operator, l: left, r: right };
+      left = { t: 'bin', op: operator, l: left, r: right, ...(depth === 0 ? { span: [token.at, token.end] } : {}) };
     }
   }
   function unary() {
@@ -1068,20 +1113,20 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       next();
       return { t: 'unary', op: '!', e: expression(PREFIX) };
     }
-    return postfix(primary());
+    return postfix(primary(), token.at);
   }
-  function postfix(node) {
+  function postfix(node, start) {
     let terms = 1;
     for (;;) {
       if (isOp('.')) {
         terms = countTerm(terms);
-        next();
+        const dot = next();
         const name = identifier();
         if (isOp('(') && dottedName(node) !== null) {
-          node = call(`${dottedName(node)}.${name}`);
+          node = call(`${dottedName(node)}.${name}`, start);
           continue;
         }
-        node = { t: 'dot', obj: node, name };
+        node = placed({ t: 'dot', obj: node, name }, dot.at);
         continue;
       }
       if (isOp('[@') && node.t === 'id') {
@@ -1101,7 +1146,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       return node;
     }
   }
-  function call(name) {
+  function call(name, start) {
     expect('(');
     const args = [];
     if (!isOp(')')) {
@@ -1115,7 +1160,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       }
     }
     expect(')');
-    return { t: 'call', name, args };
+    return placed({ t: 'call', name, args }, start);
   }
   function recordPrimary() {
     const fields = [];
@@ -1162,7 +1207,7 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
       expect(']');
       return { t: 'id', name, global: true, at: token.at };
     }
-    if (token.v === '{') return recordPrimary();
+    if (token.v === '{') return placed({ ...recordPrimary(), at: token.at }, token.at);
     if (token.v === '[') return tablePrimary();
     return invalidPrimary(token);
   }
@@ -1176,8 +1221,8 @@ export function parse(text, { numberIsFloat, depth = 0 } = {}) {
         return { t: 'interp', parts: token.parts };
       case 'id':
         if (!token.quoted && (token.v === 'true' || token.v === 'false')) return { t: 'lit', v: token.v === 'true' };
-        if (isOp('(')) return call(token.v);
-        return { t: 'id', name: token.v, at: token.at };
+        if (isOp('(')) return call(token.v, token.at);
+        return placed({ t: 'id', name: token.v, at: token.at }, token.at);
       case 'op':
         return operatorPrimary(token);
       default:
@@ -1300,8 +1345,8 @@ const ENUMS = {
 export const powerFxBuiltinEnums = () => Object.keys(ENUMS);
 
 class FxNameError extends DataError {
-  constructor(name) {
-    super(`Name isn't valid. '${name}' isn't recognized.`, 400, 'PowerFxNameUnknown', { name });
+  constructor(name, span = null) {
+    super(`Name isn't valid. '${name}' isn't recognized.`, 400, 'PowerFxNameUnknown', { name, span });
   }
 }
 
@@ -1370,7 +1415,7 @@ function lookupName(fx, node) {
   const source = fx.host.dataSource?.(name);
   if (source) return source;
   if (Object.hasOwn(ENUMS, name)) return ENUMS[name];
-  throw new FxNameError(name);
+  throw new FxNameError(name, node.span);
 }
 
 function lookupScopedName(fx, name) {
@@ -1379,7 +1424,7 @@ function lookupScopedName(fx, name) {
     if (record !== MISSING) return record;
   }
   for (let i = fx.scopes.length - 1; i >= 0; i--) {
-    const found = lookupScopeValue(fx.scopes[i], name);
+    const found = lookupScopeValue(fx, fx.scopes[i], name);
     if (found !== MISSING) return found;
   }
   if (fx.host.scope) {
@@ -1393,14 +1438,41 @@ function lookupThisRecord(fx) {
     if (fx.scopes[i].record !== undefined && !fx.scopes[i].vars) return fx.scopes[i].record;
   return fx.host.scope || MISSING;
 }
-function lookupScopeValue(scope, name) {
+function lookupScopeValue(fx, scope, name) {
   if (scope.vars && Object.hasOwn(scope.vars, name)) return scope.vars[name];
   if (scope.name === name) return scope.record;
   if (scope.record !== undefined && !scope.vars) {
     const found = field(scope.record, name);
     if (found !== MISSING) return found;
+    const hosted = fx.host.rowMember?.(scope.record, name);
+    if (hosted !== undefined) return hosted;
   }
   return MISSING;
+}
+
+// The record that holds the value a name reads, for a write that replaces it: { record, name }, or null when the name is
+// not a stored value (a row itself, a control, a data source).
+export function nameOwner(fx, { name, global }) {
+  if (!global) {
+    const scopes = fx.scopes.toReversed();
+    const scope = scopes.find((candidate) => scopeOwner(candidate, name) || candidate.name === name);
+    if (scope) return scopeOwner(scope, name);
+    if (fx.host.scope && field(fx.host.scope, name) !== MISSING) return storedField(fx.host.scope, name);
+  }
+  for (const record of [fx.host.context, fx.host.variables])
+    if (record && Object.hasOwn(record, name)) return { record, name };
+  return null;
+}
+
+// A With or ForAll scope holds the name as a variable of the scope or as a column of its record.
+function scopeOwner(scope, name) {
+  if (scope.vars) return Object.hasOwn(scope.vars, name) ? { record: scope.vars, name } : null;
+  const column = scope.name !== name && scope.record !== undefined && field(scope.record, name) !== MISSING;
+  return column ? storedField(scope.record, name) : null;
+}
+function storedField(owner, name) {
+  const record = owner instanceof FxRecordRef ? owner.record : owner;
+  return { record, name: fieldName(record, name) };
 }
 
 const MISSING = Symbol('missing');
@@ -1442,7 +1514,7 @@ export function member(fx, value, name) {
   if (Array.isArray(value)) return value.map((row) => ({ [name]: member(fx, row, name) }));
   if (isRecord(value)) {
     const found = field(value, name);
-    return found === MISSING ? null : found;
+    return found === MISSING ? (fx?.host?.rowMember?.(value, name) ?? null) : found;
   }
   return fxError(ErrorKind.InvalidArgument, `The value has no property '${name}'.`);
 }
@@ -1492,18 +1564,23 @@ function memberOf(fx, node, base) {
   const isEnum = node.obj.t === 'id' && Object.hasOwn(ENUMS, node.obj.name) && base === ENUMS[node.obj.name];
   if (isEnum && node.obj.name === 'Color') {
     const key = Object.keys(base).find((item) => item.toLowerCase() === node.name.toLowerCase());
-    if (!key) throw new FxNameError(`${node.obj.name}.${node.name}`);
+    if (!key) throw new FxNameError(`${node.obj.name}.${node.name}`, node.span);
     return base[key];
   }
-  if (isEnum && !Object.hasOwn(base, node.name)) throw new FxNameError(`${node.obj.name}.${node.name}`);
+  if (isEnum && !Object.hasOwn(base, node.name)) throw new FxNameError(`${node.obj.name}.${node.name}`, node.span);
   return member(fx, base, node.name);
 }
 function evaluateRecord(fx, node) {
   return Object.fromEntries(node.fields.map(([name, value]) => [name, fx.ev(value)]));
 }
+// The value of a table's item: a record written out there (`{...}`) keeps its place in the formula as the row's identity.
+export function evaluateRow(fx, item) {
+  const value = fx.ev(item);
+  return item.t === 'rec' ? placeRow(value, item.at) : value;
+}
 function evaluateTable(fx, node) {
   return node.items.map((item) => {
-    const value = fx.ev(item);
+    const value = evaluateRow(fx, item);
     return isRecord(value) ? value : { Value: value };
   });
 }
@@ -1514,7 +1591,7 @@ function evaluateUnary(fx, node) {
     const b = toBoolean(value);
     return b instanceof FxError ? b : !b;
   }
-  return arithmetic(fx, '-', 0, value);
+  return arithmetic(fx, '-', 0, value instanceof FxDate ? value.ms : value);
 }
 function evaluateChain(fx, node) {
   // Learn ("Error handling", Stopping further processing): each chained formula runs even when an earlier one failed;
@@ -1551,7 +1628,9 @@ function evaluateSpine(fx, node) {
     operand = spineOperand(operand);
   }
   let value = fx.ev(operand);
-  for (let index = steps.length - 1; index >= 0; index -= 1) value = applySpineStep(fx, steps[index], value);
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    value = located(applySpineStep(fx, steps[index], value), steps[index].span);
+  }
   return value;
 }
 function evaluateNode(fx, node) {
@@ -1578,7 +1657,7 @@ function evaluateNode(fx, node) {
     case 'chain':
       return evaluateChain(fx, node);
     case 'call':
-      return callFunction(fx, node);
+      return located(callFunction(fx, node), node.span);
     default:
       throw new DataError(`Unknown Power Fx node '${node.t}'.`, 500, 'PowerFxInternal');
   }
@@ -1600,10 +1679,10 @@ function evaluateNode(fx, node) {
   return comparison >= 0;
 }
 function binaryStep(fx, node, l) {
-  if (l instanceof FxError) return l;
+  const failed = operandError(l);
+  if (failed) return failed;
   const r = fx.ev(node.r);
-  if (r instanceof FxError) return r;
-  return combineBinary(fx, node.op, l, r);
+  return operandError(r) ?? combineBinary(fx, node.op, l, r);
 }
 function combineBinary(fx, op, l, r) {
   const differentChoices =
@@ -1666,6 +1745,13 @@ function dateArithmetic(fx, op, left, right) {
   // A day is a wall-clock day, as DateAdd(..., TimeUnit.Days) counts it (one rule for both, across daylight saving).
   return fromWall(left.kind, wallOf(left, fx.timeZone) + (op === '+' ? amount : -amount) * DAY, fx.timeZone, left.tzi);
 }
+// A time of day added to or taken from a date, a date/time or another time.
+function addTime(fx, op, left, right) {
+  const [base, time] = left.kind === 'time' ? [right, left] : [left, right];
+  if (time.kind !== 'time') return fxError(ErrorKind.InvalidArgument, 'Two dates cannot be added.');
+  const kind = base.kind === 'time' ? 'time' : 'datetime';
+  return fromWall(kind, wallOf(base, fx.timeZone) + (op === '+' ? time.ms : -time.ms), fx.timeZone, base.tzi);
+}
 function floatArithmetic(op, left, right) {
   const x = toNumber(left),
     y = toNumber(right);
@@ -1691,12 +1777,20 @@ function floatArithmetic(op, left, right) {
     ? new FxFloat(result)
     : fxError(ErrorKind.Numeric, 'Invalid operation: the result is not a number.');
 }
+// Date arithmetic: date/time + number adds days (Learn, "Data types": date/time values in arithmetic), date - date gives
+// days. The result kinds follow the open-source binder: number + date is that date moved by days, a time added to (or
+// taken from) a date gives a date/time, and two dates cannot be added.
+function dateOperation(fx, op, l, r) {
+  if (!(l instanceof FxDate))
+    return op === '+'
+      ? dateArithmetic(fx, op, r, l)
+      : fxError(ErrorKind.InvalidArgument, 'A date/time cannot be subtracted from a number.');
+  if (!(r instanceof FxDate)) return dateArithmetic(fx, op, l, r);
+  if (op === '+' || (r.kind === 'time' && l.kind !== 'time')) return addTime(fx, op, l, r);
+  return round15((wallOf(l, fx.timeZone) - wallOf(r, fx.timeZone)) / DAY);
+}
 function arithmetic(fx, op, l, r) {
-  // Date arithmetic: date/time + number adds days (Learn, "Data types": date/time values in arithmetic), date - date gives
-  // days. The result kinds of mixed date arithmetic are a guess.
-  if (l instanceof FxDate && (op === '+' || op === '-') && !(r instanceof FxDate)) return dateArithmetic(fx, op, l, r);
-  if (l instanceof FxDate && r instanceof FxDate && op === '-')
-    return round15((wallOf(l, fx.timeZone) - wallOf(r, fx.timeZone)) / DAY);
+  if ((op === '+' || op === '-') && (l instanceof FxDate || r instanceof FxDate)) return dateOperation(fx, op, l, r);
   const a = toDecimal(l),
     b = toDecimal(r);
   if (a instanceof FxError) return a;
@@ -1763,8 +1857,8 @@ function callBuiltinFunction(fx, node, definition) {
   if (definition.lazy) return definition.fn(fx, node.args, node);
   const args = node.args.map((arg) => fx.ev(arg));
   if (!definition.errors) {
-    const failed = args.filter((arg) => arg instanceof FxError);
-    if (failed.length) return failed.length === 1 ? failed[0] : new FxError(failed.flatMap((error) => error.errors));
+    const failed = operandError(args.map((arg) => operandError(arg) ?? arg));
+    if (failed) return failed;
   }
   return definition.fn(fx, ...args);
 }
@@ -1802,10 +1896,29 @@ function calledNames(node, out = new Set()) {
   return out;
 }
 
+// What `Error` does not take: a blank, a member of ErrorKind alone and a record without a Kind do not check (recorded
+// 2026-12-24 in ExecuteFxExpression, two runs). Not recorded: the same inside Table().
+function errorArgument(arg) {
+  if (arg?.t === 'rec' && !arg.fields.some(([name]) => name === 'Kind'))
+    return "Missing column. Your formula is missing a column 'Kind' with a type of 'ErrorKind'.";
+  const blank = arg?.t === 'call' && arg.name === 'Blank';
+  const kind = arg?.t === 'dot' && arg.obj.t === 'id' && arg.obj.name === 'ErrorKind';
+  return blank || kind ? 'Invalid argument type.' : null;
+}
+function errorArguments(node, out = []) {
+  if (Array.isArray(node)) node.forEach((item) => errorArguments(item, out));
+  else if (node && typeof node === 'object') {
+    const message = node.t === 'call' && node.name === 'Error' ? errorArgument(node.args[0]) : null;
+    if (message) out.push({ code: 'POWERFX_ERROR_ARGUMENT', message, span: node.args[0].span ?? null });
+    Object.values(node).forEach((value) => errorArguments(value, out));
+  }
+  return out;
+}
+
 /**
  * The core engine in the evaluator adapter shape: evaluateSync / evaluate answer { value, diagnostics } with the value
  * converted for the host (fromFx); an error value throws 400 PowerFxError (runtimeError) so each host answers its own
- * envelope. checkSync / check parse the formula and name unknown functions.
+ * envelope. checkSync / check parse the formula and name unknown functions and arguments that Error does not take.
  */
 export const powerFxEngine = Object.freeze({
   evaluateSync(expression, { values = {}, host = {} } = {}) {
@@ -1822,14 +1935,13 @@ export const powerFxEngine = Object.freeze({
       const unknown = [...calledNames(ast)].filter(
         (name) => !Object.hasOwn(FUNCTIONS, name) && typeof host.functions?.[name] !== 'function',
       );
-      return {
-        ok: unknown.length === 0,
-        diagnostics: unknown.map((name) => ({
-          code: 'POWERFX_FUNCTION_UNSUPPORTED',
-          function: name,
-          message: `'${name}' is an unknown or unsupported function.`,
-        })),
-      };
+      const diagnostics = unknown.map((name) => ({
+        code: 'POWERFX_FUNCTION_UNSUPPORTED',
+        function: name,
+        message: `'${name}' is an unknown or unsupported function.`,
+      }));
+      diagnostics.push(...errorArguments(ast));
+      return { ok: diagnostics.length === 0, diagnostics };
     } catch (error) {
       return {
         ok: false,

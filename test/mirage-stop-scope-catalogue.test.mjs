@@ -110,7 +110,9 @@ test('ambiguous legacy records require exact selectors until the catalogue names
   await alive(legacy);
   await alive(modernAfterLegacy);
   await alive(second);
-  await work.replay(legacy.stop);
+  // The record was rewritten after the hint was printed: a legacy record takes its exact state file and port.
+  const exactLegacy = await work.run([...broadArgs, '--state', legacy.stateFile, '--port', listenerPort(legacy.url)]);
+  assert.equal(exactLegacy.status, 0, exactLegacy.stdout + exactLegacy.stderr);
   await stopped(legacy);
   await work.replay(modernAfterLegacy.stop);
   await stopped(modernAfterLegacy);
@@ -165,7 +167,12 @@ test('a legacy record of a project override on another catalogue site stays ambi
   assert.equal(stillAmbiguous.status, 1, stillAmbiguous.stdout + stillAmbiguous.stderr);
   assert.match(JSON.parse(stillAmbiguous.stdout).error.message, /legacy.*ownership.*ambiguous/i);
   await alive(override);
-  await work.replay(override.stop);
+  // The record was rewritten after the hint was printed: a legacy record takes its exact state file and port.
+  const exact = await work.run([
+    ...['mirage', 'stop', '--config', config, '--site', 'second', '--project', project, '--portal', 'first'],
+    ...['--state', override.stateFile, '--port', listenerPort(override.url), '--json'],
+  ]);
+  assert.equal(exact.status, 0, exact.stdout + exact.stderr);
   await stopped(override);
 });
 

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { uuidV5 } from '../lib/dataverse-security.mjs';
 import {
   resolveDeploymentProfiles,
   profileSelection,
@@ -186,7 +187,7 @@ test(
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const fixture = await profileFixture(t);
-    let app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+    let app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
     const call = async (route, body) => {
       const response = await fetch(
         `${app.url}/__sim/api${route}`,
@@ -219,7 +220,7 @@ test(
     await call('/environment/variables/sample_Url', { value: 'Manual' });
     assert.equal(variable(), 'Manual');
     await app.close();
-    app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+    app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
     assert.equal(app.portal.snippets.Greeting, 'Test');
     assert.equal(variable(), 'Manual');
     assert.equal((await call('/environment')).body.profileSelection.pinned, true);
@@ -242,9 +243,115 @@ test(
   },
 );
 
+test('site settings follow profile switches, local overrides and fresh Solution values in the same reload', async (t) => {
+  const fixture = await profileFixture(t);
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'sitesetting.yml'),
+    'adx_sitesettingid: s1\nadx_name: Api/Url\nadx_source: 1\nadx_envvar_schema: sample_Url',
+  );
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'),
+    "<p>{{ settings['Api/Url'] }}</p>",
+  );
+  const app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
+  const put = async (route, body) => {
+    const response = await fetch(`${app.url}/__sim/api/environment/${route}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, await response.text());
+  };
+  const check = async (value) => {
+    assert.equal(
+      app.state().data.environmentvariablevalue.find((row) => row.schemaname === 'sample_Url')?.value,
+      value,
+    );
+    assert.equal(app.portal.settings['Api/Url'], value);
+    assert.ok((await (await fetch(app.url)).text()).includes(`<p>${value}</p>`));
+  };
+  await check('dev variable');
+  await put('profiles', { profile: 'test' });
+  await check('test variable');
+  await put('variables/sample_Url', { value: 'Manual' });
+  await check('Manual');
+  await put('variables/sample_Url', { value: null });
+  await check('test variable');
+  await put('profiles', { profile: 'test', enabled: { environmentVariables: false } });
+  await check('Exported variable');
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariablevalues.json'),
+    JSON.stringify({ value: 'Changed variable' }),
+  );
+  await app.reload();
+  await check('Changed variable');
+});
+
+// @test-kind security: switching to a denied Key Vault reference immediately removes the previously resolved secret from the portal.
+test('reloading an environment profile rechecks the portal principal against the new secret reference', async (t) => {
+  const fixture = await profileFixture(t);
+  const organizationId = '77777777-7777-4777-8777-777777777777';
+  const variable = `FX_PROFILE_KEY_${process.pid}`;
+  const value = 'invented-local-profile-secret';
+  const previous = process.env[variable];
+  t.after(() => {
+    if (previous === undefined) delete process.env[variable];
+    else process.env[variable] = previous;
+  });
+  process.env[variable] = value;
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'sitesetting.yml'),
+    'adx_sitesettingid: s1\nadx_name: Api/Key\nadx_source: 1\nadx_envvar_schema: sample_Url',
+  );
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariabledefinition.xml'),
+    '<environmentvariabledefinition schemaname="sample_Url"><type>100000005</type><secretstore>0</secretstore></environmentvariabledefinition>',
+  );
+  const reference = (key) => `https://fx-vault.vault.azure.net/secrets/${key}`;
+  await fs.writeFile(
+    path.join(fixture.root, 'solution/environmentvariabledefinitions/sample_Url/environmentvariablevalues.json'),
+    JSON.stringify({ value: reference('base') }),
+  );
+  const setKey = (key) =>
+    fs.writeFile(
+      path.join(fixture.root, 'profiles/dev-settings.json'),
+      JSON.stringify({
+        ...JSON.parse(fixture.files['profiles/dev-settings.json']),
+        EnvironmentVariables: [{ SchemaName: 'sample_Url', Value: reference(key) }],
+      }),
+    );
+  await setKey('first');
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      ...fixture.options,
+      watch: false,
+      dataverse: { organizationId },
+      secrets: {
+        'fx-vault/first': { variable, allow: [uuidV5(organizationId, 'systemuser:SYSTEM')] },
+        'fx-vault/second': { variable, allow: [] },
+      },
+    }),
+  );
+  assert.equal(app.portal.settings['Api/Key'], value);
+  assert.doesNotMatch(JSON.stringify(app.state()), new RegExp(value));
+  await setKey('second');
+  await app.reload();
+  assert.equal(Object.hasOwn(app.portal.settings, 'Api/Key'), false);
+  assert.ok(app.state().diagnostics.some((d) => d.code === 'SITE_SETTING_SECRET_UNRESOLVED'));
+  assert.doesNotMatch(JSON.stringify(app.state()), new RegExp(value));
+  await setKey('first');
+  await app.reload();
+  assert.equal(app.portal.settings['Api/Key'], value);
+  assert.equal(
+    app.state().diagnostics.some((d) => d.code === 'SITE_SETTING_SECRET_UNRESOLVED'),
+    false,
+  );
+});
+
 test('a profile selected while a reload reads the sources stays in force after it', async (t) => {
   const fixture = await profileFixture(t);
-  const app = ownedClose(t, await createSimulator({ ...fixture, watch: false }));
+  const app = ownedClose(t, await createSimulator({ ...fixture.options, watch: false }));
   const readFile = fs.readFile;
   let selected = null;
   // The Solution is read after the profile and the portal sources of this pass.
@@ -266,10 +373,14 @@ test('a profile selected while a reload reads the sources stays in force after i
 
 test('optional sections disable cleanly, project variables win case-insensitively, and bootstrap reports apply defaults', async (t) => {
   const fixture = await profileFixture(t);
-  const app = await createSimulator({ ...fixture, environmentVariables: { SAMPLE_URL: 'Project' }, watch: false });
+  const app = await createSimulator({
+    ...fixture.options,
+    environmentVariables: { SAMPLE_URL: 'Project' },
+    watch: false,
+  });
   fixture.onCleanup(() => app.close());
   assert.equal(app.state().data.environmentvariablevalue[0].value, 'Project');
-  await assert.rejects(createSimulator({ ...fixture, deploymentProfile: 'legacy', watch: false }), /not both/);
+  await assert.rejects(createSimulator({ ...fixture.options, deploymentProfile: 'legacy', watch: false }), /not both/);
   const report = await bootstrapReport(
     {
       sourceDir: fixture.sourceDir,
@@ -302,7 +413,7 @@ test(
       profile.environmentVariables = [profile.environmentVariables];
       profile.connectionReferences = [profile.connectionReferences];
     }
-    const app = await createSimulator({ ...fixture, watch: true });
+    const app = await createSimulator({ ...fixture.options, watch: true });
     fixture.onCleanup(() => app.close());
     const reloaded = await reloadEvents(app, fixture);
     const status = async () => await (await fetch(app.url + '/__sim/api/status')).json();
@@ -332,7 +443,7 @@ test(
 test('no-profile pin restores source values, removes owned seeds only and preserves manual snippet overrides', async (t) => {
   const fixture = await profileFixture(t);
   fixture.deploymentProfiles.required = [];
-  const app = await createSimulator({ ...fixture, watch: false });
+  const app = await createSimulator({ ...fixture.options, watch: false });
   fixture.onCleanup(() => app.close());
   const mutate = async (route, method, body) =>
     fetch(app.url + '/__sim/api' + route, {
@@ -364,7 +475,7 @@ test('no-profile pin restores source values, removes owned seeds only and preser
   // A saved non-null pin must not silently fall back if its mapping disappears.
   await fs.writeFile(fixture.stateFile, JSON.stringify({ simulator: { deploymentProfilePin: { profile: 'test' } } }));
   await assert.rejects(
-    createSimulator({ ...fixture, deploymentProfiles: stale, watch: false }),
+    createSimulator({ ...fixture.options, deploymentProfiles: stale, watch: false }),
     /configured deployment profile/,
   );
 });
@@ -374,7 +485,7 @@ test('a restored pin naming an unconfigured profile names the pin, the configure
   await fs.mkdir(path.dirname(fixture.stateFile), { recursive: true });
   await fs.writeFile(fixture.stateFile, JSON.stringify({ simulator: { deploymentProfilePin: { profile: 'gone' } } }));
   const configured = Object.keys(fixture.deploymentProfiles.profiles).join(', ');
-  await assert.rejects(createSimulator({ ...fixture, watch: false }), {
+  await assert.rejects(createSimulator({ ...fixture.options, watch: false }), {
     message: `Select a configured deployment profile: the locally pinned profile "gone" is not configured (configured: ${configured}). Remove simulator.deploymentProfilePin from ${path.resolve(fixture.stateFile)}, or restore the profile.`,
   });
   // A request naming an unknown profile (no state file involved) keeps the generic message.
@@ -391,7 +502,7 @@ const LATE_WRITE_WINDOW_MS = 200 + 250;
 
 test('shutdown drains an in-flight source reload before fixture removal and rejects later reloads', async (t) => {
   const fixture = await profileFixture(t);
-  const app = await createSimulator({ ...fixture, watch: true });
+  const app = await createSimulator({ ...fixture.options, watch: true });
   let release, entered;
   const blocked = new Promise((resolve) => {
     release = resolve;
@@ -475,7 +586,7 @@ test('unused PAC connection references are reported without dropping connected e
       ],
     }),
   );
-  const app = await createSimulator({ ...fixture, deploymentProfiles: config, watch: false });
+  const app = await createSimulator({ ...fixture.options, deploymentProfiles: config, watch: false });
   fixture.onCleanup(() => app.close());
   assert.equal(app.store.snapshot().tables.connectionreference.length, 1);
   assert.ok(app.state().diagnostics.some((d) => d.code === 'DEPLOYMENT_PROFILE_CONNECTION_UNSET'));
@@ -577,7 +688,7 @@ test('a profile environment variable without a definition is a diagnostic on bot
     simulation: { level: 'dry-run' },
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   };
-  for (const options of [{ ...fixture, deploymentProfiles: fixture.deploymentProfiles }, standalone]) {
+  for (const options of [{ ...fixture.options, deploymentProfiles: fixture.deploymentProfiles }, standalone]) {
     const app = await createSimulator({ ...options, port: 0, watch: false });
     fixture.onCleanup(() => app.close());
     const selection = (await (await fetch(`${app.url}/_sim/api/environment`)).json()).profileSelection;
@@ -626,11 +737,12 @@ test('a standalone profile switch is refused with its own reason when profiles a
       });
       const body = await response.json();
       assert.equal(response.status, 501);
-      assert.equal(body.supported, false);
-      assert.equal(
-        body.reason,
-        `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
-      );
+      assert.deepEqual(body, {
+        error: {
+          code: 'NotImplemented',
+          message: `The standalone host does not switch deployment profiles while it runs: ${where} and restart.`,
+        },
+      });
     } finally {
       await app.close();
     }
@@ -644,4 +756,89 @@ test('withDefinedVariables starts from the loaded entries each time', () => {
   const again = withDefinedVariables(first, [{ schemaName: 'a' }, { schemaName: 'b' }]);
   assert.deepEqual(again.environmentVariables, { a: '1', b: '2' });
   assert.deepEqual(again.diagnostics, []);
+});
+
+test('environment edits rebase onto a background commit queued just after the admin snapshot', async (t) => {
+  const fixture = await profileFixture(t);
+  const options = { ...fixture.options, watch: false, port: 0 };
+  const app = ownedClose(t, await createSimulator(options));
+  const call = (path, method, body) =>
+    fetch(`${app.url}/_sim/api/environment/${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify(body),
+    });
+  const variable = 'variables/sample_Url';
+  const original = app.store.snapshot.bind(app.store);
+  const contacts = [];
+  for (const [route, method, body] of [
+    [variable, 'PUT', { value: 'Manual' }],
+    [variable, 'DELETE'],
+    ['profiles', 'PUT', { profile: 'test' }],
+  ]) {
+    const contactid = `aaaaaaaa-bbbb-cccc-dddd-11111111111${contacts.length}`;
+    contacts.push(contactid);
+    let background;
+    const spy = t.mock.method(app.store, 'snapshot', (projection, options) => {
+      const result = original(projection, options);
+      if (options?.forkTables) {
+        spy.mock.restore();
+        background = app.store.create('contact', { contactid, fullname: 'Background' }, { admin: true });
+      }
+      return result;
+    });
+    const response = await call(route, method, body);
+    assert.ok(background);
+    await background;
+    const changed = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(changed));
+    if (route === variable) assert.equal(changed.overridden, method === 'PUT');
+    else assert.equal(changed.profile, 'test');
+    for (const id of contacts) assert.ok(app.store.tableRows('contact').some((row) => row.contactid === id));
+  }
+  const revision = app.store.revision;
+  assert.equal((await call('variables/missing', 'PUT', { value: 'unknown' })).status, 404);
+  assert.equal((await call('profiles', 'PUT', { profile: 'absent' })).status, 400);
+  assert.equal(app.store.revision, revision);
+  await app.close();
+  const restarted = ownedClose(t, await createSimulator(options));
+  assert.equal(restarted.portal.snippets.Greeting, 'Test');
+  for (const id of contacts) assert.ok(restarted.store.tableRows('contact').some((row) => row.contactid === id));
+});
+
+test('standalone variable PUT and DELETE queue behind background commits in the same store', async (t) => {
+  const fixture = await profileFixture(t);
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      runtime: { kind: 'dataverse-api' },
+      solutionRoots: fixture.solutionRoots,
+      stateFile: fixture.stateFile,
+      projectRoot: fixture.root,
+      dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+      port: 0,
+      watch: false,
+    }),
+  );
+  const transact = app.store.transact.bind(app.store);
+  for (const method of ['PUT', 'DELETE']) {
+    const contactid =
+      method === 'PUT' ? 'aaaaaaaa-bbbb-cccc-dddd-111111111111' : 'aaaaaaaa-bbbb-cccc-dddd-222222222222';
+    let background;
+    const spy = t.mock.method(app.store, 'transact', (...args) => {
+      spy.mock.restore();
+      background = app.store.create('contact', { contactid, fullname: 'Background' }, { admin: true });
+      return transact(...args);
+    });
+    const response = await fetch(`${app.url}/_sim/api/environment/variables/sample_Url`, {
+      method,
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: method === 'PUT' ? JSON.stringify({ value: 'manual' }) : undefined,
+    });
+    assert.ok(background);
+    await background;
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).overridden, method === 'PUT');
+    assert.ok(app.store.tableRows('contact').some((row) => row.contactid === contactid));
+  }
 });

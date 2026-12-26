@@ -454,7 +454,7 @@ test('a read-only form disables its radio lists, keeps required markers on memo 
   );
 });
 
-// @test-kind contract+observation: the postback re-render contract of the local form; the server summary markup is the hosted F2 FORM-06 capture (runs a/b)
+// @test-kind contract+observation: the postback re-render contract of the local form; the server summary markup is the answer to a refused post recorded 2026-12-24 (Bootstrap 3 and 5, two passes each)
 test('postback renders: posted check boxes, blank option labels, failed validators, the server summary and the doubled view class', async () => {
   const fields = [
     { name: 'flag', label: 'Flag', dataverseType: 'bit' },
@@ -485,9 +485,10 @@ test('postback renders: posted check boxes, blank option labels, failed validato
   });
   assert.match(invalid, /<span id="RangeValidatorcount">\*<\/span>/);
   assert.match(invalid, /v\.isvalid="False";/);
-  // The server-refused summary as hosted renders it (hosted F2 FORM-06, runs a/b): focusable, no role, a role="none" header.
-  assert.match(invalid, /tabindex="0"><h2 class="validation-header" role="none">/);
-  assert.match(invalid, /<\/h2><ul role="presentation"><li>/);
+  // The summary in the answer has role="alert" only. The F2 FORM-06 capture (focusable, no role, a role="none" header) is
+  // the loaded page, after its script ran: test-browser/form-refusal-markup.test.mjs.
+  assert.match(invalid, / role="alert"><h2 class="validation-header"><span role="presentation"/);
+  assert.match(invalid, /<\/h2><ul><li>/);
   assert.match(
     invalid,
     /<li><a href='#count_label' onclick='javascript:scrollToAndFocus\("count_label","count"\);return false;' referenceControlId=count>Count is out of range\. <\/a><\/li>/,

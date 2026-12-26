@@ -284,14 +284,16 @@ export async function startAzuriteFake({
     if (request.method === 'GET' || request.method === 'HEAD') {
       if (!committed) return error(404, 'BlobNotFound');
       if (ifMatch !== undefined && ifMatch !== '*' && ifMatch !== committed.etag) return error(412, 'ConditionNotMet');
-      if (ifNoneMatch !== undefined && (ifNoneMatch === '*' || ifNoneMatch === committed.etag))
-        return send(304, { etag: committed.etag });
+      // Azurite 3.38.0 rejects a wildcard on Get Blob, unlike an explicit matching ETag.
+      if (ifNoneMatch === '*') return error(400, 'UnsatisfiableCondition');
+      if (ifNoneMatch === committed.etag) return send(304, { etag: committed.etag });
       const size = committed.data.length;
       const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers['x-ms-range'] ?? '');
       if (request.method === 'GET' && range) {
         const start = Number(range[1]),
           end = Math.min(range[2] ? Number(range[2]) : size - 1, size - 1);
-        if (start >= size || end < start) return error(416, 'InvalidRange');
+        // At exactly EOF Azurite 3.38.0 returns an empty 206, e.g. Content-Range: bytes 4-3/4.
+        if (start > size || (start < size && end < start)) return error(416, 'InvalidRange');
         const slice = committed.data.subarray(start, end + 1);
         return send(
           206,

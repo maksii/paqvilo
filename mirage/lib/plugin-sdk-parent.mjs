@@ -17,15 +17,15 @@ export function clrSdkEntryContext(input) {
   };
 }
 
-/** Bare HTTP PATCH delegates through an outer Upsert main operation. A PreOperation or PostOperation step (stage 20 or
- * 40) of its Update has that framework frame as its SDK parent, rather than the currently executing Update step
- * (native nestedImages). The hidden system step identity is unavailable from ordinary exports. */
+/** Bare HTTP PATCH delegates through an outer Upsert main operation. A synchronous step of its Update has that framework
+ * frame as its SDK parent, rather than the currently executing Update step (native nestedImages for stages 20 and 40;
+ * recorded 2026-12-24, two runs, for a Create from stages 10, 20 and 40). The hidden system step identity is unavailable from ordinary exports. */
 export function selectSdkEntryParent(entry, frameworkSource) {
   const snapshot = cloneStateData(entry);
   if (
     frameworkSource?.operation !== 'upsert' ||
     snapshot?.values?.Mode === 1 ||
-    ![20, 40].includes(snapshot?.values?.Stage)
+    ![10, 20, 40].includes(snapshot?.values?.Stage)
   )
     return snapshot;
   const shared = cloneStateData(
@@ -78,6 +78,19 @@ export function asyncOriginParent(entry) {
     $type: 'ExecutionContext',
     rootOrigin: true,
     values: { ...values, OperationId: cloneStateData(values.RequestId) },
+  };
+}
+
+/** The parent of a write by a real-time classic workflow (hosted workflow depth, two captures): the PostOperation of the
+ * write that started the workflow and its main operation, both at the Depth of the workflow's write. Null for other
+ * operations, a background workflow's writes included. */
+export function workflowOperationParent(store, depth) {
+  const started = store?.workflowOperation;
+  if (!started) return null;
+  const { ParentContext: main, ...step } = started.values;
+  return {
+    ...started,
+    values: { ...step, Depth: depth, ParentContext: main && { ...main, values: { ...main.values, Depth: depth } } },
   };
 }
 

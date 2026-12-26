@@ -1,3 +1,4 @@
+// @test-kind contract: editor files follow the effective configuration, and a refresh keeps what a person edited.
 import { makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -67,7 +68,11 @@ test('configuration-driven shortcuts follow browser settings and drift proposals
     tasks.tasks.some((task) => task.type === 'process' && task.label === 'Invented: dev:alpha'),
     false,
   );
-  assert.ok(tasks.tasks.some((task) => task.type === 'npm' && task.script === 'dev'));
+  const npmTasks = tasks.tasks.filter((task) => task.command === 'npm');
+  assert.ok(npmTasks.some((task) => task.args.join(' ') === 'run dev'));
+  // Windows PowerShell may refuse npm.ps1, so no task runs npm through the default terminal.
+  assert.ok(npmTasks.every((task) => task.type === 'process' && task.windows.command === 'npm.cmd'));
+  assert.ok(tasks.tasks.every((task) => task.type === 'process'));
   assert.ok(processTask.args.includes('${workspaceFolder}/paqvilo.config.yml'));
   assert.equal(JSON.stringify(tasks).includes(fx.directory), false, 'tracked tasks use portable paths');
   const launches = await readJson(path.join(fx.directory, '.vscode/launch.json'));
@@ -79,6 +84,36 @@ test('configuration-driven shortcuts follow browser settings and drift proposals
     false,
   );
   assert.deepEqual(developmentScriptDrift({ scripts: expected, sites: ['beta'] }), []);
+});
+
+test('editor refresh replaces a generated file that only gained a byte order mark', async (t) => {
+  const fx = await fixture(t);
+  await refreshEditor(fx.directory, { processEnv: {} });
+  const file = path.join(fx.directory, '.vscode/tasks.json');
+  const body = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, '\uFEFF' + body);
+  const report = await refreshEditor(fx.directory, { processEnv: {} });
+  assert.deepEqual(report.conflicts, []);
+  assert.deepEqual(report.created, []);
+  assert.ok(report.updated.includes('.vscode/tasks.json'));
+  assert.equal(await fs.readFile(file, 'utf8'), body);
+});
+
+test('editor refresh and a repeated init read a package.json with a byte order mark and name one that does not parse', async (t) => {
+  const fx = await fixture(t);
+  const file = path.join(fx.directory, 'package.json');
+  const body = await fs.readFile(file, 'utf8');
+  const options = { name: 'invented', noPack: true, sites: ['alpha'], intoExisting: true };
+  const plain = await refreshEditor(fx.directory, { processEnv: {} });
+  const repeated = await prepareProject(fx.directory, options);
+  await fs.writeFile(file, '\uFEFF' + body);
+  assert.deepEqual((await refreshEditor(fx.directory, { processEnv: {} })).scriptChanges, plain.scriptChanges);
+  assert.ok(repeated.next.includes('npm run check:scaffold'));
+  assert.deepEqual((await prepareProject(fx.directory, options)).next, repeated.next);
+  await fs.writeFile(file, '{\n  "name": invented\n}');
+  await assert.rejects(refreshEditor(fx.directory, { processEnv: {} }), {
+    message: `${file} is not valid JSON (line 2, column 11). Fix the file.`,
+  });
 });
 
 test('workspace discovers all mapped deployment repositories and preserves personal workspace conflicts', async (t) => {
@@ -168,7 +203,7 @@ test('selected catalogue proposals retain portable quoted paths and unsafe shell
   const tasks = await readJson(path.join(fx.directory, '.vscode/tasks.json'));
   assert.ok(
     tasks.tasks
-      .find((task) => task.type === 'process')
+      .find((task) => task.command === 'node')
       .args.includes('${workspaceFolder}/catalogues/alternate config.yml'),
   );
   const unsafe = 'catalogues/$choice%local.yml';
@@ -179,7 +214,7 @@ test('selected catalogue proposals retain portable quoted paths and unsafe shell
   const unsafeTasks = await readJson(path.join(fx.directory, '.vscode/tasks.json'));
   assert.ok(
     unsafeTasks.tasks
-      .find((task) => task.type === 'process')
+      .find((task) => task.command === 'node')
       .args.includes('${workspaceFolder}/catalogues/$choice%local.yml'),
   );
   assert.equal(await fs.readFile(manifestFile, 'utf8'), before);
@@ -257,7 +292,7 @@ test('cross-volume refresh retains working absolute debugger paths and explicitl
   assert.equal(path.isAbsolute(launches.configurations[0].webRoot), true);
   const tasksFile = path.join(fx.directory, '.vscode/tasks.json'),
     tasks = await readJson(tasksFile);
-  assert.ok(tasks.tasks.find((task) => task.type === 'process').args.includes(configFile.replaceAll('\\', '/')));
+  assert.ok(tasks.tasks.find((task) => task.command === 'node').args.includes(configFile.replaceAll('\\', '/')));
   const before = await fs.readFile(tasksFile, 'utf8');
   const workspaceOnly = await refreshEditor(fx.directory, { config: configFile, workspaceOnly: true, processEnv: {} });
   assert.deepEqual(workspaceOnly.pathWarnings, []);

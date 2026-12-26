@@ -12,7 +12,7 @@ export function formStyleDiagnostics(html, profile) {
           code: 'PLATFORM_STYLES_PLACEHOLDER',
           severity: 'warning',
           message:
-            'Platform stylesheets are placeholders with local structural form rules. Use paqvilo mirage capture-shell to capture the site styles.',
+            'Platform stylesheets use local structural form rules. Form sizing can differ where those rules overlap authored styles. Use paqvilo mirage capture-shell to capture the site styles.',
         },
       ];
 }

@@ -314,6 +314,38 @@ async function openCreateFormGrid(t) {
   return { page, notice, modal, errors, foreignRequests };
 }
 
+// @test-kind contract: a closing grid form returns focus to its launcher unless another dialog has taken focus.
+test('a late hidden event cannot redirect typing from the next modal iframe', async (t) => {
+  const { page, modal, errors } = await openCreateFormGrid(t);
+  const launch = page.getByRole('button', { name: 'Create item' });
+  await launch.click();
+  const cancel = modal.getByRole('button', { name: 'Cancel' });
+  await cancel.click();
+  assert.ok(await launch.evaluate((link) => document.activeElement === link), 'normal close restores focus');
+  for (const shown of ['in', 'show']) {
+    await launch.click();
+    // Put the next dialog's focus handoff between hide and hidden, independently of transition speed.
+    await modal.evaluate((closing, shown) => {
+      window.jQuery(closing).one('hide.bs.modal', () => {
+        const dialog = document.createElement('section');
+        dialog.className = 'modal modal-form-edit ' + shown;
+        const frame = document.createElement('iframe');
+        dialog.append(frame);
+        document.body.append(dialog);
+        const field = frame.contentDocument.createElement('input');
+        frame.contentDocument.body.append(field);
+        field.focus();
+      });
+    }, shown);
+    await cancel.click();
+    await page.keyboard.insertText('Native reviewer');
+    const edit = page.locator('.modal-form-edit');
+    assert.equal(await edit.frameLocator('iframe').locator('input').inputValue(), 'Native reviewer', shown);
+    await edit.evaluate((dialog) => dialog.remove());
+  }
+  assert.deepEqual(errors, []);
+});
+
 // @test-kind unproven: local model of the create-form loading announcement on an invented fixture; no capture is linked to it
 test('create-form loading announcements end on load, cancellation and failed navigation', async (t) => {
   const { page, notice, modal, errors, foreignRequests } = await openCreateFormGrid(t);
@@ -394,10 +426,16 @@ test('create-form actions with invalid destinations fail closed', async (t) => {
     const lookup = document.createElement('div');
     lookup.className = 'entity-lookup';
     lookup.setAttribute('data-lookup-datafieldname', 'invented');
+    lookup.setAttribute('data-lookup-reference_entityformid', 'invented-create');
     lookup.innerHTML =
       '<section class="modal-lookup"><div class="entity-grid" data-defer-loading="true" data-view-layouts="[]"><div class="view-grid"></div></div><div class="modal-footer"><button class="new-value">Create lookup</button></div></section><section class="modal-lookup-create-form" aria-hidden="true"></section>';
+    // Exercise the missing-frame check with a view that allows creation.
+    lookup.querySelector('.entity-grid').dataset.viewLayouts = JSON.stringify([
+      { Id: 'invented-view', Configuration: { InsertActionLink: { Enabled: true } }, Columns: [] },
+    ]);
     document.body.append(lookup);
     window.__portalSimulation.nativeGrid.initialise(lookup.parentElement);
+    if (lookup.querySelector('.new-value').hidden) throw new Error('The create lookup action must be enabled.');
     lookup.querySelector('.new-value').click();
     if (lookup.querySelector('.modal-lookup-create-form').getAttribute('aria-hidden') !== 'true')
       throw new Error('A lookup with no create iframe must stay closed.');
@@ -481,5 +519,22 @@ test('a grid confirmation dialog is exposed to assistive technology while shown,
   await tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await tab.waitForFunction(() => document.querySelector('.modal-delete').getAttribute('aria-hidden') === 'true');
   assert.equal(await tab.getByRole('dialog').count(), 0);
+
+  // An authored inline action forwards its click to the native menu link without opening the menu.
+  const synthetic = await tab.evaluate(() => {
+    const $ = window.jQuery;
+    const link = $('tr[data-id] a.delete-link');
+    const modal = $('.modal-delete');
+    const cancelled = $.Event('click');
+    cancelled.preventDefault();
+    link.trigger(cancelled);
+    let shown = 0;
+    const initiallyHidden = modal.attr('aria-hidden');
+    modal.on('shown.bs.modal', () => shown++);
+    link.trigger('click');
+    return { initiallyHidden, shown, ariaHidden: modal.attr('aria-hidden') };
+  });
+  assert.deepEqual(synthetic, { initiallyHidden: 'true', shown: 1, ariaHidden: 'false' });
+  await tab.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   assert.deepEqual(errors, []);
 });

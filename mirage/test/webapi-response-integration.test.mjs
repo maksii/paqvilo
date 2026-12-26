@@ -125,7 +125,8 @@ function fixture(observed, events = []) {
 }
 
 test('default and observed reads hydrate storage attachments after commit and before final serialization', async () => {
-  for (const observed of [{}, { webApiReadResponse: 'jsonnet-indented' }]) {
+  for (const observed of [{ webApiReadResponse: 'local' }, {}]) {
+    const indented = !observed.webApiReadResponse;
     const events = [],
       deps = fixture(observed, events),
       out = response();
@@ -141,10 +142,7 @@ test('default and observed reads hydrate storage attachments after commit and be
     assert.equal(body.value[0].documentbody, 'U3RvcmVkIGJ5dGVz');
     assert.equal(
       out.body,
-      JSON.stringify(body, null, observed.webApiReadResponse ? 2 : undefined).replaceAll(
-        '\n',
-        observed.webApiReadResponse ? '\r\n' : '\n',
-      ),
+      JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'),
     );
     assert.equal(out.sends, 1);
     const failed = fixture(observed),
@@ -163,6 +161,77 @@ test('default and observed reads hydrate storage attachments after commit and be
     assert.equal(rejected.statusCode, 500);
     assert.equal(rejected.sends, 1);
   }
+});
+
+// @test-kind contract: Mirage resolves each lookup label from its target or the referring row, independent of request order.
+test('OData pages and FetchXML rows keep their own saved labels until a current target name is available', async () => {
+  const key = (n) => id.slice(0, -1) + n;
+  const store = new DataStore({
+    state: {
+      settings: { permissionMode: 'permissive' },
+      mappings: {
+        x_item: {
+          entitySet: 'x_items',
+          idColumn: 'x_itemid',
+          nameColumn: 'x_name',
+          fields: { x_ref: { dataverseType: 'lookup', targets: ['x_item'] } },
+          relationships: { x_parent: { entity: 'x_item', from: 'x_ref', to: 'x_itemid', many: false } },
+        },
+      },
+      tables: {
+        x_item: [1, 2, 3].map((n) => ({
+          x_itemid: key(n),
+          x_ref: { logical_name: 'x_item', id: key(5), ...(n === 3 ? {} : { name: 'saved ' + n }) },
+        })),
+      },
+    },
+  });
+  const portal = {
+    settings: { 'Webapi/x_item/enabled': 'true', 'Webapi/x_item/fields': 'x_itemid,x_ref,_x_ref_value' },
+  };
+  const read = async (url, headers = {}) => {
+    const out = response();
+    await handleWebApi({ method: 'GET', headers }, out, new URL(url, origin), {
+      store,
+      portal,
+      origin,
+      identity: {},
+      json,
+    });
+    assert.equal(out.statusCode, 200, out.body);
+    return JSON.parse(out.body);
+  };
+  const labels = (rows, property) =>
+    rows.map((row) => {
+      assert.equal(row[property], key(5));
+      assert.equal(row[property + '@Microsoft.Dynamics.CRM.lookuplogicalname'], 'x_item');
+      assert.equal(
+        row[property + '@Microsoft.Dynamics.CRM.associatednavigationproperty'],
+        property === 'ref' ? undefined : 'x_parent',
+      );
+      return [row.x_itemid, row[property + '@OData.Community.Display.V1.FormattedValue']];
+    });
+  const query = '/_api/x_items?$select=_x_ref_value&$top=3&$orderby=x_itemid ';
+  const expected = [
+    [key(1), 'saved 1'],
+    [key(2), 'saved 2'],
+    [key(3), undefined],
+  ];
+  for (const descending of [false, true]) {
+    const order = descending ? expected.toReversed() : expected;
+    const first = await read(query + (descending ? 'desc' : 'asc'), { prefer: 'odata.maxpagesize=2' });
+    assert.equal(first.value.length, 2);
+    const next = await read(first['@odata.nextLink']);
+    assert.deepEqual(labels([...first.value, ...next.value], '_x_ref_value'), order);
+    const xml = `<fetch><entity name="x_item"><attribute name="x_ref"/><attribute name="x_ref" alias="ref"/><order attribute="x_itemid" descending="${descending}"/></entity></fetch>`;
+    const fetched = await read('/_api/x_items?fetchXml=' + encodeURIComponent(xml));
+    for (const property of ['_x_ref_value', 'ref']) assert.deepEqual(labels(fetched.value, property), order);
+  }
+  store.insertRow('x_item', store.state.tables.x_item, { x_itemid: key(5), x_name: 'Current' });
+  assert.deepEqual(
+    labels((await read(query + 'asc')).value, '_x_ref_value'),
+    expected.map(([item]) => [item, 'Current']),
+  );
 });
 
 // @test-kind contract: Portal FetchXML serializes generated lookup display names as text.
@@ -204,7 +273,8 @@ test('authored FetchXML preserves date-shaped lookup display names and their ali
   });
   assert.equal(out.statusCode, 200, out.body);
   const [row] = JSON.parse(out.body).value;
-  assert.equal(row.categoryidname, displayName);
+  // Without an alias the portal Web API leaves the name out (recorded).
+  assert.equal(Object.hasOwn(row, 'categoryidname'), false);
   assert.equal(row.label, displayName);
   assert.equal(row['label@OData.Community.Display.V1.AttributeName'], 'categoryidname');
   assert.equal(row['categoryidname@OData.Community.Display.V1.FormattedValue'], undefined);
@@ -245,7 +315,8 @@ test('observed raw response profiles retain collection and created-record trace 
 });
 
 test('real server response observation retains audit counts, trace identity and hydrated wire bytes in both profiles', async (t) => {
-  for (const observed of [{}, { webApiReadResponse: 'jsonnet-indented', webApiWriteResponse: 'portal-classic' }]) {
+  for (const observed of [{ webApiReadResponse: 'local', webApiWriteResponse: 'local' }, {}]) {
+    const indented = !observed.webApiReadResponse;
     const source = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-response-integration-'));
     ownedFixture(t).remove(() => fs.rm(source, { recursive: true, force: true }));
     await fs.writeFile(
@@ -284,13 +355,7 @@ test('real server response observation retains audit counts, trace identity and 
       body = JSON.parse(raw);
     assert.equal(body.value[0].documentbody, bytes);
     assert.deepEqual(events, ['begin', 'commit']);
-    assert.equal(
-      raw,
-      JSON.stringify(body, null, observed.webApiReadResponse ? 2 : undefined).replaceAll(
-        '\n',
-        observed.webApiReadResponse ? '\r\n' : '\n',
-      ),
-    );
+    assert.equal(raw, JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'));
     const readTree = await endedTree(app.trace, read.headers.get('x-trace-id'));
     assert.deepEqual(readTree.spans.find((span) => span.kind === 'webapi').output, { status: 200, rowCount: 1 });
     const auditPage = await (
@@ -305,10 +370,7 @@ test('real server response observation retains audit counts, trace identity and 
       body: JSON.stringify({ annotationid: createdId, subject: 'Created response' }),
     });
     assert.equal(created.status, 204, await created.text());
-    assert.equal(
-      created.headers.get('content-type'),
-      observed.webApiWriteResponse ? null : 'application/json; charset=utf-8',
-    );
+    assert.equal(created.headers.get('content-type'), indented ? null : 'application/json; charset=utf-8');
     const createTree = await endedTree(app.trace, created.headers.get('x-trace-id'));
     const span = createTree.spans.find((row) => row.kind === 'webapi');
     assert.equal(span.recordId, createdId);
@@ -317,5 +379,31 @@ test('real server response observation retains audit counts, trace identity and 
       app.store.state.tables.annotation.find((row) => row.annotationid === createdId).subject,
       'Created response',
     );
+  }
+});
+
+// @test-kind observation: Portal record reads follow the structural property order in independently captured CSDL.
+test('observed record reads order only selected properties by mapping metadata', async () => {
+  const deps = fixture({ webApiReadResponse: 'jsonnet-indented' });
+  deps.store.state.mappings.annotation.odataPropertyOrder = ['subject', 'annotationid', 'documentbody'];
+  for (const suffix of ['', '(' + id + ')']) {
+    const out = response();
+    await handleWebApi(
+      { method: 'GET', headers: {} },
+      out,
+      new URL('/_api/annotations' + suffix + '?$select=subject', origin),
+      deps,
+    );
+    assert.equal(out.statusCode, 200);
+    const body = JSON.parse(out.body);
+    const row = suffix ? body : body.value[0];
+    assert.deepEqual(Object.keys(row), [
+      ...(suffix ? ['@odata.context'] : []),
+      '@odata.etag',
+      'subject',
+      'annotationid',
+    ]);
+    assert.equal(row.annotationid, id);
+    assert.equal(row.subject, 'Stored attachment');
   }
 });

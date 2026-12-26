@@ -8,6 +8,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { createOrganizationBackend } from '../lib/organization-backend.mjs';
+import { pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { widgetApi, wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
 
 const WIDGET = 'bbbbbbbb-0000-4000-8000-000000000073';
@@ -19,19 +22,14 @@ const STEPS = [
   [40, 1, 'dddddddd-0000-4000-8000-000000000741'],
 ];
 
-test('IsInTransaction and Mode follow the pipeline stage, its transaction and the delivery mode', async (t) => {
-  const received = [];
+/** A loopback endpoint that hands each request to `answer(body, res)`; its URL. */
+async function endpoint(t, answer) {
   const receiver = createServer((req, res) => {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
-    req.on('end', () => {
-      received.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      res.writeHead(200);
-      res.end();
-    });
+    req.on('end', () => answer(JSON.parse(Buffer.concat(chunks).toString('utf8')), res));
   });
   await new Promise((resolve) => receiver.listen(0, '127.0.0.1', resolve));
-  // after hooks run in registration order, so this one runs while the API may still hold keep-alive sockets to it.
   ownedFixture(t).add(
     () =>
       new Promise((resolve) => {
@@ -39,6 +37,17 @@ test('IsInTransaction and Mode follow the pipeline stage, its transaction and th
         receiver.closeAllConnections();
       }),
   );
+  return `http://127.0.0.1:${receiver.address().port}/hook`;
+}
+
+test('IsInTransaction and Mode follow the pipeline stage, its transaction and the delivery mode', async (t) => {
+  const received = [];
+  // after hooks run in registration order, so this one runs while the API may still hold keep-alive sockets to it.
+  const url = await endpoint(t, (body, res) => {
+    received.push(body);
+    res.writeHead(200);
+    res.end();
+  });
 
   const { store, api, messageId, filterId } = await widgetApi('x');
   await store.create(
@@ -46,7 +55,7 @@ test('IsInTransaction and Mode follow the pipeline stage, its transaction and th
     {
       serviceendpointid: ENDPOINT,
       name: 'Invented hook',
-      url: `http://127.0.0.1:${receiver.address().port}/hook`,
+      url,
       authtype: 5,
       contract: 8,
       authvalue: '',
@@ -89,4 +98,103 @@ test('IsInTransaction and Mode follow the pipeline stage, its transaction and th
     '40/0': [true, false], // synchronous PostOperation, inside the transaction
     '40/1': [false, false], // asynchronous, after commit
   });
+});
+
+const ITEMS = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000007${n}`);
+/** Three rows whose Create and Update wait for a web hook, and whose reads run a step; `answer` is that of the endpoint. */
+async function hookedItems(t, answer) {
+  const url = await endpoint(t, (body, res) => answer(body, res));
+  const f = await contractModuleFixture(t, {
+    mappings: {
+      x_item: {
+        logicalName: 'x_item',
+        entitySet: 'x_items',
+        idColumn: 'x_itemid',
+        nameColumn: 'x_name',
+        fields: { x_name: { dataverseType: 'nvarchar' } },
+      },
+    },
+    tables: {
+      x_item: ITEMS.map((x_itemid) => ({ x_itemid, x_name: 'old', versionnumber: 5 })),
+      serviceendpoint: [
+        { serviceendpointid: ENDPOINT, name: 'Contoso hook', url, authtype: 5, contract: 8, authvalue: '' },
+      ],
+    },
+    extension: { name: 'hooked-items', install() {} },
+  });
+  const step = (message, n, delivery) => ({
+    id: `dddddddd-0000-4000-8000-00000000075${n}`,
+    name: `Contoso ${message}`,
+    enabled: true,
+    entity: 'x_item',
+    message,
+    stage: 40,
+    rank: 1,
+    mode: 0,
+    supportedDeployment: 0,
+    filteringAttributes: [],
+    images: [],
+    ...delivery,
+  });
+  const code = { typeName: 'Contoso.Reads', assemblyId: 'contoso' };
+  const steps = [
+    ...['Create', 'Update'].map((message, n) => step(message, n, { serviceEndpointId: ENDPOINT })),
+    ...['Retrieve', 'RetrieveMultiple'].map((message, n) => step(message, n + 2, code)),
+  ];
+  const handlers = new Map(steps.slice(2).map(({ id }) => [id, () => undefined]));
+  const items = pluginCatalogue({ plugins: { steps }, handlers });
+  const backend = await createOrganizationBackend({ store: f.store, items: () => items, handlers });
+  ownedFixture(t).add(() => backend.close());
+  const rename = async (n, x_name) => (await f.request('PATCH', `/x_items(${ITEMS[n]})`, { x_name })).status;
+  const one = async (n) => (await (await f.request('GET', `/x_items(${ITEMS[n]})?$select=x_name`)).json()).x_name;
+  const all = async () =>
+    (await (await f.request('GET', '/x_items?$select=x_name&$orderby=x_itemid')).json()).value.map((row) => row.x_name);
+  return { ...f, rename, one, all };
+}
+const nameOf = ({ InputParameters }) =>
+  InputParameters.find(({ key }) => key === 'Target').value.Attributes.find(({ key }) => key === 'x_name').value;
+
+// @test-kind contract: while a synchronous web hook step waits, other requests see and change the committed rows, as beside a CLR step (mirage/docs/dataverse-plugins.md, Service callbacks during CLR execution)
+test(
+  'a write that waits for its web hook shows its rows to no one and holds up no one',
+  { timeout: 20_000 },
+  async (t) => {
+    let open;
+    const both = new Promise((resolve) => (open = resolve));
+    let entered;
+    const inside = new Promise((resolve) => (entered = resolve));
+    const { rename, one, all } = await hookedItems(t, async (body, res) => {
+      const name = nameOf(body);
+      entered();
+      // The endpoint answers the first writer only when the second one has reached it.
+      if (name === 'refused') await both;
+      else open();
+      res.writeHead(name === 'refused' ? 500 : 200);
+      res.end();
+    });
+    const refused = rename(0, 'refused');
+    await inside;
+    assert.deepEqual([await one(0), await all()], ['old', ['old', 'old', 'old']]);
+    assert.equal(await rename(1, 'kept'), 200);
+    assert.equal(await refused, 400);
+    assert.deepEqual([await one(0), await all()], ['old', ['old', 'kept', 'old']]);
+  },
+);
+
+// @test-kind contract: a web hook calls the organization back during its step; a change of the row that waits fails the waiting writer with 409 (mirage/docs/dataverse-plugins.md)
+test('a web hook reads and writes the organization before it answers', { timeout: 20_000 }, async (t) => {
+  const seen = [];
+  const site = await hookedItems(t, async (body, res) => {
+    const name = nameOf(body);
+    if (name === 'outer') seen.push(await site.one(0), await site.rename(1, 'inner'));
+    if (name === 'conflict') seen.push(await site.rename(2, 'first'));
+    res.writeHead(200);
+    res.end();
+  });
+  assert.equal(await site.rename(0, 'outer'), 200);
+  assert.deepEqual(seen.splice(0), ['old', 200]);
+  assert.deepEqual(await site.all(), ['outer', 'inner', 'old']);
+  assert.equal(await site.rename(2, 'conflict'), 409);
+  assert.deepEqual(seen, [200]);
+  assert.deepEqual(await site.all(), ['outer', 'inner', 'first']);
 });

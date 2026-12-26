@@ -32,9 +32,13 @@ install option is given. Its capability record requires `provider:storage/sharep
 - **Storage layout.** The site is the `sharepointsite` row with `isdefault: true`, or `parentSite`. Location rows go
   through the record pipeline (hooks, ownership, plug-in steps) in one transaction. Bytes are stored under
   `sharepoint/<siteid>/<relative url segments>/<name>` with each segment lower-cased and characters outside
-  `[a-z0-9.-]` escaped as `_<hex>_`, so names are case-insensitive.
+  `[a-z0-9.-]` escaped as `_<hex>_`, so names are case-insensitive. A segment that would make the key longer than a
+  storage key may be is `_x<SHA-256 of the lower-cased name>_` instead. The name itself is in the object's metadata:
+  `name`, or `encodedname` (percent-encoded) when it is not printable ASCII.
 - **Limits.** The organization attachment limit (`MaxUploadFileSize`, compared with the base64 length; `/_sim`
   overrides apply) refuses larger uploads with `AttachmentTooLarge`. Subfolders nest at most 16 levels (a local bound).
+  A path whose key has no room left for another name answers `SharePointInvalidName` "The document name or folder path is
+  too long."
 - **Naming.** The default folder name is `<record name>_<record id>` ([documented
   format](https://learn.microsoft.com/dynamics365/customerengagement/on-premises/basics/manage-sharepoint-documents-document-locations-in-dynamics-365-apps)):
   the id upper-case without dashes, characters `" * : < > ? / \ |` dropped from the name. The record location is named
@@ -118,19 +122,56 @@ Errors use the platform's `{ "Message": … }` body. The checks run in the order
 | a list without `X-Requested-With`                                          | 302 to `/SignIn?ReturnUrl=…`                                                                            |
 | a write without its token (header or form field), Add files without a file | 500 HTML page "We're sorry, but something went wrong (500)"                                             |
 | no regarding record                                                        | 500 "LogicalName is required when entity id is not specified"                                           |
-| a list for a missing record, or one the visitor cannot read                | 200 with `AccessDenied: true`                                                                           |
-| a write for a missing record, by a visitor who reads the whole table       | 500 "Sequence contains no elements"                                                                     |
+| a list for a record the visitor cannot read                                | 200 with `AccessDenied: true`                                                                           |
+| any request for a missing record                                           | see the next table                                                                                      |
 | Add files or New folder without the upload permission                      | 400 "Permission denied. You do not have the appropriate table permissions to write SharePoint files."   |
 | Delete without the delete permission                                       | 400 "Permission denied. You do not have the appropriate table permissions to delete this record."       |
 | New folder with an empty name                                              | 204 with no body                                                                                        |
 | the integration off                                                        | 500 "SharePoint integration is not enabled. Please contact your system administrator for more details." |
 
 A write's token header is checked before its body is read, and a declared length over the limit answers 413 before
-any read; Add files without the header is read within that bound before its form field is checked. A hosted site
-answered a missing record with 500 for a visitor who reads the whole table; for any other visitor a missing record gets
-the permission answer (inferred: an existing record the visitor cannot read was not recorded), so the answers never tell
-whether a record exists. An unexpected failure answers "Error completing request." and its detail goes to the local
-diagnostics (`SHAREPOINT_SERVICE_FAILED`).
+any read; Add files without the header is read within that bound before its form field is checked. An unexpected failure
+answers "Error completing request." and its detail goes to the local diagnostics (`SHAREPOINT_SERVICE_FAILED`).
+
+With the integration off, the record and the permission are checked before the integration. This was recorded in two
+runs, for a signed-in visitor with all rights on the table, in Contact, Account, Parent (below a Contact scope permission)
+or Global scope, and all rights on document locations. The scope changes nothing, but under Global scope no record is unreadable:
+
+| Request                       | Record the visitor reads | Existing record the visitor cannot read | Missing record                            |
+| ----------------------------- | ------------------------ | --------------------------------------- | ----------------------------------------- |
+| list                          | 500 not enabled          | 200 with `AccessDenied: true`           | 500 "Sequence contains no elements"       |
+| New folder                    | 500 not enabled          | 400 no write permission                 | 500 "Sequence contains no elements"       |
+| New folder with an empty name | 204 with no body         | 400 no write permission                 | 500 HTML page                             |
+| Add files                     | 500 not enabled          | 400 no write permission                 | 500 "PrimaryIdAttribute can not be null." |
+| Delete                        | 500 not enabled          | 500 not enabled                         | 500 "Sequence contains no elements"       |
+
+In the second run some of these were read once only: New folder for the readable record under Account and Parent scope,
+and the list under Parent scope.
+
+**A right on document locations decides.** A signed-in visitor with all rights on the table in Contact scope, on a site
+without any permission on document locations or documents, never gets "not enabled": a list answers 200 with
+`AccessDenied: true` and Delete 400 no delete permission, for a readable and for a missing record (recorded in two runs).
+The other requests of this visitor are not recorded: each is refused, also for a missing record.
+
+So with the integration off some answers tell a visitor with all rights on both whether a record exists, as on the hosted
+site.
+
+Every other visitor is not recorded, among them:
+
+- a visitor whose only right on the table is Read, with or without rights on document locations. One with Read only in
+  Contact scope was recorded, but two other roles gave that visitor all rights on the same table below other parent
+  records. It got the 500 answers for a missing record from New folder and Add files, and with all rights on document
+  locations also from the list and Delete. Mirage does not follow this mixture.
+- all rights on the table with only some on document locations, or none in another scope than Contact.
+- two permissions on the table, any rights between Read only and all, Self or Custom scope, or no sign-in.
+
+Such a visitor gets the refusals of the unreadable record for a missing one too (Delete: 400 no delete permission), so the
+answers do not tell whether a record exists. A list for a record that such a visitor reads answers "not enabled". Only a
+write by a visitor who reads the whole table answers a missing record with 500 "Sequence contains no elements".
+
+With the integration on none of this is recorded. A record the visitor cannot read is refused before anything is read or
+stored. A missing record gets the same refusal, or, on a write by a visitor who reads the whole table, 500 "Sequence
+contains no elements".
 
 With the integration on, a list without the Document Location Read permission answers `AccessDenied: true`, and the
 services serve the record's folders:
@@ -193,7 +234,7 @@ is an `http` trace root on host `sharepoint`. Routes answer from an in-memory st
 An optional `/v1.0` prefix is accepted. A `driveItem` carries `id`, `name`, `eTag`, `cTag`, `size`, `createdDateTime`,
 `lastModifiedDateTime`, `parentReference` and `folder { childCount }` or `file { mimeType }`. Errors use the Graph body
 `{ error: { code, message } }` with `itemNotFound` (404), `nameAlreadyExists` (409), `resourceModified` (412) and
-`invalidRequest` (400). The server listens on loopback port 0 and caps bodies at 4 MiB (413). Any other request answers
+`invalidRequest` (400). The server listens on loopback port 0 and caps bodies at 4 MiB (413). It answers 403 `accessDenied` to a web page of another site and to a host name other than `localhost`, `127.0.0.1` or `[::1]`. Any other request answers
 501 `notSupported` (`innerError.code` `ProviderOperationUnsupported`) and reports `SHAREPOINT_CONTRACT_UNSUPPORTED` once
 per method and route shape.
 

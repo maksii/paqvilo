@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createSimulator } from '../server.mjs';
+import { durableState } from '../lib/state-delta.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { nativeFormControlIds } from '../lib/native-postback.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -157,7 +158,9 @@ test('attachment rejection after the primary form row rolls back the entire unit
       );
     const saved = await submit('/__sim/forms/entityform/create/submit', payload);
     assert.equal(saved.status, 201, await saved.text());
-    assert.equal(app.store.lastSave.mode, trusted ? 'checkpoint' : 'journal');
+    assert.equal(app.store.lastSave.mode, 'journal');
+    // The file keeps no findings about the sources; every start makes them again.
+    assert.deepEqual(await readStateFile(app.store.file), durableState(app.store.snapshot()));
     app.store.state.plugins = [
       {
         entity: 'annotation',

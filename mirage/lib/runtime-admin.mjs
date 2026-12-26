@@ -1,7 +1,14 @@
 // Generic local administration shared by portal and solution-only hosts.
 import fs from 'node:fs/promises';
+import { linkedRecord, recordBaseline } from '../admin/record-edit.mjs';
+import { sortRows, valueContains } from '../admin/record-list.mjs';
+import { isElastic } from './dataverse-elastic.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { platformSettingEntries, validatePlatformOverrides } from './platform-settings.mjs';
 import { sameToken } from './admin-origin.mjs';
+import { changeWithBody } from './http-body.mjs';
+import { asksForPage, createRecordChecks, queryFlag, queryInteger } from './admin-record-checks.mjs';
+import { unknownPlatformSetting } from './platform-setting-definitions.mjs';
 /** The Content-Security-Policy of the /_sim/ administration page on both hosts: same-origin only, no inline script or style. */
 export const ADMIN_CSP =
   "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -50,21 +57,9 @@ export function mirrorHead(req) {
   req.method = 'GET';
   req.headMirror = true;
 }
-/**
- * A boolean query parameter of an administration route: absent is false; true/1 and false/0 are read; any other value
- * is refused (400 InvalidQueryParameter naming the parameter) rather than read as false.
- */
-export function queryFlag(params, name) {
-  const value = params.get(name);
-  if (value === null || value === '') return false;
-  if (value === 'true' || value === '1') return true;
-  if (value === 'false' || value === '0') return false;
-  throw Object.assign(new Error(`${name} must be true or false (got ${JSON.stringify(value)}).`), {
-    status: 400,
-    code: 'InvalidQueryParameter',
-    parameter: name,
-  });
-}
+export { queryFlag };
+// What a client needs to control the runtime: the token, which sources it runs and whether it is local (?summary=1).
+const controlStatus = ({ csrf, runtime, sourceDir, mode, pageMode }) => ({ csrf, runtime, sourceDir, mode, pageMode });
 /** Content type of an admin asset; modules are text/javascript. */
 export const adminAssetType = (name) => {
   if (name.endsWith('.css')) return 'text/css; charset=utf-8';
@@ -83,6 +78,35 @@ const decodeAdminIdentifier = (value) => {
     throw error('Administration identifier has invalid URL encoding.');
   }
 };
+// Compare against the persisted row in the same transaction that runs the normal update pipeline.
+// The HTTP mutation queue alone would not serialize this with writes from other store clients.
+async function patchRecord(store, entity, id, patch, identity, baseline, options) {
+  // The editor changes the published row, so it replaces what waits to be published for these columns.
+  const update = async () => {
+    const row = await store.updateRecordAsync(entity, id, patch, identity, options);
+    const { logicalName, idColumn } = store.resolveMapping(entity);
+    dropUnpublished(store.state, logicalName, row[idColumn], patch);
+    return row;
+  };
+  if (baseline === undefined) return store.transact(update, { incremental: true });
+  if (!/^[a-f0-9]{64}$/.test(baseline)) throw error('Invalid record baseline.');
+  return store.transact(
+    async () => {
+      const mapping = store.resolveMapping(entity);
+      if (isElastic(mapping) && Object.hasOwn(patch, 'partitionid'))
+        throw error('Keep partitionid unchanged. Select the partition on the record URL.');
+      const rows = store.tableRows(mapping.logicalName);
+      const row = rows[store.rowIndex(mapping, rows, id, options)];
+      if (!row)
+        throw error('This record no longer exists. Copy your draft before closing the editor.', 404, 'NotFound');
+      if ((await recordBaseline(mapping, row, patch)) !== baseline)
+        throw error('The saved record changed. Review the latest values before saving.', 409, 'RecordConflict');
+      return update();
+    },
+    { incremental: true },
+  );
+}
+
 export function createRuntimeAdminRouter({
   store,
   json,
@@ -101,33 +125,46 @@ export function createRuntimeAdminRouter({
   dataverseAdmin,
   staffSession,
 }) {
+  const checks = createRecordChecks(store);
+  /** The rows of a table: one page of the paged list, or the complete list, in the order that `sort` and `order` name. */
+  async function recordList(res, url, entity) {
+    const params = url.searchParams;
+    checks.list(entity, params);
+    if (asksForPage(params)) return pagedRecords(res, url, entity);
+    checks.query(entity, params);
+    const answer = await store.query(entity, params, { admin: true });
+    const sort = params.get('sort');
+    return json(res, 200, sort ? { ...answer, value: sortRows(answer.value, sort, params.get('order')) } : answer);
+  }
   const pagedRecords = (res, url, entity) => {
     const identity = { admin: true };
-    const pageSize = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('pageSize'), 10) || 25));
+    const pageSize = queryInteger(url.searchParams, 'pageSize', { max: 100, fallback: 25 });
+    const wantedPage = queryInteger(url.searchParams, 'page', { fallback: 1 });
     const search = (url.searchParams.get('search') ?? '').trim().toLowerCase();
-    const rows = store
-      .rows(entity, identity)
-      .filter((row) => !search || JSON.stringify(row).toLowerCase().includes(search));
+    // References to a linked ID can fill earlier pages. Locate the exact row during the normal
+    // filtered read and return only its page, without reading the other pages into the browser.
+    const target =
+      search && url.searchParams.get('focus') === 'id'
+        ? linkedRecord(store.resolveMapping(entity), search, url.searchParams.get('partitionid'))
+        : null;
+    let rows = [];
+    let index = -1;
+    for (const row of store.rows(entity, identity)) {
+      if (index < 0 && target?.(row)) index = rows.length;
+      else if (search && !valueContains(row, search)) continue;
+      rows.push(row);
+    }
     // sort=<column>&order=asc|desc: the admin's sortable record table sorts the whole table before paging.
     const sortKey = url.searchParams.get('sort');
     if (sortKey) {
-      const direction = url.searchParams.get('order') === 'desc' ? -1 : 1;
-      const empty = (value) => value === null || value === undefined || value === '';
-      rows.sort((a, b) => {
-        const x = a[sortKey],
-          y = b[sortKey];
-        if (empty(x) || empty(y)) {
-          if (empty(x) === empty(y)) return 0;
-          return empty(x) ? 1 : -1;
-        }
-        return (
-          (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y))) * direction
-        );
-      });
+      const selected = rows[index];
+      rows = sortRows(rows, sortKey, url.searchParams.get('order'));
+      if (index >= 0) index = rows.indexOf(selected);
     }
+    const requested = index >= 0 ? Math.floor(index / pageSize) + 1 : wantedPage;
     const total = rows.length,
       pageSizeCount = Math.max(1, Math.ceil(total / pageSize)),
-      page = Math.min(pageSizeCount, Math.max(1, Number.parseInt(url.searchParams.get('page'), 10) || 1));
+      page = Math.min(pageSizeCount, requested);
     return json(res, 200, {
       items: rows.slice((page - 1) * pageSize, page * pageSize),
       total,
@@ -142,26 +179,41 @@ export function createRuntimeAdminRouter({
     if (record) {
       const [, entity, id] = record.map((x) => x && decodeAdminIdentifier(x));
       const identity = { admin: true };
-      if (
-        method === 'GET' &&
-        !id &&
-        (url.searchParams.has('page') || url.searchParams.has('pageSize') || url.searchParams.has('search'))
-      ) {
-        return pagedRecords(res, url, entity);
+      const options = url.searchParams.has('partitionid') ? { partitionId: url.searchParams.get('partitionid') } : {};
+      if (method === 'GET' && id) {
+        const row = await store.get(entity, id, identity, options);
+        if (!row) throw error('Record not found.', 404, 'NotFound');
+        return json(res, 200, row);
       }
-      if (method === 'GET')
-        return json(
-          res,
-          200,
-          id ? await store.get(entity, id, identity) : await store.query(entity, url.searchParams, identity),
-        );
-      return change(async () => {
-        if (method === 'POST' && !id)
-          return json(res, 201, await store.create(entity, await jsonObjectBody(req), identity));
-        if (method === 'PATCH' && id)
-          return json(res, 200, await store.update(entity, id, await jsonObjectBody(req), identity));
+      if (method === 'GET') {
+        return recordList(res, url, entity);
+      }
+      const read = async () => (method === 'DELETE' ? null : jsonObjectBody(req));
+      return changeWithBody(change, read, async (readBody) => {
+        if (method === 'POST' && !id) {
+          const row = readBody();
+          checks.body(entity, row);
+          // A blank ID cannot be put in an address: it counts as absent, and the store generates one.
+          const { idColumn } = store.resolveMapping(entity);
+          if (typeof row[idColumn] === 'string' && !row[idColumn].trim()) delete row[idColumn];
+          return json(res, 201, await store.create(entity, row, identity));
+        }
+        if (method === 'PATCH' && id) {
+          const patch = readBody();
+          checks.body(entity, patch);
+          const updated = await patchRecord(
+            store,
+            entity,
+            id,
+            patch,
+            identity,
+            req.headers?.['x-sim-record-base'],
+            options,
+          );
+          return json(res, 200, updated);
+        }
         if (method === 'DELETE' && id) {
-          await store.remove(entity, id, identity);
+          await store.remove(entity, id, identity, options);
           return json(res, 204, null);
         }
         throw error('Unsupported record operation.', 405);
@@ -176,19 +228,19 @@ export function createRuntimeAdminRouter({
       status &&
         (async (c) => {
           if (c.method !== 'GET' || c.relative !== '/status') return false;
+          const summary = queryFlag(c.url.searchParams, 'summary');
           // An asynchronous status provider resolves before its chunks are encoded.
-          const value = await status();
+          const value = await status({ summary });
+          if (summary) return c.answer(controlStatus(value));
           return c.answer(value, statusChunks ? { chunks: statusChunks(value) } : undefined);
         }),
     ],
     [
       '/state',
-      // ?summary is validated as on the Power Pages host; a host whose state is always a summary answers it either way.
       state &&
         ((c) => {
           if (c.method !== 'GET' || c.relative !== '/state') return false;
-          queryFlag(c.url.searchParams, 'summary');
-          return c.answer(state(c.url));
+          return c.answer(state({ summary: queryFlag(c.url.searchParams, 'summary') }));
         }),
     ],
     [
@@ -198,7 +250,13 @@ export function createRuntimeAdminRouter({
           if (c.relative !== '/config') return false;
           if (c.method === 'GET' && configuration) return c.answer(configuration());
           if (c.method === 'PATCH' && configure)
-            return c.answer(change(async () => configure(await jsonObjectBody(c.req))));
+            return c.answer(
+              changeWithBody(
+                change,
+                () => jsonObjectBody(c.req),
+                async (readBody) => configure(readBody(), c.url.searchParams),
+              ),
+            );
           return false;
         }),
     ],
@@ -230,21 +288,25 @@ export function createRuntimeAdminRouter({
           return c.answer(platformSettingEntries(store.state));
         if (c.relative === '/platform-settings' && c.method === 'PATCH')
           return c.answer(
-            change(async () => {
-              const patch = validatePlatformOverrides(await jsonObjectBody(c.req));
-              await store.transact(() => {
-                store.state.simulator.platformOverrides = { ...store.state.simulator.platformOverrides, ...patch };
-                delete store.state.simulator.activeExperiment;
-              });
-              return platformSettingEntries(store.state);
-            }),
+            changeWithBody(
+              change,
+              () => jsonObjectBody(c.req),
+              async (readBody) => {
+                const patch = validatePlatformOverrides(readBody());
+                await store.transact(() => {
+                  store.state.simulator.platformOverrides = { ...store.state.simulator.platformOverrides, ...patch };
+                  delete store.state.simulator.activeExperiment;
+                });
+                return platformSettingEntries(store.state);
+              },
+            ),
           );
         if (c.relative.startsWith('/platform-settings/') && c.method === 'DELETE')
           return c.answer(
             change(async () => {
               const key = decodeAdminIdentifier(c.relative.slice('/platform-settings/'.length));
               if (!platformSettingEntries(store.state).some((item) => item.key === key))
-                throw error('Unknown platform setting.', 404);
+                throw error(unknownPlatformSetting(key), 404);
               await store.transact(() => {
                 delete store.state.simulator.platformOverrides?.[key];
                 delete store.state.simulator.activeExperiment;
@@ -259,7 +321,9 @@ export function createRuntimeAdminRouter({
       '/dataverse',
       dataverseAdmin &&
         (async (c) => {
-          await dataverseAdmin(c.req, c.res, c.relative);
+          await dataverseAdmin(c.req, c.res, c.relative, {
+            summary: c.relative === '/dataverse' && queryFlag(c.url.searchParams, 'summary'),
+          });
           return true;
         }),
     ],

@@ -149,13 +149,37 @@ export function controlKind(control, format = 'pa.yaml') {
   return (format === 'fx.yaml' ? FX_TYPES : PA_TYPES)[base] ?? null;
 }
 
-/** Controls of every screen the runtime lists but does not host: `{ screen, name, control }` (a component instance names its component). */
+export const NESTED_GALLERY =
+  'A gallery inside a gallery is not hosted: the local runtime keeps one level of rows (selection, input and actions).';
+/** The names of the galleries that stand inside another gallery's template, given a screen's controls. */
+export function nestedGalleries(controls, format = 'pa.yaml') {
+  const byName = new Map(controls.map((control) => [control.name, control]));
+  const isGallery = (control) => controlKind(control?.control ?? control?.type, format) === 'gallery';
+  const inGallery = (control) => {
+    for (let at = byName.get(control.parent); at; at = byName.get(at.parent)) if (isGallery(at)) return true;
+    return false;
+  };
+  return controls.filter((control) => isGallery(control) && inGallery(control)).map((control) => control.name);
+}
+
+/**
+ * Controls of every screen the runtime lists but does not host: `{ screen, name, control }` (a component instance names its
+ * component), with `reason` for a hosted type in an unsupported place.
+ */
 export function unsupportedControls(source) {
   const format = source.app?.format ?? source.tree?.format ?? 'pa.yaml';
   const rows = [];
-  for (const screen of source.tree?.screens ?? source.screens ?? [])
+  for (const screen of source.tree?.screens ?? source.screens ?? []) {
+    const nested = new Set(nestedGalleries(screen.controls ?? [], format));
     for (const control of screen.controls ?? [])
-      if (
+      if (nested.has(control.name))
+        rows.push({
+          screen: screen.name,
+          name: control.name,
+          control: String(control.control),
+          reason: NESTED_GALLERY,
+        });
+      else if (
         (control.componentName && controlKind(control.control, format) !== 'codecomponent') ||
         !controlKind(control.control, format)
       )
@@ -164,5 +188,6 @@ export function unsupportedControls(source) {
           name: control.name,
           control: control.componentName ? `component ${control.componentName}` : String(control.control ?? 'unknown'),
         });
+  }
   return rows;
 }

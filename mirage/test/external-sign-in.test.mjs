@@ -727,7 +727,7 @@ test("the provider's response is validated: state, nonce cookie, signature, repl
   // ExternalLoginCallback without an external sign-in goes to the sign-in path.
   const missing = await client(app).request('/Account/Login/ExternalLoginCallback?ReturnUrl=%2Fmembers%2F');
   assert.equal(missing.status, 302);
-  assert.equal(missing.headers.get('location'), '/signin?ReturnUrl=%2Fmembers%2F');
+  assert.equal(missing.headers.get('location'), '/SignIn?ReturnUrl=%2Fmembers%2F');
   // The anti-forgery token is required on ExternalLogin.
   const noToken = await client(app).request(
     '/Account/Login/ExternalLogin?returnUrl=%2F',
@@ -1305,7 +1305,7 @@ test("LoginButtonAuthenticationType sends the sign-in page to its provider; LogO
   assert.equal(back.status, 302);
   assert.equal(back.headers.get('location'), `${app.url}/_sim/#access`);
   const anonymous = await browser.request('/Account/Login/LogOff?returnUrl=%2F');
-  assert.equal(anonymous.headers.get('location'), '/signin?ReturnUrl=/Account/Login/LogOff');
+  assert.equal(anonymous.headers.get('location'), '/SignIn?ReturnUrl=/Account/Login/LogOff');
   // A configured PostLogoutRedirectUri is followed on the local origin.
   const { app: other, idp: otherIdp } = await simulator(t, [
     ...LOCAL_PROVIDER,

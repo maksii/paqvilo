@@ -31,7 +31,6 @@ test('a reader sees no write controls on the Web API and PCF account pages; an e
     observed: {
       sdkMessages,
       codeComponents: { [component]: 'exa_ExamplePages.ExampleAccountFields' },
-      evidence: 'Sample component tag and manifest',
     },
   });
   const open = async (page, approach) => {

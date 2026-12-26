@@ -119,6 +119,11 @@ test('configured lookup display names follow the current related primary name un
   const missing = '<condition attribute="categoryidname" operator="null"/>';
   const suffix = cardQuery(rootCondition('sortyominame', 'eq', 'Entry Alpha'), 'sortyominame');
   const polymorphic = cardQuery(rootCondition('subjectidname', 'eq', 'Reference Label'), 'subjectidname');
+  const phonetic = cardQuery(rootCondition('categoryidyominame', 'eq', 'Entry Phonetic'), 'categoryidyominame');
+  const absentPhonetic = cardQuery(
+    '<condition attribute="subjectidname" operator="not-null"/><condition attribute="subjectidyominame" operator="null"/>',
+    'subjectidyominame',
+  );
   const category = { entity: 'contact', from: 'categoryid', to: 'contactid', many: false };
   const fixture = await startPortal(t, {
     template: [
@@ -127,10 +132,19 @@ test('configured lookup display names follow the current related primary name un
       fetchTag('missing', cardQuery(missing), 'cardid', 'categoryidname'),
       fetchTag('suffix', suffix, 'cardid', 'sortyominame'),
       fetchTag('polymorphic', polymorphic, 'cardid', 'subjectidname'),
+      fetchTag('phonetic', phonetic, 'cardid', 'categoryidyominame'),
+      fetchTag('absentPhonetic', absentPhonetic, 'cardid', 'subjectidyominame'),
     ].join(''),
-    webApi: { card: 'categoryid,categoryidname,sortyominame,subjectidname,titlename' },
+    webApi: {
+      card: 'cardid,categoryid,categoryidname,categoryidyominame,sortyominame,subjectidname,subjectidyominame,titlename',
+    },
     mappings: {
-      contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' },
+      contact: {
+        entitySet: 'contacts',
+        idColumn: 'contactid',
+        nameColumn: 'fullname',
+        fields: { yomifullname: { dataverseType: 'nvarchar' } },
+      },
       reference: { entitySet: 'references', idColumn: 'referenceid', nameColumn: 'title' },
       card: {
         entitySet: 'cards',
@@ -140,6 +154,7 @@ test('configured lookup display names follow the current related primary name un
           categoryid: { dataverseType: 'lookup' },
           sortyomi: { dataverseType: 'lookup', target: 'contact' },
           subjectid: { dataverseType: 'lookup', targets: ['contact', 'reference'] },
+          subjectidyominame: { dataverseType: 'nvarchar', attributeOf: 'subjectid' },
           unlistedid: { dataverseType: 'lookup', targets: ['contact'] },
           viewerid: { dataverseType: 'lookup' },
           title: { dataverseType: 'nvarchar' },
@@ -149,7 +164,7 @@ test('configured lookup display names follow the current related primary name un
     },
     tables: {
       contact: [
-        { contactid: selectedTarget, fullname: 'Entry Alpha' },
+        { contactid: selectedTarget, fullname: 'Entry Alpha', yomifullname: 'Entry Phonetic' },
         { contactid: otherTarget, fullname: 'Entry Beta' },
         { contactid: id(91), fullname: null, name: 'Unrelated fallback' },
       ],
@@ -183,7 +198,13 @@ test('configured lookup display names follow the current related primary name un
   const api = async (cond, column) => {
     const response = await fixture.fetchXml('cards', cardQuery(cond, column));
     assert.equal(response.status, 200, await response.clone().text());
-    return (await response.json()).value.map((row) => [row.cardid, row.categoryidname ?? null]).sort();
+    const { value } = await response.json();
+    // The portal Web API answers no name column, listed or not (recorded); Liquid does.
+    assert.equal(
+      value.some((row) => Object.hasOwn(row, column ?? 'categoryidname')),
+      false,
+    );
+    return value.map((row) => row.cardid).sort();
   };
   const page = async () => {
     const response = await fixture.get('/');
@@ -195,26 +216,37 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(extract(initial, 'renamed'), []);
   assert.deepEqual(extract(initial, 'suffix'), [[otherCard, 'Entry Alpha']]);
   assert.deepEqual(extract(initial, 'polymorphic'), [[otherCard, 'Reference Label']]);
+  assert.deepEqual(extract(initial, 'phonetic'), [[card, 'Entry Phonetic']]);
+  assert.deepEqual(extract(initial, 'absentPhonetic'), [[otherCard, null]]);
   const withoutDisplayNames = [
     [missingTarget, null],
     [nullLookup, null],
     [nullName, null],
   ];
   assert.deepEqual(extract(initial, 'missing'), withoutDisplayNames);
-  assert.deepEqual(await api(condition), [[card, 'Entry Alpha']]);
-  assert.deepEqual(await api(rootCondition('categoryid', 'eq', selectedTarget)), [[card, 'Entry Alpha']]);
-  assert.deepEqual(await api(missing), withoutDisplayNames);
+  assert.deepEqual(await api(condition), [card]);
+  assert.deepEqual(await api(rootCondition('categoryid', 'eq', selectedTarget)), [card]);
+  assert.deepEqual(
+    await api(missing),
+    withoutDisplayNames.map(([key]) => key),
+  );
   const sorting = await fixture.fetchXml('cards', suffix);
   assert.equal(sorting.status, 200, await sorting.clone().text());
   assert.deepEqual(
-    (await sorting.json()).value.map((row) => [row.cardid, row.sortyominame]),
-    [[otherCard, 'Entry Alpha']],
+    (await sorting.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'sortyominame')]),
+    [[otherCard, false]],
   );
   const annotation = await fixture.fetchXml('cards', polymorphic);
   assert.equal(annotation.status, 200, await annotation.clone().text());
   assert.deepEqual(
-    (await annotation.json()).value.map((row) => [row.cardid, row.subjectidname]),
-    [[otherCard, 'Reference Label']],
+    (await annotation.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'subjectidname')]),
+    [[otherCard, false]],
+  );
+  const phoneticResponse = await fixture.fetchXml('cards', phonetic);
+  assert.equal(phoneticResponse.status, 200, await phoneticResponse.clone().text());
+  assert.deepEqual(
+    (await phoneticResponse.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidyominame')]),
+    [[card, false]],
   );
 
   await fixture.app.store.update('contact', selectedTarget, { fullname: 'Entry Updated' }, { admin: true });
@@ -222,12 +254,14 @@ test('configured lookup display names follow the current related primary name un
   assert.deepEqual(extract(after, 'selectedTarget'), []);
   assert.deepEqual(extract(after, 'renamed'), [[card, 'Entry Updated']]);
   assert.deepEqual(await api(condition), []);
-  assert.deepEqual(await api(renamed), [[card, 'Entry Updated']]);
+  assert.deepEqual(await api(renamed), [card]);
   assert.deepEqual(await api(rootCondition('cardid', 'eq', hidden)), []);
 
+  // A column the table does not have fails the portal with 500 9004010A (dec17-portal r6-spare-fetch-a-1797654827444 and
+  // r6-spare-fetch-b-1797654899301 fetchxml-portal-unknown-column:condition).
   for (const [column, status, code] of [
     ['unlistedidname', 403, '90040101'],
-    ['titlename', 400, '90040100'],
+    ['titlename', 500, '9004010A'],
   ]) {
     const response = await fixture.fetchXml('cards', cardQuery(rootCondition(column, 'eq', 'Entry Alpha'), column));
     assert.equal(response.status, status, await response.clone().text());
@@ -243,7 +277,7 @@ test('configured lookup display names follow the current related primary name un
     body: JSON.stringify({ categoryidname: 'Invented override' }),
   });
   assert.equal(write.status, 400, await write.text());
-  assert.deepEqual(await api(renamed), [[card, 'Entry Updated']]);
+  assert.deepEqual(await api(renamed), [card]);
 });
 
 test('authored FetchXML resolves a declared lookup companion without changing scalar OData or ordinary text', async (t) => {
@@ -289,8 +323,8 @@ test('authored FetchXML resolves a declared lookup companion without changing sc
   const fetchXml = await fixture.fetchXml('cards', xml);
   assert.equal(fetchXml.status, 200, await fetchXml.clone().text());
   assert.deepEqual(
-    (await fetchXml.json()).value.map((row) => [row.cardid, row.categoryidname, row.regionidname]),
-    [[card, 'Visitor', 'Authored text']],
+    (await fetchXml.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidname'), row.regionidname]),
+    [[card, false, 'Authored text']],
   );
   assert.deepEqual(extract(await (await fixture.get('/')).text(), 'declared'), [[card, 'Visitor']]);
   const write = await fetch(`${fixture.app.url}/_api/cards(${card})`, {
@@ -337,8 +371,8 @@ test('an inferred lookup display does not change stored values in translated sca
   const fetchXml = await fixture.fetchXml('cards', xml);
   assert.equal(fetchXml.status, 200, await fetchXml.clone().text());
   assert.deepEqual(
-    (await fetchXml.json()).value.map((row) => [row.cardid, row.categoryidname]),
-    [[card, 'Visitor']],
+    (await fetchXml.json()).value.map((row) => [row.cardid, Object.hasOwn(row, 'categoryidname')]),
+    [[card, false]],
   );
 });
 
@@ -364,8 +398,8 @@ test('standard owner lookup display uses the system user primary name with a spa
   const response = await fixture.fetchXml('accounts', xml);
   assert.equal(response.status, 200, await response.clone().text());
   assert.deepEqual(
-    (await response.json()).value.map((row) => [row.accountid, row.owneridname]),
-    [[account, 'Current owner']],
+    (await response.json()).value.map((row) => [row.accountid, Object.hasOwn(row, 'owneridname')]),
+    [[account, false]],
   );
 });
 

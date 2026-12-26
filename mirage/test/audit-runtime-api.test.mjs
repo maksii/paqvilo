@@ -202,9 +202,9 @@ test('both administration aliases use the JSON error contract when the origin is
   const { app } = await fixture(t);
   const cases = [
     [app.url, { origin: 'https://invented.invalid' }, 'AdminOriginRequired', /own address/],
-    [app.url, { host: 'invented.invalid' }, 'INVALID_REQUEST', /Host/],
+    [app.url, { host: 'invented.invalid' }, 'Forbidden', /Host/],
     [app.adminOrigin, { origin: 'https://invented.invalid' }, 'CrossOriginAdminRequest', /origin/],
-    [app.adminOrigin, { host: 'invented.invalid' }, 'INVALID_REQUEST', /Host/],
+    [app.adminOrigin, { host: 'invented.invalid' }, 'Forbidden', /Host/],
   ];
   for (const prefix of ['/_sim/api', '/__sim/api'])
     for (const [origin, headers, code, message] of cases) {
@@ -273,7 +273,7 @@ test('shutdown rejects new requests but drains an accepted record save before it
   try {
     const unavailable = await fetch(app.url + '/_sim/api/status');
     assert.equal(unavailable.status, 503);
-    assert.equal((await unavailable.json()).error.code, 'SIMULATOR_CLOSING');
+    assert.equal((await unavailable.json()).error.code, 'SimulatorClosing');
   } finally {
     release();
   }
@@ -302,27 +302,32 @@ test('portal sessions remain isolated between concurrent runtimes and expire aft
   assert.equal((await read(restarted)).signedIn, false);
 });
 
-test('a state file that cannot be parsed refuses the start, naming the file and what to do, and is left as it is', async (t) => {
-  const { app, root, stateFile } = await fixture(t);
-  await app.store.compact();
-  await app.close();
-  const saved = await fs.readFile(stateFile);
-  for (const damaged of [saved.subarray(0, Math.floor(saved.length / 2)), Buffer.alloc(0)]) {
-    await fs.writeFile(stateFile, damaged);
-    await assert.rejects(createSimulator({ sourceDir: root, stateFile, watch: false }), (error) => {
-      assert.ok(error.message.includes(`The local state file ${stateFile} cannot be read: `), error.message);
-      assert.match(
-        error.message,
-        /Move it aside to start from the sources and the preset, or pass --state <other file>/,
-      );
-      assert.ok(error.cause instanceof SyntaxError);
-      return true;
-    });
-    assert.deepEqual(await fs.readFile(stateFile), damaged, 'the refused start did not touch the file');
-  }
-  // What the message names: with the file moved aside the runtime starts from its sources.
-  await fs.rename(stateFile, `${stateFile}.aside`);
-  const restarted = await createSimulator({ sourceDir: root, stateFile, watch: false });
-  ownedFixture(t).add(() => restarted.close());
-  assert.equal((await fetch(restarted.url)).status, 200);
-});
+for (const [format, journalThresholdBytes] of [
+  ['plain JSON', Number.MAX_SAFE_INTEGER],
+  ['journal', 0],
+])
+  test(`a state file that cannot be parsed refuses the start, naming the file and what to do, and is left as it is (${format})`, async (t) => {
+    const { app, root, stateFile } = await fixture(t, { persistence: { journalThresholdBytes } });
+    await app.store.compact();
+    await app.close();
+    const saved = await fs.readFile(stateFile);
+    for (const damaged of [saved.subarray(0, Math.floor(saved.length / 2)), Buffer.alloc(0)]) {
+      await fs.writeFile(stateFile, damaged);
+      await assert.rejects(createSimulator({ sourceDir: root, stateFile, watch: false }), (error) => {
+        assert.ok(error.message.includes(`The local state file ${stateFile} cannot be read: `), error.message);
+        assert.match(
+          error.message,
+          /Move it aside to start from the sources and the preset, or pass --state <other file>/,
+        );
+        // A cut journal says what is missing; an empty file is no journal.
+        assert.ok(error.cause instanceof (format === 'journal' && damaged.length ? Error : SyntaxError));
+        return true;
+      });
+      assert.deepEqual(await fs.readFile(stateFile), damaged, 'the refused start did not touch the file');
+    }
+    // What the message names: with the file moved aside the runtime starts from its sources.
+    await fs.rename(stateFile, `${stateFile}.aside`);
+    const restarted = await createSimulator({ sourceDir: root, stateFile, watch: false });
+    ownedFixture(t).add(() => restarted.close());
+    assert.equal((await fetch(restarted.url)).status, 200);
+  });

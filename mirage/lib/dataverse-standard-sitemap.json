@@ -1,0 +1,515 @@
+{
+  "source": {
+    "url": "https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/sitemap",
+    "descriptionsOmitted": true
+  },
+  "licence": "CC-BY-4.0",
+  "tables": {
+    "sitemap": {
+      "logicalName": "sitemap",
+      "schemaName": "SiteMap",
+      "entitySet": "sitemaps",
+      "logicalCollectionName": "sitemaps",
+      "primaryIdAttribute": "sitemapid",
+      "ownershipType": "OrganizationOwned",
+      "tableType": "Standard",
+      "labels": {
+        "1033": "Site Map"
+      },
+      "collectionLabels": {
+        "1033": "Site Maps"
+      },
+      "attributes": {
+        "componentstate": {
+          "name": "componentstate",
+          "schemaName": "ComponentState",
+          "type": "picklist",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Component State"
+          },
+          "optionSetName": "componentstate"
+        },
+        "createdby": {
+          "name": "createdby",
+          "schemaName": "CreatedBy",
+          "type": "lookup",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Created By"
+          },
+          "targets": ["systemuser"]
+        },
+        "createdon": {
+          "name": "createdon",
+          "schemaName": "CreatedOn",
+          "type": "datetime",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Created On"
+          },
+          "format": "dateandtime",
+          "imeMode": "inactive",
+          "dateTimeBehavior": "UserLocal"
+        },
+        "createdonbehalfby": {
+          "name": "createdonbehalfby",
+          "schemaName": "CreatedOnBehalfBy",
+          "type": "lookup",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Created By (Delegate)"
+          },
+          "targets": ["systemuser"]
+        },
+        "enablecollapsiblegroups": {
+          "name": "enablecollapsiblegroups",
+          "schemaName": "EnableCollapsibleGroups",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "labels": {
+            "1033": "Enable Collapsible Groups"
+          },
+          "appDefaultValue": "0",
+          "optionSetName": "sitemap_enablecollapsiblegroups",
+          "optionSet": {
+            "type": "bit",
+            "isGlobal": false,
+            "options": [
+              {
+                "value": 0,
+                "labels": {
+                  "1033": "No"
+                }
+              },
+              {
+                "value": 1,
+                "labels": {
+                  "1033": "Yes"
+                }
+              }
+            ]
+          }
+        },
+        "isappaware": {
+          "name": "isappaware",
+          "schemaName": "IsAppAware",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "labels": {
+            "1033": "IsAppAware"
+          },
+          "appDefaultValue": "0",
+          "optionSetName": "sitemap_isappaware",
+          "optionSet": {
+            "type": "bit",
+            "isGlobal": false,
+            "options": [
+              {
+                "value": 0,
+                "labels": {
+                  "1033": "No"
+                }
+              },
+              {
+                "value": 1,
+                "labels": {
+                  "1033": "Yes"
+                }
+              }
+            ]
+          }
+        },
+        "ismanaged": {
+          "name": "ismanaged",
+          "schemaName": "IsManaged",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "appDefaultValue": "0",
+          "optionSetName": "ismanaged"
+        },
+        "modifiedby": {
+          "name": "modifiedby",
+          "schemaName": "ModifiedBy",
+          "type": "lookup",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Modified By"
+          },
+          "targets": ["systemuser"]
+        },
+        "modifiedon": {
+          "name": "modifiedon",
+          "schemaName": "ModifiedOn",
+          "type": "datetime",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Modified On"
+          },
+          "format": "dateandtime",
+          "imeMode": "inactive",
+          "dateTimeBehavior": "UserLocal"
+        },
+        "modifiedonbehalfby": {
+          "name": "modifiedonbehalfby",
+          "schemaName": "ModifiedOnBehalfBy",
+          "type": "lookup",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "labels": {
+            "1033": "Modified By (Delegate)"
+          },
+          "targets": ["systemuser"]
+        },
+        "organizationid": {
+          "name": "organizationid",
+          "schemaName": "OrganizationId",
+          "type": "lookup",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "targets": ["organization"]
+        },
+        "overwritetime": {
+          "name": "overwritetime",
+          "schemaName": "OverwriteTime",
+          "type": "datetime",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "format": "dateonly",
+          "imeMode": "inactive",
+          "dateTimeBehavior": "UserLocal"
+        },
+        "showhome": {
+          "name": "showhome",
+          "schemaName": "ShowHome",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "labels": {
+            "1033": "Show Home"
+          },
+          "appDefaultValue": "1",
+          "optionSetName": "sitemap_showhome",
+          "optionSet": {
+            "type": "bit",
+            "isGlobal": false,
+            "options": [
+              {
+                "value": 0,
+                "labels": {
+                  "1033": "No"
+                }
+              },
+              {
+                "value": 1,
+                "labels": {
+                  "1033": "Yes"
+                }
+              }
+            ]
+          }
+        },
+        "showpinned": {
+          "name": "showpinned",
+          "schemaName": "ShowPinned",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "labels": {
+            "1033": "Show Pinned"
+          },
+          "appDefaultValue": "1",
+          "optionSetName": "sitemap_showpinned",
+          "optionSet": {
+            "type": "bit",
+            "isGlobal": false,
+            "options": [
+              {
+                "value": 0,
+                "labels": {
+                  "1033": "No"
+                }
+              },
+              {
+                "value": 1,
+                "labels": {
+                  "1033": "Yes"
+                }
+              }
+            ]
+          }
+        },
+        "showrecents": {
+          "name": "showrecents",
+          "schemaName": "ShowRecents",
+          "type": "bit",
+          "requiredLevel": "systemrequired",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "labels": {
+            "1033": "Show Recents"
+          },
+          "appDefaultValue": "1",
+          "optionSetName": "sitemap_showrecents",
+          "optionSet": {
+            "type": "bit",
+            "isGlobal": false,
+            "options": [
+              {
+                "value": 0,
+                "labels": {
+                  "1033": "No"
+                }
+              },
+              {
+                "value": 1,
+                "labels": {
+                  "1033": "Yes"
+                }
+              }
+            ]
+          }
+        },
+        "sitemapid": {
+          "name": "sitemapid",
+          "schemaName": "SiteMapId",
+          "type": "primarykey",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true
+        },
+        "sitemapidunique": {
+          "name": "sitemapidunique",
+          "schemaName": "SiteMapIdUnique",
+          "type": "uniqueidentifier",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true
+        },
+        "sitemapname": {
+          "name": "sitemapname",
+          "schemaName": "SiteMapName",
+          "type": "nvarchar",
+          "requiredLevel": "none",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "maxLength": 200,
+          "format": "text",
+          "imeMode": "auto",
+          "isLocalizable": true
+        },
+        "sitemapnameunique": {
+          "name": "sitemapnameunique",
+          "schemaName": "SiteMapNameUnique",
+          "type": "nvarchar",
+          "requiredLevel": "none",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "maxLength": 200,
+          "format": "text",
+          "imeMode": "auto",
+          "isLocalizable": false
+        },
+        "sitemapxml": {
+          "name": "sitemapxml",
+          "schemaName": "SiteMapXml",
+          "type": "nvarchar",
+          "requiredLevel": "none",
+          "validForCreate": true,
+          "validForUpdate": true,
+          "validForRead": true,
+          "maxLength": 1073741823,
+          "format": "text",
+          "imeMode": "auto",
+          "isLocalizable": false
+        },
+        "sitemapxmlmanaged": {
+          "name": "sitemapxmlmanaged",
+          "schemaName": "SiteMapXmlManaged",
+          "type": "nvarchar",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "maxLength": 1073741823,
+          "format": "text",
+          "imeMode": "auto",
+          "isLocalizable": false
+        },
+        "solutionid": {
+          "name": "solutionid",
+          "schemaName": "SolutionId",
+          "type": "uniqueidentifier",
+          "requiredLevel": "systemrequired",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true
+        },
+        "supportingsolutionid": {
+          "name": "supportingsolutionid",
+          "schemaName": "SupportingSolutionId",
+          "type": "uniqueidentifier",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": false
+        },
+        "versionnumber": {
+          "name": "versionnumber",
+          "schemaName": "VersionNumber",
+          "type": "bigint",
+          "requiredLevel": "none",
+          "validForCreate": false,
+          "validForUpdate": false,
+          "validForRead": true,
+          "minValue": "-9223372036854775808",
+          "maxValue": "9223372036854775807"
+        }
+      }
+    }
+  },
+  "relationships": {
+    "lk_SiteMap_createdby": {
+      "schemaName": "lk_SiteMap_createdby",
+      "type": "one-to-many",
+      "referencingEntity": "sitemap",
+      "referencedEntity": "systemuser",
+      "referencedAttribute": "systemuserid",
+      "referencingAttribute": "createdby",
+      "referencingNavigation": "SiteMap_createdby",
+      "cascade": {
+        "archive": "NoCascade",
+        "assign": "NoCascade",
+        "delete": "NoCascade",
+        "merge": "NoCascade",
+        "reparent": "NoCascade",
+        "rollupView": "NoCascade",
+        "share": "NoCascade",
+        "unshare": "NoCascade"
+      },
+      "referencedNavigation": "systemuser_SiteMap_createdby"
+    },
+    "lk_SiteMap_createdonbehalfby": {
+      "schemaName": "lk_SiteMap_createdonbehalfby",
+      "type": "one-to-many",
+      "referencingEntity": "sitemap",
+      "referencedEntity": "systemuser",
+      "referencedAttribute": "systemuserid",
+      "referencingAttribute": "createdonbehalfby",
+      "referencingNavigation": "SiteMap_createdonbehalfby",
+      "cascade": {
+        "archive": "NoCascade",
+        "assign": "NoCascade",
+        "delete": "NoCascade",
+        "merge": "NoCascade",
+        "reparent": "NoCascade",
+        "rollupView": "NoCascade",
+        "share": "NoCascade",
+        "unshare": "NoCascade"
+      },
+      "referencedNavigation": "systemuser_SiteMap_createdonbehalfby"
+    },
+    "lk_SiteMap_modifiedby": {
+      "schemaName": "lk_SiteMap_modifiedby",
+      "type": "one-to-many",
+      "referencingEntity": "sitemap",
+      "referencedEntity": "systemuser",
+      "referencedAttribute": "systemuserid",
+      "referencingAttribute": "modifiedby",
+      "referencingNavigation": "SiteMap_modifiedby",
+      "cascade": {
+        "archive": "NoCascade",
+        "assign": "NoCascade",
+        "delete": "NoCascade",
+        "merge": "NoCascade",
+        "reparent": "NoCascade",
+        "rollupView": "NoCascade",
+        "share": "NoCascade",
+        "unshare": "NoCascade"
+      },
+      "referencedNavigation": "systemuser_SiteMap_modifiedby"
+    },
+    "lk_SiteMap_modifiedonbehalfby": {
+      "schemaName": "lk_SiteMap_modifiedonbehalfby",
+      "type": "one-to-many",
+      "referencingEntity": "sitemap",
+      "referencedEntity": "systemuser",
+      "referencedAttribute": "systemuserid",
+      "referencingAttribute": "modifiedonbehalfby",
+      "referencingNavigation": "SiteMap_modifiedonbehalfby",
+      "cascade": {
+        "archive": "NoCascade",
+        "assign": "NoCascade",
+        "delete": "NoCascade",
+        "merge": "NoCascade",
+        "reparent": "NoCascade",
+        "rollupView": "NoCascade",
+        "share": "NoCascade",
+        "unshare": "NoCascade"
+      },
+      "referencedNavigation": "systemuser_SiteMap_modifiedonbehalfby"
+    },
+    "organization_sitemap": {
+      "schemaName": "organization_sitemap",
+      "type": "one-to-many",
+      "referencingEntity": "sitemap",
+      "referencedEntity": "organization",
+      "referencedAttribute": "organizationid",
+      "referencingAttribute": "organizationid",
+      "referencingNavigation": "organizationid",
+      "cascade": {
+        "archive": "NoCascade",
+        "assign": "NoCascade",
+        "delete": "NoCascade",
+        "merge": "NoCascade",
+        "reparent": "NoCascade",
+        "rollupView": "NoCascade",
+        "share": "NoCascade",
+        "unshare": "NoCascade"
+      },
+      "referencedNavigation": "organization_sitemap"
+    }
+  }
+}

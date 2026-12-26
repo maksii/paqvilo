@@ -1,7 +1,7 @@
 // @test-kind compatibility: Microsoft Dataverse SDK wire contracts (https://learn.microsoft.com/power-apps/developer/data-platform/webapi/overview) and OAuth client assertions (RFC 7523).
 // SDK verification gate: certificate client authentication (private_key_jwt) against the Mirage Dataverse simulator.
 // A fresh RSA key pair and self-signed certificate are generated per run and registered for the gate application;
-// @azure/msal-node 7.2.2 and MSAL.NET (Microsoft.Identity.Client 4.92.0) each redeem their own client assertion over
+// @azure/msal-node and MSAL.NET (Microsoft.Identity.Client) each redeem their own client assertion over
 // the TLS authority and call WhoAmI. Included in the full Windows verification gate; also runnable with `npm test` here.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -121,7 +121,7 @@ test(
   { ...T, skip: dotnetSkip },
   async (t) => {
     const buildStarted = Date.now();
-    const build = spawnSync('dotnet', ['build', PROJECT, '-c', 'Release', '-nologo'], {
+    const build = spawnSync('dotnet', ['build', PROJECT, '-c', 'Release', '-nologo', '--disable-build-servers'], {
       encoding: 'utf8',
       maxBuffer: 64 * 1024 * 1024,
     });

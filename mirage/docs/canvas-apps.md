@@ -43,21 +43,28 @@ colours. The Source column and the player's origin line name each app's source.
 
 ## Supported local behaviour
 
-| Area             | Coverage                                                                                                                                                                  | Limits                                                                                                          |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Controls         | Labels, text input, buttons, drop-downs, searchable multi-select ComboBox, check boxes, toggles, date picker, slider, radio, number input, progress/spinner, shapes/icons | Modern and version-specific properties and theme defaults are approximations                                    |
-| Galleries/layout | Row scope, selection, `AllItemsCount`, paging beyond the first 50 rows, auto-layout in gallery templates, horizontal/vertical containers, fill/align/padding/gap          | `AllItems` materializes the bounded source; no native virtualization; wrapped auto-layout sizing is approximate |
-| State/navigation | Global and screen state, collections, `Navigate`/`Back`, history, screen context and lifecycle, `Reset`; approximate Fade/Cover/UnCover with reduced-motion support       | Not every native event order or timing                                                                          |
-| Forms            | Edit/display forms and cards, binding, validation, submit and reset                                                                                                       | Presentation approximates native forms                                                                          |
-| Timers           | Start, AutoStart, Reset, Repeat, AutoPause, `Value`/`Running`, start/end events, deterministic `tick` actions                                                             | Web Locks elect one visible tab's clock; not a real-time scheduler                                              |
-| Media            | Exported images, audio and video, media state and events; playback survives redraw where the browser has `Element.moveBefore`                                             | Browser codecs and autoplay rules                                                                               |
-| Add picture      | PNG/JPEG/GIF/WebP up to 1 MiB with MIME and signature checks, `Media`, OnChange/Reset; local `FileName` output                                                            | No generic attachments, cloud upload, camera or device APIs; `FileName` is not a documented native contract     |
-| HTML/icons       | Allowlisted markup, typography and local images; text glyph icons                                                                                                         | Links inert; scripts, iframes and external media removed; no arbitrary HTML/CSS                                 |
+| Area             | Coverage                                                                                                                                                                  | Limits                                                                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Controls         | Labels, text input, buttons, drop-downs, searchable multi-select ComboBox, check boxes, toggles, date picker, slider, radio, number input, progress/spinner, shapes/icons | Modern and version-specific properties and theme defaults are approximations                                                                              |
+| Galleries/layout | Row scope, selection, `AllItemsCount`, paging beyond the first 50 rows, auto-layout in gallery templates, horizontal/vertical containers, fill/align/padding/gap          | `AllItems` materializes the bounded source; no native virtualization; wrapped auto-layout sizing is approximate; a gallery inside a gallery is not hosted |
+| State/navigation | Global and screen state, collections, `Navigate`/`Back`, history, screen context and lifecycle, `Reset`; approximate Fade/Cover/UnCover with reduced-motion support       | Not every native event order or timing                                                                                                                    |
+| Forms            | Edit/display forms and cards, binding, validation, submit and reset                                                                                                       | Presentation approximates native forms                                                                                                                    |
+| Timers           | Start, AutoStart, Reset, Repeat, AutoPause, `Value`/`Running`, start/end events, deterministic `tick` actions                                                             | Web Locks elect one visible tab's clock; not a real-time scheduler                                                                                        |
+| Media            | Exported images, audio and video, media state and events; playback survives redraw where the browser has `Element.moveBefore`                                             | Browser codecs and autoplay rules                                                                                                                         |
+| Add picture      | PNG/JPEG/GIF/WebP up to 1 MiB with MIME and signature checks, `Media`, OnChange/Reset; local `FileName` output                                                            | No generic attachments, cloud upload, camera or device APIs; `FileName` is not a documented native contract                                               |
+| HTML/icons       | Allowlisted markup, typography and local images; text glyph icons                                                                                                         | Links inert; scripts, iframes and external media removed; no arbitrary HTML/CSS                                                                           |
 
 - OnSelect runs on buttons, gallery rows and selectable labels, images and icons. Input runs OnChange; Boolean
   changes also run OnCheck/OnUncheck once. ComboBox supports `SearchText`, `SelectedItems` and authored display labels.
   Invalid or disabled interactions are refused. Unknown control types are `CanvasControlUnsupported` gaps. Omitted
   properties use the local catalogue's defaults.
+- **Gallery rows.** Input, ticks and the selection belong to the row's record: they follow it when rows are removed,
+  sorted or filtered, and end with it when a collection is built anew. A row written out in the formula
+  (`Table({...}, {...})`) or counted by `Sequence` keeps them when the formula answers other values in it. `AllItems`
+  and `Selected` reach the controls of each row (`Filter(Gallery1.AllItems, CheckBox1.Value)`). `Select(Parent)`
+  selects the calling row and runs the gallery's OnSelect; `Select(Gallery1, 2, Button1)` names a row, from 1, and a
+  control in it. A gallery inside a gallery is listed as not hosted, with its reason.
+- **Date picker.** `SelectedDate` is a date value, as `Date()` gives one, and saves as the picked day.
 - **Text input timing** follows `TriggerOutput`. By default (classic `DelayOutput` false, modern `Keypress`) each
   keystroke updates `Text`. `Delayed` (or `DelayOutput` true) sends the value 500 ms after the last keystroke;
   `FocusOut` sends nothing while typing. A commit (Enter or leaving the field) sends the value and runs OnChange once
@@ -69,7 +76,7 @@ colours. The Source column and the player's origin line name each app's source.
 - **Display.** Screen size, scale to fit, lock aspect ratio, lock orientation and orientation come from the `.msapp`'s
   `Properties.json` (or the retired `CanvasManifest.json`). Where the source lacks them, set
   `observed.canvasDisplay.<appUniqueName>` with `designWidth`, `designHeight` (1–8192), `scaleToFit`,
-  `lockAspectRatio`, `lockOrientation` and `orientation` (`Portrait`/`Landscape`) plus `observed.evidence`; an observed
+  `lockAspectRatio`, `lockOrientation` and `orientation` (`Portrait`/`Landscape`); an observed
   field overrides the source. Scale-to-fit needs both design dimensions. Scaling, letterboxing and orientation lock are
   local approximations shown in the inspector.
 - **Resolution and zoom.** The Resolution list opens at the running instance's size, else the size chosen earlier in
@@ -86,16 +93,24 @@ exported `RaiseOnReset` inputs trigger it after a settled action, with bounded f
 event order is not reproduced. Missing, recursive or excessive expansions and unsupported contracts are diagnosed;
 unknown legacy directions are warned about.
 
-PCF requires `canvas.codeComponents: true` and the exact exported Solution manifest and resources. Admitted scalar
+PCF requires `canvas.codeComponents: true` and the exact exported Solution manifest and resources. Admitted
 standard controls get `init`/`updateView`/`getOutputs`/`destroy`, typed property bindings, outputs and declared events.
+For an [Object output](https://learn.microsoft.com/en-us/power-apps/developer/component-framework/sample-controls/object-output),
+declare a single `required-for="schema"` dependency on an input property. The browser calls `getOutputSchema(context)`
+before `init` and checks returned values against the named schema before sending them to the app. Power Fx can read
+the result in `OnChange`, for example `Self.Data.'Display Name'`. The local subset covers objects with named
+properties and arrays with typed items, including nested strings, numbers, integers and booleans. The action endpoint
+checks the declared output and bounded JSON shape separately. It does not execute the browser component or its schema.
+
 A virtual control also needs its platform libraries as `<Library>@<version>.js` files in `modelDriven.clientSources`
 (see [PCF inputs and limits](model-driven-customizations.md#pcf-inputs-and-limits)); there is no CDN fallback. Refusals
 use `CANVAS_PCF_*` codes: `CANVAS_PCF_TRUST_REQUIRED`, `CANVAS_PCF_MANIFEST_UNAVAILABLE`,
-`CANVAS_PCF_DATASET_UNSUPPORTED` (dataset controls and the Canvas WebAPI are not available),
-`CANVAS_PCF_FEATURE_UNSUPPORTED`, `CANVAS_PCF_PROPERTY_UNSUPPORTED`, `CANVAS_PCF_DEFAULT_UNSUPPORTED`,
-`CANVAS_PCF_RESOURCE_UNAVAILABLE` and `CANVAS_PCF_EVENT_UNSUPPORTED`. A manifest `pfx-default-value` applies only
-without an authored binding; unresolved Studio `%...%` placeholders refuse. Localization and binary resource services
-are incomplete. Admission runs code you chose to trust; it does not prove native package equivalence.
+`CANVAS_PCF_DATASET_UNSUPPORTED` (dataset controls are not hosted), `CANVAS_PCF_FEATURE_UNSUPPORTED` (a required
+feature; Canvas code components also get no WebAPI), `CANVAS_PCF_PROPERTY_UNSUPPORTED`, `CANVAS_PCF_DEFAULT_UNSUPPORTED`,
+`CANVAS_PCF_RESOURCE_UNAVAILABLE` and `CANVAS_PCF_EVENT_UNSUPPORTED`. A missing platform library or another control type
+keeps its `PCF_*` code (`PCF_VIRTUAL_UNSUPPORTED`, `PCF_CONTROL_TYPE_UNSUPPORTED`). A manifest `pfx-default-value`
+applies only without an authored binding; unresolved Studio `%...%` placeholders refuse. Localization and binary resource
+services are incomplete. Admission runs code you chose to trust; it does not prove native package equivalence.
 
 ## Formulas and data
 
@@ -105,6 +120,8 @@ are incomplete. Admission runs code you chose to trust; it does not prove native
   comment-only formulas evaluate blank; invalid formulas error.
 - Table sources bind only to configured local providers under the caller's permissions. A declared but unavailable
   table reports `CANVAS_DATASOURCE_UNAVAILABLE`; no provider is invented. Collections from legacy source stay local.
+- A write to a table and `Refresh` make properties over that table read again, connector calls included.
+- A session keeps the latest 200 notifications, launches, errors and log entries.
 - `UpdateIf` changes collections or caller-secured tables. `Errors(source[, record])` lists the caller's tracked write
   failures; a successful write or `Refresh` clears them, and providers without error tracking refuse.
 - Exported logical-to-display field aliases work in formulas and writes. Exact exported option-set roots and labels
@@ -115,6 +132,9 @@ are incomplete. Admission runs code you chose to trust; it does not prove native
 - Delegable Dataverse queries push down; other queries read up to 500 rows with a delegation warning. This is not
   native delegation behaviour. Connector actions need a configured local implementation; cloud connectors never run. One
   behaviour formula may wait for at most 50 connector answers.
+- On a single column, `Count` counts numeric values and `CountA` counts nonblank values, including empty text.
+  Both use the local row limit for data source projections. `CountRows` on a Dataverse table reads the current
+  local count. Mirage does not emulate the service's count cache.
 
 ## Debugging and routes
 
@@ -160,7 +180,12 @@ Functions, low-code plug-ins and Canvas apps use.
 
 - An unknown function answers 400 `PowerFxFunctionUnsupported`; connector functions are not part of the engine.
 - `Now`, `Today` and date parts use the host time zone (UTC by default); `UTCNow` and `UTCToday` use UTC. Adding a
-  number to a date/time adds wall-clock days, as `DateAdd(..., TimeUnit.Days)` does, across daylight-saving changes.
+  number to a date/time adds wall-clock days, as `DateAdd(..., TimeUnit.Days)` does, across daylight-saving changes. A
+  time added to or taken from a date gives a date/time; two dates cannot be added (`DateDiff` or `-` compares them).
+- `Text` reads date placeholders in either case (`YYYY`, `HH`), `ss.000` as a fraction of a second and a number under
+  a date format as Unix milliseconds. A language tag (`[$-fr-FR]`) names the language whose separators the format uses.
+- A collection is a value: a variable set to it keeps its rows when the collection changes later. `Patch` and `Remove`
+  over tables read every argument before the first write.
 - Numeric overflow, an invalid date (`DateValue("2023-02-30")`) and a failed `ForAll` element are error values that
   `IfError` handles.
 
@@ -188,6 +213,20 @@ Functions, low-code plug-ins and Canvas apps use.
   `automated:<uniquename>`: `behaviour` while an evaluator answers, `contract` with the engine disabled.
   `powerFxRequirements(store, powerFx)` adds a `power-fx:evaluator` preflight row per such operation only when the
   engine is disabled and no adapter is registered, so `--strict` blocks.
+- `ExecuteFxExpression` answers as recorded in a hosted organization (2026-12-24, two runs): a scalar as `Value`, a record as
+  its own properties, a blank as neither, and a table as 405 `0x8004023b`. An error value is 400 `0x80040265` with every error
+  of the expression and its place (`Error 2-3: Invalid operation: division by zero.;`). A formula that does not check is 400
+  `0x80040224`; `Error()` with a blank, with `ErrorKind.Custom` alone or with a record without `Kind` does not check. The text
+  of most syntax errors is Mirage's own. An `api.fxEvaluator` gives the members of the answer itself. Outside the purpose of a
+  local development tool: `Error(Table(...))` with a record without `Kind`, and the exact fault of an error in a custom API or
+  a low-code plug-in.
+- `Table()` keeps an error in one row as that row, and the table itself is no error
+  ([Learn](https://learn.microsoft.com/power-platform/power-fx/error-handling#errors-in-tables)). As the result of
+  `ExecuteFxExpression` such a table is 400 `0x80040224`, as recorded. A function that reads its rows answers the errors.
+- `Sort` and `SortByColumns` put a blank last in both directions, keep the order of rows with equal keys, and order text by the
+  culture of the language: `_`, `10`, `9`, `a`, `A`, `ä`, `b` (same recording, in English). A sort that is delegated to a
+  Dataverse table has the order of Dataverse, where a null is first when ascending; the hosted order of such a sort is outside
+  the purpose of a local development tool.
 
 The optional [PAC differential check](power-fx-oracle.md) compares a fixed corpus with Microsoft's console evaluator.
 
@@ -200,8 +239,8 @@ npm run validate
 ```
 
 Toolkit fixtures use invented schemas and ephemeral ports; browser tests run at 1366×768, 768×1024 and 390×844. They do
-not establish cloud or native parity. Creator Kit bundles that report PCF checksum warnings are not run as trusted
-components.
+not establish cloud or native parity, and they run no Creator Kit bundle. Mirage checks no bundle checksum: with
+`canvas.codeComponents: true` every admitted control runs.
 
 Not reproduced: native pixel, theme and version fidelity; hardware and device controls; arbitrary attachments; full
 HTML/CSS; every enhanced component and legacy metadata contract; complete PCF resources and context; native delegation

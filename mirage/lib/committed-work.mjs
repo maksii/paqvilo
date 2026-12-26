@@ -1,5 +1,5 @@
 import v8 from 'node:v8';
-import { clockFunction, stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, onClockChange, stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
 import { runWithRequest } from './request-context.mjs';
 
 /** Drain all post-commit consumers to a common quiescent point. A consumer may
@@ -34,6 +34,8 @@ const READY = 0,
 // statuscode of a Suspended job: Waiting (Learn "Asynchronous service": Resume changes Suspended to Ready; "The PostPoneUntil
 // column contains a datetime value when the system job changes state from 1 (Suspended) to 0 (Ready)").
 const WAITING = 10;
+// The longest start latency a setting gives (dataverse asyncStartDelayMs).
+const MAX_START_LATENCY_MS = 600_000;
 // A wait-until in year 9999 is no time: a waiting or failed classic workflow job waits for a write or a Resume.
 const NO_TIME = Date.UTC(9999, 0, 1);
 const timeOf = (text) => {
@@ -157,7 +159,9 @@ export function committedJobs(store) {
   let seenNow = null;
   let ticking = null,
     kicked = null,
-    closed = false;
+    closed = false,
+    // A host answers false until its organization, plug-in steps and flow run store exist (holdUntil).
+    ready = () => true;
   const scheduler = () => storeScheduler(store);
   const nowMs = () => clockFunction(store.clock ?? systemClock)();
   // A stored date, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
@@ -169,20 +173,39 @@ export function committedJobs(store) {
     if (row && wokenEarly.has(row.asyncoperationid)) return 0;
     const after = jobOf(row)?.startAfter;
     let until = Number.NaN;
-    if (Number.isFinite(after)) until = after;
+    if (Number.isFinite(after)) {
+      // The start latency is a moment of the computer: a frozen or moved-back server time does not make it longer.
+      if (store.clock?.frozen || after - nowMs() > MAX_START_LATENCY_MS) return 0;
+      until = after;
+    }
     // A wait-until in year 9999 (a woken classic workflow job keeps it) does not postpone the row.
     else if (row?.postponeuntil) until = timeOf(row.postponeuntil);
     return Number.isFinite(until) ? Math.max(0, until - nowMs()) : 0;
   };
   const autoRuns = () => {
     const status = scheduler().status();
-    return !status.manual && !status.closed;
+    return ready() && !status.manual && !status.closed;
+  };
+  // A moved clock changes which rows are due, and how long the latency of one takes (waitOf).
+  const stopClock = onClockChange(store.clock, ({ reason }) => {
+    if (reason === 'advance' || !(queued.size || waiting.size)) return;
+    kicked = null;
+    kick();
+  });
+  // The jobs that a tick at `due` starts, as a person knows them (runtime-clock.mjs `label`).
+  const namesDue = (due) => {
+    const rows = store.state.tables?.asyncoperation ?? [];
+    const names = [...waiting]
+      .filter((id) => suspendedJob(rows, id)?.until <= due)
+      .map((id) => rows[indexOf(store, rows, id)]?.name)
+      .filter(Boolean);
+    return [...new Set(names)].join(', ') || 'background jobs';
   };
   // One scheduled tick at a time: an earlier one replaces a later one (that later one still runs, as a harmless no-op tick).
   // A tick is never a continuation of the task that kicks it (a running tick or job): that task does not await it, so it
   // must not make a manual scheduler count that task as blocked (runtime-clock.mjs) and let settle return mid-job.
   const kick = (delay = 0) => {
-    if (closed) return;
+    if (closed || !ready()) return;
     const due = nowMs() + delay;
     if (kicked !== null && kicked <= due) return;
     kicked = due;
@@ -194,7 +217,7 @@ export function committedJobs(store) {
             return tick();
           }),
         delay,
-        { name: 'committed-jobs', continuation: false },
+        { name: 'committed-jobs', continuation: false, label: () => namesDue(due) },
       ) === null
     )
       kicked = null;
@@ -220,6 +243,7 @@ export function committedJobs(store) {
   };
   // The queued ids not yet tried in this tick and due, in table order (FIFO).
   const scan = (seen) => {
+    if (!ready()) return [];
     const rows = store.state.tables?.asyncoperation ?? [],
       jobs = [];
     for (const id of queued) {
@@ -486,8 +510,10 @@ export function committedJobs(store) {
      */
     wake(match) {
       const ids = [],
-        pending = [];
-      for (const row of store.state.tables?.asyncoperation ?? []) {
+        pending = [],
+        rows = store.state.tables?.asyncoperation ?? [];
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index];
         const suspended = row.statecode === SUSPENDED && row.statuscode === WAITING;
         if (!suspended && row.statecode !== LOCKED) continue;
         const payload = jobOf(row);
@@ -497,13 +523,13 @@ export function committedJobs(store) {
           pending.push(row.asyncoperationid);
           continue;
         }
-        Object.assign(row, { statecode: READY, statuscode: 0 });
+        store.mutateRow('asyncoperation', rows, index, { statecode: READY, statuscode: 0 });
         ids.push(row.asyncoperationid);
       }
       if (!ids.length && !pending.length) return null;
-      for (const id of ids) wokenEarly.add(id);
       return () => {
         for (const id of ids) {
+          wokenEarly.add(id);
           waiting.delete(id);
           requeue(id);
         }
@@ -522,11 +548,23 @@ export function committedJobs(store) {
       const until = timeOf(rows[indexOf(store, rows, id)]?.postponeuntil);
       kick(Number.isFinite(until) ? Math.max(0, until - nowMs()) : 0);
     },
+    /**
+     * Holds every job while `isReady()` is false: no job starts, none is pending (settle and close leave it), and its row stays
+     * Ready. A starting host holds the runner until its registrations are complete, because a job that ran earlier would find
+     * its step without a handler. The host calls start() once isReady() is true.
+     */
+    holdUntil(isReady) {
+      ready = isReady;
+    },
+    /** Runs the jobs that were staged while the runner was held. Jobs of an earlier process wait for resume(). */
+    start() {
+      kick();
+    },
     /** Finds Ready rows saved before a restart (or imported) and starts the runner. A row left Locked (2/20) by a run that
      * did not finish (a crash during a web hook POST, a failed final write) is Ready again: at-least-once, so a web hook may
      * be delivered twice. One COMMITTED_JOB_RECOVERED diagnostic reports the count. */
     resume() {
-      if (closed) return;
+      if (closed || !ready()) return;
       const locked = [];
       for (const row of store.state.tables?.asyncoperation ?? []) {
         const id = row.asyncoperationid,
@@ -569,6 +607,7 @@ export function committedJobs(store) {
     /** Settle close: resume() and kick() run nothing afterwards; enqueued rows wait for the next runtime. */
     close() {
       closed = true;
+      stopClock();
     },
     get closed() {
       return closed;

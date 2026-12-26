@@ -36,6 +36,16 @@ test('baseline-inventory --check passes on the committed inventories and writes 
   assert.deepEqual(await snapshot(), before);
 });
 
+// @test-kind tooling: a long fixture description must not pad every other row to the width of its longest cell.
+test('baseline inventories keep table columns compact', async () => {
+  for (const [index, [inventory]] of (await snapshot()).entries()) {
+    const rows = inventory.split('\n').filter((line) => line.startsWith('|'));
+    assert.ok(rows.length > 0, inventories[index]);
+    // Empty cells have a space on either side of the missing value.
+    assert.equal(rows.filter((row) => row.includes('   |')).length, 0, inventories[index]);
+  }
+});
+
 // @test-kind tooling: an exported whole-number rollup (SourceType 2) is classified as the rollup column, not as an integer.
 test('baseline-inventory classifies the exported whole-number rollup as dv.column.rollup', async () => {
   const [[inventory]] = await snapshot();

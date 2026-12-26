@@ -10,7 +10,10 @@
  * Statement AST (`type` names the node):
  *   Select       { distinct, top: { count, percent } | null, columns, from, where,
  *                  groupBy: Expr[] | null, having, orderBy: OrderItem[] | null }
- *   SetOperation { operator: "UNION", all, left: Query, right: Select, orderBy }
+ *                  withRollup: true when GROUP BY ends with WITH ROLLUP; page: see SetOperation
+ *   SetOperation { operator: "UNION" | "INTERSECT" | "EXCEPT", all, left: Query, right: Query, orderBy }
+ *                INTERSECT binds tighter than UNION and EXCEPT. page: { offset: Expr, fetch: Expr | null } from
+ *                OFFSET n ROWS [FETCH NEXT m ROWS ONLY], present only when written.
  *                Left-deep: "A UNION B UNION ALL C" is SetOperation(all, SetOperation(A, B), C).
  *                ORDER BY after a set operation sits on the outer node and applies to the whole result.
  *   Query        Select | SetOperation. Subqueries (scalar, IN, EXISTS, derived) hold a Query.
@@ -18,34 +21,38 @@
  *                | { kind: "Star", qualifier: string | null }
  *                | { kind: "Assign", name: "@v", expr }   SELECT @v = expr (variable assignment)
  *   from         { source, joins: (Join | Apply)[] }[] | null (one entry per comma-separated source)
- *   source       TableRef { schema: "dbo" | null, name, alias }
+ *   source       TableRef { schema: "dbo" | "sys" | "information_schema" | null, name, alias }   name "@t": a variable
  *                | Derived { query, alias }  (alias required)
+ *                | Values { rows: Expr[][], alias, columns: string[] }             (VALUES (1), (2)) AS q(a)
+ *                | TableFunction { name, args, alias }                             OPENJSON(...), STRING_SPLIT(...)
+ *                | Pivot { source, aggregate, column: ColumnRef, values: string[], alias }
+ *                | Unpivot { source, value, name, columns: string[], alias }   UNPIVOT (value FOR name IN (columns))
  *   Join         { kind: "INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS", source, on: Expr | null }
  *   Apply        { kind: "CROSS" | "OUTER", source: Derived }
  *   OrderItem    { expr, direction: "ASC" | "DESC" | null, ordinal: number | null }
  *   Declare      { variables: [{ name: "@v", dataType, value: Expr | null }] }
  *                dataType { name (upper), length: number | "MAX" | null, scale: number | null }
- *   Set          { name: "@v", value: Expr }   (only SET @variable = expression)
+ *   Set          { name: "@v", value: Expr }   SET @variable = expression
+ *   Option       { settings: [{ name, value }] }   SET NOCOUNT ON, SET DATEFIRST 1 (dataverse-tds-sql-options.mjs)
+ *   DeclareTable { name: "@t", columns: [{ name, dataType }] }   a table variable, always empty: INSERT is refused
+ *   DeclareCursor { query }                    DECLARE name CURSOR FOR SELECT, without effect
+ *   If           { condition, consequent, alternate: Statement | null }
+ *   Block        { statements }                BEGIN ... END
+ *   Try          { statements, handler }       BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH
  *   Expressions come from the lexer (ColumnRef, Binary, In, Exists, Subquery, FunctionCall, ...),
  *   except:
  *   Quantified   { operator, quantifier: "ANY" | "ALL", left, query }
  *                left <op> ANY|SOME|ALL (subquery). SOME is stored as ANY. Replaces the Binary node.
  *
- * Errors: TdsSqlError { number, message, line, pos, unsupported }.
- *   Syntax errors: 102 "Incorrect syntax near '...'" (unsupported: false).
- *   Constructs the Dataverse endpoint rejects: 102 with unsupported: true, same as the lexer's OVER error.
- *   Unknown data types: 2715 (unsupported: true).
- *   The docs list the rejected constructs but not the endpoint's text, so those messages are guesses.
- *
- * Rejected by the endpoint (no AST): OFFSET/FETCH, WITH (CTEs and table hints), EXCEPT and
- * INTERSECT, INTO, OPTION, OUTPUT, FOR (XML/JSON), VALUES, PIVOT/UNPIVOT, FREETEXT, AT TIME ZONE,
- * GROUP BY ALL / () / CUBE / ROLLUP / GROUPING SETS, non-dbo schemas, three-part names, APPLY over
- * anything but a derived table, DML, DDL, EXEC and control flow, and data types outside the supported list.
- * Also rejected, in a SELECT with a FROM clause only: duplicate output names and expression columns without
- * an alias. Both are checked only when the name is known statically (plain column references and aliases);
- * SELECT * is exempt. A FROM-less SELECT (constants, variables, @@ functions such as SELECT @@version) is
- * allowed and its unnamed columns get the name "". The FROM-only scope of this rule is assumed, not observed.
- * Not enforced: function names other than FREETEXT and FREETEXTTABLE.
+ * Errors: TdsSqlError { number, message, line, pos, unsupported, endpoint }.
+ *   Syntax errors: 102 "Incorrect syntax near '...'" (unsupported: false). Unknown data types: 2715.
+ *   Statements and constructs the Dataverse endpoint refuses: 40000 (unsupported: true) with the endpoint's own text, its
+ *   line and position included, as recorded: every write, DDL, EXEC (also a misspelt first word), WITH, SELECT INTO,
+ *   SELECT FOR, GROUP BY ROLLUP, CUBE and GROUPING SETS, transactions, USE, PRINT, WAITFOR, WHILE, THROW, MERGE, GRANT,
+ *   TABLESAMPLE, other databases and schemas. The other statement words follow the same pattern (not recorded).
+ *   Refused here with a local text, not recorded: FREETEXT, AT TIME ZONE, OUTPUT, APPLY over anything but a derived
+ *   table, and the SET options, table hints and query hints the recording does not have.
+ *   The Web API's sql option (unnamedColumns) reads less: it takes only the position of these errors.
  */
 
 import {
@@ -53,9 +60,38 @@ import {
   TdsSqlError,
   checkPredicate,
   parseExpression,
+  refusal,
   splitBatches,
+  syntaxError,
   tokenize,
+  withPlace,
 } from './dataverse-tds-sql-lexer.mjs';
+import { unsupportedStatement } from './dataverse-tds-refusals.mjs';
+import { TABLE_FUNCTIONS } from './dataverse-tds-sql-sources.mjs';
+import {
+  eatJoinHint,
+  eatQueryHints,
+  parseSetOption,
+  parseTableHints,
+  unmodelled,
+} from './dataverse-tds-sql-options.mjs';
+import {
+  advance,
+  eatKeyword,
+  eatPunct,
+  eatWord,
+  expectKeyword,
+  expectPunct,
+  expectWord,
+  integerToken,
+  isKeyword,
+  isName,
+  isOperator,
+  isPunct,
+  isWord,
+  peek,
+  wordOf,
+} from './dataverse-tds-sql-stream.mjs';
 
 // Data types the Dataverse SQL docs list as supported.
 const SUPPORTED_TYPES = new Set([
@@ -80,19 +116,16 @@ const SUPPORTED_TYPES = new Set([
   'VARBINARY',
   'VARCHAR',
 ]);
-const READ_ONLY = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
-const UNSUPPORTED_STATEMENTS = new Set([
-  'ALTER',
-  'CREATE',
-  'DROP',
+const REFUSED_STATEMENTS = new Set([
+  'INSERT',
+  'UPDATE',
+  'DELETE',
+  'WITH',
   'EXEC',
   'EXECUTE',
-  'IF',
-  'ELSE',
   'USE',
   'WHILE',
   'BACKUP',
-  'BEGIN',
   'BREAK',
   'BULK',
   'CHECKPOINT',
@@ -103,7 +136,6 @@ const UNSUPPORTED_STATEMENTS = new Set([
   'DEALLOCATE',
   'DENY',
   'GOTO',
-  'GRANT',
   'KILL',
   'OPEN',
   'PRINT',
@@ -119,25 +151,53 @@ const UNSUPPORTED_STATEMENTS = new Set([
   'TRUNCATE',
   'WAITFOR',
 ]);
-// Keywords rejected wherever they appear. INTO directly after INSERT is exempt so INSERT reports its own error.
+// Statements named with the kind of object they change: 'CREATE TABLE', 'DROP TABLE'.
+const OBJECT_STATEMENTS = new Set(['ALTER', 'CREATE', 'DROP']);
+// The endpoint's spelling where it is not the statement's first word.
+const STATEMENT_NAMES = { EXEC: 'EXECUTE', RAISERROR: 'RAISEERROR' };
+// Keywords the Web API's sql option refuses wherever they appear. INTO directly after INSERT is exempt.
 const REJECTED_KEYWORDS = new Set(['FOR', 'INTO', 'OPTION', 'OUTPUT', 'WITH']);
 const QUANTIFIERS = new Set(['ANY', 'SOME', 'ALL']);
 const COMPARISONS = new Set(['=', '<>', '!=', '<', '>', '<=', '>=', '!<', '!>']);
 // Identifiers that end a table or column alias when written without AS.
 const ALIAS_STOP = new Set(['ON', 'EXCEPT', 'INTERSECT']);
+// Words that are a clause, not an alias, when "(" follows them.
+const SOURCE_CLAUSES = new Set(['PIVOT', 'TABLESAMPLE', 'UNPIVOT']);
+const SCHEMAS = new Set(['dbo', 'sys', 'information_schema']);
 
-export function parseBatch(sql) {
+// unnamedColumns: the statement of the Web API's sql option, which reads a smaller grammar and names its columns itself.
+export function parseBatch(sql, { unnamedColumns = false } = {}) {
   if (typeof sql !== 'string') throw new TypeError('parseBatch expects a SQL string.');
+  const options = { temporaryNames: !unnamedColumns };
   const statements = [];
-  for (const batch of splitBatches(sql)) parseBatchPart(batch, statements);
+  const batches = placed({ sql, line: 1 }, () => splitBatches(sql, options));
+  for (const batch of batches) parseBatchPart(batch, statements, unnamedColumns);
   return { statements };
 }
 
-function parseBatchPart(batch, statements) {
+// Runs a parse step; an error the endpoint words with a position gets the line and position it names, or those of the end.
+function placed(batch, parse) {
+  try {
+    return parse();
+  } catch (error) {
+    if (error instanceof TdsSqlError && error.placed) {
+      const before = batch.sql.slice(0, error.pos ?? batch.sql.length);
+      const line = batch.line + before.split('\n').length - 1;
+      error.endpoint += ` Line:${line}, Position:${before.length - before.lastIndexOf('\n')}`;
+      if (error.unsupported) error.message = error.endpoint;
+      error.placed = false;
+    }
+    throw error;
+  }
+}
+
+function parseBatchPart(batch, statements, unnamedColumns) {
   let tokens = [];
   try {
-    tokens = prepareTokens(tokenize(batch.sql));
-    parseBatchStatements(batch, tokens, statements);
+    placed(batch, () => {
+      tokens = prepareTokens(tokenize(batch.sql, { temporaryNames: !unnamedColumns }), unnamedColumns);
+      parseBatchStatements(batch, tokens, statements, unnamedColumns);
+    });
   } catch (err) {
     if (err instanceof TdsSqlError) {
       const local = err.line ?? tokens.at(-1)?.line ?? 1;
@@ -147,8 +207,8 @@ function parseBatchPart(batch, statements) {
   }
 }
 
-function parseBatchStatements(batch, tokens, statements) {
-  const s = { tokens, pos: 0, quantified: new Map() };
+function parseBatchStatements(batch, tokens, statements, unnamedColumns) {
+  const s = { tokens, pos: 0, quantified: new Map(), unnamedColumns, line: batch.line };
   while (s.pos < tokens.length) {
     if (eatPunct(s, ';')) continue;
     const line = peek(s).line;
@@ -181,32 +241,38 @@ function statementSource(sql, tokens, first, last) {
 
 // ---- token rules
 
-// Runs before parsing. Clauses the endpoint rejects are reported at their own token, even when the
-// lexer or statement parser would otherwise see a generic syntax error. ANY, SOME and ALL after a
-// comparison operator are removed and marked on the "(" that opens the subquery; parseSubqueryHook
-// records the mark and attachQuantifiers builds the Quantified node.
-function prepareTokens(tokens) {
+// Runs before parsing. ANY, SOME and ALL after a comparison operator are removed and marked on the "(" that opens the
+// subquery; parseSubqueryHook records the mark and attachQuantifiers builds the Quantified node. The Web API's sql option
+// refuses the clauses it does not read here, at their own token.
+function prepareTokens(tokens, unnamedColumns) {
   for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    const next = tokens[i + 1];
-    const word = wordOf(tok);
-    rejectKeywordClause(tok, tokens, i);
-    if (markQuantifier(tok, next, tokens, i)) {
-      i -= 1;
-      continue;
-    }
-    rejectUnsupportedToken(tok, next, tokens, i, word);
+    if (unnamedColumns && refusedBySqlOption(tokens, i)) throw syntaxError(tokens[i]);
+    if (markQuantifier(tokens[i], tokens[i + 1], tokens, i)) i -= 1;
   }
   return tokens;
 }
 
-function rejectKeywordClause(tok, tokens, index) {
-  if (
-    tok.type === 'keyword' &&
-    REJECTED_KEYWORDS.has(tok.value) &&
-    !(tok.value === 'INTO' && isKeyword(tokens[index - 1], 'INSERT'))
-  )
-    throw notSupported(tok, `The ${tok.value} clause is not supported by the Dataverse SQL endpoint.`);
+function refusedBySqlOption(tokens, index) {
+  const [tok, next] = [tokens[index], tokens[index + 1]];
+  if (tok.type === 'keyword')
+    return REJECTED_KEYWORDS.has(tok.value) && !(tok.value === 'INTO' && isKeyword(tokens[index - 1], 'INSERT'));
+  const word = wordOf(tok);
+  if (word === 'OFFSET') return next?.type === 'number' || next?.type === 'variable';
+  if (word === 'FETCH') return isWord(next, 'NEXT') || isWord(next, 'FIRST');
+  return (['PIVOT', 'UNPIVOT'].includes(word) && isPunct(next, '(')) || unmodelledClause(tokens, index);
+}
+
+// A clause this parser does not read, by its first token: FREETEXT, FREETEXTTABLE and AT TIME ZONE.
+function unmodelledClause(tokens, index) {
+  const [word, next] = [wordOf(tokens[index]), tokens[index + 1]];
+  if (word === 'AT') return isWord(next, 'TIME') && isWord(tokens[index + 2], 'ZONE');
+  return ['FREETEXT', 'FREETEXTTABLE'].includes(word) && isPunct(next, '(');
+}
+
+function assertModelled({ tokens, pos }) {
+  for (let i = pos; i < tokens.length; i++)
+    if (isKeyword(tokens[i], 'OUTPUT') || unmodelledClause(tokens, i))
+      throw unmodelled(tokens[i], wordOf(tokens[i]) === 'AT' ? 'AT TIME ZONE' : wordOf(tokens[i]));
 }
 
 function markQuantifier(tok, next, tokens, index) {
@@ -225,34 +291,102 @@ function markQuantifier(tok, next, tokens, index) {
   return false;
 }
 
-function rejectUnsupportedToken(tok, next, tokens, index, word) {
-  if ((word === 'FREETEXT' || word === 'FREETEXTTABLE') && isPunct(next, '('))
-    throw notSupported(tok, `${word} is not supported by the Dataverse SQL endpoint.`);
-  if ((word === 'PIVOT' || word === 'UNPIVOT') && isPunct(next, '('))
-    throw notSupported(tok, `${word} is not supported by the Dataverse SQL endpoint.`);
-  if (word === 'AT' && isWord(next, 'TIME') && isWord(tokens[index + 2], 'ZONE'))
-    throw notSupported(tok, 'AT TIME ZONE is not supported by the Dataverse SQL endpoint.');
-  if (word === 'OFFSET' && (next?.type === 'number' || next?.type === 'variable'))
-    throw notSupported(tok, 'The OFFSET clause is not supported by the Dataverse SQL endpoint.');
-  if (word === 'FETCH' && (isWord(next, 'NEXT') || isWord(next, 'FIRST')))
-    throw notSupported(tok, 'The FETCH clause is not supported by the Dataverse SQL endpoint.');
-}
-
 // ---- statements
 
 function parseStatement(s) {
   const tok = peek(s);
   const word = wordOf(tok);
-  if (word === 'SELECT') return parseQuery(s);
+  if (!s.unnamedColumns) {
+    const refused = refusedStatement(s, tok, word);
+    if (refused) throw refused;
+    if (word === 'IF') return parseIf(s);
+    if (word === 'BEGIN') return parseBegin(s);
+    assertModelled(s);
+  }
+  if (word === 'SELECT') return parseSelectStatement(s);
   if (word === 'DECLARE') return parseDeclare(s);
   if (word === 'SET') return parseSet(s);
-  if (READ_ONLY.has(word))
-    throw notSupported(tok, `${word} is not supported: the Dataverse SQL endpoint is read-only.`);
-  if (UNSUPPORTED_STATEMENTS.has(word))
-    throw notSupported(tok, `${word} is not supported by the Dataverse SQL endpoint.`);
-  if (word === 'VALUES')
-    throw notSupported(tok, 'The VALUES table value constructor is not supported by the Dataverse SQL endpoint.');
   throw syntaxError(tok);
+}
+
+// The endpoint's refusal of a statement by its first word, or null for one it reads. The first word of a batch that is no
+// keyword calls a procedure, so a misspelt one is refused as EXECUTE.
+function refusedStatement(s, tok, word) {
+  const next = peek(s, 1);
+  if (word === 'MERGE') return refusedMerge(s, tok);
+  if (word === 'GRANT') return refusedGrant(s, tok);
+  let name = null;
+  if (word === 'BEGIN' && (isWord(next, 'TRAN') || isWord(next, 'TRANSACTION'))) name = 'BEGIN TRANSACTION';
+  else if (OBJECT_STATEMENTS.has(word)) name = [word, wordOf(next)].filter(Boolean).join(' ');
+  else if (REFUSED_STATEMENTS.has(word)) name = STATEMENT_NAMES[word] ?? word;
+  else if (s.pos === 0 && isName(tok) && word !== 'BEGIN') name = 'EXECUTE';
+  return name && refusal(tok, unsupportedStatement(name));
+}
+
+// MERGE reaches the database, which cannot read what the endpoint writes in place of the tables: one error for the first
+// table and one for each alias.
+function refusedMerge(s, tok) {
+  const on = s.tokens.findIndex((item, i) => i > s.pos && isWord(item, 'ON'));
+  const aliases = s.tokens.slice(s.pos, on < 0 ? undefined : on).filter((item) => isKeyword(item, 'AS'));
+  const lines = ["Incorrect syntax near '('.", ...aliases.map(() => "Incorrect syntax near the keyword 'AS'.")];
+  return refusal(tok, lines.join('\r\n'), { placed: false });
+}
+
+function refusedGrant(s, tok) {
+  const on = s.tokens.findIndex((item, i) => i > s.pos && isWord(item, 'ON'));
+  const object = on < 0 ? null : s.tokens[on + 1];
+  if (!isName(object)) return refusal(tok, unsupportedStatement('GRANT'));
+  return refusal(
+    tok,
+    `Cannot find the object '${object.value}', because it does not exist or you do not have permission.`,
+    { placed: false },
+  );
+}
+
+function parseSelectStatement(s) {
+  const query = parseQuery(s);
+  eatQueryHints(s);
+  return query;
+}
+
+// IF condition statement [ELSE statement]. A ";" may end the first statement before ELSE.
+function parseIf(s) {
+  advance(s);
+  const condition = checkPredicate(s, expr(s));
+  const consequent = parseBranch(s);
+  if (isPunct(peek(s), ';') && isKeyword(peek(s, 1), 'ELSE')) advance(s);
+  const alternate = eatKeyword(s, 'ELSE') ? parseBranch(s) : null;
+  return { type: 'If', condition, consequent, alternate };
+}
+
+function parseBranch(s) {
+  if (!peek(s)) throw syntaxError(null);
+  return parseStatement(s);
+}
+
+// BEGIN ... END, or BEGIN TRY ... END TRY BEGIN CATCH ... END CATCH.
+function parseBegin(s) {
+  advance(s);
+  if (!eatWord(s, 'TRY')) return { type: 'Block', statements: parseBlock(s) };
+  const statements = parseBlock(s);
+  expectWord(s, 'TRY');
+  eatPunct(s, ';');
+  expectWord(s, 'BEGIN');
+  expectWord(s, 'CATCH');
+  const handler = parseBlock(s);
+  expectWord(s, 'CATCH');
+  return { type: 'Try', statements, handler };
+}
+
+// The statements up to END, which is consumed.
+function parseBlock(s) {
+  const statements = [];
+  while (!eatKeyword(s, 'END')) {
+    if (eatPunct(s, ';')) continue;
+    statements.push(parseBranch(s));
+    if (peek(s) && !isPunct(peek(s), ';') && !isKeyword(peek(s), 'END')) checkSeparator(s);
+  }
+  return statements;
 }
 
 // Statements end at ";" or at a line break. Anything else on the same line after a statement is an error.
@@ -263,6 +397,8 @@ function checkSeparator(s) {
 
 function parseDeclare(s) {
   advance(s);
+  if (!s.unnamedColumns && isName(peek(s))) return parseCursor(s);
+  if (!s.unnamedColumns && isWord(peek(s, 1), 'TABLE')) return parseTableVariable(s);
   const variables = [];
   do {
     const tok = peek(s);
@@ -277,6 +413,33 @@ function parseDeclare(s) {
     variables.push({ name: tok.value, dataType, value });
   } while (eatPunct(s, ','));
   return { type: 'Declare', variables };
+}
+
+// DECLARE name CURSOR ... FOR SELECT. It answers nothing; the statements that would read the cursor are refused.
+function parseCursor(s) {
+  advance(s);
+  expectWord(s, 'CURSOR');
+  while (peek(s) && !isKeyword(peek(s), 'FOR')) advance(s);
+  expectKeyword(s, 'FOR');
+  return { type: 'DeclareCursor', query: parseQuery(s) };
+}
+
+// DECLARE @t TABLE (name type [NOT NULL | NULL], ...).
+function parseTableVariable(s) {
+  const { value: name } = advance(s);
+  advance(s);
+  expectPunct(s, '(');
+  const columns = [];
+  do {
+    const column = peek(s);
+    if (!isName(column)) throw syntaxError(column);
+    advance(s);
+    columns.push({ name: column.value, dataType: parseDataType(s) });
+    if (eatKeyword(s, 'NOT')) expectKeyword(s, 'NULL');
+    else eatKeyword(s, 'NULL');
+  } while (eatPunct(s, ','));
+  expectPunct(s, ')');
+  return { type: 'DeclareTable', name, columns };
 }
 
 function parseDataType(s) {
@@ -307,20 +470,15 @@ function parseDataType(s) {
   return { type: 'DataType', name, length, scale };
 }
 
-function integerToken(s) {
-  const tok = peek(s);
-  if (tok?.type !== 'number' || !/^\d+$/.test(tok.value)) throw syntaxError(tok);
-  advance(s);
-  return Number(tok.value);
-}
-
-// SET options (SET NOCOUNT ON, ...) are not supported; compound assignment (+=) is a syntax error here.
+// SET of a variable or of options; compound assignment (+=) is a syntax error here.
 function parseSet(s) {
   const kw = advance(s);
   const tok = peek(s);
-  if (!tok) throw syntaxError(kw);
-  if (tok.type !== 'variable')
-    throw notSupported(tok, 'SET options are not supported; only SET @variable = expression is.');
+  if (!tok) throw syntaxError(s.unnamedColumns ? kw : null);
+  if (tok.type !== 'variable') {
+    if (s.unnamedColumns) throw syntaxError(tok);
+    return parseSetOption(s);
+  }
   advance(s);
   if (!isOperator(peek(s), '=')) throw syntaxError(peek(s));
   advance(s);
@@ -332,18 +490,57 @@ function parseSet(s) {
 // Used for top-level statements and for derived tables. Scalar, IN and EXISTS subqueries go through
 // parseSubqueryHook, which the lexer calls with the stream on SELECT.
 function parseQuery(s) {
-  let query = parseSelect(s);
-  while (isKeyword(peek(s), 'UNION')) {
+  let query = parseIntersections(s);
+  for (let operator = setOperator(s); operator; operator = setOperator(s)) {
     advance(s);
-    const all = eatKeyword(s, 'ALL');
-    const right = parseSelect(s);
-    query = { type: 'SetOperation', operator: 'UNION', all, left: query, right, orderBy: null };
+    const all = operator === 'UNION' && eatKeyword(s, 'ALL');
+    query = { type: 'SetOperation', operator, all, left: query, right: parseIntersections(s), orderBy: null };
   }
-  if (isWord(peek(s), 'EXCEPT') || isWord(peek(s), 'INTERSECT')) {
-    throw notSupported(peek(s), `${wordOf(peek(s))} is not supported by the Dataverse SQL endpoint; only UNION is.`);
+  if (isKeyword(peek(s), 'ORDER')) {
+    query.orderBy = parseOrderBy(s);
+    if (isWord(peek(s), 'OFFSET')) query.page = parsePage(s);
   }
-  if (isKeyword(peek(s), 'ORDER')) query.orderBy = parseOrderBy(s);
+  if (isKeyword(peek(s), 'FOR')) throw refusal(peek(s), unsupportedStatement('SELECT FOR'));
   return query;
+}
+
+// UNION or EXCEPT at the stream, or null. The Web API's sql option reads UNION only.
+function setOperator(s) {
+  if (isKeyword(peek(s), 'UNION')) return 'UNION';
+  if (!isWord(peek(s), 'EXCEPT') && !isWord(peek(s), 'INTERSECT')) return null;
+  if (s.unnamedColumns) throw syntaxError(peek(s));
+  return 'EXCEPT';
+}
+
+function parseIntersections(s) {
+  let query = parseSelect(s);
+  while (!s.unnamedColumns && eatWord(s, 'INTERSECT'))
+    query = {
+      type: 'SetOperation',
+      operator: 'INTERSECT',
+      all: false,
+      left: query,
+      right: parseSelect(s),
+      orderBy: null,
+    };
+  return query;
+}
+
+// OFFSET n ROWS [FETCH NEXT m ROWS ONLY].
+function parsePage(s) {
+  advance(s);
+  const offset = expr(s);
+  expectRows(s);
+  if (!eatWord(s, 'FETCH')) return { offset, fetch: null };
+  if (!eatWord(s, 'NEXT')) expectWord(s, 'FIRST');
+  const fetch = expr(s);
+  expectRows(s);
+  expectWord(s, 'ONLY');
+  return { offset, fetch };
+}
+
+function expectRows(s) {
+  if (!eatWord(s, 'ROWS')) expectWord(s, 'ROW');
 }
 
 // The stream is on SELECT. The "(" before it may carry a quantifier mark from prepareTokens.
@@ -358,14 +555,15 @@ function parseSelect(s) {
   expectKeyword(s, 'SELECT');
   const distinct = eatKeyword(s, 'DISTINCT');
   const top = isKeyword(peek(s), 'TOP') ? parseTop(s) : null;
-  const starts = [];
-  const columns = parseSelectList(s, starts);
-  if (isKeyword(peek(s), 'FROM')) checkColumnNames(columns, starts);
+  const columns = parseSelectList(s);
+  if (isKeyword(peek(s), 'INTO')) throw refusal(peek(s, 1), unsupportedStatement('SELECT INTO'));
   const from = isKeyword(peek(s), 'FROM') ? parseFrom(s) : null;
   const where = eatKeyword(s, 'WHERE') ? checkPredicate(s, expr(s)) : null;
   const groupBy = isKeyword(peek(s), 'GROUP') ? parseGroupBy(s) : null;
+  const withRollup = groupBy !== null && eatRollup(s);
   const having = eatKeyword(s, 'HAVING') ? checkPredicate(s, expr(s)) : null;
-  return { type: 'Select', distinct, top, columns, from, where, groupBy, having, orderBy: null };
+  const select = { type: 'Select', distinct, top, columns, from, where, groupBy, having, orderBy: null };
+  return withRollup ? { ...select, withRollup } : select;
 }
 
 // TOP count is parsed as a primary, not an expression: "TOP (10) * FROM" must not read "*" as multiplication.
@@ -389,12 +587,10 @@ function parseTop(s) {
   return { count, percent };
 }
 
-// `starts` receives the first token of each column, parallel to the result, for error positions.
-function parseSelectList(s, starts) {
+function parseSelectList(s) {
   const columns = [];
   do {
     const tok = peek(s);
-    starts.push(tok);
     if (isOperator(tok, '*')) {
       advance(s);
       columns.push({ kind: 'Star', qualifier: null });
@@ -429,7 +625,11 @@ function parseSelectList(s, starts) {
 function parseExpressionColumn(s) {
   const e = expr(s);
   checkScalarExpression(e);
-  return { kind: 'Expr', expr: e, alias: parseAlias(s) };
+  const written = isKeyword(peek(s), 'AS');
+  const column = { kind: 'Expr', expr: e, alias: parseAlias(s) };
+  // Whether the alias follows AS: a refusal of ISNULL names the keyword (see checkCalls in the evaluator).
+  Object.defineProperty(column, 'aliasKeyword', { value: written });
+  return column;
 }
 
 function checkScalarExpression(e) {
@@ -470,28 +670,6 @@ function isPredicateRoot(e) {
   );
 }
 
-// Output names must be unique and every expression column needs an alias. Only names known statically are
-// compared: plain column references and aliases. SELECT * expands at run time, and assignments have no output.
-// Called only for a SELECT with a FROM clause (the caller checks the next token).
-function checkColumnNames(columns, starts) {
-  const seen = new Set();
-  columns.forEach((column, i) => {
-    if (column.kind !== 'Expr') return;
-    const tok = starts[i];
-    const name = column.alias ?? (column.expr.type === 'ColumnRef' ? column.expr.parts.at(-1) : null);
-    if (name === null) {
-      throw notSupported(
-        tok,
-        'Without unique column name and alias: an expression column needs an alias in the Dataverse SQL endpoint.',
-      );
-    }
-    const key = name.toLowerCase();
-    if (seen.has(key))
-      throw notSupported(tok, `Duplicate column name '${name}' is not supported by the Dataverse SQL endpoint.`);
-    seen.add(key);
-  });
-}
-
 function parseFrom(s) {
   advance(s);
   const items = [];
@@ -515,34 +693,137 @@ function missingDerivedAlias(next) {
 }
 
 function parseTableSource(s) {
+  const source = parseSource(s);
+  if (s.unnamedColumns) return source;
+  if (isWord(peek(s), 'TABLESAMPLE') && isPunct(peek(s, 1), '('))
+    throw refusal(peek(s), "Incorrect syntax near the keyword 'TABLESAMPLE'.", { placed: false });
+  parseTableHints(s);
+  if (!isPunct(peek(s, 1), '(')) return source;
+  if (isWord(peek(s), 'PIVOT')) return parsePivot(s, source);
+  return isWord(peek(s), 'UNPIVOT') ? parseUnpivot(s, source) : source;
+}
+
+function parseSource(s) {
   const tok = peek(s);
-  if (eatPunct(s, '(')) {
-    if (isKeyword(peek(s), 'VALUES'))
-      throw notSupported(peek(s), 'The VALUES table value constructor is not supported by the Dataverse SQL endpoint.');
-    if (!isKeyword(peek(s), 'SELECT')) throw syntaxError(peek(s));
-    const query = parseQuery(s);
-    expectPunct(s, ')');
-    const alias = parseAlias(s);
-    if (alias === null) throw missingDerivedAlias(peek(s));
-    return { type: 'Derived', query, alias };
+  if (eatPunct(s, '(')) return parseBracketedSource(s);
+  if (tok?.type === 'variable' && !s.unnamedColumns) {
+    advance(s);
+    return { type: 'TableRef', schema: null, name: tok.value, alias: parseAlias(s) };
   }
   if (!isName(tok)) throw syntaxError(tok);
-  advance(s);
-  let schema = null;
-  let name = tok.value;
-  if (eatPunct(s, '.')) {
-    const second = peek(s);
-    if (!isName(second)) throw syntaxError(second);
-    advance(s);
-    if (isPunct(peek(s), '.'))
-      throw notSupported(peek(s), 'Three-part table names are not supported by the Dataverse SQL endpoint.');
-    if (tok.value.toLowerCase() !== 'dbo') {
-      throw notSupported(tok, `Schema '${tok.value}' is not supported; only dbo is.`);
-    }
-    schema = tok.value;
-    name = second.value;
+  if (!s.unnamedColumns && isPunct(peek(s, 1), '(') && TABLE_FUNCTIONS.has(tok.value.toUpperCase()))
+    return parseTableFunction(s);
+  const parts = parseTableName(s);
+  const schema = parts.length > 1 ? parts.at(-2) : null;
+  if (parts.length > 2) throw refusal(tok, `Invalid database name “${parts.at(-3)}”.`);
+  if (schema !== null && !(s.unnamedColumns ? schema.toLowerCase() === 'dbo' : SCHEMAS.has(schema.toLowerCase())))
+    throw refusal(tok, `Invalid schema ${schema}.`);
+  return withPlace({ type: 'TableRef', schema, name: parts.at(-1), alias: parseAlias(s) }, s, tok);
+}
+
+// The parts of a dotted table name. The Web API's sql option stops at the second point.
+function parseTableName(s) {
+  const parts = [advance(s).value];
+  while (eatPunct(s, '.')) {
+    if (!isName(peek(s))) throw syntaxError(peek(s));
+    parts.push(advance(s).value);
+    if (s.unnamedColumns && isPunct(peek(s), '.')) throw syntaxError(peek(s));
   }
-  return { type: 'TableRef', schema, name, alias: parseAlias(s) };
+  return parts;
+}
+
+// After "(": a derived table or a VALUES list.
+function parseBracketedSource(s) {
+  if (isKeyword(peek(s), 'VALUES') && !s.unnamedColumns) return parseValues(s);
+  if (!isKeyword(peek(s), 'SELECT')) throw syntaxError(peek(s));
+  const query = parseQuery(s);
+  expectPunct(s, ')');
+  const alias = parseAlias(s);
+  if (alias === null) throw missingDerivedAlias(peek(s));
+  return { type: 'Derived', query, alias };
+}
+
+// VALUES (1, 'a'), (2, 'b')) AS q(id, name)
+function parseValues(s) {
+  advance(s);
+  const rows = [];
+  do {
+    expectPunct(s, '(');
+    rows.push(parseList(s));
+  } while (eatPunct(s, ','));
+  expectPunct(s, ')');
+  const alias = parseAlias(s);
+  if (alias === null) throw missingDerivedAlias(peek(s));
+  expectPunct(s, '(');
+  return { type: 'Values', rows, alias, columns: parseNames(s) };
+}
+
+// Expressions up to the closing ")".
+function parseList(s) {
+  const items = [];
+  do {
+    items.push(expr(s));
+  } while (eatPunct(s, ','));
+  expectPunct(s, ')');
+  return items;
+}
+
+// Names up to the closing ")".
+function parseNames(s) {
+  const names = [];
+  do {
+    if (!isName(peek(s))) throw syntaxError(peek(s));
+    names.push(advance(s).value);
+  } while (eatPunct(s, ','));
+  expectPunct(s, ')');
+  return names;
+}
+
+function parseTableFunction(s) {
+  const tok = advance(s);
+  advance(s);
+  const args = parseList(s);
+  return withPlace({ type: 'TableFunction', name: tok.value.toUpperCase(), args, alias: parseAlias(s) }, s, tok);
+}
+
+// PIVOT (aggregate(column) FOR column IN ([a], [b])) AS alias
+function parsePivot(s, source) {
+  advance(s);
+  advance(s);
+  const aggregate = expr(s);
+  if (aggregate.type !== 'FunctionCall') throw syntaxError(peek(s));
+  const { column, names, alias } = parsePivotList(s);
+  return { type: 'Pivot', source, aggregate, column, values: names, alias };
+}
+
+// UNPIVOT (value FOR name IN ([a], [b])) AS alias
+function parseUnpivot(s, source) {
+  advance(s);
+  advance(s);
+  if (!isName(peek(s))) throw syntaxError(peek(s));
+  const value = advance(s).value;
+  const { column, names, alias } = parsePivotList(s);
+  if (column.parts.length > 1) throw syntaxError(peek(s));
+  return { type: 'Unpivot', source, value, name: column.parts[0], columns: names, alias };
+}
+
+// FOR column IN ([a], [b])) AS alias
+function parsePivotList(s) {
+  expectKeyword(s, 'FOR');
+  const column = expr(s);
+  // IN is an operator of the expression that starts with the column: its list holds the names.
+  const names = pivotNames(column);
+  if (!names) throw syntaxError(peek(s));
+  expectPunct(s, ')');
+  const alias = parseAlias(s);
+  if (alias === null) throw missingDerivedAlias(peek(s));
+  return { column: column.operand, names, alias };
+}
+
+function pivotNames({ type, operand, negated, list }) {
+  if (type !== 'In' || negated || operand.type !== 'ColumnRef' || !list) return null;
+  const names = list.map((item) => (item.type === 'ColumnRef' && item.parts.length === 1 ? item.parts[0] : null));
+  return names.includes(null) ? null : names;
 }
 
 // JOIN, INNER/LEFT/RIGHT/FULL [OUTER] JOIN, CROSS JOIN, CROSS APPLY, OUTER APPLY. Returns null if none.
@@ -572,6 +853,7 @@ function parseJoin(s) {
   } else {
     return null;
   }
+  if (!s.unnamedColumns && !isKeyword(tok, 'JOIN')) eatJoinHint(s);
   expectKeyword(s, 'JOIN');
   const source = parseTableSource(s);
   if (!eatWord(s, 'ON')) throw syntaxError(peek(s));
@@ -581,7 +863,7 @@ function parseJoin(s) {
 function parseApply(s, kind) {
   const tok = peek(s);
   const source = parseTableSource(s);
-  if (source.type !== 'Derived') throw notSupported(tok, 'APPLY is supported only with a derived table (unverified).');
+  if (source.type !== 'Derived') throw unmodelled(tok, 'APPLY over anything but a derived table');
   return { type: 'Apply', kind, source };
 }
 
@@ -589,17 +871,29 @@ function parseGroupBy(s) {
   advance(s);
   expectKeyword(s, 'BY');
   const tok = peek(s);
-  if (isKeyword(tok, 'ALL')) throw notSupported(tok, 'GROUP BY ALL is not supported by the Dataverse SQL endpoint.');
-  if (isWord(tok, 'CUBE') || isWord(tok, 'ROLLUP') || isWord(tok, 'GROUPING')) {
-    throw notSupported(tok, 'CUBE, ROLLUP and GROUPING SETS are not supported by the Dataverse SQL endpoint.');
-  }
-  if (isPunct(tok, '(') && isPunct(peek(s, 1), ')'))
-    throw notSupported(tok, 'GROUP BY () is not supported by the Dataverse SQL endpoint.');
+  const refused = refusedGrouping(s, tok);
+  if (refused) throw refusal(tok, unsupportedStatement(`GROUP BY ${refused}`));
   const items = [];
   do {
     items.push(expr(s));
   } while (eatPunct(s, ','));
   return items;
+}
+
+function refusedGrouping(s, tok) {
+  if (isKeyword(tok, 'ALL')) return 'ALL';
+  if (isWord(tok, 'GROUPING')) return 'GROUPING SETS';
+  if (isWord(tok, 'CUBE') || isWord(tok, 'ROLLUP')) return wordOf(tok);
+  return isPunct(tok, '(') && isPunct(peek(s, 1), ')') ? '()' : null;
+}
+
+// GROUP BY a, b WITH ROLLUP, which the endpoint accepts beside its refusal of GROUP BY ROLLUP(a, b).
+function eatRollup(s) {
+  if (!isKeyword(peek(s), 'WITH')) return false;
+  if (isWord(peek(s, 1), 'CUBE')) throw refusal(peek(s, 1), unsupportedStatement('GROUP BY CUBE'));
+  advance(s);
+  expectWord(s, 'ROLLUP');
+  return true;
 }
 
 function parseOrderBy(s) {
@@ -624,11 +918,16 @@ function parseAlias(s) {
     return tok.value;
   }
   const tok = peek(s);
-  if (isName(tok) && !(tok.quoting === 'none' && ALIAS_STOP.has(tok.value.toUpperCase()))) {
+  if (isName(tok) && !endsAlias(s, tok)) {
     advance(s);
     return tok.value;
   }
   return null;
+}
+
+function endsAlias(s, tok) {
+  const word = wordOf(tok);
+  return ALIAS_STOP.has(word) || (!s.unnamedColumns && SOURCE_CLAUSES.has(word) && isPunct(peek(s, 1), '('));
 }
 
 // ---- expressions
@@ -656,57 +955,4 @@ function attachQuantifiers(node, quantified) {
     return result;
   }
   return node;
-}
-
-// ---- stream helpers
-
-const peek = (s, k = 0) => s.tokens[s.pos + k];
-const advance = (s) => s.tokens[s.pos++];
-const isName = (tok) => tok?.type === 'identifier';
-const isKeyword = (tok, value) => tok?.type === 'keyword' && tok.value === value;
-const isPunct = (tok, value) => tok?.type === 'punct' && tok.value === value;
-const isOperator = (tok, value) => tok?.type === 'operator' && tok.value === value;
-// Upper-case keyword value, or upper-case unquoted identifier. Null for anything else.
-const wordOf = (tok) => {
-  if (tok?.type === 'keyword') return tok.value;
-  if (tok?.type === 'identifier' && tok.quoting === 'none') return tok.value.toUpperCase();
-  return null;
-};
-const isWord = (tok, value) => wordOf(tok) === value;
-
-function eatKeyword(s, value) {
-  if (!isKeyword(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function eatWord(s, value) {
-  if (!isWord(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function eatPunct(s, value) {
-  if (!isPunct(peek(s), value)) return false;
-  advance(s);
-  return true;
-}
-
-function expectKeyword(s, value) {
-  if (!isKeyword(peek(s), value)) throw syntaxError(peek(s));
-  return advance(s);
-}
-
-function expectPunct(s, value) {
-  if (!isPunct(peek(s), value)) throw syntaxError(peek(s));
-  return advance(s);
-}
-
-function syntaxError(tok) {
-  if (!tok) return new TdsSqlError(102, 'Incorrect syntax near the end of the statement.');
-  return new TdsSqlError(102, `Incorrect syntax near '${tok.raw}'.`, { pos: tok.pos, line: tok.line });
-}
-
-function notSupported(tok, message, number = 102) {
-  return new TdsSqlError(number, message, { pos: tok?.pos ?? null, line: tok?.line ?? null, unsupported: true });
 }

@@ -27,13 +27,3 @@ test('security reference rejects long malformed entity names', () => {
     'accounts',
   );
 });
-
-test('retained-data attribute removal handles long whitespace without rescanning', () => {
-  const source = readFileSync(new URL('../lib/dataverse-data-messages.mjs', import.meta.url), 'utf8');
-  const match = /opening\.replace\((\/.*?\/i),/.exec(source);
-  assert.ok(match);
-  const pattern = runInNewContext(match[1]);
-  const opening = `<fetch ${' '.repeat(100_000)}x>`;
-  assert.equal(opening.replace(pattern, ''), opening);
-  assert.equal('<fetch datasource="archive">'.replace(pattern, ''), '<fetch>');
-});

@@ -31,9 +31,21 @@ export class ServedVersions {
    * @param {() => object} options.rewriter the session's current HtmlRewriter (`servedFits`, `versionText`)
    * @param {() => {spec: string, commit?: string, available?: boolean}} options.baseline
    * @param {(snapshot: object) => void} [options.onChange] called when the set of differing files or the search changes
+   * @param {boolean} [options.profiled] apply read-only worktree guards to history searches
    * @param {object} [options.git] `fileVersions`, `blobText`, `refVersions` (replaced in tests)
    */
-  constructor({ sourceDir, rewriter, baseline, onChange = null, git = null }) {
+  constructor({
+    sourceDir,
+    rewriter,
+    baseline,
+    onChange = null,
+    git = null,
+    profiled = false,
+    gitFile = (file) => file,
+  }) {
+    this.profiled = profiled;
+    /** a source file by the name Git spells it with */
+    this.gitFile = gitFile;
     this.sourceDir = sourceDir;
     this.rewriter = rewriter;
     this.baseline = baseline;
@@ -225,14 +237,20 @@ export class ServedVersions {
 
   async #versionsOf(file) {
     if (!this.versionCache.has(file))
-      this.versionCache.set(file, await this.git.fileVersions(this.sourceDir, file, { limit: SEARCH_VERSIONS }));
+      this.versionCache.set(
+        file,
+        await this.git.fileVersions(this.sourceDir, this.gitFile(file), {
+          limit: SEARCH_VERSIONS,
+          profiled: this.profiled,
+        }),
+      );
     return this.versionCache.get(file);
   }
 
   async #blob(id) {
     if (!this.blobCache.has(id)) {
       if (this.blobCache.size >= 256) this.blobCache.delete(this.blobCache.keys().next().value);
-      this.blobCache.set(id, await this.git.blobText(this.sourceDir, id));
+      this.blobCache.set(id, await this.git.blobText(this.sourceDir, id, this.profiled));
     }
     return this.blobCache.get(id);
   }
@@ -291,10 +309,11 @@ export class ServedVersions {
   async #refsOf(compared, fitting, current) {
     const tips = await this.git.refVersions(
       this.sourceDir,
-      compared.map((file) => file.file),
+      compared.map((file) => this.gitFile(file.file)),
+      { profiled: this.profiled },
     );
     if (!current()) return null;
-    return { refs: refsHolding(tips, compared, fitting), limited: Boolean(tips.limited) };
+    return { refs: refsHolding(tips, compared, fitting, this.gitFile), limited: Boolean(tips.limited) };
   }
 
   /** The last pages of a file that have a sample kept: [url, sample]. */
@@ -337,12 +356,12 @@ export class ServedVersions {
 }
 
 /** The refs (at most 8) whose blobs are among the ones that explain every compared file. */
-function refsHolding(tips, compared, fitting) {
+function refsHolding(tips, compared, fitting, gitFile) {
   // Two refs can share a short name (a branch and a tag): the full name is what names one of them.
   const shortNames = new Map();
   for (const tip of tips) shortNames.set(tip.name, (shortNames.get(tip.name) ?? 0) + 1);
   return tips
-    .filter((tip) => compared.every((file) => fitting.get(file.rel).has(tip.blobs.get(file.file))))
+    .filter((tip) => compared.every((file) => fitting.get(file.rel).has(tip.blobs.get(gitFile(file.file)))))
     .slice(0, 8)
     .map((tip) => ({
       name: tip.name,

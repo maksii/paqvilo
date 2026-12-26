@@ -152,8 +152,9 @@ function option(o, extra, { externalValue }, lcid, system = false) {
     Color: o.color ?? null,
     IsManaged: system,
     ExternalValue: externalValue === null ? null : (o.externalValue ?? ''),
-    ParentValues: null,
+    ParentValues: o.parentValues ?? null,
     Tag: null,
+    ...(o.isHidden === undefined ? {} : { IsHidden: o.isHidden }),
     MetadataId: null,
     HasChanged: null,
     ExtensionData: {},
@@ -271,7 +272,7 @@ function dateAttributeMetadata(metadata, field, facts, formula, ime, format) {
       CanChangeDateTimeBehavior: managed(
         facts.canChangeDateTimeBehavior ?? true,
         facts.canChangeDateTimeBehavior ?? true,
-        'canmodifydatetimebehavior',
+        'canmodifybehavior',
       ),
     },
     formula,
@@ -294,12 +295,15 @@ function booleanAttributeMetadata(metadata, facts, formula, custom, lcid, system
   );
 }
 
+// A DefaultFormValue a PUT set reads back as stored, its null as -1 (dataverse-metadata-tables.mjs updateColumnFacts).
 function picklistAttributeMetadata(metadata, facts, formula, custom, lcid, system) {
   const value = Number(facts.appDefaultValue);
+  const exported = Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null;
   return Object.assign(metadata, formula, {
     ParentPicklistLogicalName: null,
     ChildPicklistLogicalNames: null,
-    DefaultFormValue: Number.isInteger(value) && value !== -1 && facts.appDefaultValue !== undefined ? value : null,
+    DefaultFormValue: facts.defaultFormValue ?? exported,
+
     OptionSet: facts.optionSet
       ? optionSetMetadata(facts.optionSet, 'picklist', custom || facts.customTable, lcid, system)
       : null,
@@ -313,6 +317,33 @@ function stateAttributeMetadata(metadata, facts, type, custom, lcid, system) {
       ? optionSetMetadata(facts.optionSet, type, custom || facts.customTable, lcid, system)
       : null,
   });
+}
+
+// The lookups of standard tables that column security can cover, as recorded on 2026-12-24. The other
+// recorded ones cannot be secured: the owner, the users of a change, the currency, and the parents of an account and a contact.
+const SECURABLE_STANDARD_LOOKUPS = {
+  account: ['preferredsystemuserid', 'primarycontactid', 'slaid'],
+  contact: ['preferredsystemuserid'],
+  email: ['bcc', 'cc', 'from', 'to'],
+  task: ['regardingobjectid'],
+};
+const LOOKUP_TYPES = new Set(['lookup', 'customer', 'partylist']);
+/** Whether column security can cover a lookup column: every custom one, and the recorded ones of the standard tables. */
+export const isSecurableLookup = (entity, attribute, type, custom) =>
+  LOOKUP_TYPES.has(type) && (custom || SECURABLE_STANDARD_LOOKUPS[entity]?.includes(attribute) === true);
+
+const portalDate = (at) => `/Date(${Date.parse(at)})/`;
+/**
+ * The AttributeMetadata of a list answer with the number, dates, version and form and grid flags of the column's
+ * definition (recorded: contact and custom tables in hosted entity-grid-data answers, dates as /Date(ms)/).
+ * columnFacts(table) answers them by column; a host without it leaves them out.
+ */
+export function withColumnFacts(metadata, columnFacts) {
+  const facts = metadata && columnFacts?.(metadata.EntityLogicalName)?.[metadata.LogicalName];
+  if (!facts) return metadata;
+  const out = { ...metadata, ...facts };
+  for (const key of ['CreatedOn', 'ModifiedOn']) if (facts[key]) out[key] = portalDate(facts[key]);
+  return out;
 }
 
 /**
@@ -332,6 +363,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
   const system = !custom && facts.customTable === false;
   const isPrimaryName = attribute === primaryName || facts.isPrimaryName === true;
   const calculable = CALCULABLE.has(type);
+  const securable = (custom && !isPrimaryName) || isSecurableLookup(entity, attribute, type, custom);
   const audit = facts.isAuditEnabled ?? false;
   const metadata = {
     AttributeOf: facts.attributeOf ?? null,
@@ -352,9 +384,9 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsValidForCreate: facts.validForCreate ?? true,
     IsValidForRead: facts.validForRead ?? true,
     IsValidForUpdate: facts.validForUpdate ?? true,
-    CanBeSecuredForRead: custom && !isPrimaryName,
-    CanBeSecuredForCreate: custom && !isPrimaryName,
-    CanBeSecuredForUpdate: custom && !isPrimaryName,
+    CanBeSecuredForRead: securable,
+    CanBeSecuredForCreate: securable,
+    CanBeSecuredForUpdate: securable,
     IsSecured: facts.isSecured ?? false,
     IsRetrievable: facts.isRetrievable ?? false,
     IsFilterable: facts.isFilterable ?? false,
@@ -377,7 +409,7 @@ export function attributeMetadata(entity, attribute, field, { primaryName, lcid 
     IsCustomizable: managed(facts.isCustomizable ?? true, !system, 'iscustomizable'),
     IsRenameable: managed(facts.isRenameable ?? true, !system, 'isrenameable'),
     IsValidForAdvancedFind: managed(
-      flag(mask, 'ValidForAdvancedFind'),
+      facts.isValidForAdvancedFind ?? flag(mask, 'ValidForAdvancedFind'),
       facts.canModifySearchSettings ?? true,
       'canmodifysearchsettings',
     ),

@@ -24,7 +24,7 @@ npx --no-install paqvilo mirage dev --config ./paqvilo.config.yml --site portal
 ```
 
 `mirage init` writes the same selection as a Mirage project file (`.paqvilo/mirage/<site>.project.yml`) and prints the
-`dev` command that uses it with `--project`. Use a project file to share or pin a runtime selection, in CI, or for apps
+`dev` command that uses it with `--project`. Use a project file (with its own `port`, `stateFile`, `browser` and a personal `<name>.local.yml`) to share or pin a runtime selection, in CI, or for apps
 or APIs without a Power Pages export ([standalone organization](docs/standalone-organization.md)); the catalogue form
 never reads it.
 
@@ -43,14 +43,14 @@ never reads it.
 | `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
 | `preflight`      | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
 | `trace`          | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
+| `operations`     | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |
 
 `paqvilo mirage --help` lists the other tools (render, inventories, parity and verification runners), `--state-dir` and
 the `setup` alias; every command answers `--help` with its own options.
 
-`status` and `stop` select runtimes by the
-[scoping rule](docs/toolkit-integration.md#which-runtimes-status-and-stop-select): the runtimes started for
-`--project F`, otherwise the catalogue site that `--config`/`--site` select (including `--runtime` starts for that
-site) plus the runtimes of the project it maps; `stop` stops exactly what `status` lists, and both report other
+Use `status` to check the [selected runtimes](docs/toolkit-integration.md#which-runtimes-status-and-stop-select)
+before you run `stop` with the same options. Paqvilo stops only selected background runtimes whose ownership it can
+verify on this host. Stop a foreground `serve` process with **Ctrl+C** in its terminal. Both commands list other
 toolkit-owned runtimes in the same state folder under `others`.
 
 ```sh
@@ -63,12 +63,14 @@ Run lifecycle commands with the same catalogue or `--project` that started the s
 running before `dev` keeps running when the browser closes. A multi-portal catalogue runs one runtime per site, each
 with its own state and session cookie.
 
-`start` prints a stop command. Copy it exactly: it keeps the project or catalogue selectors and runtime overrides (port,
-state), and an encoded `node -e` form preserves characters the shell would otherwise interpret. A long command refers to
-a payload file in the runtime's ownership state directory under ignored `.paqvilo/`; replay checks its size and digest
-and fails if the file is missing or changed. Keep that directory under your own control. If a printed command no longer
-works, run `status` with the same selectors and stop the runtime by its `--state` file and actual `--port` (port `0`
-cannot identify an older session).
+`start` prints a stop command. It is the shortest one that selects only what was started: the project or catalogue,
+the site or portal, the actual `--port`, and `--state`, `--runtime`, `--source` or `--repo` only where `stop` would
+select something else without them. Copy it exactly: an encoded `node -e` form preserves characters the shell would
+otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
+`.paqvilo/`; replay checks its size and digest and fails if the file is missing or changed. Keep that directory under
+your own control. A printed command keeps working when you edit the catalogue or the project file after the start, for
+example the site's runtime kind, source or project: `--port` with the site or project selects the recorded runtime. This
+also works after you renamed or removed the site. A stop selects no runtime whose record contradicts an option you give.
 
 ## Addresses and sign-in
 
@@ -77,7 +79,7 @@ Power Pages host, `appsUrl` (model-driven apps at `/main.aspx`); `start` and `de
 navigation to `/_sim/` on the portal address redirects to `adminUrl`. Each address is a separate loopback origin; see
 [simulation administration](docs/sim-administration.md).
 
-Portal requests are anonymous until a browser signs in locally: through the portal's sign-in page, Lense **Tweaks**,
+By default, portal requests start anonymous. Sign in through the portal's sign-in page, Lense **Tweaks**,
 `/_sim/`, `simulator.signIn()` or the [testing helpers](../docs/public-api.md#test-many-visitors-concurrently). The
 session is a per-runtime cookie, so signing one browser in never signs another in.
 [Persona catalogues](docs/persona-catalog.md) group test identities and isolated setups.
@@ -98,8 +100,9 @@ only its own `Host` and the registered identity-provider reply origin, so a prox
 
 ## Boundaries
 
-`/_sim/` changes affect only local data, permissions, settings, scenarios and providers. Live reference reads and cached
-assets are explicit operations with their own provenance. Live create, update and delete stay disabled unless both
-`--allow-live-writes` and the `/_sim/` live-writes switch allow them; neither is authorization to change live data.
+Local data and configuration changes in `/_sim/` stay in Mirage. On a Power Pages runtime, **Live connection** can
+route page and data requests through a connected browser to a real portal. Use it only with permission for that
+portal and identity. Live create, update and delete require both `--allow-live-writes` and the `/_sim/` live-writes
+switch. Neither authorizes you to change live data.
 Project data, personas and tests belong in a separate project: see [project extensions](../docs/project-extensions.md)
 and the [project starter](../examples/project/README.md).

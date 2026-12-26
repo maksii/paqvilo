@@ -69,6 +69,106 @@ const withoutEtag = ({ '@odata.etag': etag, ...row }) => {
   return row;
 };
 
+// @test-kind contract: generated row links and ETags identify the addressed local elastic partition.
+test('elastic connector links and row versions retain case-sensitive partitions through select and expand', async () => {
+  const items = ['East', 'east', 'East #1'].map((partitionid) => ({
+    x_childid: CHILD,
+    partitionid,
+    x_name: 'Row ' + partitionid,
+    x_parentid: PARENT,
+  }));
+  const data = store(items);
+  const child = data.state.mappings.x_child;
+  child.tableType = 'Elastic';
+  child.fields.partitionid = { type: 'string' };
+  child.relationships.fans = { entity: 'x_parent', from: 'x_childid', to: 'x_favorite', many: true };
+  data.state.mappings.x_parent.relationships = {
+    children: { entity: 'x_child', from: 'x_parentid', to: 'x_parentid', many: true },
+    favorite: { entity: 'x_child', from: 'x_favorite', to: 'x_childid', many: false },
+  };
+  Object.assign(data.state.tables.x_parent[0], {
+    x_favorite: { id: CHILD, logical_name: 'x_child', partitionid: 'east' },
+    x_favoritepid: 'east',
+  });
+  const connectors = createConnectorRuntime({ store: data });
+  const invoke = async (operationId, parameters) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId,
+        parameters,
+        context: { principal: profile },
+      })
+    ).body;
+  const check = (row, item, { etag = true, selected = true } = {}) => {
+    const partition = item.partitionid === 'East #1' ? 'East%20%231' : item.partitionid;
+    const edit = `x_children(x_childid=${CHILD},partitionid='${partition}')`;
+    assert.equal(row.x_name, item.x_name);
+    assert.equal(row['@odata.editLink'], edit);
+    assert.equal(row['@odata.id'], '/api/data/v9.2/' + edit);
+    assert.equal(row['x_parentid@odata.navigationLink'], '/api/data/v9.2/' + edit + '/x_parentid');
+    if (etag) assert.equal(row['@odata.etag'], data.etag(item));
+    assert.equal(Object.hasOwn(row, 'partitionid'), !selected);
+  };
+  const query = { entityName: 'x_children', $select: 'x_name' };
+  const listed = await invoke('ListRecords', query);
+  const linked = await invoke('ListRecords', { ...query, $expand: 'fans($select=x_name)' });
+  assert.deepEqual(
+    linked.value.map((row) => row.fans.length),
+    [0, 1, 0],
+  );
+  const full = await invoke('ListRecords', { entityName: 'x_children' });
+  const minimal = await invoke('ListRecords', { ...query, 'x-ms-odata-metadata-full': false });
+  const {
+    value: [parent],
+  } = await invoke('ListRecords', {
+    entityName: 'x_parents',
+    $select: 'x_name',
+    $expand: 'children($select=x_name),favorite($select=x_name)',
+  });
+  for (const [i, item] of items.entries()) {
+    check(await invoke('GetItem', { ...query, recordId: CHILD, partitionId: item.partitionid }), item);
+    check(listed.value[i], item);
+    check(linked.value[i], item);
+    check(full.value[i], item, { selected: false });
+    check(parent.children[i], item);
+    assert.deepEqual(minimal.value[i], { x_childid: CHILD, x_name: item.x_name, '@odata.etag': data.etag(item) });
+  }
+  check(parent.favorite, items[1], { etag: false });
+});
+
+test('ListRecords indexes merged site relationships once per answer and refreshes them for the next action', async () => {
+  const data = store([1, 2, 3].map((n) => ({ x_childid: CHILD.slice(0, -1) + n, x_siteid: PARENT })));
+  let navigation = 'related';
+  let scans = 0;
+  const relationship = {
+    entity: 'x_parent',
+    from: 'x_siteid',
+    to: 'x_parentid',
+    get many() {
+      scans++;
+      return false;
+    },
+  };
+  data.setSiteTables(() => ({ tables: {}, relationships: { x_child: { [navigation]: relationship } } }));
+  const connectors = createConnectorRuntime({ store: data });
+  const list = async () => {
+    const result = await connectors.invoke({
+      connectorId: 'shared_commondataserviceforapps',
+      operationId: 'ListRecords',
+      parameters: { entityName: 'x_children' },
+      context: { principal: profile },
+    });
+    assert.equal(result.statusCode, 200);
+    return result.body.value.map((row) => row[`_x_siteid_value${NAVIGATION}`]);
+  };
+  assert.deepEqual(await list(), ['related', 'related', 'related']);
+  assert.equal(scans, 1);
+  navigation = 'renamed';
+  assert.deepEqual(await list(), ['renamed', 'renamed', 'renamed']);
+  assert.equal(scans, 2);
+});
+
 test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateOnlyRecord rows as Web API rows; $select accepts _<lookup>_value', async () => {
   const data = store([{ x_childid: CHILD, x_name: 'Invented child', x_parentid: PARENT, statuscode: 1 }]);
   const connectors = createConnectorRuntime({ store: data });
@@ -88,15 +188,41 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
     [`statuscode${FORMATTED}`]: 'Open',
     statuscode: 1,
   };
-  assert.deepEqual(withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD })), child);
+  const metadata = 'x-ms-odata-metadata-full';
+  assert.deepEqual(
+    withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, [metadata]: false })),
+    child,
+  );
   assert.deepEqual(
     withoutEtag(
-      await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value,statuscode' }),
+      await invoke('GetItem', {
+        entityName: 'x_children',
+        recordId: CHILD,
+        $select: '_x_parentid_value,statuscode',
+        [metadata]: false,
+      }),
     ),
     { ...lookup(PARENT, 'Invented parent'), [`statuscode${FORMATTED}`]: 'Open', statuscode: 1, x_childid: CHILD },
   );
   const listed = await invoke('ListRecords', { entityName: 'x_children', $select: '_x_parentid_value' });
-  assert.deepEqual(listed.value.map(withoutEtag), [{ ...lookup(PARENT, 'Invented parent'), x_childid: CHILD }]);
+  const edit = `x_children(${CHILD})`;
+  const url = '/api/data/v9.2/' + edit;
+  const read = { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value' };
+  assert.deepEqual(await invoke('GetItem', read), listed.value[0]);
+  assert.deepEqual(await invoke('GetItem', { ...read, [metadata]: true }), listed.value[0]);
+  assert.deepEqual(listed.value.map(withoutEtag), [
+    {
+      ...lookup(PARENT, 'Invented parent'),
+      x_childid: CHILD,
+      '@odata.type': '#Microsoft.Dynamics.CRM.x_child',
+      '@odata.id': url,
+      '@odata.editLink': edit,
+      'x_childid@odata.type': '#Guid',
+      '_x_parentid_value@odata.type': '#Guid',
+      'x_parentid@odata.associationLink': url + '/x_parentid/$ref',
+      'x_parentid@odata.navigationLink': url + '/x_parentid',
+    },
+  ]);
   const fetched = await invoke('ListRecords', {
     entityName: 'x_children',
     fetchXml:
@@ -111,6 +237,7 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
       entityName: 'x_children',
       'item/x_name': 'Created child',
       'item/x_parentid@odata.bind': `x_parents(${PARENT})`,
+      [metadata]: true,
     }),
   );
   assert.deepEqual(
@@ -118,13 +245,58 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
     [PARENT, 'x_parent', 'Invented parent'],
   );
   assert.equal(Object.hasOwn(created, 'x_parentid'), false);
+  assert.equal(created['@odata.editLink'], `x_children(${created.x_childid})`);
   const updated = withoutEtag(
-    await invoke('UpdateOnlyRecord', { entityName: 'x_children', recordId: CHILD, 'item/statuscode': 2 }),
+    await invoke('UpdateOnlyRecord', {
+      entityName: 'x_children',
+      recordId: CHILD,
+      'item/statuscode': 2,
+      [metadata]: true,
+    }),
   );
+  assert.equal(updated['@odata.id'], url);
+  const upsert = { entityName: 'x_children', recordId: CHILD, 'item/x_name': 'Upserted child' };
+  assert.equal((await invoke('UpdateRecord', { ...upsert, [metadata]: true }))['@odata.id'], url);
+  const minimal = await invoke('UpdateRecord', { ...upsert, [metadata]: false });
+  assert.equal(Object.hasOwn(minimal, '@odata.id'), false);
+  assert.equal(minimal[`statuscode${FORMATTED}`], 'Closed');
+  await assert.rejects(invoke('CreateRecord', { entityName: 'x_children', [metadata]: 1 }), { status: 400 });
+  assert.equal(data.tableRows('x_child').length, 2);
   assert.deepEqual(
     [updated.statuscode, updated[`statuscode${FORMATTED}`], updated._x_parentid_value],
     [2, 'Closed', PARENT],
   );
+});
+
+// @test-kind observation: https://linnzawwin.blogspot.com/2025/07/dataverse-connectors-return-full.html compares full, omitted and minimal metadata on List rows.
+test('List rows defaults to full metadata, keeps display annotations when disabled, and leaves FetchXML alone', async () => {
+  const connectors = createConnectorRuntime({
+    store: store([{ x_childid: CHILD, x_parentid: PARENT, statuscode: 1 }]),
+  });
+  const list = async (parameters) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId: 'ListRecords',
+        parameters: { entityName: 'x_children', ...parameters },
+        context: { principal: profile },
+      })
+    ).body.value;
+  const flag = 'x-ms-odata-metadata-full';
+  const full = await list({});
+  assert.deepEqual(await list({ [flag]: true }), full);
+  assert.equal(full[0]['@odata.type'], '#Microsoft.Dynamics.CRM.x_child');
+  const minimal = await list({ [flag]: false });
+  assert.deepEqual(minimal.map(withoutEtag), [
+    {
+      ...lookup(PARENT, 'Invented parent'),
+      x_childid: CHILD,
+      statuscode: 1,
+      [`statuscode${FORMATTED}`]: 'Open',
+    },
+  ]);
+  const fetchXml = '<fetch><entity name="x_child"><attribute name="x_parentid"/></entity></fetch>';
+  assert.deepEqual(await list({ fetchXml, [flag]: false }), await list({ fetchXml, [flag]: true }));
 });
 
 test('A row trigger body carries _<lookup>_value, choice integers, the id column and SdkMessage; GetItem reads the lookup id from it', async (t) => {

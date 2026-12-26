@@ -4,9 +4,17 @@ import { cloneStateData } from './state-clone.mjs';
 // dialect "extended" keeps the simulator's internal convenience functions
 // (tolower, length, OData 4.01 "in") for plugin predicates and admin reads.
 import { DataError } from './data-error.mjs';
-import { dataverseNumberLiteralKind } from './dataverse-query-literals.mjs';
-import { isExactNumeric, parseNumericLiteral, sumNumeric, averageNumeric } from './exact-numeric.mjs';
-import { CRM_FUNCTIONS, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
+import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
+import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
+import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
+import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
+import {
+  filterWithJoinedHierarchy,
+  hierarchyInTestError,
+  joinedHierarchyFunction,
+  joinNarrowsExpression,
+} from './hierarchy-query.mjs';
+import { CRM_FUNCTIONS, choicesEqual, compileOperator, stringFunctionMatcher } from './dataverse-conditions.mjs';
 import {
   compareForFilter,
   compareSortKeys,
@@ -22,9 +30,11 @@ import {
   parseDateValue,
   scalar,
   valuesEqual,
+  MANAGED_MEMBERS,
+  isManagedProperty,
 } from './dataverse-values.mjs';
 
-const ODATA_LIMITS = Object.freeze({
+export const ODATA_LIMITS = Object.freeze({
   navigationDepth: 32,
   conditions: 500,
   aggregateRecords: 50000,
@@ -73,6 +83,7 @@ const TOKEN = new RegExp(
     String.raw`(?<dstring>"(?:[^"\\]|\\.)*")`,
     String.raw`(?<guid>[\da-fA-F]{8}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{4}-[\da-fA-F]{12}(?![\w-]))`,
     String.raw`(?<datetime>\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w:-]))`,
+    String.raw`(?<time>\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?![\w:]))`,
     String.raw`(?<number>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?[mMdDfFlL]?(?![\w]))`,
     String.raw`(?<alias>@[A-Za-z_]\w*)`,
     String.raw`(?<ident>[A-Za-z_$][\w$]*(?:\.[A-Za-z_][\w]*)*)`,
@@ -80,26 +91,7 @@ const TOKEN = new RegExp(
   ].join('|'),
   'y',
 );
-function handleUnmatchedToken(text, index, nativeSyntax, tokens) {
-  if (nativeSyntax && text[index] === '@') {
-    const at = index + 1;
-    const message =
-      at === text.length
-        ? `Syntax error at position ${at} in '${text}'.`
-        : `Syntax error: character '${text[at]}' is not valid at position ${at} in '${text}'.`;
-    fail(message, 400, 'InvalidQuery', { innerCode: '0x80060888' });
-  }
-  if (nativeSyntax && text[index] === '-') {
-    tokens.push({ kind: 'punct', value: '-', at: index++ });
-    return index;
-  }
-  if (nativeSyntax && text[index] === '+')
-    fail(`Syntax error: character '+' is not valid at position ${index} in '${text}'.`, 400, 'InvalidQuery', {
-      innerCode: '0x80060888',
-    });
-  unsupported(`Unsupported OData filter near ${text.slice(index, index + 50)}`);
-}
-function tokenize(source, { nativeSyntax = false } = {}) {
+function tokenize(source) {
   const tokens = [];
   const text = String(source);
   let index = 0;
@@ -110,13 +102,7 @@ function tokenize(source, { nativeSyntax = false } = {}) {
     }
     TOKEN.lastIndex = index;
     const match = TOKEN.exec(text);
-    if (!match) {
-      const next = handleUnmatchedToken(text, index, nativeSyntax, tokens);
-      if (next !== undefined) {
-        index = next;
-        continue;
-      }
-    }
+    if (!match) unsupported(`Unsupported OData filter near ${text.slice(index, index + 50)}`);
     const [kind, value] = Object.entries(match.groups).find(([, v]) => v);
     tokens.push({ kind, value, at: index });
     index = TOKEN.lastIndex;
@@ -157,31 +143,15 @@ const OPERATOR_KINDS = {
 // Static operand typing (strictEdm): a comparison whose column and literal (or two columns) are of families that
 // never match fails before rows are read, so the answer does not depend on the table's contents. Single-segment
 // paths only; lambda bodies name another table and are not checked here.
-function checkOperandTypes(node, columnDefinition, { nativeSyntax = false } = {}) {
+export function checkOperandTypes(node, columnDefinition) {
   const typeOf = (side) => {
     if (side.type === 'path')
       return side.segments.length === 1 ? edmOfColumn(columnDefinition(side.segments[0])) : null;
-    if (side.type === 'literal') {
-      if (nativeSyntax && side.kind === 'number' && typeof side.raw === 'string')
-        return dataverseNumberLiteralKind(side.raw) ?? edmOfLiteral(side);
-      return edmOfLiteral(side);
-    }
+    if (side.type === 'literal') return edmOfLiteral(side);
     return null;
   };
   const visit = (n) => {
     if (!n || typeof n !== 'object' || n.type === 'lambda') return;
-    if (nativeSyntax && n.type === 'negate') {
-      const type = typeOf(n.operand);
-      if (type && !['Edm.Int32', 'Edm.Int64', 'Edm.Decimal', 'Edm.Double', 'Edm.Single'].includes(type))
-        fail(
-          `A unary operator with an incompatible type was detected. Found operand type '${type}' for operator kind 'Negate'.`,
-          400,
-          'InvalidQuery',
-          { innerCode: '0x80060888' },
-        );
-      if (type || n.operand.kind === 'null')
-        fail('The "Negate" operator isn\'t supported.', 501, 'UnsupportedQueryFunction');
-    }
     if (n.type === 'compare') {
       const left = typeOf(n.left),
         right = typeOf(n.right);
@@ -199,11 +169,22 @@ function checkOperandTypes(node, columnDefinition, { nativeSyntax = false } = {}
   visit(node);
 }
 
+// A text function compared with true or false, or null for any other comparison. The service ignores what the function is
+// compared with, `eq false` and `ne true` included (recorded for the Dataverse and the portal Web API). In the filter rows of a
+// flow trigger (counts) the comparison holds, on either side.
+function textFunctionCondition(op, left, right, counts) {
+  if (!counts) return left.type === 'string' && right.kind === 'boolean' ? left : null;
+  const [call, literal] = left.type === 'string' ? [left, right] : [right, left];
+  if (call.type !== 'string' || literal.kind !== 'boolean' || !['eq', 'ne'].includes(op)) return null;
+  return literal.value === (op === 'eq') ? call : { type: 'not', operand: call };
+}
 /**
  * Parse an OData expression into an AST.
  * strictEdm (Dataverse Web API records only; default off, so portal and flow readers are unchanged): the
  * simulator's extended functions answer 501 "isn't supported", and comparisons between operand types that can
  * never match fail statically (0x80060888) before any row is read. columnDefinition(name) gives column metadata.
+ * extendedFunctionsNotImplemented: the extended functions answer that 501 without strictEdm's operand typing (portal).
+ * textFunctionsCompare: a text function compared with true or false is that comparison (the filter rows of a flow trigger).
  */
 export function parseODataExpression(
   source,
@@ -212,18 +193,26 @@ export function parseODataExpression(
     aliases = {},
     rejectNotOnQueryFunctions = false,
     strictEdm = false,
+    extendedFunctionsNotImplemented = false,
     columnDefinition = () => null,
     nativeSyntax = false,
+    boundTree = false,
+    textFunctionsCompare = false,
   } = {},
 ) {
-  const tokens = tokenize(source, { nativeSyntax });
+  if (nativeSyntax) {
+    const tree = readNativeFilter(source, { aliases, limits: ODATA_LIMITS });
+    return boundTree ? tree : conditionTree(tree);
+  }
+  const tokens = tokenize(source);
   let pos = 0;
   let conditions = 0;
   let nestingDepth = 0;
+  const word = (value) => String(value).toLowerCase();
   const peek = (offset = 0) => tokens[pos + offset];
   const peekWord = (offset = 0) => {
     const token = peek(offset);
-    return token?.kind === 'ident' ? token.value.toLowerCase() : token?.value;
+    return token?.kind === 'ident' ? word(token.value) : token?.value;
   };
   const take = () => tokens[pos++];
   const expect = (value) => {
@@ -291,7 +280,7 @@ export function parseODataExpression(
     const segments = [first];
     while (peek()?.value === '/' && peek(1)?.kind === 'ident') {
       const next = peek(1).value;
-      if (['any', 'all'].includes(next.toLowerCase()) && peek(2)?.value === '(') break;
+      if (['any', 'all'].includes(word(next)) && peek(2)?.value === '(') break;
       take();
       segments.push(take().value);
     }
@@ -356,16 +345,20 @@ export function parseODataExpression(
       params,
     };
   };
-  const regularFunctionCall = (name) => {
-    const lower = name.toLowerCase();
+  // The arguments of a function call up to its closing parenthesis.
+  const functionArguments = () => {
     const args = [];
-    if (peek()?.value !== ')') {
-      for (;;) {
-        args.push(nested(or));
-        if (peek()?.value !== ',') break;
-        take();
-      }
+    if (peek()?.value === ')') return args;
+    for (;;) {
+      args.push(nested(or));
+      if (peek()?.value !== ',') break;
+      take();
     }
+    return args;
+  };
+  const regularFunctionCall = (name) => {
+    const lower = word(name);
+    const args = functionArguments();
     expect(')');
     if (ODATA_STRING_FUNCTIONS.has(lower)) {
       if (args.length !== 2) unsupported(`The function ${name} requires two arguments`);
@@ -373,8 +366,8 @@ export function parseODataExpression(
       return { type: 'string', name: lower, args };
     }
     if (dialect === 'extended' && ODATA_EXTENDED_FUNCTIONS.has(lower)) return { type: 'call', name: lower, args };
-    if (strictEdm && ODATA_EXTENDED_FUNCTIONS.has(lower))
-      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction');
+    if ((strictEdm || extendedFunctionsNotImplemented) && ODATA_EXTENDED_FUNCTIONS.has(lower))
+      fail(`The "${name}" function isn't supported.`, 501, 'UnsupportedQueryFunction', { functionRefusal: true });
     unsupported(`Unsupported OData function ${name}`);
   };
   const functionCall = (name) => {
@@ -382,7 +375,7 @@ export function parseODataExpression(
     return /^microsoft\.dynamics\.crm\./i.test(name) ? crmFunctionCall(name) : regularFunctionCall(name);
   };
   const identifierPrimary = (token) => {
-    const lower = token.value.toLowerCase();
+    const lower = word(token.value);
     if (['null', 'true', 'false'].includes(lower)) {
       take();
       return {
@@ -395,7 +388,7 @@ export function parseODataExpression(
     take();
     if (peek()?.value === '(') return functionCall(token.value);
     const segments = pathSegments(token.value);
-    if (peek()?.value === '/' && ['any', 'all'].includes(String(peek(1)?.value).toLowerCase())) {
+    if (peek()?.value === '/' && ['any', 'all'].includes(word(peek(1)?.value))) {
       conditions++;
       return lambda(segments);
     }
@@ -403,20 +396,10 @@ export function parseODataExpression(
   };
   const primary = () => {
     const token = peek();
-    if (!token) {
-      if (nativeSyntax)
-        fail(`Expression expected at position ${String(source).length} in '${source}'.`, 400, 'InvalidQuery', {
-          innerCode: '0x80060888',
-        });
-      unsupported('Incomplete OData filter');
-    }
+    if (!token) unsupported('Incomplete OData filter');
     if (token.value === '(') {
       take();
       const expression = nested(or);
-      if (nativeSyntax && !peek())
-        fail(`')' or operator expected at position ${String(source).length} in '${source}'.`, 400, 'InvalidQuery', {
-          innerCode: '0x80060888',
-        });
       expect(')');
       return expression;
     }
@@ -430,55 +413,37 @@ export function parseODataExpression(
       take();
       return literal;
     }
+    if (token.kind === 'time') {
+      take();
+      return { type: 'literal', kind: 'time', value: token.value };
+    }
     if (token.kind === 'ident') return identifierPrimary(token);
     unsupported(`Unsupported OData syntax near ${token.value}`);
   };
   const unary = () => {
-    if (nativeSyntax && peek()?.value === '-') return nativeUnary();
     if (peekWord() === 'not') {
       take();
       const operand = nested(unary);
       // Dataverse rejects negated query functions; the Dataverse records layer opts in.
-      if (rejectNotOnQueryFunctions && operand.type === 'crm')
-        fail('Not operator along with the Custom Named Condition operators is not allowed', 400, 'InvalidQuery', {
-          innerCode: '0x80060888',
-        });
+      if (rejectNotOnQueryFunctions && operand.type === 'crm') negatedFunction();
       return { type: 'not', operand };
     }
     return primary();
   };
-  const nativeUnary = () => {
-    const minuses = [];
-    while (peek()?.value === '-') minuses.push(take());
-    if (peek()?.kind === 'number' && peek().value.startsWith('-')) {
-      const token = peek();
-      const kind = dataverseNumberLiteralKind(token.value);
-      if (kind === null)
-        fail(`Numeric string '${token.value}' is not a valid Int32/Int64/Double/Decimal.`, 400, 'InvalidQuery', {
-          innerCode: '0x80060888',
-        });
-      if (kind)
-        fail(
-          `Unrecognized '${kind}' literal '-${token.value}' at '${minuses.at(-1).at}' in '${source}'.`,
-          400,
-          'InvalidQuery',
-          { innerCode: '0x80060888' },
-        );
-      unsupported(`Unsupported OData filter near ${String(source).slice(minuses[0].at, minuses[0].at + 50)}`);
-    }
-    if (minuses.length > ODATA_LIMITS.conditions)
-      unsupported('OData unary operators exceed the bounded query complexity limit');
-    let operand = nested(unary);
-    for (let index = minuses.length - 1; index >= 0; index--) operand = { type: 'negate', operand };
-    return operand;
-  };
+  const negatedFunction = () =>
+    fail('Not operator along with the Custom Named Condition operators is not allowed', 405, 'InvalidQuery', {
+      httpStatus: 405,
+      innerCode: '0x80060888',
+    });
   const compare = () => {
     const left = unary();
     const op = peekWord();
     if (ODATA_COMPARISON.has(op)) {
       take();
       conditions++;
-      return { type: 'compare', op, left, right: unary() };
+      const right = unary();
+      const asked = dialect === 'dataverse' ? textFunctionCondition(op, left, right, textFunctionsCompare) : null;
+      return asked ?? { type: 'compare', op, left, right };
     }
     if (op === 'in') {
       if (dialect !== 'extended')
@@ -518,12 +483,6 @@ export function parseODataExpression(
   if (!tokens.length) return { type: 'literal', kind: 'boolean', value: true };
   const result = or();
   if (pos !== tokens.length) {
-    if (nativeSyntax) {
-      const token = tokens[pos];
-      fail(`Syntax error at position ${token.at + token.value.length} in '${source}'.`, 400, 'InvalidQuery', {
-        innerCode: '0x80060888',
-      });
-    }
     unsupported(
       `Unsupported OData syntax: ${tokens
         .slice(pos)
@@ -531,7 +490,7 @@ export function parseODataExpression(
         .join(' ')}`,
     );
   }
-  if (strictEdm) checkOperandTypes(result, columnDefinition, { nativeSyntax });
+  if (strictEdm) checkOperandTypes(result, columnDefinition);
   if (conditions > ODATA_LIMITS.conditions)
     fail('Number of conditions in query exceeded maximum limit.', 400, 'UnsupportedQuery', { innerCode: '0x8004430c' });
   return result;
@@ -544,29 +503,57 @@ export function parseODataExpression(
       const [head, ...rest] = node.segments;
       if (scope.has(head)) {
         if (rest.length) out.push([...scope.get(head), ...rest]);
-      } else out.push([...prefix, ...node.segments]);
+      } else if (head !== '$it') out.push([...prefix, ...node.segments]);
+      else if (rest.length) out.push([...prefix, ...rest]);
       return;
     }
     case 'lambda': {
       const [head, ...rest] = node.path;
-      const base = scope.has(head) ? [...scope.get(head), ...rest] : [...prefix, ...node.path];
+      const base = scope.has(head)
+        ? [...scope.get(head), ...rest]
+        : [...prefix, ...(head === '$it' ? rest : node.path)];
       out.push(base);
+      if (node.parent) visitExpressionPaths(node.parent, prefix, scope, out);
       if (node.body) visitExpressionPaths(node.body, prefix, new Map([...scope, [node.variable, base]]), out);
       return;
     }
     case 'crm': {
       const name = node.params.PropertyName;
       if (name?.type === 'literal' && typeof name.value === 'string')
-        out.push([...prefix, ...String(name.value).split('/')]);
+        out.push([...(scope.get(node.variable) ?? prefix), ...String(name.value).split('/')]);
       return;
     }
     default:
-      for (const key of ['left', 'right', 'operand', 'body'])
+      for (const key of ['left', 'right', 'operand', 'body', 'target', 'parent'])
         if (node[key]) visitExpressionPaths(node[key], prefix, scope, out);
       for (const list of [node.args, node.values])
         if (Array.isArray(list)) for (const item of list) visitExpressionPaths(item, prefix, scope, out);
   }
 }
+
+/** The PropertyName of every query function of an expression, in request order. */
+export const queryFunctionColumns = (ast) =>
+  queryFunctions(ast).flatMap(({ column, path }) => (path.length ? [] : [column]));
+/** Every query function's column with the collection navigation of the lambda variable it is called on. */
+export function queryFunctions(ast, scope = new Map(), out = []) {
+  if (!ast || typeof ast !== 'object') return out;
+  if (ast.type === 'crm') {
+    const name = ast.params.PropertyName;
+    if (name?.type === 'literal' && (typeof name.value === 'string' || ast.inputs))
+      out.push({ column: name.value, path: scope.get(ast.variable) ?? [] });
+    return out;
+  }
+  if (ast.type === 'lambda') {
+    const [head, ...rest] = ast.path;
+    const path = scope.has(head) ? [...scope.get(head), ...rest] : ast.path;
+    return queryFunctions(ast.body, new Map([...scope, [ast.variable, path]]), out);
+  }
+  for (const key of ['left', 'right', 'operand']) queryFunctions(ast[key], scope, out);
+  return out;
+}
+
+/** Every property path a filter of the native reader names, and every one its conditions read. */
+export const nativeExpressionPaths = (tree) => [...expressionPaths(tree), ...expressionPaths(conditionTree(tree))];
 
 /** Every property path an expression reads, with lambda paths qualified from the root. */
 export function expressionPaths(ast, prefix = [], variables = new Map()) {
@@ -581,12 +568,12 @@ export function expressionPaths(ast, prefix = [], variables = new Map()) {
 export function columnValue(row, name) {
   return lookupColumnValue(row, name);
 }
-// `ishidden/Value`: the flag of a managed property column, the only member the Web API compares.
+// `ishidden/Value`: the platform compares the flag of a managed property column, whatever the member named.
 const isManagedFlag = (ctx, mapping, column, rest) =>
   ctx.dialect === 'dataverse' &&
   rest.length === 1 &&
-  rest[0] === 'Value' &&
-  ctx.definition(mapping.logicalName, column)?.dataverseType === 'managedproperty';
+  MANAGED_MEMBERS.has(rest[0]) &&
+  isManagedProperty(ctx.definition(mapping.logicalName, column));
 const isEmpty = (value) => value == null || value === '' || (Array.isArray(value) && !value.length);
 function pathNavigation(currentMapping, currentRow, head, ctx) {
   const navigation = ctx.navigate(currentMapping, currentRow, head);
@@ -604,9 +591,33 @@ function pathNavigation(currentMapping, currentRow, head, ctx) {
   return navigation;
 }
 
+/** The any and all lambdas of an expression, without those inside another one. */
+export function outerLambdas(node) {
+  if (node.type === 'lambda') return [node];
+  return [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])].flatMap((part) =>
+    part?.type ? outerLambdas(part) : [],
+  );
+}
+
+// A direct Dataverse read runs a filter with one hierarchy function as a join (hierarchy-query.mjs), unless an $expand of a
+// lookup joins another table (ctx.joinsTables).
+function joinedHierarchyFilter(ast, mapping, ctx) {
+  const joined = ctx.nativeQuery && !ctx.joinsTables ? joinedHierarchyFunction(ast) : null;
+  if (!joined) return ast;
+  if (joinNarrowsExpression(ast, joined))
+    ctx.reportHierarchyJoin?.({
+      table: mapping.logicalName,
+      column: joined.params.PropertyName?.value ?? mapping.idColumn,
+      operator: joined.operator ?? joined.name,
+    });
+  return filterWithJoinedHierarchy(ast, joined);
+}
+
 /**
  * Compile an AST into a predicate over store rows.
- * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now }
+ * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
+ *        hiddenColumn?(mapping,attr) -> (row) => whether column security hides it, or null,
+ *        uncheckedLambdas?, readableLambdas?, readableRow?(row) (lambda-permissions.mjs) }
  */
 export function compileODataPredicate(ast, mapping, ctx) {
   const settings = ctx.settings ?? {};
@@ -637,7 +648,13 @@ export function compileODataPredicate(ast, mapping, ctx) {
       currentRow = navigation.value;
       currentMapping = navigation.mapping;
       [head, ...rest] = rest;
-      if (currentRow == null) return { value: undefined, definition: ctx.definition(currentMapping.logicalName, head) };
+      if (currentRow == null)
+        return {
+          value: undefined,
+          definition: ctx.definition(currentMapping.logicalName, head),
+          unjoined: true,
+          hidden: ctx.nativeQuery === true && scope.size > 0 && ctx.hiddenColumn?.(currentMapping, head)?.({}) === true,
+        };
     }
     if (currentRow == null) return { value: undefined, definition: null };
     const nav = (ctx.relationships?.(currentMapping) ?? currentMapping.relationships)?.[head];
@@ -647,14 +664,25 @@ export function compileODataPredicate(ast, mapping, ctx) {
         unsupported(`Collection-valued navigation property ${head} can only be filtered with any or all.`);
       // A single-valued navigation compares by the related record's key.
       const target = navigation?.value;
+      // Behind another navigation the last one is joined as well, so `eq null` never meets a row without it (live open17 r.238).
+      if (ctx.nativeQuery && depth && target == null)
+        return { value: undefined, definition: { dataverseType: 'lookup' }, unjoined: true };
       return {
         value: target == null ? null : target[navigation.mapping.idColumn],
         definition: { dataverseType: 'lookup' },
       };
     }
-    return { value: columnValue(currentRow, head), definition: ctx.definition(currentMapping.logicalName, head) };
+    const definition = ctx.definition(currentMapping.logicalName, head);
+    const hidden = ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true;
+    // A direct Dataverse read asks a condition through a lookup of the related row. One whose column is hidden from the caller
+    // meets none, as if there were no related row: `ne` and a negated condition take every row, whatever the value (recorded
+    // 2026-12-23, four runs). The row's own hidden column stays unknown, and so does a lookup inside any and all.
+    if (hidden && ctx.nativeQuery && depth && scope.size === 0) return { value: undefined, definition, unjoined: true };
+    return { value: columnValue(currentRow, head), definition, hidden };
   };
-  const collection = (segments, row, rowMapping, scope) => {
+  const lambdaNavigation = (node) =>
+    node.body && ctx.uncheckedLambdas?.has(node) ? ctx.navigateUnchecked : ctx.navigate;
+  const collection = (segments, row, rowMapping, scope, navigateLast) => {
     let [head, ...rest] = segments;
     let currentRow = row,
       currentMapping = rowMapping;
@@ -675,7 +703,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
       [head, ...rest] = rest;
       if (currentRow == null) return { rows: [], mapping: currentMapping };
     }
-    const navigation = ctx.navigate(currentMapping, currentRow, head);
+    const navigation = navigateLast(currentMapping, currentRow, head);
     if (!navigation)
       fail(
         `Could not find a navigation property named '${head}' on ${currentMapping.logicalName}.`,
@@ -699,11 +727,75 @@ export function compileODataPredicate(ast, mapping, ctx) {
     const v = scalar(value);
     return isEmpty(v) ? null : Boolean(v);
   };
+  // A Dataverse filter over a lookup's columns asks for a related row that meets the condition, so a row without one never
+  // meets it (`parent/name eq null` included), and always meets its negation (`ne`, `not`).
+  // Text the native reader compares with a date or a GUID column is read as one.
+  // A decimal parameter holds ten places (live q17w filter.94).
+  const typedText = (side, value, definition) => {
+    if (
+      side.kind === 'number' &&
+      fieldKind(definition) === 'decimal' &&
+      /^[+-]?\d+\.\d{11,}$/.test(String(value?.value ?? value))
+    )
+      return roundNumeric(value, 10);
+    if (side.kind !== 'string') return value;
+    const kind = fieldKind(definition);
+    if (kind === 'guid' || kind === 'lookup') return parseGuidText(value) ?? value;
+    return kind === 'date' || kind === 'datetime' ? (looseDateTime(value, ctx.now ?? Date.now()) ?? value) : value;
+  };
+  const joined = (resolved) => !(ctx.nativeQuery && resolved?.unjoined);
+  // Dataverse makes a condition of a comparison or a function only: a bare Boolean column, a Boolean literal and their
+  // negations add none, so they leave the other conditions as they are.
+  const conditionless = (node) =>
+    ctx.nativeQuery === true &&
+    (node.type === 'path' ||
+      node.type === 'literal' ||
+      (node.type === 'not' && conditionless(node.operand)) ||
+      (node.type === 'compare' && [node.left, node.right].some((side) => side.type === 'not')) ||
+      (['and', 'or'].includes(node.type) && conditionless(node.left) && conditionless(node.right)));
   const truth = (node) => {
+    if (conditionless(node)) return () => true;
+    if (['and', 'or'].includes(node.type)) {
+      if (conditionless(node.left)) return truth(node.right);
+      if (conditionless(node.right)) return truth(node.left);
+    }
     const fn = compile(node);
     return ['path', 'literal', 'call'].includes(node.type) ? (row, m, s) => truthOf(fn(row, m, s)) : fn;
   };
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compile = (node) => {
+  // Whether a condition reads a hidden column of the row, inside a function call or a nested lambda included.
+  const readsHidden = (node) => {
+    if (node.type === 'path')
+      return (row, rowMapping, scope) => resolvePath(node.segments, row, rowMapping, scope).hidden === true;
+    if (node.type === 'crm') {
+      const segments = [
+        ...(node.variable ? [node.variable] : []),
+        ...String(node.params.PropertyName.value).split('/'),
+      ];
+      return readsHidden({ type: 'path', segments });
+    }
+    if (node.type === 'lambda') {
+      const body = node.body ? readsHidden(node.body) : () => false;
+      return (row, rowMapping, scope) => {
+        const { rows, mapping: target } = collection(node.path, row, rowMapping, scope, lambdaNavigation(node));
+        return rows.some((item) =>
+          body(item, target, new Map([...scope, [node.variable, { row: item, mapping: target }]])),
+        );
+      };
+    }
+    const parts = [node.left, node.right, node.operand, ...(node.args ?? []), ...(node.values ?? [])]
+      .filter((part) => part?.type)
+      .map(readsHidden);
+    return (row, rowMapping, scope) => parts.some((part) => part(row, rowMapping, scope));
+  };
+  // A condition on a column that column security hides from the caller is unknown, `eq null`, `ne` and a negated condition
+  // included, so no row matches it; another branch of an `or` still can.
+  const compile = (node) => {
+    const condition = compileNode(node);
+    if (!ctx.hiddenColumn || !['compare', 'in', 'string', 'crm'].includes(node.type)) return condition;
+    const hidden = readsHidden(node);
+    return (row, rowMapping, scope) => (hidden(row, rowMapping, scope) ? null : condition(row, rowMapping, scope));
+  };
+  /* NOSONAR: single-pass routine, splitting it would change shared state */ const compileNode = (node) => {
     switch (node.type) {
       case 'literal':
         return () => node.value;
@@ -772,6 +864,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
             x = resolvedLeft ? resolvedLeft.value : left(row, rowMapping, scope);
             y = resolvedRight ? resolvedRight.value : right(row, rowMapping, scope);
             definition = resolvedLeft?.definition ?? resolvedRight?.definition ?? null;
+            if (ctx.nativeQuery) [x, y] = [typedText(node.left, x, definition), typedText(node.right, y, definition)];
+            if (!joined(resolvedLeft) || !joined(resolvedRight)) return node.op === 'ne';
           } else {
             x = left(row, rowMapping, scope);
             y = right(row, rowMapping, scope);
@@ -786,8 +880,25 @@ export function compileODataPredicate(ast, mapping, ctx) {
             return leftNull && rightNull;
           if (node.op === 'ne' && (node.left.kind === 'null' || node.right.kind === 'null'))
             return !(leftNull && rightNull);
+          // A multi-select choice is compared with itself, whatever column is named (live open51 filter.7, filter.9).
+          if (
+            ctx.odataNullEquality &&
+            fieldKind(definition) === 'multichoice' &&
+            node.left.type === 'path' &&
+            node.right.type === 'path'
+          )
+            return node.op === 'ne' ? leftNull : !leftNull;
+          // Two columns without a value are not equal, as the database compares them, and `ne` takes every row without the
+          // first one; an empty second one is unknown (live q17 condition.771, open17 r.127, r.128, r.138, q17w filter.66).
+          if (
+            ctx.odataNullEquality &&
+            leftNull !== rightNull &&
+            node.left.type === 'path' &&
+            node.right.type === 'path'
+          )
+            return node.op === 'ne' && leftNull ? true : null;
           if (ctx.odataNullEquality && (leftNull || rightNull) && ['eq', 'ne'].includes(node.op))
-            return node.op === 'eq' ? leftNull && rightNull : !(leftNull && rightNull);
+            return node.op === 'ne';
           // The portal Web API answers a text column `ne` a text literal with the rows whose column is null as well.
           if (
             ctx.textInequalityMatchesNull &&
@@ -804,6 +915,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
           // nor its negation matches.
           if (leftNull || rightNull) return null;
           const opts = options(definition);
+          if (fieldKind(definition) === 'multichoice' && ['eq', 'ne'].includes(node.op))
+            return choicesEqual(x, y) === (node.op === 'eq');
           switch (node.op) {
             case 'eq':
               return valuesEqual(x, y, opts);
@@ -836,8 +949,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
           unsupported(`The second argument of ${node.name} must be a string literal`);
         const matcher = stringFunctionMatcher(node.name, pattern.value, settings.collation ?? 'CI_AI');
         return (row, m, s) => {
+          const resolved = subject.type === 'path' ? resolvePath(subject.segments, row, m, s) : null;
+          if (resolved && !joined(resolved)) return false;
           const value = subjectFn(row, m, s);
-          return isEmpty(value) ? null : matcher(value);
+          // A negated text condition takes the rows without a value.
+          if (isEmpty(value)) return ctx.nativeQuery || ctx.negatedTextMatchesNull ? false : null;
+          return matcher(value, resolved?.definition);
         };
       }
       case 'crm': {
@@ -849,9 +966,16 @@ export function compileODataPredicate(ast, mapping, ctx) {
           fail(spec.rejection.message, spec.rejection.status, spec.rejection.code, {
             innerCode: spec.rejection.innerCode,
           });
+        if (spec.recordFilterOnly && ctx.identity?.dataverse)
+          fail(
+            `The condition operator ${node.name} is being used in the wrong context. It can only be used in RecordFilters.`,
+            400,
+            'InvalidQuery',
+            { innerCode: '0x80041120' },
+          );
         if (spec.unsupported)
           unsupported(`Dataverse query function ${node.name} is not supported locally: ${spec.unsupported}.`);
-        const segments = String(name.value).split('/');
+        const segments = [...(node.variable ? [node.variable] : []), ...String(name.value).split('/')];
         const valueParam = (key) => {
           const param = node.params[key];
           if (!param) return undefined;
@@ -875,12 +999,17 @@ export function compileODataPredicate(ast, mapping, ctx) {
         return (row, rowMapping, scope) => {
           const resolved = resolvePath(segments, row, rowMapping, scope);
           const key = `${rowMapping.logicalName}.${segments.join('/')}`;
+          // No value, rather than a list without one, matches no row, whichever way the list is asked.
+          if (node.inputs && node.shape === 'list' && values.includes(null)) return false;
           if (!cache.has(key))
             cache.set(
               key,
               compileOperator(node.operator, {
                 attribute: segments.join('/'),
-                values,
+                values:
+                  node.inputs && fieldKind(resolved.definition) === 'datetime'
+                    ? values.map((value) => parameterDateTime(value, ctx.now))
+                    : values,
                 definition: resolved.definition,
                 identity: ctx.identity,
                 settings,
@@ -888,6 +1017,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
                 table: rowMapping.logicalName,
               }),
             );
+          if (!joined(resolved)) return false;
           const result = cache.get(key)(resolved.value);
           // A null column is unknown for every operator except the null tests.
           if (!result && isEmpty(scalar(resolved.value)) && node.operator !== 'null' && node.operator !== 'not-null')
@@ -897,23 +1027,37 @@ export function compileODataPredicate(ast, mapping, ctx) {
       }
       case 'lambda': {
         boundPath(node.path);
+        if (ctx.nativeQuery && node.body && joinedHierarchyFunction(node.body, node.variable))
+          throw hierarchyInTestError(node.kind);
         const body = node.body ? truth(node.body) : null;
+        // Read over every related row, also those that the visitor may not read (lambda-permissions.mjs).
+        const navigateLast = lambdaNavigation(node);
+        // A direct Dataverse read asks whether a related row meets the condition, so any and all are never unknown (recorded
+        // 2026-12-23, two runs): a row with a stored null does not meet it and fails all, and one whose column is hidden from
+        // the caller neither meets nor fails it. A lambda in a lambda is not recorded and stays unknown.
+        const settles = ctx.nativeQuery && node.body && !outerLambdas(node.body).length;
+        const hidden = settles && ctx.hiddenColumn ? readsHidden(node.body) : null;
+        // any: true if one item is true; all: false if one item is false; else
+        // unknown when an item is unknown.
+        const decisive = node.kind === 'any';
+        // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
+        // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none. A direct
+        // Dataverse read leaves such a row out of `not all` as well (recorded 2026-12-23, two runs).
+        let overNone = !decisive && !ctx.lambdaAllNeedsRows;
+        if (!decisive && ctx.nativeQuery) overNone = null;
         return (row, rowMapping, scope) => {
-          const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope);
+          const { rows, mapping: targetMapping } = collection(node.path, row, rowMapping, scope, navigateLast);
           if (!body) return rows.length > 0;
-          // The portal Web API reads all as at least one related row and no row that fails (hosted session F1, API-02b,
-          // two runs: all(c: c/tag eq 'x') left out every item without children); OData's all is true over none.
-          if (node.kind === 'all' && ctx.lambdaAllNeedsRows && rows.length === 0) return false;
-          const test = (item) =>
-            body(item, targetMapping, new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]));
-          // any: true if one item is true; all: false if one item is false; else
-          // unknown when an item is unknown.
-          const decisive = node.kind === 'any';
+          if (rows.length === 0) return overNone;
+          const scopeOf = (item) => new Map([...scope, [node.variable, { row: item, mapping: targetMapping }]]);
           let unknown = false;
           for (const item of rows) {
-            const value = test(item);
+            const inner = scopeOf(item);
+            const value = body(item, targetMapping, inner);
             if (value === decisive) return decisive;
-            if (value == null) unknown = true;
+            if (value != null) continue;
+            if (!settles || scope.size > 0) unknown = true;
+            else if (!decisive && !hidden?.(item, targetMapping, inner)) return false;
           }
           return unknown ? null : !decisive;
         };
@@ -944,8 +1088,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
         unsupported(`Unsupported OData expression ${node.type}`);
     }
   };
-  const predicate = truth(ast);
-  return (row) => predicate(row, mapping, new Map()) === true;
+  const predicate = truth(joinedHierarchyFilter(ast, mapping, ctx));
+  const readable = ctx.readableLambdas ?? [];
+  return (row) =>
+    predicate(row, mapping, new Map()) === true &&
+    ctx.readableRow?.(row) !== false &&
+    readable.every(({ path }) => collection(path, row, mapping, new Map(), ctx.navigate).rows.length > 0);
 }
 
 // ---- Query options
@@ -984,30 +1132,62 @@ export function splitTopLevel(text, separator = ',') {
   return out.filter(Boolean);
 }
 
+// An order that starts with a parameter alias: the alias's column with the order's own direction.
+function aliasedOrderSpec(spec, alias, aliases) {
+  const named = aliases[alias]?.trim();
+  if (!named)
+    fail('Order By Property must be of type EdmProperty', 405, 'InvalidQuery', {
+      httpStatus: 405,
+      innerCode: '0x80060888',
+    });
+  const extra = /^[A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*\s+\S+/.exec(named);
+  if (extra)
+    fail(`Syntax error at position ${extra[0].length} in '${named}'.`, 400, 'InvalidQuery', {
+      innerCode: '0x80060888',
+    });
+  return named + spec.slice(alias.length);
+}
+
+// The fault of an order that is not a property path with an optional direction.
+function refuseOrderSpec(spec, text, offset, nativeSyntax) {
+  const plain = /^([A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*)(?:[\t-\r ]+[A-Za-z_]\w*)+$/.exec(spec);
+  if (nativeSyntax && plain) {
+    const words = [...spec.slice(plain[1].length).matchAll(/[A-Za-z_]\w*/g)];
+    const word = /^(?:asc|desc)$/.test(words[0]?.[0] ?? '') ? words[1] : words[0];
+    if (word)
+      fail(
+        `Syntax error at position ${offset + plain[1].length + word.index + word[0].length} in '${text}'.`,
+        400,
+        'InvalidQuery',
+        { innerCode: '0x80060888' },
+      );
+  }
+  unsupported(`Unsupported order ${spec}`);
+}
+
 /** $orderby: comma-separated property [asc|desc]. */
-export function parseOrderBy(text, { dialect = 'dataverse', nativeSyntax = false } = {}) {
+// relatedOrder: an order through a single-valued navigation is read (the portal Web API, dec17-portal
+// spare-more2-a-1797640261018 and spare-more2-b-1797640448536 expand-non-navigation:orderby-path:
+// $orderby=<lookup navigation>/<column> answered 200).
+export function parseOrderBy(
+  text,
+  { dialect = 'dataverse', nativeSyntax = false, aliases = {}, relatedOrder = false } = {},
+) {
   if (text == null || text === '') return [];
   let cursor = 0;
   return splitTopLevel(String(text)).map((spec) => {
     const offset = String(text).indexOf(spec, cursor);
     cursor = offset + spec.length;
-    const match = /^([a-z_]\w*(?:\/[a-z_]\w*)*)(?:\s+(asc|desc))?$/i.exec(spec.trim());
-    if (!match) {
-      const plain = /^([A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*)(?:[\t-\r ]+[A-Za-z_]\w*)+$/.exec(spec);
-      if (nativeSyntax && plain) {
-        const words = [...spec.slice(plain[1].length).matchAll(/[A-Za-z_]\w*/g)];
-        const word = /^(?:asc|desc)$/i.test(words[0]?.[0] ?? '') ? words[1] : words[0];
-        if (word)
-          fail(
-            `Syntax error at position ${offset + plain[1].length + word.index + word[0].length} in '${text}'.`,
-            400,
-            'InvalidQuery',
-            { innerCode: '0x80060888' },
-          );
-      }
-      unsupported(`Unsupported order ${spec}`);
-    }
-    if (dialect === 'dataverse' && match[1].includes('/'))
+    // A parameter alias names a column; the direction stays with the order itself.
+    const alias = nativeSyntax ? /^(@\w+)(?=\s|$)/.exec(spec)?.[1] : null;
+    if (alias) spec = aliasedOrderSpec(spec, alias, aliases);
+    const match = (
+      nativeSyntax
+        ? /^(?:\$it\/)?([A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*)(?:\s+(asc|desc))?$/
+        : /^([a-z_]\w*(?:\/[a-z_]\w*)*)(?:\s+(asc|desc))?$/i
+    ).exec(spec.trim());
+    if (!match) refuseOrderSpec(spec, text, offset, nativeSyntax);
+    if (dialect === 'dataverse' && !nativeSyntax && !relatedOrder && match[1].includes('/'))
       unsupported(`Ordering by related table columns (${match[1]}) isn't supported by the Dataverse Web API.`);
     return { path: match[1].split('/'), descending: match[2]?.toLowerCase() === 'desc' };
   });
@@ -1022,11 +1202,22 @@ export function parseSelect(text) {
   });
 }
 
+function validateExpandOption(key, expression, dialect) {
+  if (['$select', '$filter', '$orderby', '$top', '$expand'].includes(key)) return;
+  if (dialect !== 'dataverse') unsupported(`Unsupported expand option ${key}`);
+  if (['$levels', '$count', '$search', '$skip'].includes(key)) return;
+  fail(`Term '(${expression})' is not valid in a $select or $expand expression.`, 400, 'InvalidQuery', {
+    innerCode: '0x80060888',
+  });
+}
+
 /** $expand: nav($select=..;$filter=..;$orderby=..;$top=..;$expand=..) */
-export function parseExpand(text, depth = 0) {
+export function parseExpand(text, depth = 0, dialect) {
   if (text == null || text === '') return [];
   if (depth > ODATA_LIMITS.expandDepth) unsupported('$expand nesting is too deep');
   return splitTopLevel(String(text)).map((spec) => {
+    const reference = dialect === 'dataverse' && /^([A-Za-z_]\w*)\/(\$ref|\$count)$/.exec(spec.trim());
+    if (reference) return { navigation: reference[1], ref: reference[2], expand: [] };
     const match = /^([A-Za-z_]\w*)(?:\(([\s\S]*)\))?$/.exec(spec.trim());
     if (!match) unsupported(`Malformed expand ${spec}`);
     const options = {};
@@ -1034,54 +1225,94 @@ export function parseExpand(text, depth = 0) {
       const at = pair.indexOf('=');
       if (at < 0) unsupported(`Malformed expand option ${pair}`);
       const key = pair.slice(0, at).trim();
-      if (!['$select', '$filter', '$orderby', '$top', '$expand'].includes(key))
-        unsupported(`Unsupported expand option ${key}`);
+      validateExpandOption(key, match[2], dialect);
       options[key] = pair.slice(at + 1).trim();
     }
-    return {
+    const parsed = {
       navigation: match[1],
       select: options.$select,
       filter: options.$filter,
       orderby: options.$orderby,
       top: options.$top,
-      expand: options.$expand ? parseExpand(options.$expand, depth + 1) : [],
+      ...(options.$levels != null ? { levels: options.$levels } : {}),
+      ...(options.$count != null ? { count: options.$count } : {}),
+      ...(options.$skip != null ? { skip: options.$skip } : {}),
+      ...(options.$search != null ? { search: options.$search } : {}),
+      expand: options.$expand ? parseExpand(options.$expand, depth + 1, dialect) : [],
     };
+    // The options in the order the request wrote them (an expanded collection's nextLink repeats that order).
+    Object.defineProperty(parsed, 'optionOrder', { value: Object.keys(options).map((key) => key.slice(1)) });
+    return parsed;
   });
 }
 
 /** $apply: filter(...)/groupby((...),aggregate(...))/aggregate(...) */
-export function parseApply(text, { dialect = 'dataverse', aliases = {} } = {}) {
+export function parseApply(text, { dialect = 'dataverse', aliases = {}, nativeSyntax = false } = {}) {
   const steps = [];
   const source = String(text ?? '').trim();
   if (!source) unsupported('Empty $apply');
   const parts = splitTopLevel(source, '/');
   for (const part of parts) {
     const match = /^(filter|groupby|aggregate)\(([\s\S]*)\)$/i.exec(part);
+    if (!match && nativeSyntax && !/^(?:filter|groupby|aggregate|compute|expand)\b/.test(part))
+      fail(
+        `'aggregate|filter|groupby|compute|expand' expected at position ${source.indexOf(part)} in '${source}'.`,
+        400,
+        'InvalidQuery',
+        { innerCode: '0x80060888' },
+      );
     if (!match) unsupported(`Unsupported OData $apply transformation ${part}`);
     const kind = match[1].toLowerCase();
     const body = match[2].trim();
-    if (kind === 'filter') steps.push({ kind, ast: parseODataExpression(body, { dialect, aliases }), source: body });
-    else if (kind === 'aggregate') steps.push({ kind, aggregates: parseAggregates(body) });
-    else {
-      const groupMatch = /^\(([^()]*)\)(?:\s*,\s*aggregate\(([\s\S]*)\))?$/i.exec(body);
-      if (!groupMatch) unsupported(`Unsupported OData groupby ${body}`);
-      const properties = splitTopLevel(groupMatch[1]).map((item) => {
-        if (!/^[A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*$/.test(item)) unsupported(`Unsupported groupby property ${item}`);
-        return item.split('/');
+    if (kind === 'filter')
+      steps.push({
+        kind,
+        ast: parseODataExpression(body, { dialect, aliases, nativeSyntax, boundTree: nativeSyntax }),
+        source: body,
       });
-      steps.push({ kind, properties, aggregates: groupMatch[2] ? parseAggregates(groupMatch[2]) : [] });
-    }
+    else if (kind === 'aggregate') steps.push({ kind, aggregates: parseAggregates(body, nativeSyntax && source) });
+    else steps.push(groupByStep(kind, body, source, nativeSyntax));
   }
   return steps;
 }
-function parseAggregates(text) {
+// One groupby((properties),aggregate(...)) transformation.
+function groupByStep(kind, body, source, nativeSyntax) {
+  // A function is no grouping expression: the native reader stops after it.
+  const called = nativeSyntax && /^\(\s*(?:[\w/]+\s*,\s*)*[A-Za-z_]\w*\([^()]*\)/.exec(body);
+  if (called)
+    fail(
+      `Expression expected at position ${source.indexOf(body) + called[0].length} in '${source}'.`,
+      400,
+      'InvalidQuery',
+      { innerCode: '0x80060888' },
+    );
+  const groupMatch = /^\(([^()]*)\)(?:\s*,\s*aggregate\(([\s\S]*)\))?$/i.exec(body);
+  if (!groupMatch) unsupported(`Unsupported OData groupby ${body}`);
+  const properties = splitTopLevel(groupMatch[1]).map((item) => {
+    if (!/^[A-Za-z_]\w*(?:\/[A-Za-z_]\w*)*$/.test(item)) unsupported(`Unsupported groupby property ${item}`);
+    return item.split('/');
+  });
+  return {
+    kind,
+    properties,
+    aggregates: groupMatch[2] ? parseAggregates(groupMatch[2], nativeSyntax && source) : [],
+  };
+}
+// native: the whole $apply text of a direct Dataverse request, whose parser names the position of an unknown method.
+function parseAggregates(text, native) {
   return splitTopLevel(text).map((item) => {
     let match = /^\$count\s+as\s+([a-z_]\w*)$/i.exec(item);
     if (match) return { method: '$count', alias: match[1] };
     match = /^([a-z_]\w*(?:\/[a-z_]\w*)*)\s+with\s+([a-z]+)\s+as\s+([a-z_]\w*)$/i.exec(item);
     if (!match) unsupported(`Unsupported OData aggregate expression ${item}`);
     const method = match[2].toLowerCase();
-    if (!ODATA_APPLY_METHODS.has(method)) unsupported(`Unsupported OData aggregate method ${match[2]}`);
+    if (native && method !== 'countdistinct' && !ODATA_APPLY_METHODS.has(method)) {
+      const at = native.indexOf(item) + item.indexOf(match[2], item.search(/\swith\s/i));
+      throw new DataError(`Unrecognized with '${match[2]}' at '${at}' in '${native}'.`, 400, 'UnsupportedQuery', {
+        innerCode: '0x80060888',
+      });
+    }
+    if (!native && !ODATA_APPLY_METHODS.has(method)) unsupported(`Unsupported OData aggregate method ${match[2]}`);
     return { method, path: match[1].split('/'), alias: match[3] };
   });
 }
@@ -1097,17 +1328,29 @@ export function applyPaths(steps) {
   return out;
 }
 
+// A definition is derived from the table's whole metadata, so a query resolves each path once, not once per row. The first
+// row that needs it asks, so a query without rows adds no metadata check.
+function oncePerPath(definitionOf) {
+  const known = new Map();
+  return (path) => {
+    const name = path.join('/');
+    if (!known.has(name)) known.set(name, definitionOf(path));
+    return known.get(name);
+  };
+}
+
 /** Sort rows by $orderby with Dataverse semantics and a primary-key tie breaker. */
 export function sortRows(
   rows,
   specs,
   { mapping, valueOf, definition, lookupName, collation = 'CI_AI', rawChoice = false, tieBreak = true },
 ) {
+  const definitionOf = oncePerPath(definition);
   const keyed = rows.map((row, index) => ({
     row,
     index,
     keys: specs.map((spec) =>
-      makeSortKey(valueOf(row, spec.path), { definition: definition(spec.path), rawChoice, lookupName }),
+      makeSortKey(valueOf(row, spec.path), { definition: definitionOf(spec.path), rawChoice, lookupName }),
     ),
     pk: tieBreak ? makeSortKey(row?.[mapping.idColumn], { definition: { dataverseType: 'primarykey' } }) : null,
   }));
@@ -1128,6 +1371,11 @@ export function sortRows(
 /* NOSONAR */ function aggregateValue(aggregate, rows, ctx) {
   if (aggregate.method === '$count') return rows.length;
   const values = rows.map((row) => ctx.pathValue(row, aggregate.path)).filter((value) => !isEmpty(scalar(value)));
+  if (aggregate.method === 'countdistinct') return distinctValues(values, ctx.settings?.collation).length;
+  // The page of a direct read answers 0 for a whole number without a value (dataverse-records.mjs nativeApplyPage).
+  if (ctx.nativeQuery && !values.length) return null;
+  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average'))
+    return numericAggregate(aggregate.method, values, ctx.pathDefinition(aggregate.path));
   const numbers = values.map((value) => Number(scalar(value))).filter(Number.isFinite);
   const definition = ctx.pathDefinition(aggregate.path),
     numericKind = fieldKind(definition),
@@ -1151,6 +1399,7 @@ export function sortRows(
       result = isExactNumeric(chosen) ? cloneStateData(chosen) : scalar(chosen);
       const date = typeof result === 'string' ? parseDateValue(result) : null;
       if (date && !date.dateOnly) result = new Date(date.ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      if (ctx.nativeQuery) result = extremeAggregate(result, definition);
       break;
     }
   }
@@ -1181,27 +1430,55 @@ function dateLikeGroupValue(properties, values, ctx) {
 
 function groupBuckets(properties, rows, ctx, valueOf) {
   const buckets = new Map();
+  const nameIndexed =
+    properties.length === 1 && properties[0].length === 1 && properties[0][0] === ctx.mapping?.nameColumn;
   for (const row of rows) {
     const values = properties.map((segments) => valueOf(row, segments));
     if (dateLikeGroupValue(properties, values, ctx)) unsupported("groupby with datetime values isn't supported.");
     // Buckets compare under the column collation, as $filter equality does (CI_AI by default).
     const signature = JSON.stringify(values.map((value) => equalityKey(value, ctx.settings?.collation ?? 'CI_AI')));
     if (!buckets.has(signature)) buckets.set(signature, { values, rows: [] });
-    buckets.get(signature).rows.push(row);
+    const bucket = buckets.get(signature);
+    bucket.rows.push(row);
+    // Values equal under the collation differ in text: the platform shows the last one it reads, and the first of a group
+    // on the primary name column, read from its index in key order (live cov2-cross collation-groupby).
+    if (ctx.nativeQuery && !nameIndexed) bucket.values = values;
   }
   if (!properties.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
   return buckets;
 }
 
+// A native query reads a filter step as the platform's condition tree.
+function applyFilterPredicate(step, ctx) {
+  return compileODataPredicate(ctx.nativeQuery ? conditionTree(step.ast) : step.ast, ctx.mapping, ctx);
+}
+
+function refuseDatetimeGroups(properties, ctx) {
+  for (const segments of properties) {
+    const definition = ctx.pathDefinition(segments);
+    if (fieldKind(definition) === 'datetime') unsupported("groupby with datetime values isn't supported.");
+  }
+}
+
+function joinedGroupRows(rows, properties, ctx) {
+  let current = rows;
+  for (const segments of properties)
+    if (segments.length > 1) current = current.filter((row) => ctx.joins(row, segments));
+  return current;
+}
+
 /** Apply $apply group/aggregate steps over already permission-filtered rows. */
-export function evaluateApply(steps, rows, ctx) {
+export function evaluateApply(steps, rows, context) {
+  const ctx = { ...context, pathDefinition: oncePerPath(context.pathDefinition) };
   let current = rows;
   let grouped = false;
+  // Of consecutive filter steps, the platform keeps only the last one.
+  if (ctx.nativeQuery)
+    steps = steps.filter((step, index) => step.kind !== 'filter' || steps[index + 1]?.kind !== 'filter');
   for (const step of steps) {
     if (step.kind === 'filter') {
       if (grouped) unsupported("filter after groupby or aggregate isn't supported");
-      const predicate = compileODataPredicate(step.ast, ctx.mapping, ctx);
-      current = current.filter(predicate);
+      current = current.filter(applyFilterPredicate(step, ctx));
       continue;
     }
     if (grouped) unsupported('Only one groupby or aggregate transformation is supported');
@@ -1213,10 +1490,9 @@ export function evaluateApply(steps, rows, ctx) {
     const keyOf = (segments) =>
       segments.length === 1 ? segments[0] : `${ctx.targetLogicalName(segments.slice(0, -1))}_${segments.at(-1)}`;
     const valueOf = (row, segments) => ctx.pathValue(row, segments);
-    for (const segments of properties) {
-      const definition = ctx.pathDefinition(segments);
-      if (fieldKind(definition) === 'datetime') unsupported("groupby with datetime values isn't supported.");
-    }
+    refuseDatetimeGroups(properties, ctx);
+    // A linked group column joins its table: a row without one is not grouped (live open20 account.000, apply.140).
+    if (ctx.nativeQuery) current = joinedGroupRows(current, properties, ctx);
     const buckets = groupBuckets(properties, current, ctx, valueOf);
     current = [...buckets.values()].map((bucket) => projectBucket(bucket, step, properties, ctx, keyOf));
     grouped = true;

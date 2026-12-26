@@ -65,7 +65,7 @@ test('a portal write stores a multi-select value in the canonical form the Datav
   await store.create('contacts', { hobbies: [2, 1] }, admin, portalWrite);
   assert.deepEqual(
     store.snapshot().tables.contact.map((row) => row.hobbies),
-    ['1,2', '2,1'],
+    ['1,2', '1,2'],
   );
 });
 
@@ -131,7 +131,7 @@ test('imported multiselect metadata round trips through the shared organization 
   });
   assert.equal(response.status, 201);
   const created = await response.json();
-  assert.equal(created.row.x_choices, '2,1');
+  assert.equal(created.row.x_choices, '1,2');
   const id = created.row.x_itemid;
   const invalid = await fetch(origin + '/_apps/api/tables/x_item/' + id, {
     method: 'PATCH',
@@ -182,7 +182,7 @@ test('the Dataverse Web API reads one multi-select wire value for a portal write
   const wire = store
     .snapshot()
     .tables.contact.map((row) => formatter.formatEntity(row, contact, { etag: false }).hobbies);
-  assert.deepEqual(wire, ['2,1', '2,1']);
+  assert.deepEqual(wire, ['1,2', '1,2']);
 });
 
 async function contactRowsByForm() {
@@ -204,7 +204,7 @@ test('a multi-select array reads as the comma string on the Web API, and a JSON 
     hobbyKeys(formatter.formatEntity(array, contact, { etag: false })),
     hobbyKeys(formatter.formatEntity(text, contact, { etag: false })),
   );
-  assert.equal(formatter.formatEntity(array, contact, { etag: false }).hobbies, '2,1');
+  assert.equal(formatter.formatEntity(array, contact, { etag: false }).hobbies, '1,2');
   const plain = formatter.formatEntity({ contactid: array.contactid, notes: [1, 2] }, contact, { etag: false });
   assert.deepEqual(plain.notes, [1, 2]);
 });
@@ -275,7 +275,7 @@ const withoutId = (out) => Object.fromEntries(Object.entries(out).filter(([key])
 
 test('the model-driven host reads an array-stored selection as the string-stored selection', async () => {
   const { text, array } = await selectionRows();
-  assert.deepEqual(multiSelectValues(text.hobbies), ['3', '1', '2']);
+  assert.deepEqual(multiSelectValues(text.hobbies), ['1', '2', '3']);
   assert.deepEqual(multiSelectValues(array.hobbies), multiSelectValues(text.hobbies));
 });
 
@@ -290,9 +290,9 @@ test('the organisation service attribute of an array-stored selection equals the
     });
   assert.deepEqual(entry(array), entry(text));
   assert.deepEqual(entry(text).Value, [
-    { Value: 3, ExtensionData: {} },
     { Value: 1, ExtensionData: {} },
     { Value: 2, ExtensionData: {} },
+    { Value: 3, ExtensionData: {} },
   ]);
 });
 
@@ -380,12 +380,12 @@ test('a SOAP RetrieveMultiple returns the same selection value for an array-stor
     soapExecute('RetrieveMultipleRequest', 'RetrieveMultiple', [soapPair('Query', contactQuery)]),
   );
   assert.equal(res.status, 200, res.body);
-  const values = [...res.body.matchAll(/<b:key>hobbies<\/b:key><b:value i:type="([^"]+)">([^<]*)<\/b:value>/g)].map(
-    (match) => [match[1], match[2]],
+  const values = [...res.body.matchAll(/<b:key>hobbies<\/b:key><b:value i:type="([^"]+)">(.*?)<\/b:value>/g)].map(
+    ([, type, options]) => [type, [...options.matchAll(/<a:Value>([^<]*)<\/a:Value>/g)].map((match) => match[1])],
   );
   assert.deepEqual(values, [
-    ['c:string', '3,1,2'],
-    ['c:string', '3,1,2'],
+    ['x9:OptionSetValueCollection', ['1', '2', '3']],
+    ['x9:OptionSetValueCollection', ['1', '2', '3']],
   ]);
 });
 
@@ -404,7 +404,7 @@ test('a Liquid entity exposes an array-stored selection as the string-stored sel
   const { text, array } = await selectionRows();
   const multiSelect = choiceColumnsOf({ entities: { contact: { fields: threeChoices.fields } } }, 'contact');
   const shown = (row) => formatOutput(liquidRecord(row, undefined, { multiSelect }).hobbies);
-  assert.equal(shown(text), '3,1,2');
+  assert.equal(shown(text), '1,2,3');
   assert.equal(shown(array), shown(text));
 });
 

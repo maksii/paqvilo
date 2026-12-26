@@ -286,7 +286,7 @@ test('actual model-driven CLI switches declared references with caution, mapping
       await host.locator('.wrap.open').waitFor();
     };
     await open();
-    const selector = page.getByLabel('Portal / environment', { exact: true });
+    const selector = page.getByLabel('App / environment', { exact: true });
     assert.deepEqual(await selector.locator('option').allTextContents(), [
       'Invented app @ development',
       'Invented app @ review',

@@ -257,8 +257,12 @@ function gitEnvironment() {
 }
 
 function checkSample(files, { allowStale = false } = {}) {
-  if (!fs.existsSync(path.join(files.sample, '.git')) || !fs.lstatSync(path.join(files.sample, '.git')).isDirectory())
-    throw new Error('SDK sample checkout is missing or is an external worktree. Run ci:prepare --sdk.');
+  const marker = path.join(files.sample, '.git');
+  if (!fs.existsSync(marker)) throw new Error('SDK sample checkout is missing. Run npm run ci:sdk:prepare.');
+  if (!fs.lstatSync(marker).isDirectory())
+    throw new Error(
+      'Move the external checkout out of .paqvilo/sdk-gates/PowerApps-Samples before running npm run ci:sdk:prepare.',
+    );
   const git = (args) => probe('git', gitArguments(files, args), { env: gitEnvironment() });
   if (fs.realpathSync.native(git(['rev-parse', '--show-toplevel'])) !== fs.realpathSync.native(files.sample))
     throw new Error('SDK sample repository root does not match the owned fixture.');
@@ -271,7 +275,7 @@ function checkSample(files, { allowStale = false } = {}) {
 }
 
 function checkPython(files, expected) {
-  if (!fs.existsSync(files.python)) throw new Error('SDK CPython 3.15 venv missing. Run ci:prepare --sdk.');
+  if (!fs.existsSync(files.python)) throw new Error('SDK CPython 3.15 venv missing. Run npm run ci:sdk:prepare.');
   return JSON.parse(probe(files.python, ['-I', '-c', pythonInventory, JSON.stringify(expected)]));
 }
 
@@ -340,10 +344,10 @@ export function requireSdkSample(root) {
 export function requireSdkFixtures(root) {
   const files = layout(root);
   const expected = requirements(files);
-  if (!fs.existsSync(files.receipt)) throw new Error('SDK preparation receipt missing. Run ci:prepare --sdk.');
+  if (!fs.existsSync(files.receipt)) throw new Error('SDK preparation receipt missing. Run npm run ci:sdk:prepare.');
   const receipt = JSON.parse(fs.readFileSync(files.receipt, 'utf8'));
   if (receipt.lock !== digest(files.lock) || receipt.direct !== digest(files.direct))
-    throw new Error('SDK preparation receipt is stale. Run ci:prepare --sdk.');
+    throw new Error('SDK preparation receipt is stale. Run npm run ci:sdk:prepare.');
   checkPython(files, expected);
   probe(files.python, ['-I', '-m', 'pip', 'check']);
   checkSample(files);

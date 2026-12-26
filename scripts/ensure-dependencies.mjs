@@ -301,7 +301,14 @@ function readOptions() {
   } catch (error) {
     if (process.argv.includes('--json'))
       console.log(
-        JSON.stringify({ schemaVersion: 1, command: 'setup', offline: true, ready: false, error: error.message }),
+        JSON.stringify({
+          schemaVersion: 1,
+          command: 'setup',
+          offline: true,
+          ok: false,
+          ready: false,
+          error: error.message,
+        }),
       );
     else console.error(`paqvilo: ${error.message}; use --check for an offline readiness check.`);
     return { error };
@@ -363,7 +370,8 @@ export function withNpmInstallLock(directory, install) {
   let created;
   try {
     fs.writeFileSync(descriptor, contents);
-    created = fs.fstatSync(descriptor);
+    // Windows file IDs can exceed the precision of a JavaScript number.
+    created = fs.fstatSync(descriptor, { bigint: true });
   } finally {
     fs.closeSync(descriptor);
   }
@@ -397,7 +405,7 @@ function removeInstallLock(directory, lock, created, contents) {
   const descriptor = fs.openSync(moved, 'r');
   let owned;
   try {
-    const current = fs.fstatSync(descriptor);
+    const current = fs.fstatSync(descriptor, { bigint: true });
     owned =
       current.isFile() &&
       current.dev === created.dev &&
@@ -463,6 +471,7 @@ async function main() {
     schemaVersion: 1,
     command: 'setup',
     offline: Boolean(options.check),
+    ok: result.ready && prerequisites.ready,
     ready: result.ready && prerequisites.ready,
     dependencies: result,
     prerequisites,

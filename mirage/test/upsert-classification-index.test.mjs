@@ -27,8 +27,12 @@ const SETTINGS = {
   users: [{ objectId: OID, upn: 'admin@example.test', displayName: 'Admin', roles: ['System Administrator'] }],
 };
 const gid = (n) => `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`;
+// Targets are typed and name their row by alternate key, as the recorded native requests do (live open12 key.link.existingPair;
+// an untyped @odata.id-only target is refused, open4 UpsertMultiple.id).
+const TYPE = 'Microsoft.Dynamics.CRM.x_item';
 const requestTargets = (count = 64) =>
   Array.from({ length: count }, (_, i) => ({
+    '@odata.type': TYPE,
     '@odata.id': `x_items(x_code='K${i}')`,
     x_name: `changed-${i}`,
   }));
@@ -139,7 +143,12 @@ for (const collation of ['CI_AI', 'CI_AS']) {
       targets: () => {
         const ts = requestTargets();
         for (let i = 48; i < ts.length; i++)
-          ts[i] = { '@odata.id': `x_items(x_code='NEW${i}')`, x_code: `NEW${i}`, x_name: `new-${i}` };
+          ts[i] = {
+            '@odata.type': TYPE,
+            '@odata.id': `x_items(x_code='NEW${i}')`,
+            x_code: `NEW${i}`,
+            x_name: `new-${i}`,
+          };
         return ts;
       },
     });
@@ -159,7 +168,10 @@ for (const collation of ['CI_AI', 'CI_AS']) {
   });
 }
 
-test('duplicate targets retain the same early error', async () => {
+// @test-kind observation: live open12 key.link.existingPair (and earlier actions.047): two Targets naming one existing key
+// answer 204 and the row keeps the first target's values; open12 key.link.newPair: two naming one new key fail the whole
+// request on the unique constraint (400 0x80073002), so nothing is written.
+test('duplicate targets keep the first write of an existing key and fail together on a new one', async () => {
   const result = await compare(null, {
     targets: () => {
       const ts = requestTargets();
@@ -167,14 +179,24 @@ test('duplicate targets retain the same early error', async () => {
       return ts;
     },
   });
-  dataError(result, {
-    code: 'InvalidRequest',
-    message: 'Duplicate key in Targets.',
-    details: { innerCode: '0x80040203' },
+  success(result);
+  assert.deepEqual(result.first.rows.slice(0, 2), [
+    { id: gid(1), code: 'K0', name: 'changed-0' },
+    { id: gid(2), code: 'K1', name: 'old-1' },
+  ]);
+  const fresh = await compare(null, {
+    targets: () => {
+      const ts = requestTargets();
+      ts[0]['@odata.id'] = ts[1]['@odata.id'] = "x_items(x_code='NEW')";
+      return ts;
+    },
   });
+  // The native wording (0x80073002) is the Web API reader's; this handler-level call answers the key violation.
+  assert.equal(fresh.first.error?.name, 'DataError', String(fresh.first.error));
+  assert.match(fresh.first.error.message, /^Entity Key x_item_code violated\./);
   assert.ok(
-    summary(result.a).every((row, i) => row.name === `old-${i}`),
-    'classification error writes no targets',
+    summary(fresh.a).every((row, i) => row.name === `old-${i}`),
+    'the failed request writes no targets',
   );
 });
 
@@ -538,7 +560,12 @@ for (const collation of ['CI_AI', 'CI_AS']) {
         const ts = requestTargets(ACTIVE_COUNT);
         for (let i = 0; i < EXISTING_COUNT; i++) ts[i]['@odata.id'] = `x_items(x_code='k${i}')`;
         for (let i = EXISTING_COUNT; i < ts.length; i++)
-          ts[i] = { '@odata.id': `x_items(x_code='NEW${i}')`, x_code: `NEW${i}`, x_name: `new-${i}` };
+          ts[i] = {
+            '@odata.type': TYPE,
+            '@odata.id': `x_items(x_code='NEW${i}')`,
+            x_code: `NEW${i}`,
+            x_name: `new-${i}`,
+          };
         return ts;
       },
     });

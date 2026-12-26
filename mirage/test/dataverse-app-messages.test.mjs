@@ -110,6 +110,14 @@ describe('report messages', () => {
     assert.equal(response.json.HistoryLimit, 0);
   });
 
+  // @test-kind observation: operations-functions GetReportHistoryLimit.report.empty.absent names the table by its schema name
+  it('GetReportHistoryLimit refuses an absent report naming the table Report', async () => {
+    const absent = '0f0e0d0c-0b0a-4909-8807-060504030201';
+    const response = await request('admin', 'GET', `reports(${absent})/Microsoft.Dynamics.CRM.GetReportHistoryLimit()`);
+    assert.equal(response.status, 404, response.text);
+    assert.match(response.json.error.message, new RegExp(`^Entity 'Report' With Id = ${absent} Does Not Exist`));
+  });
+
   it('SetReportRelated stores the categories of the report for an admin', async () => {
     const response = await request('admin', 'POST', 'SetReportRelated', {
       ReportId: reportId,
@@ -157,5 +165,52 @@ describe('report messages', () => {
     assert.equal(response.status, 403, response.text);
     assert.equal(response.json.error.code, direct.json.error.code);
     assert.deepEqual(categories(), before);
+  });
+
+  // @test-kind contract: RemoveAppComponents takes the component references that AddAppComponents takes; another match than by id and type is not captured
+  it('RemoveAppComponents removes what AddAppComponents added, by the same reference, from that app only', async () => {
+    const id = (n) => `13131313-1313-4131-8131-${String(n).padStart(12, '0')}`;
+    const typed = (table) => ({ '@odata.type': `Microsoft.Dynamics.CRM.${table}` });
+    const references = [
+      ['a view', { ...typed('savedquery'), savedqueryid: id(1) }],
+      ['a form', { ...typed('systemform'), formid: id(2) }],
+      ['a flow', { ...typed('workflow'), workflowid: id(3) }],
+    ];
+    await store.transact(() => {
+      const { tables } = store.state;
+      (tables.savedquery ??= []).push({ savedqueryid: id(1), name: 'Invented view', returnedtypecode: 'account' });
+      (tables.systemform ??= []).push({ formid: id(2), name: 'Invented form', objecttypecode: 'account' });
+      (tables.workflow ??= []).push({ workflowid: id(3), name: 'Invented flow', category: 5 });
+    });
+    const appId = async (name) => {
+      const app = { name, uniquename: `x_${name}`, webresourceid: '7a000000-0000-4000-8000-000000000001' };
+      const created = await request('admin', 'POST', 'appmodules', app);
+      assert.equal(created.status, 201, created.text);
+      return created.json.appmoduleid;
+    };
+    const [first, second] = [await appId('first'), await appId('second')];
+    const send = async (message, AppId, Components) => {
+      const answer = await request('admin', 'POST', message, { AppId, Components });
+      assert.equal(answer.status, 204, `${message}: ${answer.text}`);
+    };
+    const components = async (app) =>
+      (await request('admin', 'GET', `RetrieveAppComponents(AppModuleId=${app})`)).json.value.map(
+        (row) => row.objectid,
+      );
+    const every = references.map(([, reference]) => reference);
+    for (const app of [first, second]) await send('AddAppComponents', app, every);
+    assert.equal((await components(first)).length, 3);
+    for (const [index, [what, reference]] of references.entries()) {
+      await send('RemoveAppComponents', first, [reference]);
+      assert.deepEqual((await components(first)).sort(), [1, 2, 3].slice(index + 1).map(id), what);
+    }
+    assert.equal((await components(second)).length, 3, 'the other app keeps its components');
+
+    // The reference shape {"@odata.id"}, a component of another type with that id, and a plain objectid.
+    await send('RemoveAppComponents', second, [{ '@odata.id': `savedqueries(${id(1)})` }]);
+    await send('RemoveAppComponents', second, [{ ...typed('savedquery'), savedqueryid: id(2) }]);
+    assert.deepEqual((await components(second)).sort(), [2, 3].map(id));
+    await send('RemoveAppComponents', second, [{ objectid: id(2) }]);
+    assert.deepEqual((await components(second)).sort(), [id(3)]);
   });
 });

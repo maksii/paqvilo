@@ -666,7 +666,7 @@ test('background outlines exclude descendants of clipped ancestors while manual 
   // Initial pointer events may legitimately outline the document separately from background candidates.
   await page.mouse.move(0, 0);
   await page.locator('#paqvilo-xray .hover').waitFor();
-  // Every paint replaces the background marks: read them and the field in one step, so no paint falls between.
+  // Read the field and its current outlines in one step, so no paint falls between.
   const outlines = await page.evaluate(() => {
     const box = (node) => {
       const { x, y, width, height } = node.getBoundingClientRect();
@@ -720,6 +720,14 @@ test('X-ray details expose PCF bindings and Web API context with consistent togg
             fields: [{ name: 'title' }],
             ref: 'View.xml',
           },
+          {
+            name: 'archive',
+            resolved: true,
+            entity: 'fx_item',
+            viewName: 'Archived items',
+            fields: [{ name: 'title' }, { name: 'date' }],
+            ref: 'Archive.xml',
+          },
         ],
       },
     ],
@@ -768,7 +776,7 @@ test('X-ray details expose PCF bindings and Web API context with consistent togg
     'Matched by schema name',
     'Widget.js',
     'Active items',
-    '1 columns',
+    'Archived items',
     '/_api/fx_items',
     'Requested by this page',
     'Column: title',
@@ -783,6 +791,11 @@ test('X-ray details expose PCF bindings and Web API context with consistent togg
     '[disabled] handler.js: handleTitle',
   ])
     assert.ok(text.includes(expected), expected);
+  const datasets = xray.locator('.pcf-context .binding .note');
+  assert.deepEqual(await datasets.allTextContents(), [
+    'fx_item · Active items · 1 column',
+    'fx_item · Archived items · 2 columns',
+  ]);
   assert.doesNotMatch(text, /PRIVATE_PARAMETER_SENTINEL/);
   assert.notEqual(await xray.locator('[data-inspection-evidence]').getAttribute('data-owner-status'), 'exact');
   await xray.getByRole('combobox', { name: 'Highlight layer' }).selectOption('data');

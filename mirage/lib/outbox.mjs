@@ -3,10 +3,11 @@
 // Attachment bytes go to an optional storage provider (put/delete); rows keep metadata and the storage key, never bytes.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { realNow, stampMs, systemClock } from './runtime-clock.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { outboxSettings } from './outbox-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 export const OUTBOX_TABLE = 'paqvilo_outboxentry';
 const ID = 'paqvilo_outboxentryid';
@@ -121,7 +122,9 @@ export function createOutbox({
     return store.state.tables[OUTBOX_TABLE];
   };
   const write = (fn, nested) => store.transact(() => fn(seed()), { incremental: true, nested });
-  const view = ({ [ID]: id, ...rest }) => structuredClone({ id, ...rest });
+  const view = ({ [ID]: id, ...rest }) => cloneStateData({ id, ...rest });
+  const listRow = ({ [ID]: id, to, channel, subject, createdOn, state, correlationId }) =>
+    structuredClone({ id, to, channel, subject, createdOn, state, correlationId });
   const dropBytes = async (keys) => {
     for (const key of keys) await storage?.delete(key).catch(() => {});
   };
@@ -234,7 +237,7 @@ export function createOutbox({
         for (const key of flight) inFlight.delete(key);
       }
     },
-    list({ correlationId, channel, since } = {}) {
+    list({ correlationId, channel, since, summary = false } = {}) {
       const after = sinceMs(since);
       return rowsOf()
         .filter(
@@ -243,7 +246,7 @@ export function createOutbox({
             (channel == null || row.channel === channel) &&
             (after == null || Date.parse(row.createdOn) >= after),
         )
-        .map(view);
+        .map(summary ? listRow : view);
     },
     get(entryId) {
       const row = rowsOf().find((candidate) => candidate[ID] === entryId);
@@ -299,11 +302,11 @@ export function createOutbox({
  */
 export async function waitForOutbox(outbox, predicate, { timeoutMs = 5000, clock } = {}) {
   const startReal = Date.now(),
-    startClock = clock ? +clock.now() : null;
+    startClock = clock ? realNow(clock) : null;
   for (;;) {
     const match = outbox.list().find(predicate);
     if (match) return match;
-    const elapsed = Math.max(Date.now() - startReal, clock ? +clock.now() - startClock : 0);
+    const elapsed = Math.max(Date.now() - startReal, clock ? realNow(clock) - startClock : 0);
     if (elapsed >= timeoutMs)
       throw new DataError(`No outbox entry matched within ${timeoutMs} ms`, 408, 'OutboxTimeout');
     await new Promise((resolve) => setTimeout(resolve, 20));

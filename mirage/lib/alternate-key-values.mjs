@@ -1,7 +1,7 @@
 import { DataError } from './data-error.mjs';
-import { foldText, fieldKind, parseDateValue, guidKey } from './dataverse-values.mjs';
+import { foldText, padless, fieldKind, parseDateValue, guidKey } from './dataverse-values.mjs';
 import { decimalParts } from './exact-numeric.mjs';
-import { readRecordValues } from './record-tables.mjs';
+import { pagedRecordsOf, readRecordValues } from './record-tables.mjs';
 
 const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value ?? value) : value);
 const field = (row, name) => {
@@ -49,7 +49,7 @@ const knownScalar = (raw, kind) => {
   const known = knownScalar(raw, kind);
   if (known !== undefined) return known;
   return foldText(
-    String(typeof scalar(value) === 'boolean' ? Number(scalar(value)) : scalar(value)).replace(
+    padless(typeof scalar(value) === 'boolean' ? Number(scalar(value)) : scalar(value)).replace(
       /^([({])([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})([)}])$/i,
       (match, opening, valueText, closing) => {
         if ((opening === '{' && closing === '}') || (opening === '(' && closing === ')')) return valueText;
@@ -91,25 +91,59 @@ export const duplicateAlternateKey = (key, attributes, values) =>
     { innerCode: '0x80040237' },
   );
 
-/** Linear offline preflight over the final additive rows, before a caller can save them. */
-export function assertDatasetAlternateKeys(mappings, tables, selected, collation = 'CI_AI') {
+const awaitingActivation = (key) =>
+  key.source && key.indexStatus === undefined && !key.builtIn && key.attributes?.length;
+
+// A slice replaces patched rows and appends inserts. Keep the original rows for Solution keys awaiting
+// activation so the installer can report pre-existing duplicates exactly as it does for a standalone preset.
+export function snapshotSolutionKeys(state, selected) {
+  const seeds = new Map();
+  for (const table of selected) {
+    const mapping = state.mappings[table];
+    const keys = mapping?.alternateKeys?.filter(awaitingActivation);
+    const rows = state.tables[table];
+    if (keys?.length && rows?.length)
+      seeds.set(table, { mapping, keys, rows: pagedRecordsOf(rows)?.fork() ?? rows.slice() });
+  }
+  return seeds;
+}
+
+const rowIdentity = (row, mapping, table) => alternateKeyScalar(row[mapping.idColumn ?? `${table}id`], 'CI_AS');
+
+// Only inspect the snapshot on a collision. Both rows must already have had this exact normalized tuple.
+function originalTuples(seed, key, table, collation) {
+  const tuples = new Map();
+  if (!awaitingActivation(key) || !seed?.keys.some((entry) => entry.name === key.name && entry.source === key.source))
+    return tuples;
+  const keyOf = alternateKeyOf(key.attributes, collation, alternateKeyKinds(seed.mapping, key.attributes));
+  for (const row of readRecordValues(seed.rows)) tuples.set(rowIdentity(row, seed.mapping, table), keyOf(row));
+  return tuples;
+}
+
+/** Linear preflight over the final additive rows, before a caller can save them. */
+export function assertDatasetAlternateKeys(mappings, tables, selected, collation = 'CI_AI', seeds) {
   for (const table of selected) {
     const mapping = Object.hasOwn(mappings, table) ? mappings[table] : {};
     const rows = Object.hasOwn(tables, table) ? tables[table] : [];
-    for (const key of activeAlternateKeys(mapping)) assertTableKey(mapping, table, rows, key, collation);
+    for (const key of activeAlternateKeys(mapping))
+      assertTableKey(mapping, table, rows, key, collation, seeds?.get(table));
   }
 }
 
-function assertTableKey(mapping, table, rows, key, collation) {
+function assertTableKey(mapping, table, rows, key, collation, seed) {
   const attributes = alternateKeyAttributes(key),
     keyOf = alternateKeyOf(attributes, collation, alternateKeyKinds(mapping, attributes)),
     seen = new Map();
+  let original;
   for (const row of readRecordValues(rows)) {
     const tuple = keyOf(row);
     if (tuple === null) continue;
-    const identity = alternateKeyScalar(row[mapping.idColumn ?? `${table}id`], 'CI_AS');
-    if (seen.has(tuple) && seen.get(tuple) !== identity)
-      throw duplicateAlternateKey(key, attributes, alternateKeyValues(row, attributes));
+    const identity = rowIdentity(row, mapping, table);
+    if (seen.has(tuple) && seen.get(tuple) !== identity) {
+      original ??= originalTuples(seed, key, table, collation);
+      if (original.get(seen.get(tuple)) !== tuple || original.get(identity) !== tuple)
+        throw duplicateAlternateKey(key, attributes, alternateKeyValues(row, attributes));
+    }
     seen.set(tuple, identity);
   }
 }

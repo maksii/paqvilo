@@ -39,6 +39,7 @@ export const runtimeEntries = [
   'mirage/lib/jquery-migrate-compat.js',
   'mirage/lib/jquery-blockui-compat.js',
   'mirage/lib/footer-spacing-compat.js',
+  'mirage/lib/footer-overlap-check.js',
   'mirage/lib/fileuploadcontrol-compat.js',
   'mirage/lib/entitylist-map-compat.js',
   'mirage/lib/entitylist-calendar-compat.js',
@@ -51,6 +52,8 @@ export const runtimeEntries = [
   'mirage/lib/code-apps-client.js',
   'mirage/lib/code-apps-vite.mjs',
   'mirage/lib/code-apps-workbench.js',
+  'mirage/lib/client-telemetry-compat.js',
+  'lense/child-groups-watchdog.mjs',
   'lense/code-app-dev-wrapper.mjs',
   'mirage/lib/bootstrap-plugins-compat.js',
   'mirage/lib/model-driven/app.mjs',
@@ -79,10 +82,13 @@ export const runtimeEntries = [
   'mirage/enrich-reference.mjs',
   'mirage/reference-parity.mjs',
   'mirage/query-inventory.mjs',
+  'mirage/functions-host.mjs',
   'mirage/verify.mjs',
   'mirage/verify-storage.mjs',
   'mirage/capture-shell.mjs',
   'mirage/trace.mjs',
+  'mirage/operations.mjs',
+  'mirage/time.mjs',
   'mirage/lib/persona-chooser-client.mjs',
   'mirage/dataverse-parity.mjs',
   'mirage/lib/sharepoint-contract.mjs',
@@ -105,6 +111,7 @@ export const testEntries = [
   'mirage/test-volume/*.test.mjs',
   // Independently spawned synthetic workers/volume commands use filesystem URLs.
   'mirage/test-sdk/cert-auth/msal-child.mjs',
+  'mirage/test-sdk/tds/identity-child.mjs',
   'mirage/test-volume/state-storage.mjs',
 ];
 export const ignored = [

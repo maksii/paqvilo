@@ -6,6 +6,9 @@ import { orderedMap } from '../../lense/async-map.mjs';
 import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants } from './solution-xml.mjs';
 import { inspectFlowDefinition, inspectFlowTrigger } from './flow-runtime.mjs';
+import { operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
+import { expectedKeys } from './close-matches.mjs';
+import { writesTarget, writesTargets } from './plugin-single-multiple.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -81,9 +84,11 @@ async function readSolutionComponent(root, folder, websiteId) {
   const xmlSource = await readLocalFile(file, { root, maxBytes: 1024 * 1024, encoding: 'utf8' });
   const xml = parseSolutionXml(xmlSource);
   const type = Number(childText(xml, 'powerpagecomponenttype'));
-  if (![33, 35].includes(type) || Number(childText(xml, 'statecode') ?? 0) !== 0) return null;
+  const active = Number(childText(xml, 'statecode') ?? 0) === 0;
+  if (type !== 35 && !(type === 33 && active)) return null;
   const site = child(xml, 'powerpagesiteid');
   if (canonical(site?.text.trim() || descendants(site, 'powerpagesiteid')[0]?.text) !== websiteId) return null;
+  if (!active) return { kind: 'serverLogics', inactive: canonical(xml.attrs.powerpagecomponentid) };
   const content = JSON.parse(childText(xml, 'content') || '{}');
   const field = (name) => content[Object.keys(content).find((key) => key.toLowerCase() === name.toLowerCase())];
   const record = {
@@ -122,20 +127,29 @@ async function readSolutionComponent(root, folder, websiteId) {
     );
     for (const outcome of outcomes) {
       if (!outcome.ok) throw outcome.error;
-      if (outcome.value) result[outcome.value.kind].push(outcome.value.record);
+      if (!outcome.value) continue;
+      const { kind, record, inactive } = outcome.value;
+      // A later layer that deactivates a server logic also ends the active copy of an earlier one.
+      if (inactive) result[kind] = result[kind].filter((earlier) => earlier.id !== inactive);
+      else result[kind].push(record);
     }
   }
   return result;
 }
 
-/** Source portal records win over same-id solution copies; distinct operations stay distinct. */
+/**
+ * Source portal records win over same-id solution copies, a deactivated server logic included; distinct operations stay
+ * distinct.
+ */
 export function withSolutionOperations(portal, supplementary) {
+  const inactive = new Set((portal.inactiveServerLogicIds ?? []).map(canonical));
   const merge = (kind) => [
     ...new Map(
       [...(supplementary?.[kind] ?? []), ...(portal[kind] ?? [])].map((record) => [canonical(record.id), record]),
     ).values(),
   ];
-  return { ...portal, serverLogics: merge('serverLogics'), cloudFlows: merge('cloudFlows') };
+  const serverLogics = merge('serverLogics').filter((record) => !inactive.has(canonical(record.id)));
+  return { ...portal, serverLogics, cloudFlows: merge('cloudFlows') };
 }
 
 /** `connections` lists every connector call (actions and a Dataverse trigger) with its resolved binding.
@@ -152,6 +166,7 @@ function flowContract(workflow, steps = {}, { connectors, principal } = {}) {
   return {
     ...contract,
     trigger,
+    ...(principal?.unresolved ? { identityError: principal.unresolved } : {}),
     activation: workflow?.activation ?? null,
     supported: trigger.supported && contract.supported && (trigger.kind !== 'dataverse' || workflow?.active === true),
     inputSchema: triggers.find((trigger) => trigger.type === 'Request')?.inputs?.schema ?? null,
@@ -278,7 +293,13 @@ export function operationCatalogue({
 const mockMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const mockName = (value) => typeof value === 'string' && /^[a-z][a-z0-9_]*$/i.test(value);
 const mockGuid = (value) => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
-const mockKeys = (value, keys) => mockMap(value) && Object.keys(value).every((key) => keys.includes(key));
+// Whether `value` is an object of a mock. A key that its shape does not take is refused by name.
+function mockKeys(value, keys) {
+  if (!mockMap(value)) return false;
+  const unknown = Object.keys(value).find((key) => !keys.includes(key));
+  if (unknown !== undefined) fail(`Plugin mock has an unknown key '${unknown}'${expectedKeys(keys)}.`);
+  return true;
+}
 function validateMockValues(value, depth = 0) {
   if (depth > 64) fail('Plugin mock values exceed local nesting bounds.');
   if (!value || typeof value !== 'object') return;
@@ -479,14 +500,14 @@ function validateMockStage(body, step) {
   const operation = String(step.message ?? '').toLowerCase(),
     pre = [10, 20].includes(step.stage);
   let extra = [];
-  if (['create', 'update'].includes(operation) && (pre || step.stage === 40)) extra = ['target'];
-  else if (['createmultiple', 'updatemultiple'].includes(operation) && (pre || step.stage === 40)) extra = ['targets'];
+  if (writesTarget(operation) && (pre || step.stage === 40)) extra = ['target'];
+  else if (writesTargets(operation) && (pre || step.stage === 40)) extra = ['targets'];
   else if (operation === 'retrievemultiple')
     extra = [...(pre || step.stage === 40 ? ['query'] : []), ...(step.stage === 40 ? ['collection'] : [])];
   else if (operation === 'retrieve' && step.stage === 40) extra = ['entityResult'];
   const allowed = new Set(['error', ...extra]);
   if (Object.keys(body).some((key) => !allowed.has(key)))
-    fail('Plugin mock results do not match this source message/stage.');
+    fail(`Plugin mock results do not match this source message/stage${expectedKeys(allowed)}.`);
 }
 
 function validatePluginMockBody(body, step) {
@@ -509,12 +530,32 @@ function validatePluginMockBody(body, step) {
   if (step) validateMockStage(body, step);
 }
 
-export function validateOperationOverrides(overrides, { pluginStep } = {}) {
+/** Runs `check`; a refusal then starts with the `field` it is about, when one is given. */
+export function withField(field, check) {
+  try {
+    return check();
+  } catch (error) {
+    if (field) error.message = `${field}: ${error.message}`;
+    throw error;
+  }
+}
+
+// `at` names the setting that holds the map; every refusal then says which entry of it is wrong.
+export function validateOperationOverrides(overrides, { pluginStep, at } = {}) {
   if (overrides === undefined) return;
   if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))
-    fail('operations must map discovered operation keys to local configurations.');
+    fail((at ?? 'operations') + ' must map discovered operation keys to local configurations.');
   if (Object.keys(overrides).length > 1000) fail('Too many local operation configurations.');
-  for (const [key, value] of Object.entries(overrides)) validateOperationOverride(key, value, pluginStep);
+  for (const [key, value] of Object.entries(overrides)) {
+    const problem = operationKeyProblem(key);
+    if (problem)
+      fail(
+        at
+          ? `${at}.${shownOperationKey(key)} ${problem}`
+          : `Invalid operation key '${shownOperationKey(key)}': it ${problem}`,
+      );
+    withField(at && `${at}.${key}`, () => validateOperationOverride(key, value, pluginStep));
+  }
 }
 
 function validateFlowSteps(key, steps) {
@@ -526,6 +567,7 @@ function validateFlowSteps(key, steps) {
     Object.keys(steps).length > 250
   )
     fail('Flow steps must map exact action paths to at most 250 choices.');
+  const fields = ['mode', 'status', 'outputs'];
   for (const [action, choice] of Object.entries(steps)) {
     if (
       !action ||
@@ -534,26 +576,21 @@ function validateFlowSteps(key, steps) {
       typeof choice !== 'object' ||
       Array.isArray(choice) ||
       !['exported', 'mock', 'disabled'].includes(choice.mode) ||
-      Object.keys(choice).some((k) => !['mode', 'status', 'outputs'].includes(k)) ||
+      Object.keys(choice).some((k) => !fields.includes(k)) ||
       (choice.status !== undefined && !['Succeeded', 'Failed', 'Skipped', 'TimedOut'].includes(choice.status))
     )
-      fail('Invalid flow action configuration.');
+      fail(`Invalid flow action configuration${expectedKeys(fields)}.`);
   }
 }
 
 /* NOSONAR */ function validateOperationOverride(key, value, pluginStep) {
-  if (!/^(server-logic|cloud-flow|plugin-step):[^\s]{1,250}$/.test(key)) fail('Invalid operation key.');
   if (!value || typeof value !== 'object' || Array.isArray(value))
     fail('An operation configuration must be an object.');
-  if (!['placeholder', 'mock', 'exported', 'handler', 'disabled', 'clr'].includes(value.mode))
-    fail('Operation mode must be placeholder, mock, exported, handler, disabled or clr.');
-  if (value.mode === 'clr' && !key.startsWith('plugin-step:')) fail('CLR mode applies only to plugin steps.');
-  if (key.startsWith('plugin-step:') && value.mode === 'exported')
-    fail(
-      'Plugin steps do not use exported mode. Select clr for an explicitly trusted original .NET assembly, handler for a trusted project model, mock, or disabled.',
-    );
-  if (Object.keys(value).some((name) => !['mode', 'status', 'body', 'steps', 'activation'].includes(name)))
-    fail('Unknown operation configuration field.');
+  const refused = operationModeProblem(key, value.mode);
+  if (refused) fail(refused);
+  const fields = ['mode', 'status', 'body', 'steps', 'activation'];
+  const unknown = Object.keys(value).find((name) => !fields.includes(name));
+  if (unknown !== undefined) fail(`Unknown operation configuration field '${unknown}'${expectedKeys(fields)}.`);
   if (value.activation !== undefined && (!key.startsWith('cloud-flow:') || value.activation !== 'local-enabled'))
     fail('Explicit local activation applies only to imported cloud flows.');
   if (value.steps !== undefined) validateFlowSteps(key, value.steps);

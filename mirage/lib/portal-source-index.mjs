@@ -3,13 +3,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { componentIdentity, componentContent } from '../../lense/portal-model.mjs';
-import { portalField, effectiveSnippetRecords } from './importer.mjs';
+import { portalField } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
+import { runInSteps } from './cooperative.mjs';
+import { isPagesModule } from './pages-profile-module.mjs';
+import { hasWebFileSource, webFileSourceName } from './web-file-source.mjs';
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 const configurationGuards = new WeakMap();
 const trustedProfileFiles = new WeakMap();
+// Values a pages module computed, and web files whose bytes a profile holds: the file holds no text to open or edit for them.
+const computedValues = new WeakSet();
 const norm = (value) =>
   String(value?.id ?? value ?? '')
     .replace(/[{}]/g, '')
@@ -46,7 +52,7 @@ const localizedValues = (value) => {
   }
 };
 
-function sourceFieldOrigin(record, field, portal, fieldBodies) {
+function sourceFieldOrigin(record, field, { portal, fieldBodies, absent }) {
   if (Object.hasOwn(record?._fieldOrigins ?? {}, field)) return record._fieldOrigins[field];
   const profileFile = record?._profileSourceFiles?.[field],
     file = profileFile ?? record?._file;
@@ -66,9 +72,9 @@ function sourceFieldOrigin(record, field, portal, fieldBodies) {
         // Most fields have no sidecar: one stat instead of a failing guarded read.
         fieldBodies.set(
           sidecar,
-          fs.existsSync(sidecar)
-            ? readLocalFileSync(sidecar, { root: portal.sourceDir, maxBytes: 8 * 1024 * 1024, encoding: 'utf8' })
-            : null,
+          absent(sidecar)
+            ? null
+            : readLocalFileSync(sidecar, { root: portal.sourceDir, maxBytes: 8 * 1024 * 1024, encoding: 'utf8' }),
         );
       } catch {
         fieldBodies.set(sidecar, null);
@@ -82,11 +88,11 @@ function sourceFieldOrigin(record, field, portal, fieldBodies) {
 
 function addPortalSource(context, record, field, text, extra = {}) {
   if (typeof text !== 'string' || !record?.id) return null;
-  const { portal, profileId, lcid, sources, records, identityDiagnostics } = context;
+  const { portal, profileId, lcid, sources, records, identityDiagnostics, textHash } = context;
   const languageId =
     norm(portalField(record, 'contentsnippetlanguageid') ?? portalField(record, 'webpagelanguageid')) || null;
   const selectedProfile = extra.profileId ?? (record._profileSourceFiles?.[field] ? record._deploymentProfile : null);
-  const origin = sourceFieldOrigin(record, field, portal, context.fieldBodies);
+  const origin = sourceFieldOrigin(record, field, context);
   const localized = origin.sidecar ? null : localizedValues(origin.value);
   if (localized && extra.lcid === undefined) {
     const selected = localized.findIndex((entry) => Number(entry?.LCID) === Number(lcid));
@@ -97,7 +103,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
   if (typeof text !== 'string') return null;
   const selectedIdentityProfile = selectedProfile ?? profileId ?? null;
   const key = JSON.stringify([
-    hash(String(portal.sourceDir ?? 'memory')),
+    textHash(String(portal.sourceDir ?? 'memory')),
     record.kind,
     norm(record.id),
     field,
@@ -106,9 +112,10 @@ function addPortalSource(context, record, field, text, extra = {}) {
     extra.layer ?? null,
     extra.lcid ?? null,
   ]);
+  const { id, revision } = context.identity(key, text);
   const sourceFile = origin.file;
   const ref = {
-    id: hash(key),
+    id,
     key,
     kind: record.kind,
     recordId: norm(record.id),
@@ -116,7 +123,7 @@ function addPortalSource(context, record, field, text, extra = {}) {
     languageId,
     profileId: selectedIdentityProfile,
     layer: extra.layer ?? null,
-    contentRevision: hash(text),
+    contentRevision: revision,
     region: { start: 0, end: text.length, line: 1, column: 1 },
     file: sourceFile ?? null,
     sourceDir: portal.sourceDir,
@@ -135,8 +142,10 @@ function addPortalSource(context, record, field, text, extra = {}) {
 
 function trustProfileSource(ref, selectedProfile, portal, sourceFile) {
   if (!selectedProfile || !portal.deploymentProfileFile || !sourceFile) return;
-  if (path.resolve(sourceFile) === path.resolve(portal.deploymentProfileFile))
-    trustedProfileFiles.set(ref, path.resolve(portal.deploymentProfileFile));
+  const files = [portal.deploymentProfileFile].flat();
+  if (!files.some((file) => path.resolve(sourceFile) === path.resolve(file))) return;
+  if (isPagesModule(sourceFile)) computedValues.add(ref);
+  else trustedProfileFiles.set(ref, path.resolve(sourceFile));
 }
 
 function reportDuplicateSource(ref, field, previous, identityDiagnostics) {
@@ -155,8 +164,12 @@ function reportDuplicateSource(ref, field, previous, identityDiagnostics) {
   }
 }
 
-function indexPortalRecords(portal, fieldOrigin, add) {
-  for (const record of portal.records ?? []) indexPortalRecord(record, fieldOrigin, add);
+// The first index of a large export hashes every record, so it gives other work a turn between them.
+function* indexPortalRecords(portal, fieldOrigin, add) {
+  for (const record of portal.records ?? []) {
+    indexPortalRecord(record, fieldOrigin, add);
+    yield;
+  }
 }
 
 function indexPortalRecord(record, fieldOrigin, add) {
@@ -232,7 +245,7 @@ function indexPageScripts(portal, add) {
 }
 
 function indexSnippets(portal, language, fieldOrigin, add, records, snippets) {
-  const effectiveSnippets = effectiveSnippetRecords(portal.records ?? [], language);
+  const effectiveSnippets = pageSnippetRecords(portal, language);
   for (const record of (portal.records ?? []).filter((r) => r.kind === 'contentsnippet')) {
     const value = fieldOrigin(record, 'value').value;
     const ref = add(record, 'value', typeof value === 'string' ? value : '');
@@ -254,22 +267,31 @@ function indexComponentSchemas(metadata, add) {
   }
 }
 
-function indexWebFiles(portal, add) {
+const WEB_FILE_BYTES = 8 * 1024 * 1024;
+function webFileText(resource, portal, cache) {
+  const decode = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (resource.content) {
+    if (resource.content.length > WEB_FILE_BYTES) throw new RangeError('The web file is too large to index.');
+    return decode(resource.content);
+  }
+  const root = resource.root ?? portal.sourceDir;
+  const read = () => decode(readLocalFileSync(resource.file, { root, maxBytes: WEB_FILE_BYTES }));
+  return cache ? cache.derive(resource.file, `text:${root}`, read) : read();
+}
+
+function indexWebFiles(portal, add, cache) {
   const diagnostics = [];
   for (const resource of portal.webFiles ?? []) {
     if (!indexableWebFile(resource)) continue;
     try {
-      const bytes = readLocalFileSync(resource.file, {
-        root: resource.root ?? portal.sourceDir,
-        maxBytes: 8 * 1024 * 1024,
-      });
-      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-      add(
-        resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: resource.file },
+      const text = webFileText(resource, portal, cache),
+        file = resource.file ?? resource.contentSource;
+      const ref = add(
+        resource.metadata ?? { id: resource.id, kind: 'webfile', name: resource.name, _file: file },
         '$content',
         text,
         {
-          file: resource.file,
+          file,
           kind: 'webfile',
           componentKey: `web-file:${norm(resource.id)}`,
           relationship: 'implementation',
@@ -277,6 +299,7 @@ function indexWebFiles(portal, add) {
           url: resource.url,
         },
       );
+      if (ref && resource.content) computedValues.add(ref);
     } catch {
       diagnostics.push({
         kind: 'resource',
@@ -329,9 +352,9 @@ function indexDataRecords(portal, add) {
 
 function indexableWebFile(resource) {
   return Boolean(
-    resource.file &&
+    hasWebFileSource(resource) &&
     resource.id &&
-    (/\.(?:[cm]?js|css|html?|svg|json|xml|txt)$/i.test(resource.file) ||
+    (/\.(?:[cm]?js|css|html?|svg|json|xml|txt)$/i.test(webFileSourceName(resource)) ||
       /^(?:text\/|application\/(?:javascript|ecmascript|json|xml)|image\/svg\+xml)/i.test(resource.mimeType ?? '')),
   );
 }
@@ -354,15 +377,45 @@ function portalSourceRevision(sourceRevision, portal, profileId, sources) {
   );
 }
 
-function updateSourceEditorRefs(sources, revision, portal) {
-  const editorCache = new Map();
+// What a source's editor reference depends on besides the bytes of its file. A record a deployment profile patched also
+// depends on the profile's files, so its reference is computed in every build (null).
+function editorRefKey(source) {
+  if (!source.file || !source.sourceDir || trustedProfileFiles.has(source)) return null;
+  const guard = configurationGuards.get(source);
+  if (Object.keys(guard?.profiles ?? {}).length) return null;
+  return `ref:${source.id}:${source.contentRevision}:${guard?.sourceRevision ?? ''}:${guard?.unbacked ?? ''}`;
+}
+
+// The files one step of an index build opens before it can hand control back (buildPortalSourceIndexInSteps).
+const FILES_PER_STEP = 25;
+
+function* updateSourceEditorRefs(sources, revision, portal, cache) {
+  const unknown = new Map();
   for (const source of sources.values()) {
     source.sourceRevision = revision;
-    const target = sourceEditorTarget(source, source.region, editorCache);
+    const key = cache && editorRefKey(source);
+    const known = key ? cache.recall(source.file, key) : undefined;
+    if (known === undefined) {
+      if (!unknown.has(source.file)) unknown.set(source.file, []);
+      unknown.get(source.file).push([source, key]);
+    } else if (known !== null) source.ref = known;
+  }
+  const files = [...unknown.values()];
+  for (let start = 0; start < files.length; start += FILES_PER_STEP) {
+    setSourceEditorRefs(files.slice(start, start + FILES_PER_STEP).flat(), portal, cache);
+    yield;
+  }
+}
+
+function setSourceEditorRefs(entries, portal, cache) {
+  const targets = sourceEditorTargets(entries.map(([source]) => source));
+  for (const [source, key] of entries) {
+    const target = targets.get(source);
     if (target)
       source.ref = target.externalProfile
         ? '_profiles/' + hash(target.file).slice(0, 24) + '/' + path.basename(target.file)
         : path.relative(portal.sourceDir, target.file).replaceAll('\\', '/');
+    if (key) cache.remember(source.file, key, source.ref ?? null);
   }
 }
 
@@ -376,6 +429,37 @@ function componentSourceKeys(metadata, pcf) {
   for (const view of metadata.views ?? []) componentKeys.push(`view:${norm(view.id)}`);
   for (const control of pcf?.controls ?? []) componentKeys.push('pcf:' + control.name.toLowerCase());
   return componentKeys;
+}
+
+// Rendering only needs the Solution definitions it actually names. Keep the full inventory in export
+// order for inspection, including placements that a render may have loaded first.
+function solutionSources(metadataIndex, keys, sources, portal) {
+  let pending = new Set(keys);
+  const store = (ref) => ({ ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  return {
+    componentSourceIds(key) {
+      const refs = metadataIndex.sourceRefsFor([key]);
+      if (pending?.has(key)) {
+        for (const ref of refs) if (!sources.has(ref.id)) sources.set(ref.id, store(ref));
+        pending.delete(key);
+      }
+      return refs.map((ref) => ref.id).filter((id) => sources.has(id));
+    },
+    complete() {
+      if (!pending) return sources;
+      const refs = metadataIndex.sourceRefsFor(keys);
+      const loaded = new Map();
+      for (const [id, source] of sources) {
+        if (!id.startsWith('model-source:')) continue;
+        loaded.set(id, source);
+        sources.delete(id);
+      }
+      for (const ref of refs) sources.set(ref.id, loaded.get(ref.id) ?? store(ref));
+      for (const [id, source] of loaded) sources.set(id, source);
+      pending = null;
+      return sources;
+    },
+  };
 }
 
 function collectSnapshotReferences(value, depth, references) {
@@ -448,37 +532,70 @@ function portalSourceSnapshot({ report, sources, metadataIndex, portal }) {
     .map(({ text: _text, file, sourceDir: _root, ...ref }) => ({ ...ref, ...(file ? { sourceFile: file } : {}) }));
 }
 
-/** Effective exported identities. Paths and array positions are locators, never record identity. */
-export function buildPortalSourceIndex({
+/** The language an index is built for: `languageId`, else the one the import selected, else the website's default. */
+export const sourceIndexLanguage = (portal, languageId) =>
+  norm(languageId ?? portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'));
+
+/**
+ * Effective exported identities. Paths and array positions are locators, never record identity.
+ * `cache` (a SourceIndexCache) keeps what this build read from unchanged files for the next one.
+ */
+export function buildPortalSourceIndex(options) {
+  const steps = sourceIndexSteps(options);
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
+}
+
+/** The same index, built in short steps: other work of this process runs between them. */
+export const buildPortalSourceIndexInSteps = (options) => runInSteps(sourceIndexSteps(options));
+
+function* sourceIndexSteps({
   portal,
   metadata = {},
   codeCatalogue,
   sourceRevision,
   languageId,
   profileId,
+  cache = null,
 } = {}) {
+  const pass = cache?.begin() ?? null;
   const sources = new Map(),
     records = new Map(),
     snippets = new Map(),
     templates = new Map();
   const identityDiagnostics = [];
-  const language = norm(
-    languageId ?? portal.selectedLanguageId ?? portalField(portal.website ?? {}, 'defaultlanguage'),
-  );
+  const language = sourceIndexLanguage(portal, languageId);
   const lcid = portal.selectedLcid ?? 1033;
   const fieldBodies = new Map();
-  const addContext = { portal, profileId, lcid, sources, records, identityDiagnostics, fieldBodies };
-  const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, portal, fieldBodies);
+  const textHash = pass ? (text) => pass.hash(text) : hash;
+  const identity = pass
+    ? (key, text) => pass.identity(key, text)
+    : (key, text) => ({ id: hash(key), revision: hash(text) });
+  const addContext = {
+    portal,
+    profileId,
+    lcid,
+    sources,
+    records,
+    identityDiagnostics,
+    fieldBodies,
+    textHash,
+    identity,
+    absent: (file) => (pass ? pass.absent(file) : !fs.existsSync(file)),
+  };
+  const fieldOrigin = (record, field) => sourceFieldOrigin(record, field, addContext);
   const add = (record, field, text, extra = {}) => addPortalSource(addContext, record, field, text, extra);
-  indexPortalRecords(portal, fieldOrigin, add);
+  yield* indexPortalRecords(portal, fieldOrigin, add);
   indexTemplates(portal, add, templates);
   indexPageScripts(portal, add);
   const effectiveSnippets = indexSnippets(portal, language, fieldOrigin, add, records, snippets);
   indexComponentSchemas(metadata, add);
-  const resourceDiagnostics = indexWebFiles(portal, add);
+  const resourceDiagnostics = indexWebFiles(portal, add, pass);
   indexDataRecords(portal, add);
   const revision = portalSourceRevision(sourceRevision, portal, profileId, sources);
-  updateSourceEditorRefs(sources, revision, portal);
+  yield* updateSourceEditorRefs(sources, revision, portal, pass);
+  pass?.finish();
   const pcf = codeCatalogue
     ? {
         controls: [...codeCatalogue.controls].map(([name, control]) => ({
@@ -497,11 +614,10 @@ export function buildPortalSourceIndex({
     : undefined;
   const metadataIndex = createModelDrivenMetadataIndex(
     { metadata, pcf, assets: codeCatalogue?.assets },
-    { sourceRevision: revision },
+    // A runtime replaces its metadata object when a definition changes and never edits it.
+    { sourceRevision: revision, reuseDefinitions: cache !== null },
   );
-  const componentKeys = componentSourceKeys(metadata, pcf);
-  for (const ref of metadataIndex.sourceRefsFor(componentKeys))
-    sources.set(ref.id, { ...ref, file: ref.ref, sourceDir: portal.sourceDir });
+  const definitions = solutionSources(metadataIndex, componentSourceKeys(metadata, pcf), sources, portal);
   const formSourceEntries = new Map();
   // The placements of one form: its refs (added to `sources`), controls and structure, from the metadata index.
   const loadFormSources = (key) => {
@@ -519,7 +635,16 @@ export function buildPortalSourceIndex({
   };
   return {
     sourceRevision: revision,
-    sources,
+    get sources() {
+      return definitions.complete();
+    },
+    renderSources: sources,
+    sourceById(id) {
+      // Only Solution references can be absent from the render index until full inspection.
+      if (id.startsWith('model-source:') && !sources.has(id)) definitions.complete();
+      return sources.get(id);
+    },
+    componentSourceIds: definitions.componentSourceIds,
     records,
     snippets,
     templates,
@@ -549,7 +674,7 @@ export function buildPortalSourceIndex({
       return formSourceEntries.get(key);
     },
     snapshot(report = null) {
-      return portalSourceSnapshot({ report, sources, metadataIndex, portal });
+      return portalSourceSnapshot({ report, sources: definitions.complete(), metadataIndex, portal });
     },
     diagnostics: [...identityDiagnostics, ...resourceDiagnostics],
     portal,
@@ -571,24 +696,44 @@ const cachedRealpath = (value, cache) => {
   return paths.get(value);
 };
 
-// Line of `offset` (CRLF, CR and LF each end one line) and the position of the
-// last line-break character before it. Breaks are indexed once per snapshot
-// text, so every row of a shared export file costs a binary search, not a rescan.
-const textPosition = (snapshot, text, offset) => {
-  const key = text === snapshot.bytes ? 'rawBreaks' : 'normalizedBreaks';
-  const breaks = (snapshot[key] ??= Array.from(text.matchAll(/\r\n|\r|\n/g), (match) => [
-    match.index,
-    match.index + match[0].length,
-  ]));
-  let low = 0,
-    high = breaks.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (breaks[middle][0] < offset) low = middle + 1;
-    else high = middle;
+// Store one position per short block of UTF-16 code units. Search for breaks
+// natively so looking up a position in minified or single-line text stays cheap.
+const POSITION_STRIDE = 256;
+function indexPositions(text) {
+  const blocks = [];
+  const pattern = /\r\n?|\n/g;
+  let line = 1,
+    last = -1;
+  while (pattern.test(text)) {
+    const end = pattern.lastIndex - 1;
+    if (blocks.length * POSITION_STRIDE <= end) {
+      const position = { line, last };
+      while (blocks.length * POSITION_STRIDE <= end) blocks.push(position);
+    }
+    line++;
+    last = end;
   }
-  return { line: low + 1, last: low ? Math.min(breaks[low - 1][1], offset) - 1 : -1 };
-};
+  return { blocks, end: { line, last } };
+}
+
+function textPosition(snapshot, text, offset) {
+  if (!offset) return { line: 1, last: -1 };
+  const key = text === snapshot.bytes ? 'rawPositions' : 'normalizedPositions';
+  const { blocks, end } = (snapshot[key] ??= indexPositions(text));
+  if (offset > end.last) return end;
+  const block = Math.floor(offset / POSITION_STRIDE);
+  let { line, last } = blocks[block];
+  for (let i = block * POSITION_STRIDE; i < offset; i++) {
+    const character = text[i];
+    if (character === '\n' || (character === '\r' && text[i + 1] !== '\n')) {
+      line++;
+      last = i;
+    }
+  }
+  // Between CR and LF, count the CR even though the index records the final LF.
+  if (text[offset - 1] === '\r' && text[offset] === '\n') return { line: line + 1, last: offset - 1 };
+  return { line, last };
+}
 
 function sourceContainerTarget(source, file, snapshot, text, externalProfile) {
   const located = loadChangedSourceRecord(source, file, snapshot, text);
@@ -765,9 +910,33 @@ function sourceSnapshotText(snapshot, source, bytes, rawRevision) {
   return { text, revision };
 }
 
+// A full index or a trace can span many large files. Share one checked snapshot across all
+// references to a file, then release its bytes, parsed records and line index before the next.
+export function sourceEditorTargets(sources) {
+  const cache = new Map();
+  const targets = new Map();
+  const groups = Map.groupBy(sources, (source) => {
+    if (!source?.file || !source.sourceDir) return null;
+    try {
+      return cachedRealpath(source.file, cache);
+    } catch {
+      return null;
+    }
+  });
+  for (const [file, group] of groups) {
+    if (!file) continue;
+    for (const source of group) {
+      const target = sourceEditorTarget(source, source.region, cache);
+      if (target) targets.set(source, target);
+    }
+    cache.clear();
+  }
+  return targets;
+}
+
 /** Recompute a physical location only for an actual unchanged standalone source file. */
 export function sourceEditorTarget(source, region = source.region, cache = null) {
-  if (!source.file || !source.sourceDir) return null;
+  if (!source.file || !source.sourceDir || computedValues.has(source)) return null;
   try {
     const root = cachedRealpath(source.sourceDir, cache),
       file = cachedRealpath(source.file, cache);

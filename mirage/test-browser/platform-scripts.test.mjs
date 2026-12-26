@@ -1,3 +1,4 @@
+// @test-kind contract: Mirage supplies local script adapters and preserves debugger provenance for authored portal assets.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPortalPage } from './shared-browser.mjs';
@@ -319,3 +320,242 @@ test('timeago updates time elements, retains dates across title changes, and hon
     element: '2 days ago',
   });
 });
+
+async function schedulePage(t, transport = 'postback', compat = {}) {
+  return fixture(
+    t,
+    '<script src="/scripts/a.js"></script>{% entityform name: "Schedule" %}',
+    {
+      'Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main\nadx_usewebsiteheaderandfooter: true',
+      'web-files/a.js': `$(document).ready(() => $('form').append('<div id="late-marker"></div>'));`,
+      'Schedule.basicform.yml':
+        'adx_entityformid: schedule\nadx_name: Schedule\nadx_entityname: widget\nadx_mode: 100000000',
+      'Schedule.basicform.custom_javascript.js': `window.markersAtLoad=[];$(window).on('load', () => window.markersAtLoad.push($('#late-marker').length));`,
+    },
+    {
+      compat,
+      initial: {
+        tables: { widget: [] },
+        mappings: { widget: { entitySet: 'widgets', idColumn: 'widgetid' } },
+        settings: { permissionMode: 'permissive' },
+        simulator: {
+          observed: { nativeFormTransport: transport, evidence: 'Invented local picker postback and JSON transports' },
+          componentSchemas: {
+            schedule: {
+              entity: 'widget',
+              fields: [
+                { name: 'effectiveon', type: 'date', label: 'Effective' },
+                {
+                  name: 'expires',
+                  type: 'date',
+                  format: 'DateAndTime',
+                  dateTimeBehavior: 'TimeZoneIndependent',
+                  label: 'Expires',
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
+  );
+}
+
+// @test-kind contract: a Basic Form load handler can read DOM built by a web file's jQuery ready callback.
+test('with jqueryReadyBeforeLoad a portal web file finishes ready work before the Basic Form load handler runs once', async (t) => {
+  const { app, page } = await schedulePage(t, 'postback', { jqueryReadyBeforeLoad: true });
+  await page.goto(app.url);
+  assert.deepEqual(
+    await page.evaluate(() => [window.markersAtLoad, document.readyState, window.__portalSimulation.frameLoadOrdering]),
+    [[1], 'complete', 'jquery-ready'],
+  );
+});
+
+// @test-kind contract: page templates can legitimately omit HTML end tags while still registering jQuery ready callbacks.
+test('ordinary jQuery pages without a closing body tag keep the ready gate', async (t) => {
+  const { app, page } = await fixture(
+    t,
+    `<!doctype html><html><head><script src="/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-abc.js"></script></head><body>
+      <form></form><script>$(document).ready(() => $('form').append('<div id="late-marker"></div>'));
+      $(window).on('load', () => { window.markersAtLoad=$('#late-marker').length; });</script>`,
+    {},
+    { compat: { jqueryReadyBeforeLoad: true } },
+  );
+  await page.goto(app.url);
+  assert.deepEqual(
+    await page.evaluate(() => [window.markersAtLoad, document.readyState, window.__portalSimulation.frameLoadOrdering]),
+    [1, 'complete', 'jquery-ready'],
+  );
+});
+
+// @test-kind contract: ordinary pages opt in to holding load. A held jQuery queue isolates this from network timing.
+for (const mode of ['default', 'disabled', 'enabled'])
+  test(`a jQuery 3 ready queue and native window load with jqueryReadyBeforeLoad ${mode}`, async (t) => {
+    const enabled = mode === 'enabled';
+    const { app, page } = await fixture(
+      t,
+      `<!doctype html><html><head><script src="/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-abc.js"></script></head><body>
+        <script>window.order = []; $.holdReady(true);
+          $(document).ready(() => window.order.push('ready'));
+          $(window).on('load', () => window.order.push('load'));
+        </script></body></html>`,
+      {},
+      mode === 'default' ? {} : { compat: { jqueryReadyBeforeLoad: enabled } },
+    );
+    const requests = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/__sim/frame-ready/')) requests.push(request.url());
+    });
+    const response = await page.goto(app.url, { waitUntil: 'domcontentloaded' });
+    assert.match(await page.evaluate(() => window.jQuery.fn.jquery), /^3\./);
+    assert.equal((await response.text()).includes('data-paqvilo-frame-ready'), enabled);
+    if (enabled) {
+      assert.deepEqual(await page.evaluate(() => window.order), []);
+    } else {
+      await page.waitForLoadState('load');
+      assert.deepEqual(await page.evaluate(() => window.order), ['load']);
+    }
+    await page.evaluate(() => window.jQuery.holdReady(false));
+    await page.waitForLoadState('load');
+    await page.waitForFunction(() => window.order.includes('ready'));
+    assert.deepEqual(await page.evaluate(() => window.order), enabled ? ['ready', 'load'] : ['load', 'ready']);
+    assert.equal(requests.length, enabled ? 2 : 0);
+    assert.equal(await page.evaluate(() => document.readyState), 'complete');
+  });
+
+// @test-kind contract+security: confinement maps only recognized platform assets and refuses unrelated scripts.
+test('a bare navigation maps the platform script without adding a hold or altering a fragment read', async (t) => {
+  const asset = '/resource/powerappsportal/dist/pcf.bundle-123abc.js';
+  const body = `<script src="https://content.powerapps.com${asset}"></script>`;
+  const { app, page } = await fixture(
+    t,
+    body,
+    {},
+    {
+      contentPolicyDefaults: { confinePortalPages: true },
+      compat: { jqueryReadyBeforeLoad: true },
+    },
+  );
+  const requests = [];
+  page.on('request', (request) => requests.push(request.url()));
+  await page.goto(app.url);
+  assert.ok(requests.includes(app.url + asset));
+  assert.ok(!requests.some((url) => url.includes('/__sim/frame-ready/')));
+  assert.deepEqual(await page.evaluate(() => [typeof window.jQuery, document.readyState]), ['undefined', 'complete']);
+  // A page of a web template ends with one line end, as on the recorded sites.
+  assert.equal(await (await fetch(app.url)).text(), body + '\r\n');
+});
+
+// @test-kind contract+security: confinement maps only recognized platform assets and refuses unrelated scripts.
+test('confined pages load hosted platform script and stylesheet URLs from the local dispatcher', async (t) => {
+  const cdn = 'https://content.powerapps.com';
+  const js = '/resource/powerappsportal/dist/pcf.bundle-1a2b3c4d5e.js';
+  const css = '/resource/powerappsportal/dist/preform.bundle-abc.css';
+  const other = 'https://cdn.example.invalid/lib.js';
+  const { app, page } = await fixture(
+    t,
+    `<!doctype html><html><head>
+    <link rel="stylesheet" href='${cdn}${css}?a=1&amp;b=2'>
+    <script src="${cdn}${js}"></script></head><body>
+    <script>window.cdnLiteral = '${cdn}${js}';</script>
+    {% if request.params.other %}<script src="${other}"></script>{% endif %}
+    </body></html>`,
+    {},
+    { contentPolicyDefaults: { confinePortalPages: true } },
+  );
+  await page.addInitScript(() => {
+    window.violations = [];
+    document.addEventListener('securitypolicyviolation', (e) => window.violations.push(e.blockedURI));
+  });
+  const external = [],
+    responses = [];
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === app.url) return route.continue();
+    external.push(url.href);
+    return route.abort();
+  });
+  page.on('response', (response) => {
+    const url = new URL(response.url());
+    if ([js, css].includes(url.pathname)) responses.push([url.href, response.status()]);
+  });
+  await page.goto(app.url);
+  assert.deepEqual(await page.evaluate(() => window.violations), []);
+  assert.equal(await page.evaluate(() => window.cdnLiteral), cdn + js);
+  assert.deepEqual(
+    responses.sort(),
+    [
+      [app.url + js, 200],
+      [app.url + css + '?a=1&b=2', 200],
+    ].sort(),
+  );
+  await page.goto(app.url + '/?other=yes');
+  await page.waitForFunction(() => window.violations.length);
+  assert.deepEqual(await page.evaluate(() => window.violations), [other]);
+  assert.deepEqual(external, []);
+  const state = await (await fetch(app.url + '/__sim/api/state?summary=1')).json();
+  const response = await fetch(app.url + '/__sim/api/config', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json', 'x-sim-csrf': state.csrf },
+    body: JSON.stringify({ confinePortalPages: false }),
+  });
+  assert.equal(response.status, 200);
+  const html = await (await fetch(app.url)).text();
+  assert.ok(html.includes(`src="${cdn}${js}"`));
+  assert.ok(html.includes(`href='${cdn}${css}?a=1&amp;b=2'`));
+});
+
+// @test-kind contract: authored scripts reconfigure installed local date pickers before a visitor edits their text.
+for (const transport of ['postback', 'json'])
+  test(`an installed picker reformats the visible date and submits typed values through ${transport}`, async (t) => {
+    const { app, page } = await schedulePage(t, transport);
+    await page.goto(app.url);
+    const display = page.locator('#effectiveon_datepicker_description');
+    const formats = await display.evaluate((input) => {
+      const $ = window.jQuery;
+      const group = $(input).closest('.datetimepicker');
+      const picker = group.data('DateTimePicker');
+      picker.date('2026-03-19');
+      const values = [picker.format(), input.value];
+      values.push(picker.format('DD/MM/YYYY') === picker, picker.format(), input.value);
+      group.datetimepicker('format', 'YYYY-MM-DD');
+      values.push(picker.options().format, input.value);
+      picker.options({ format: 'D MMM YYYY' });
+      values.push(input.value);
+      group.datetimepicker({ format: 'DD/MM/YYYY' });
+      values.push(picker === group.data('DateTimePicker'), input.value);
+      window.dateEvents = [];
+      group.on('dp.change', () => window.dateEvents.push('dp.change'));
+      $('#effectiveon').on('change', () => window.dateEvents.push('change'));
+      return values;
+    });
+    assert.deepEqual(formats, [
+      'M/D/YYYY',
+      '3/19/2026',
+      true,
+      'DD/MM/YYYY',
+      '19/03/2026',
+      'YYYY-MM-DD',
+      '2026-03-19',
+      '19 Mar 2026',
+      true,
+      '19/03/2026',
+    ]);
+    await display.fill('20/03/2026');
+    await display.press('Tab');
+    assert.equal(await display.inputValue(), '20/03/2026');
+    assert.equal(await page.locator('#effectiveon').inputValue(), '2026-03-20');
+    assert.deepEqual(await page.evaluate(() => window.dateEvents), ['change', 'dp.change']);
+    const time = page.locator('#expires_datepicker_description');
+    await time.evaluate((input) => {
+      window.jQuery(input).closest('.datetimepicker').datetimepicker({ format: 'DD/MM/YYYY HH:mm:ss' });
+    });
+    await time.fill('20/03/2026 16:04:52');
+    await time.press('Tab');
+    assert.equal(await page.locator('#expires').inputValue(), '2026-03-20T16:04:52.0000000');
+    await page.getByRole('button', { name: 'Submit', exact: true }).click();
+    await page.locator('#MessageLabel').waitFor();
+    const [saved] = app.store.snapshot().tables.widget;
+    assert.equal(saved?.effectiveon, '2026-03-20');
+    assert.equal(saved?.expires, '2026-03-20T16:04:52Z');
+  });

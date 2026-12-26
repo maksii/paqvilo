@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import YAML from 'yaml';
 import { jsonErrorLocation } from './json-diagnostics.mjs';
+import { isPagesModule, loadPagesModule } from './pages-profile-module.mjs';
 
 const PROFILE_SECTIONS = Object.freeze(['pages', 'environmentVariables', 'connectionReferences']);
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -54,10 +55,7 @@ export function resolveDeploymentProfiles(
         Object.fromEntries(
           Object.entries(sources).map(([section, input]) => {
             const files = Array.isArray(input) ? input : [input];
-            if (!files.length || (section === 'pages' && files.length !== 1))
-              fail(
-                `Profile '${id}' ${section} requires ${section === 'pages' ? 'one file' : 'a nonempty list of files'}.`,
-              );
+            if (!files.length) fail(`Profile '${id}' ${section} requires a nonempty list of files.`);
             const resolvedFiles = files.map((file) => {
               let directory = base;
               if (object(file)) {
@@ -71,12 +69,14 @@ export function resolveDeploymentProfiles(
                 !file.trim() ||
                 // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
                 /[\x00-\x1f]/.test(file) ||
-                !/\.(?:json|ya?ml)$/i.test(file)
+                !(/\.(?:json|ya?ml)$/i.test(file) || (section === 'pages' && isPagesModule(file)))
               )
-                fail(`Profile '${id}' ${section} requires a JSON or YAML file path.`);
+                fail(
+                  `Profile '${id}' ${section} requires a JSON or YAML file path${section === 'pages' ? ', or the path of an .mjs module' : ''}.`,
+                );
               return path.resolve(directory, file);
             });
-            return [section, Array.isArray(input) && section !== 'pages' ? resolvedFiles : resolvedFiles[0]];
+            return [section, Array.isArray(input) ? resolvedFiles : resolvedFiles[0]];
           }),
         ),
       ];
@@ -131,6 +131,8 @@ function relativeProfilePath(config, file) {
 }
 
 function parseProfileFile(source, file, config, selection, section) {
+  // A pages module computes its patches from the portal, when the export is imported (importer.mjs).
+  if (section === 'pages' && isPagesModule(file)) return { source, parsed: {} };
   let parsed;
   const jsonSource = source.replace(/^\uFEFF/, '');
   try {
@@ -151,7 +153,7 @@ function parseProfileFile(source, file, config, selection, section) {
   return { source, parsed };
 }
 
-function validatePagesProfile(parsed) {
+export function validatePagesProfile(parsed) {
   for (const [table, rows] of Object.entries(parsed))
     if (
       !safe(table) ||
@@ -334,6 +336,13 @@ export function deploymentProfilesSummary(config, active) {
   };
 }
 
+// A profile as a start loads it, with its pages modules imported but not run.
+async function loadCheckedProfile(config, id) {
+  const loaded = await loadDeploymentProfiles(config, { profile: id });
+  for (const file of [loaded.pagesFile ?? []].flat()) if (isPagesModule(file)) await loadPagesModule(file, id);
+  return loaded;
+}
+
 export async function deploymentProfilesStatus(config) {
   const profiles = [];
   for (const [id, sources] of Object.entries(config.profiles)) {
@@ -348,7 +357,7 @@ export async function deploymentProfilesStatus(config) {
         }
       }
     try {
-      const loaded = await loadDeploymentProfiles(config, { profile: id });
+      const loaded = await loadCheckedProfile(config, id);
       profiles.push({ id, files, valid: true, diagnostics: loaded.diagnostics });
     } catch (cause) {
       profiles.push({ id, files, valid: false, error: { message: cause.message, ...cause.details } });

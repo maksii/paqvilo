@@ -1,6 +1,7 @@
 // AI Builder, AI function, Copilot and process-mining messages (lib/dataverse-addon-ai.mjs) over HTTP: every message is in
 // $metadata, the default errors, the capability probes, the feedback-loop row and a trusted pack override. The message and
 // table names are the platform's.
+// @test-kind contract: Paqvilo's designed AI add-on messages (default errors, capability probes, feedback-loop row, pack override); what the service answers without a model is in dataverse-ai-messages-recorded.test.mjs.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -13,6 +14,7 @@ const APP_ID = '66666666-6666-6666-6666-666666666666';
 const SECRET_VAR = 'PAQVILO_ADDON_AI_SECRET';
 const VERSION = 'v9.2';
 const MODEL = 'a1000000-0000-4000-8000-000000000001';
+const LIVE_MODEL = 'a1000000-0000-4000-8000-000000000002';
 const MISSING = 'a1000000-0000-4000-8000-0000000000ff';
 const AI_MESSAGES = [
   'Predict',
@@ -76,7 +78,10 @@ const AI_MESSAGES = [
 async function start(packs, roles = ['System Administrator']) {
   process.env[SECRET_VAR] = 'addon-ai-secret';
   const state = emptyState();
-  state.tables.msdyn_aimodel = [{ msdyn_aimodelid: MODEL, msdyn_name: 'Invented model' }];
+  state.tables.msdyn_aimodel = [
+    { msdyn_aimodelid: MODEL, msdyn_name: 'Invented model' },
+    { msdyn_aimodelid: LIVE_MODEL, msdyn_name: 'Published model', msdyn_activerunconfigurationid: { id: MISSING } },
+  ];
   const store = await new DataStore({ state }).init();
   const settings = dataverseSettings({
     enabled: true,
@@ -144,8 +149,8 @@ describe('AI add-on messages over HTTP', () => {
       assert.match(metadata, new RegExp(`<(Action|Function) Name="${name}"`), `${name} is in $metadata`);
   });
 
-  it('Predict default is 403 0x80048d06 (no capacity)', async () => {
-    const response = await plain.call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.Predict`, {
+  it('Predict on a published model is 403 0x80048d06 (no capacity)', async () => {
+    const response = await plain.call(`msdyn_aimodels(${LIVE_MODEL})/Microsoft.Dynamics.CRM.Predict`, {
       body: { version: '2.0' },
     });
     assert.equal(response.status, 403);
@@ -169,19 +174,21 @@ describe('AI add-on messages over HTTP', () => {
     assert.deepEqual(response.body.responsev2, { invented: '2.0' });
   });
 
-  it('IsPaiEnabled default is false', async () => {
+  // @test-kind observation: recorded 2026-12-23 (two agreeing runs) in an organization with AI Builder: IsPaiEnabled answers ispaienabled true and templates as a JSON text
+  it('IsPaiEnabled default is true', async () => {
     // IsPaiEnabled is an action in the native $metadata (POST), unlike IsCDS3Ready, which is a function.
     const response = await plain.call('IsPaiEnabled', { body: {} });
     assert.equal(response.status, 200);
-    assert.equal(response.body.ispaienabled, false);
+    assert.equal(response.body.ispaienabled, true);
     assert.equal(response.body.templates, '[]');
   });
 
+  // @test-kind contract: Paqvilo's store-backed feedback loop writes one msdyn_aibfeedbackloop row for the bound model
   it('feedback loop inserts a row for the model', async () => {
     const response = await plain.call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.AddToFeedbackLoop`, {
       body: { inputName: 'Invented input', source: 'invented', predictionOutput: '{}', predictionInput: {} },
     });
-    assert.equal(response.status, 204);
+    assert.equal(response.status, 204, JSON.stringify(response.body));
     const rows = plain.store.state.tables.msdyn_aibfeedbackloop.filter(
       (row) => (row.msdyn_aimodelid?.id ?? row.msdyn_aimodelid) === MODEL,
     );
@@ -204,11 +211,14 @@ describe('AI add-on messages over HTTP', () => {
     assert.equal((await withPack.call('AIModelPublish', { body })).status, 204);
   });
 
+  // @test-kind security: the feedback loop refuses a caller without append-to on the model and create on the feedback table, and writes no row
   it('feedback loop requires model append-to and feedback create privileges', async () => {
     const basic = await start([], ['Basic User']);
     try {
       const response = await basic.call(`msdyn_aimodels(${MODEL})/Microsoft.Dynamics.CRM.AddToFeedbackLoop`, {
-        body: { inputName: 'Denied' },
+        // predictionInput is declared Nullable="false"; without it the request is refused before the privileges are read
+        // (operations-actions/1797468488595 AddToFeedbackLoop.msdyn_aimodel.empty: 0x80048d19).
+        body: { inputName: 'Denied', predictionInput: {} },
       });
       assert.equal(response.status, 403);
       assert.equal((basic.store.state.tables.msdyn_aibfeedbackloop ?? []).length, 0);

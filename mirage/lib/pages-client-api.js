@@ -174,6 +174,7 @@
     });
     return result;
   };
+  const WEB_API_ACCEPT = { Accept: 'application/json, text/plain, */*' };
   const ajaxError = (message, status, body, requestId) =>
     Object.assign(new Error(message), { name: 'AjaxError', status, body, requestId });
   const canceled = (error, signal) =>
@@ -237,11 +238,23 @@
     return { data, status: response.status, ok: true, headers: headerObject(response.headers) };
   }
 
-  // ---- webAPI over the local portal Web API (/_api); errors are the AjaxError of the request.
+  // ---- webAPI over the local portal Web API (/_api), with the requests the platform library sends (dec17-portal
+  // r4-spare-a-1797651277754 and r4-spare-b-1797651408711 pages-client-webapi-wire:calls): Accept and the OData version
+  // headers on every record request, the anti-forgery token and x-requested-with only on a write, the path as given. A
+  // refused request rejects with the answer's error object (code, message and cdscode when sent), not an Error.
   const query = (options) => (options ? '?' + String(options).replace(/^\?/, '') : '');
   const key = (id) => String(id ?? '').replace(/[{}]/g, '');
-  const api = (method, path, body) =>
-    request({ method, url: '/_api/' + path, ...(body === undefined ? {} : { body }) });
+  async function api(method, path, body) {
+    const headers = { ...WEB_API_ACCEPT, 'OData-MaxVersion': '4.0', 'OData-Version': '4.0' };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (method !== 'GET') Object.assign(headers, await writeHeaders());
+    const response = await webApiFetch(method, path, {
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const data = await parse(response);
+    return { data, status: response.status, ok: true, headers: headerObject(response.headers) };
+  }
   const FILE_CHUNK_SIZE = 4 * 1024 * 1024;
   const webAPI = {
     async createRecord(entitySetName, data) {
@@ -276,21 +289,31 @@
         '@odata.id': `${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
       });
     },
-    async disassociateRecord(entitySetName, id, navigationProperty, _relatedEntitySetName, relatedId) {
-      await api('DELETE', `${entitySetName}(${key(id)})/${navigationProperty}(${key(relatedId)})/$ref`);
+    // The platform library names the related row in $id, for a collection-valued and a single-valued navigation alike
+    // (dec17-portal r7-spare-config-ab-1797662242300 pages-client-associate-disassociate listed.a and listed.b).
+    async disassociateRecord(entitySetName, id, navigationProperty, relatedEntitySetName, relatedId) {
+      await api(
+        'DELETE',
+        `${entitySetName}(${key(id)})/${navigationProperty}/$ref?$id=${location.origin}/_api/${relatedEntitySetName}(${key(relatedId)})`,
+      );
     },
     async getRecordCount(entitySetName) {
       return Number((await api('GET', `${entitySetName}/$count`)).data);
     },
     // File and image columns (Learn, client-api/dataverse) over the portal Web API's file-column routes
-    // (webapi-handler.mjs fileColumnRequest). The name goes in the x-ms-file-name query parameter, which carries
-    // names outside ASCII (Learn, file-column-data). ponytail: one request per file, no 4-MB chunks.
+    // (webapi-handler.mjs fileColumnRequest). ponytail: one request per file, no 4-MB chunks.
+    // The platform library PUTs the bytes with the name in the x-ms-file-name header (dec17-portal
+    // r4-spare-config-ab-1797651643360 pages-client-file-columns:calls after.a and after.b), without the characters a header
+    // cannot carry (above U+00FF): pqgap-ä€.txt went as pqgap-ä.txt (r7-spare-config-ab-1797662242300
+    // pages-client-upload-sizes:non-ascii listed.a and listed.b).
     async uploadFileToColumn(entitySetName, id, columnName, file) {
       if (!(file instanceof Blob)) throw new TypeError('$pages.webAPI.uploadFileToColumn needs a File.');
-      const name = encodeURIComponent(file.name || columnName);
-      await binary('PATCH', `${entitySetName}(${key(id)})/${columnName}?x-ms-file-name=${name}`, {
+      const name = Array.from(file.name || columnName)
+        .filter((character) => character.codePointAt(0) <= 0xff)
+        .join('');
+      await binary('PUT', `${entitySetName}(${key(id)})/${columnName}`, {
         body: file,
-        headers: { 'content-type': 'application/octet-stream' },
+        headers: { 'Content-Type': 'application/octet-stream', 'x-ms-file-name': name },
       });
     },
     async downloadFileFromColumn(entitySetName, id, columnName, options) {
@@ -308,11 +331,9 @@
       binary('GET', path, {
         headers: { Range: `bytes=${start}-${start + FILE_CHUNK_SIZE - 1}`, ...(etag ? { 'If-Match': etag } : {}) },
       });
-    const first = await read(0).catch((error) => {
-      // A stored zero-byte file cannot satisfy even the first range.
-      if (error?.status === 416) return binary('GET', path);
-      throw error;
-    });
+    const read0 = await binary('GET', path, { headers: { Range: `bytes=0-${FILE_CHUNK_SIZE - 1}` } }, [416]);
+    // A stored zero-byte file cannot satisfy even the first range.
+    const first = read0.status === 416 ? await binary('GET', path) : read0;
     const responseType = (response) => response.headers.get('mimetype') ?? response.headers.get('content-type') ?? '';
     const type = responseType(first);
     const firstBytes = await fileBytes(first);
@@ -355,23 +376,33 @@
     return total;
   }
 
-  async function binary(method, path, init = {}) {
-    const headers = { 'x-requested-with': 'XMLHttpRequest', ...init.headers };
-    if (method !== 'GET') headers.__RequestVerificationToken = await token();
+  // A file read sends Accept and its Range only; an upload adds the write headers (pages-client-file-columns:calls).
+  async function binary(method, path, init = {}, tolerated = []) {
+    const headers = { ...WEB_API_ACCEPT, ...init.headers };
+    if (method !== 'GET') Object.assign(headers, await writeHeaders());
+    return webApiFetch(method, path, { ...init, headers }, tolerated);
+  }
+  async function writeHeaders() {
+    return { 'x-requested-with': 'XMLHttpRequest', __RequestVerificationToken: await token() };
+  }
+  async function webApiFetch(method, path, init, tolerated = []) {
     let response;
     try {
-      response = await fetch('/_api/' + path, { method, credentials: 'same-origin', ...init, headers });
+      response = await fetch('/_api/' + path, { method, credentials: 'same-origin', ...init });
     } catch {
       throw ajaxError(`Network request to /_api/${path.split('?')[0]} failed.`, 0, null, undefined);
     }
-    if (!response.ok)
-      throw ajaxError(
-        `Request failed with status ${response.status}.`,
-        response.status,
-        await parse(response),
-        response.headers.get('x-ms-request-id') ?? undefined,
-      );
+    if (!response.ok && !tolerated.includes(response.status)) throw webApiFailure(response, await parse(response));
     return response;
+  }
+  function webApiFailure(response, data) {
+    if (data?.error && typeof data.error === 'object' && !Array.isArray(data.error)) return { ...data.error };
+    return ajaxError(
+      `Request failed with status ${response.status}.`,
+      response.status,
+      data,
+      response.headers.get('x-ms-request-id') ?? undefined,
+    );
   }
 
   // ---- Lists (Learn, client-api/lists).
@@ -436,6 +467,7 @@
     const body = table.querySelector('tbody');
     const sentinel = element.querySelector('[data-pp-modern-list-more]');
     const dialog = element.querySelector('[data-pp-modern-list-dialog]');
+    const filterPanel = element.querySelector('[data-pp-modern-list-filter]');
     let definitions = [];
     const handlers = { loaded: new Set(), rowclick: new Set(), cellclick: new Set() };
     const rows = [],
@@ -446,7 +478,8 @@
       observer = null,
       generation = 0,
       search = '',
-      metaFilter = '',
+      // renderListFilter prefills the controls from this serialized query before the grid starts.
+      metaFilter = filterPanel ? (new URLSearchParams(location.search).get('mf') ?? '') : '',
       sortExpression = layout.SortExpression ?? '',
       disabled = [];
     const headerCell = (name) => head.querySelector(`th[data-logical-name="${CSS.escape(name)}"]`);
@@ -460,7 +493,7 @@
       const links = [...(configuration().ItemActionLinks ?? [])];
       const details = configuration().DetailsActionLink;
       if (details?.Enabled && !links.some((link) => link.Type === 1)) links.unshift(details);
-      return links.filter((link) => link.Enabled !== false && [1, 2, 4].includes(link.Type));
+      return links.filter((link) => link.Enabled !== false && [1, 2, 4, 7].includes(link.Type));
     };
     const formUrl = (link, id) => {
       if (link.URL?.PathWithQueryString) {
@@ -492,7 +525,7 @@
       dialog.querySelector('iframe').src = 'about:blank';
       void restart();
     });
-    const post = async (service, payload) =>
+    const post = async (service, payload, headers = {}) =>
       fetch(`/_services/${service}/${website}`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -500,22 +533,111 @@
           'content-type': 'application/json; charset=utf-8',
           'x-requested-with': 'XMLHttpRequest',
           __RequestVerificationToken: await token(),
+          ...headers,
         },
         body: JSON.stringify(payload),
       });
-    async function runAction(link, id) {
-      if (link.Type === 4) {
-        if (!confirm(text(link.Confirmation) || 'Are you sure you want to delete this record?')) return;
-        const response = await post('entity-grid-delete', {
-          LogicalName: configuration().EntityName ?? layout.EntityName,
-          Id: id,
+    const removeMessageBar = () => element.querySelector('.ms-MessageBar')?.remove();
+    // The message bar of a Delete or a workflow. Its markup and texts are recorded; its place above the table is not.
+    const messageBar = (modifier, message, live = {}) => {
+      const bar = document.createElement('div');
+      bar.className = `ms-MessageBar ${modifier}`;
+      bar.setAttribute('role', 'region');
+      const content = document.createElement('div');
+      content.className = 'ms-MessageBar-text';
+      for (const [name, value] of Object.entries(live)) content.setAttribute(name, value);
+      content.textContent = message;
+      bar.append(content);
+      removeMessageBar();
+      table.before(bar);
+    };
+    // Delete sends at once, without a confirmation. A refusal keeps the rows and does not show the server's message
+    // (recorded 2026-12-24 for a signed-in contact, two runs).
+    async function deleteRow(id) {
+      messageBar('ms-MessageBar-singleline', 'Deleting record ...');
+      let response;
+      try {
+        response = await post('entity-grid-delete', {
+          EntityReference: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
         });
-        if (!response.ok) {
-          show('.view-error');
-          return;
-        }
-        void restart();
-      } else if (link.Type === 8) {
+      } catch (error) {
+        console.error(error);
+      }
+      // A visitor who is not signed in gets the refusal as 200 with the real status in this header. What the page shows
+      // to that visitor is not recorded: the list shows its error view.
+      if (response?.headers.get('x-responded-json')) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      if (!response?.ok) {
+        messageBar('ms-MessageBar--error', 'Record deletion failed', { role: 'alert', 'aria-live': 'assertive' });
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Record deleted successfully');
+      void restart();
+    }
+    // The dialog of a workflow (recorded 2026-12-24, two runs): its texts are fixed, and the visitor reads the tags of the
+    // Confirmation. Resolves whether the visitor confirmed. The markup around the texts is local.
+    const confirmWorkflow = (question) =>
+      new Promise((resolve) => {
+        const asked = document.createElement('dialog');
+        asked.className = 'ms-Dialog-main';
+        asked.setAttribute('aria-label', 'Workflow');
+        const add = (tag, content, value) => {
+          const child = document.createElement(tag);
+          child.textContent = content;
+          if (tag === 'button') {
+            child.type = 'button';
+            child.value = value;
+          }
+          asked.append(child);
+          return child;
+        };
+        add('h2', 'Workflow');
+        add('button', '×', '').setAttribute('aria-label', 'Close');
+        add('p', question);
+        add('button', 'Confirm', 'confirm').className = 'ms-Button--primary';
+        add('button', 'Cancel', '');
+        asked.addEventListener('click', ({ target }) => {
+          if (target.localName === 'button') asked.close(target.value);
+        });
+        asked.addEventListener('close', () => {
+          asked.remove();
+          resolve(asked.returnValue === 'confirm');
+        });
+        element.append(asked);
+        asked.showModal();
+      });
+    // A workflow runs for a reader too and shows its success (recorded 2026-12-24 for a signed-in contact, two runs each).
+    // A refusal is not recorded: the list shows its error view.
+    async function runWorkflow(link, id) {
+      if (link.ShowModal === 1 && !(await confirmWorkflow(link.Confirmation))) return;
+      let response;
+      try {
+        response = await post(
+          'execute-workflow',
+          {
+            entity: { Id: id, LogicalName: configuration().EntityName ?? layout.EntityName },
+            workflow: { Id: link.Workflow.Id, LogicalName: link.Workflow.LogicalName },
+          },
+          { accept: 'application/json, text/plain, */*', 'content-type': 'application/json' },
+        );
+      } catch (error) {
+        console.error(error);
+      }
+      if (response?.status !== 204) {
+        removeMessageBar();
+        show('.view-error');
+        return;
+      }
+      messageBar('ms-MessageBar--success', 'Workflow Initiated Successfully');
+      void restart();
+    }
+    async function runAction(link, id) {
+      if (link.Type === 4) await deleteRow(id);
+      else if (link.Type === 7) await runWorkflow(link, id);
+      else if (link.Type === 8) {
         const response = await post('download-as-csv', {
           base64SecureConfiguration: layout.Base64SecureConfiguration,
           columns: layout.Columns,
@@ -814,15 +936,17 @@
         credentials: 'same-origin',
         headers: { 'x-requested-with': 'XMLHttpRequest' },
       });
-      if (response.status === 403) {
+      const answer = response.json();
+      const data = await (response.ok ? answer : answer.catch(() => null));
+      // A visitor who may not read the table gets 500 with this text (recorded 2026-12-24, two runs).
+      if (response.status === 500 && data?.message === "You don't have the appropriate permissions.") {
         more = false;
         show('.view-access-denied');
         return false;
       }
-      const data = response.ok ? await response.json() : null;
       // The data URL receives the anti-forgery token: only a grid service of this portal is used.
       const service = portalRoute(data?.getDataUrl, '/_services/');
-      if (!Array.isArray(data?.layouts) || !data.layouts.length || !service) {
+      if (!response.ok || !Array.isArray(data?.layouts) || !data.layouts.length || !service) {
         more = false;
         show('.view-error');
         return false;
@@ -874,7 +998,6 @@
       void restart();
     });
     // The metadata filter panel is the classic one (renderListFilter); its inputs serialize as the grid's metaFilter query.
-    const filterPanel = element.querySelector('[data-pp-modern-list-filter]');
     filterPanel?.querySelector('.btn-entitylist-filter-submit')?.addEventListener('click', (event) => {
       event.preventDefault();
       const query = new URLSearchParams();
@@ -1140,10 +1263,10 @@
         : isReadOnly(element);
     const maxFileSize = () =>
       Number(
-        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '\d+'), '(\d+)'/.exec(
+        /(?:fileLoad\(this, '[^']*'|imageLoad\(this, '[^']*'), '(\d+)'/.exec(
           fileInput?.getAttribute('onchange') ?? '',
         )?.[1] ?? 0,
-      ) * 1024;
+      );
     const setFile = (files) => {
       fileInput.files = files;
       fire(fileInput);
@@ -1258,8 +1381,12 @@
     const setRichText = (value) => {
       const html = String(value ?? '');
       const editor = richEditor();
-      if (typeof editor?.setData === 'function') editor.setData(html);
-      else {
+      if (typeof editor?.setData === 'function') {
+        // The editor keeps the stored value for its own text (richtext-client.mjs setData).
+        const same = editor.getData?.() === html;
+        editor.setData(html);
+        if (same) return fire(element);
+      } else {
         const area = byId(cell, `${id}_editor`);
         if (area) area.value = html;
       }

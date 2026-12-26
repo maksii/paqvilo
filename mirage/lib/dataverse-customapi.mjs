@@ -1,6 +1,7 @@
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { canonicalTagVariables } from './plugin-request-tag.mjs';
 import { dataverseScalarCause } from './dataverse-scalar-reader.mjs';
+import { createPayloadReader, payloadEntitySet } from './dataverse-payload-reader.mjs';
 // Simulated Dataverse custom APIs: the customapi tables, unpacked solution parsing, and registry
 // operations for unbound, entity-bound and collection-bound functions and actions. A pack handler answers an API; without
 // one, responses carry each response property at its type default.
@@ -24,13 +25,17 @@ import { dataverseScalarCause } from './dataverse-scalar-reader.mjs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
+import { assertAliasesGiven, requiredField } from './dataverse-operation-signatures.mjs';
 import { stampMs } from './runtime-clock.mjs';
-import { isExactNumeric } from './exact-numeric.mjs';
+import { isExactNumeric, lexicalNumeric } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { fullMetadata } from './dataverse-json-response.mjs';
+import { splitTopLevel } from './odata-query.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { pluginFailure } from './plugin-fault.mjs';
+import { awaitPluginIo } from './plugin-io.mjs';
 import {
   pluginExecutionLifetime,
   pluginInvocationDepth,
@@ -43,17 +48,29 @@ import {
   pluginExecutionDepth,
   prepareClrRuntime,
   releaseClrRuntime,
-  PLUGIN_MAX_DEPTH,
-  pluginDepthFault,
+  nextOperationDepth,
 } from './plugin-clr.mjs';
-import { qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
+import { pluginAssemblyName, qualifiedTypeName, recordPluginTrace } from './plugin-trace.mjs';
+import { buildFailureNote } from './clr-toolchain.mjs';
 import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mjs';
-import { pluginStepBypassed, pluginBypassOwnership } from './plugin-bypass.mjs';
+import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
-import { authorizeGrant, validateServiceProfile } from './local-organization-service.mjs';
+import {
+  authorizeGrant,
+  authorizeMessage,
+  messageName,
+  validateServiceProfile,
+} from './local-organization-service.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
+import { customApiPluginTypeId } from './custom-api-plugin-type.mjs';
+import { entityOutputs, holdsRows } from './custom-api-entity-outputs.mjs';
+import {
+  customMessageRows,
+  messageParametersOf as parametersOf,
+  messagePropertiesOf as propertiesOf,
+} from './custom-process-actions.mjs';
 
 // Dataverse type codes 0-12 (customapirequestparameter.type and customapiresponseproperty.type).
 const TYPES = [
@@ -96,7 +113,10 @@ const INPUT_DEFAULTS = {
 // ponytail: the Dataverse plug-in timeout (2 minutes); install({ timeoutMs }) overrides it for tests.
 const TIMEOUT_MS = 120000;
 const executionConfigurations = new WeakMap();
-const SINGLE = new Set(['Entity', 'EntityCollection']); // a lone response property of these types is the response itself
+// A call's request, resolved and validated before it was queued as a background operation: its run uses this resolution.
+const preparedInvocations = new WeakMap();
+// A lone response property of these types is the response itself.
+const SINGLE = new Set(['Entity', 'EntityCollection', 'EntityReference']);
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FILE_KINDS = {
   'customapi.xml': 'customapi',
@@ -133,7 +153,8 @@ const httpOutputDefault = (type) => (type === 'StringArray' || type === 'EntityC
 // SDK DateTime roundtrip strings retain Kind/ticks internally. Native declared
 // DateTime HTTP outputs omit fractional seconds, unlike String outputs of the
 // same CLR value; never round the input or the internal SDK representation.
-function httpOutputValue(type, value) {
+function httpOutputValue(type, value, scales) {
+  if ((type === 'Decimal' || type === 'Money') && scales?.has(value)) return lexicalNumeric(value, scales.get(value));
   if (type !== 'DateTime' || typeof value !== 'string') return value;
   const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?(Z)?$/.exec(value);
   if (!match || Number.isNaN(Date.parse(value))) return value;
@@ -154,11 +175,12 @@ const notFound = (name) =>
     innerCode: '0x80060888',
     route: true,
   });
-const apiNamed = (store, name) => store.tableRows('customapi').find((r) => key(r.uniquename) === key(name));
-const parametersOf = (store, row) =>
-  store.tableRows('customapirequestparameter').filter((p) => sameId(p.customapiid, row.customapiid));
-const propertiesOf = (store, row) =>
-  store.tableRows('customapiresponseproperty').filter((p) => sameId(p.customapiid, row.customapiid));
+const apiNamed = (store, name) => customMessageRows(store).find((r) => key(r.uniquename) === key(name));
+/** The response property types of the custom API named name, by property name (empty for an unknown name). */
+export function responsePropertyTypes(store, name) {
+  const row = apiNamed(store, name);
+  return new Map(row ? propertiesOf(store, row).map((p) => [p.uniquename, typeOf(p.type)]) : []);
+}
 
 /**
  * Parses unpacked custom API files. Each file is { path, text } with a path relative to the customapis folder:
@@ -199,6 +221,7 @@ export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] 
       description: child(root, 'description')?.attrs?.default ?? null,
     };
     if (kind === 'customapi') {
+      const pluginTypeId = customApiPluginTypeId(root);
       rows.customapi.push({
         ...common,
         customapiid,
@@ -209,6 +232,7 @@ export function parseCustomApiFiles(files, { organizationId, fxexpressions = [] 
         allowedcustomprocessingsteptype: numberOf(root, 'allowedcustomprocessingsteptype'),
         executeprivilegename: textOf(root, 'executeprivilegename'),
         workflowsdkstepenabled: flag(root, 'workflowsdkstepenabled'),
+        ...(pluginTypeId ? { plugintypeid: { id: pluginTypeId, logical_name: 'plugintype' } } : {}),
         ...(fxReference(root) ? { fxexpressionid: fxReference(root) } : {}),
       });
     } else if (kind === 'customapirequestparameter') {
@@ -404,13 +428,13 @@ function seed(store) {
   }
 }
 
-// The OData payload reader's failure (0x80048d19, Entity ''). Its stack trace is not reproduced.
-const payloadError = (detail) =>
+// Only a collection-bound action names its entity set in the reader error.
+const payloadError = (detail, context, reader) =>
   new DataError(
-    `Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
+    `Error identified in Payload provided by the user for Entity :'${context.target?.id ? '' : (context.target?.mapping?.entitySet ?? '')}', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: ${detail}`,
     400,
     'InvalidRequest',
-    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation' },
+    { innerCode: '0x80048d19', dataverseReaderTarget: 'operation', ...(reader ? { dataverseReader: reader } : {}) },
   );
 const literal = (value) => (value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value));
 
@@ -436,36 +460,135 @@ function conversionFailure(type, value, context, property) {
   return `Cannot convert the literal '${literal(shown)}' to the expected type '${expected}'.`;
 }
 
-function assignMissingParameter(typed, parameter, type, row, context, value) {
-  if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
-  if (
-    !parameter.isoptional &&
-    type === 'String' &&
-    context.method === 'POST' &&
-    context.dataverseHttpReader?.hasJsonBody === true
-  )
-    throw payloadError(
-      value === undefined
-        ? `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${parameter.uniquename}.`
-        : `A null value was found for property named '${parameter.uniquename}', expected type 'Edm.String[Nullable=False]' does not allow null values.`,
-    );
-  if (!parameter.isoptional)
-    throw new DataError(`Required parameter '${parameter.uniquename}' is missing.`, 400, 'InvalidRequest', {
-      innerCode: '0x80040203',
+function assignMissingParameter(typed, parameter, type, row, context, value, absent) {
+  // A required function parameter given as null reaches the message, which lacks the field (live cov-operations
+  // custom-function-null-literal); one the URL does not name finds no resource.
+  if (!parameter.isoptional && row.isfunction && value === null)
+    throw requiredField(parameter.uniquename, row.uniquename);
+  // On a collection the path does not parse (live cov4-operations 1797644103755
+  // r4-collection-bound-custom-function.missing-required).
+  if (!parameter.isoptional && row.isfunction && row.bindingtype === 2)
+    throw new DataError('Bad Request - Error in query syntax.', 400, 'InvalidRequest', {
+      innerCode: '0x80060888',
+      route: true,
     });
+  if (!parameter.isoptional && row.isfunction) throw notFound(row.uniquename);
+  // An action body names every required parameter: the reader lists all it misses, whatever their types; a null
+  // required string is refused as it is read; with no body the message finds the field missing (live cov3-operations-defs
+  // 1797639826792 r3-temp-custom-api-required-parameters and its .no-body, .string-only and .string-null steps).
+  const json = context.method === 'POST' && context.dataverseHttpReader?.hasJsonBody === true;
+  if (!parameter.isoptional && json && value === undefined)
+    throw payloadError(
+      `One or more parameters of the operation '${row.uniquename}' are missing from the request payload. The missing parameters are: ${absent.join(',')}.`,
+      context,
+      { position: 'operation', reason: 'missing-parameter' },
+    );
+  if (!parameter.isoptional && json && type === 'String')
+    throw payloadError(
+      `A null value was found for the property named '${parameter.uniquename}', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.`,
+      context,
+      { position: 'operation', reason: 'null-value' },
+    );
+  if (!parameter.isoptional) throw requiredField(parameter.uniquename, row.uniquename);
   typed[parameter.uniquename] = INPUT_DEFAULTS[type] ?? null;
+}
+
+function checkParameterNames(input, params, row, context) {
+  // An SDK or SOAP request (it has no HTTP payload) carries the bound record as its Target beside the parameters.
+  const boundRequest = Boolean(context.target) && !context.payload;
+  for (const name of Object.keys(input)) {
+    if (params.some((p) => p.uniquename === name) || (boundRequest && name === 'Target')) continue;
+    if (row.isfunction) throw notFound(row.uniquename);
+    throw payloadError(
+      `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
+      context,
+    );
+  }
+}
+
+// The body of an action, its values converted to the declared parameter types as it is read.
+function actionInput(row, params, c, now) {
+  if (!c.payload || !c.dataverseHttpReader) return c.body ?? {};
+  const reader = createPayloadReader(null, {
+    set: c.route.kind === 'boundAction' ? payloadEntitySet(c.method, c.route) : '',
+    ieee754Compatible: c.dataverseHttpReader.ieee754Compatible,
+    now,
+  });
+  const specs = params.map((p) => {
+    const type = typeOf(p.type);
+    const collection = type === 'StringArray';
+    return { name: p.uniquename, type: collection ? 'String' : EDM[type]?.slice('Edm.'.length), collection };
+  });
+  // A decimal keeps the scale it was written with, also when a handler returns it.
+  const decimals = new Set(specs.filter((spec) => spec.type === 'Decimal').map((spec) => spec.name));
+  c.decimalScales = new Map(
+    (c.payload.root?.properties ?? [])
+      .filter(([name, node]) => decimals.has(name) && node.type === 'number' && /^-?\d+\.0+$/.test(node.text))
+      .map(([, node]) => [Number(node.text), node.text]),
+  );
+  return reader.parameters(c.payload, row.uniquename, specs);
+}
+
+// The type the URI parser gives an inline literal: a quoted string, a Boolean, the smallest integer type that holds the
+// number, or Single for a fraction Single holds exactly (Double otherwise); undefined for anything else.
+function inlineLiteralType(raw) {
+  if (/^'(?:[^']|'')*'$/.test(raw)) return 'Edm.String';
+  if (raw === 'true' || raw === 'false') return 'Edm.Boolean';
+  if (/^-?\d+$/.test(raw)) {
+    const value = BigInt(raw);
+    if (value >= -(2n ** 31n) && value < 2n ** 31n) return 'Edm.Int32';
+    return value >= -(2n ** 63n) && value < 2n ** 63n ? 'Edm.Int64' : 'Edm.Decimal';
+  }
+  if (/^-?\d+\.\d+$/.test(raw)) return Math.fround(Number(raw)) === Number(raw) ? 'Edm.Single' : 'Edm.Double';
+  return undefined;
+}
+// The literal types each parameter type takes; another one is refused (live cov2-operations custom-function-*).
+const LITERAL_TARGETS = {
+  'Edm.String': new Set(['Edm.String']),
+  'Edm.Boolean': new Set(['Edm.Boolean']),
+  'Edm.Int32': new Set(['Edm.Int32']),
+};
+const ENTITY_TYPES = new Set(['Entity', 'EntityReference']);
+// A string where an action body expects an entity is read as an entity URL; one that names no resource fails to parse,
+// in the service as every such body value does (live cov2-operations-defs temp-custom-api-wrong-reference-shapes:
+// "Ref":"not-an-object", open4 GrantAccess.targetText).
+const unparsedEntityUrl = (value) =>
+  new DataError(
+    `URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment '${value.split(/[/(?]/)[0]}' provided in the URL.`,
+    400,
+    'InvalidRequest',
+    { innerCode: '0x80060888' },
+  );
+// The inline literals of a function call, in the order the URL names them, refused when their type does not convert.
+function assertInlineLiterals(params, paramsText) {
+  for (const piece of splitTopLevel(String(paramsText ?? ''))) {
+    const eq = piece.indexOf('=');
+    const parameter = eq < 0 ? undefined : params.find((p) => p.uniquename === piece.slice(0, eq).trim());
+    const target = parameter && EDM[typeOf(parameter.type)];
+    const source = target && inlineLiteralType(piece.slice(eq + 1).trim());
+    if (source && LITERAL_TARGETS[target] && !LITERAL_TARGETS[target].has(source))
+      throw new DataError(
+        `Expression of type '${source}' cannot be converted to type '${target}'.`,
+        400,
+        'InvalidRequest',
+        {
+          innerCode: '0x80060888',
+          route: true,
+        },
+      );
+  }
 }
 
 // Parameter values come from the URL for functions and the JSON body for actions. Returns the typed values by name.
 function checkParameters(store, row, c) {
-  const input = c.method === 'POST' ? (c.body ?? {}) : (c.params ?? {});
   const params = parametersOf(store, row);
-  for (const name of Object.keys(input))
-    if (!params.some((p) => p.uniquename === name))
-      throw payloadError(
-        `The parameter '${name}' in the request payload is not a valid parameter for the operation '${row.uniquename}'.`,
-      );
+  if (row.isfunction && !row.bindingtype)
+    assertAliasesGiven(row.uniquename, c.route?.candidate?.params ?? c.route?.params, c.url?.searchParams);
+  if (row.isfunction) assertInlineLiterals(params, c.route?.candidate?.params ?? c.route?.params);
+  const input = c.method === 'POST' ? actionInput(row, params, c, stampMs(store, store.clock)) : (c.params ?? {});
+  checkParameterNames(input, params, row, c);
   const typed = {};
+  const absent = params.filter((p) => !p.isoptional && input[p.uniquename] === undefined).map((p) => p.uniquename);
   for (const p of params) {
     const type = typeOf(p.type),
       value = input[p.uniquename];
@@ -473,39 +596,141 @@ function checkParameters(store, row, c) {
       // A function's URL must name every required parameter; without one native finds no resource (404 0x80060888).
       // Optional arguments are always present. Native value types receive
       // their CLR default; reference-based SDK types receive null. Input
-      // DateTime.MinValue has Unspecified Kind, independent of response defaults.
-      assignMissingParameter(typed, p, type, row, c, value);
+      // DateTime.MinValue has Unspecified Kind, independent of response defaults
+      // (a custom API recorded 2026-12-22 and 2026-12-23, two runs each, and the arguments of a custom process action
+      // recorded 2026-12-23, two runs, all through the Web API and SOAP).
+      assignMissingParameter(typed, p, type, row, c, value, absent);
       continue;
     }
     const converted = typedValue(type, value);
-    if (converted === undefined) throw payloadError(conversionFailure(type, value, c, p.uniquename));
+    if (converted === undefined) throw unconvertedParameter(row, c, p, type, value);
+    // A JSON body with a collection of no rows is refused (recorded 2026-12-23, two runs); SOAP was not recorded.
+    if (type === 'EntityCollection' && c.payload && !value.length)
+      throw new DataError('Custom state is not set for entity type crmbaseentity.', 400, 'InvalidRequest', {
+        innerCode: '0x80040216',
+      });
     typed[p.uniquename] = converted;
   }
   return typed;
 }
+// The error for a parameter value its type cannot hold.
+function unconvertedParameter(row, c, p, type, value) {
+  if (c.method === 'POST' && typeof value === 'string' && ENTITY_TYPES.has(type)) return unparsedEntityUrl(value);
+  if (row.isfunction && typeof value === 'string' && EDM[type] === 'Edm.Int32')
+    return new DataError(
+      "Expression of type 'Edm.String' cannot be converted to type 'Edm.Int32'.",
+      400,
+      'InvalidRequest',
+      {
+        innerCode: '0x80060888',
+        route: true,
+      },
+    );
+  return payloadError(conversionFailure(type, value, c, p.uniquename), c);
+}
 
-// Response values come from the handler's outputs; an output it leaves out is the native default.
-function responseBody(c, row, properties, outputs = {}) {
+const NAVIGATION_TYPES = new Set(['Entity', 'EntityCollection', 'EntityReference']);
+// The serializer writes the structural properties, then the navigation ones, each in their order (live cov4-operations
+// 1797644103755 r4-custom-api-csdl.call-csdl).
+const structuralFirst = (properties) => [
+  ...properties.filter((p) => !NAVIGATION_TYPES.has(typeOf(p.type))),
+  ...properties.filter((p) => NAVIGATION_TYPES.has(typeOf(p.type))),
+];
+
+const isReference = (value) => isObject(value) && Boolean(value.logical_name);
+const rowTypeOf = (value) => ({ '@odata.type': `#Microsoft.Dynamics.CRM.${value.logical_name}` });
+const rowKeyOf = (store, value) => ({
+  [store.state.mappings[value.logical_name]?.idColumn ?? `${value.logical_name}id`]: value.id ?? INPUT_DEFAULTS.Guid,
+});
+// The Web API has no EntityReference: it answers the row with nothing but its key, never looked up, and names the table
+// only where the property does not declare it (recorded 2026-12-22).
+const referencedRow = (store, property, value) => ({
+  ...(key(property.logicalentityname) === key(value.logical_name) ? {} : rowTypeOf(value)),
+  ...rowKeyOf(store, value),
+});
+
+// A lone reference answers as that row. Full metadata adds its table, its address, which has no service root, and the type of
+// its key (recorded 2026-12-22, two runs).
+function loneReference(store, c, property, value) {
+  const set = store.state.mappings[value.logical_name]?.entitySet ?? `${value.logical_name}s`;
+  const context = { '@odata.context': contextUrl(c.origin, c.version, `${set}/$entity`) };
+  if (!fullMetadata(c)) return { ...context, ...referencedRow(store, property, value) };
+  const [[column, id]] = Object.entries(rowKeyOf(store, value));
+  const type = `Microsoft.Dynamics.CRM.${value.logical_name}`;
+  return {
+    ...context,
+    '@odata.type': `#${type}`,
+    '@odata.id': `${set}(${id})`,
+    '@odata.editLink': `${set}(${id})/${type}`,
+    [`${column}@odata.type`]: '#Guid',
+    [column]: id,
+  };
+}
+
+// Full metadata states the type of a list (recorded 2026-12-24).
+const LIST_TYPES = {
+  StringArray: '#Collection(String)',
+  EntityCollection: '#Collection(Microsoft.Dynamics.CRM.crmbaseentity)',
+};
+// One output among several. One that the handler leaves out or sets to null is the native default (recorded 2026-12-24).
+function namedOutput(store, c, property, value, sdkValue) {
+  const type = typeOf(property.type);
+  if (value == null) return httpOutputDefault(type);
+  if (type === 'EntityReference' && isReference(value)) return referencedRow(store, property, value);
+  if (sdkValue?.$type === 'Entity') return entityOutputs(store, c).nested(sdkValue, property.logicalentityname);
+  if (sdkValue?.$type === 'EntityCollection') return entityOutputs(store, c).rows(sdkValue);
+  return httpOutputValue(type, value, c.decimalScales);
+}
+
+// `outputs` are the values by name, `sdkValues` the same ones as the SDK types that the handler set.
+function responseBody(store, c, row, properties, outputs, sdkValues) {
   const single = properties.length === 1 && SINGLE.has(typeOf(properties[0].type)) ? properties[0] : null;
   if (single) {
-    // Assumed: @odata.context and body of a lone Entity or EntityCollection response.
-    const body = { '@odata.context': contextUrl(c.origin, c.version, edmOf(single)) };
     const value = outputs[single.uniquename];
-    if (typeOf(single.type) === 'EntityCollection') return { ...body, value: Array.isArray(value) ? value : [] };
-    return isObject(value) ? { ...body, ...value } : body;
+    if (typeOf(single.type) === 'EntityReference' && isReference(value)) return loneReference(store, c, single, value);
+    const sdkValue = sdkValues[single.uniquename];
+    if (sdkValue?.$type === 'EntityCollection') return entityOutputs(store, c).loneList(sdkValue);
+    if (sdkValue?.$type === 'Entity') return entityOutputs(store, c).lone(sdkValue, single.logicalentityname);
+    // A lone EntityCollection left without a value answers no body (live cov5-operations 1797647698206
+    // r5-custom-api-csdl-accept-xml.call.lone-collection: 204), nor does a lone Entity (live cov2-operations-defs
+    // temp-custom-api-lone-entity-response) or a lone EntityReference (recorded 2026-12-22).
+    return null;
   }
   return {
     '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${row.uniquename}Response`),
     ...Object.fromEntries(
-      properties.map((p) => [
-        p.uniquename,
-        outputs[p.uniquename] !== undefined
-          ? httpOutputValue(typeOf(p.type), outputs[p.uniquename])
-          : httpOutputDefault(typeOf(p.type)),
+      structuralFirst(properties).flatMap((p) => [
+        ...(fullMetadata(c) && LIST_TYPES[typeOf(p.type)]
+          ? [[`${p.uniquename}@odata.type`, LIST_TYPES[typeOf(p.type)]]]
+          : []),
+        [p.uniquename, namedOutput(store, c, p, outputs[p.uniquename], sdkValues[p.uniquename])],
       ]),
     ),
   };
 }
+
+// An entity among the outputs of a background operation: its type and the columns it carries. One without an id has no key.
+const backgroundRow = (store, value) => {
+  const table = String(value['@odata.type'] ?? '').replace(/^#?(?:Microsoft\.Dynamics\.CRM\.)?/, '');
+  const column = store.state.mappings[table]?.idColumn ?? `${table}id`;
+  const columns = { ...value };
+  delete columns['@odata.type'];
+  if (columns[column] === INPUT_DEFAULTS.Guid) delete columns[column];
+  return { ...(table ? rowTypeOf({ logical_name: table }) : {}), ...columns };
+};
+// A background operation keeps its outputs by name and in their own order, a lone one too. A reference is its type and key,
+// whether or not the property declares the table (recorded 2026-12-23, two runs).
+const backgroundOutputs = (store, c, properties, outputs) =>
+  Object.fromEntries(
+    properties.map((p) => {
+      const type = typeOf(p.type);
+      const value = outputs[p.uniquename] ?? null;
+      if (type === 'EntityReference' && isReference(value))
+        return [p.uniquename, { ...rowTypeOf(value), ...rowKeyOf(store, value) }];
+      if (type === 'Entity' && isObject(value)) return [p.uniquename, backgroundRow(store, value)];
+      return [p.uniquename, httpOutputValue(type, value, c.decimalScales)];
+    }),
+  );
 
 // Runs the trusted handler as one store transaction in the change slot: a throw or a timeout rolls its writes back.
 // The invocation lifetime fences late SDK/API continuations after completion or
@@ -520,7 +745,7 @@ function mainInvocationContext(execution, api, ctx) {
 }
 async function runHandler(api, handler, ctx, plugin, timeoutMs, contextOf) {
   api.store.ensureReadSnapshot();
-  const depth = mainPluginDepth(api.store);
+  const depth = nextOperationDepth(api.store);
   const started = performance.now(),
     startedAt = new Date(stampMs(api.store, api.store.clock)).toISOString();
   let failure;
@@ -663,7 +888,7 @@ function clrRegistration(store, row, options) {
 
 function runHandlerSync(api, handler, ctx, plugin, contextOf) {
   api.store.ensureReadSnapshot();
-  const depth = mainPluginDepth(api.store);
+  const depth = nextOperationDepth(api.store);
   const execution = pluginExecutionLifetime(api.store, depth, contextOf ? () => contextOf(depth) : undefined);
   const started = performance.now(),
     startedAt = new Date(stampMs(api.store, api.store.clock)).toISOString();
@@ -698,17 +923,6 @@ function runHandlerSync(api, handler, ctx, plugin, contextOf) {
       ...plugin.traceIds?.(),
     });
   }
-}
-
-function mainPluginDepth(store) {
-  const depth =
-    Math.max(
-      pluginExecutionDepth(),
-      pluginInvocationDepth(store),
-      Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-    ) + 1;
-  if (depth > PLUGIN_MAX_DEPTH) throw pluginDepthFault();
-  return depth;
 }
 
 function driveMessageSync(iterator) {
@@ -779,6 +993,7 @@ function resolveApiInvocation(api, name, c, options, handlers, pluginTypes) {
   if (c.method !== (row.isfunction ? 'GET' : 'POST'))
     throw new DataError(`No HTTP resource was found that matches the request URI '${c.url}'.`, 404, 'NotFound', {
       innerCode: '',
+      route: true,
     });
   if (row.executeprivilegename && !api.principals.privileges(c.user).has(row.executeprivilegename))
     throw api.principals.deniedError(c.user, row.executeprivilegename, row.boundentitylogicalname ?? row.uniquename);
@@ -871,7 +1086,8 @@ function* resolveClrMainRuntime(store, api, options, original, synchronous) {
   return runtime;
 }
 
-function executeClrMainOperation({
+function* executeClrMainOperation({
+  synchronous,
   runtime,
   store,
   step,
@@ -888,11 +1104,13 @@ function executeClrMainOperation({
 }) {
   let answer, failure;
   try {
-    answer = executeClrPlugin(
+    answer = yield executeClrPlugin(
       runtime,
       clrContext({ runtime, store, step, entity, operation, stage: 30, target: {}, record, frame, depth }),
       {
         store,
+        assemblyId: plugin.assemblyId,
+        awaitIo: !synchronous,
         diagnostic: (entry) => {
           if (entry.code === 'PLUGIN_CLR_TRACE') plugin.traces.push(String(entry.message));
           api.diagnostic?.(entry);
@@ -947,6 +1165,8 @@ function* runCustomApiMainOperation({
   properties,
   c,
   originalOutputs,
+  designer,
+  portalCall,
 }) {
   let mainOutputs = {};
   if (registration)
@@ -960,6 +1180,10 @@ function* runCustomApiMainOperation({
       ? fxOutputsSync(api, row, ctx.inputs, properties, c, contextOf)
       : yield fxOutputs(api, row, ctx.inputs, properties, c, contextOf, timeoutMs);
   else if (original?.descriptor || original?.uploaded) mainOutputs = yield* originalOutputs();
+  else if (designer)
+    mainOutputs = yield* awaitPluginIo(
+      designer.run({ inputs: ctx.inputs, user: c.user, caller: c.caller ?? c.user, portalCall }),
+    );
   return mainOutputs;
 }
 
@@ -1018,11 +1242,59 @@ function finalizeCustomApiResponse({
     });
   span?.output(() => ({ inputs: ctx.inputs, outputs }));
   // Assumed: an action with no response properties returns 204.
-  const response = properties.length
-    ? { status: 200, body: responseBody(c, row, properties, outputs) }
-    : { status: 204 };
-  Object.defineProperty(response, 'sdkOutputs', { value: sdkOutputs });
+  const sdkValues = messageParameters.outputParameters.values;
+  let body = null;
+  let unwritable;
+  try {
+    if (properties.length) body = responseBody(store, c, row, properties, outputs, sdkValues);
+  } catch (error) {
+    if (!(error instanceof DataError)) throw error;
+    unwritable = error;
+  }
+  const response = body ? { status: 200, body } : { status: 204 };
+  Object.defineProperties(response, {
+    sdkOutputs: { value: sdkOutputs },
+    backgroundOutputs: { get: () => backgroundOutputs(store, c, properties, outputs) },
+    // Whether the body holds a row below another output, which the Web API cannot write with full metadata.
+    nestsRow: {
+      value:
+        properties.length > 1 &&
+        properties.some((p) => isReference(outputs[p.uniquename]) || holdsRows(sdkValues[p.uniquename])),
+    },
+    // Why the Web API cannot write the outputs. The operation has run by then, and the SDK answers them.
+    unwritable: { value: unwritable },
+  });
   return response;
+}
+
+function portalCaller(store, c) {
+  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
+  const isPortalsClientCall = !parentContext && c.portalContactId != null;
+  const portalsContactId =
+    isPortalsClientCall && GUID_RE.test(c.portalContactId) ? c.portalContactId : INPUT_DEFAULTS.Guid;
+  const portalCall = isPortalsClientCall ? { contactId: portalsContactId, callerUserId: c.user.systemuserid } : null;
+  return { parentContext, isPortalsClientCall, portalsContactId, portalCall };
+}
+
+// A custom process action's designer steps are its native main operation (dataverse-workflows.mjs runs them). When one is
+// outside the interpreted subset, none runs: the main operation is empty and the call reports why.
+function designerSteps({ api, options, row, handler, properties, target, synchronous }) {
+  if (handler || !row.hasSteps) return null;
+  const steps = options.processActionSteps?.({
+    workflowId: row.customapiid,
+    specs: parametersOf(api.store, row),
+    outputs: properties,
+    target,
+    synchronous,
+  });
+  if (steps?.run) return steps;
+  const reason = steps?.unsupported ? ` ${steps.unsupported}` : '';
+  api.diagnostic?.({
+    code: 'CUSTOM_PROCESS_ACTION_STEPS_SKIPPED',
+    severity: 'warning',
+    message: `The designer steps of the custom process action ${row.uniquename} are not run; its plug-in steps are.${reason} Register a pack customApis handler of that name to model them.`,
+  });
+  return null;
 }
 
 function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
@@ -1030,14 +1302,10 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const { store } = api;
   // The limit may be a function, read per call: the admin Environment settings change it while the simulator runs.
   const timeoutMs = typeof limit === 'function' ? limit() : limit;
-  const { row, inputs, properties, registration, original } = resolveApiInvocation(
-    api,
-    name,
-    c,
-    options,
-    handlers,
-    pluginTypes,
-  );
+  const prepared = preparedInvocations.get(c);
+  preparedInvocations.delete(c);
+  const { row, inputs, properties, registration, original } =
+    prepared ?? resolveApiInvocation(api, name, c, options, handlers, pluginTypes);
   span?.set({
     isFunction: row.isfunction === true,
     bindingType: Number(row.bindingtype ?? 0),
@@ -1045,11 +1313,13 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   });
   // The plug-in's type (the custom API name when the pack names none) and the trace lines its handler writes; it runs as
   // the main operation (stage 30) at the main operation's depth (its fault identity, D-R3-19).
+  const assemblyId = typeAssemblyId(store, row);
   const plugin = {
     name: row.uniquename,
     id: row.customapiid,
     type: registration?.pluginType ?? original?.type?.typename ?? row.uniquename,
-    assemblyId: typeAssemblyId(store, row),
+    assemblyId,
+    assembly: pluginAssemblyName(store, { assemblyId }),
     traces: [],
     stage: 30,
     depth: pluginExecutionDepth() + 1,
@@ -1057,6 +1327,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     traceIds: () => ({ requestId: frame?.requestId, correlationId: frame?.correlationId }),
   };
   // Typed inputs, the bound target (entity or collection) and the caller. Without a pack handler the outputs are the defaults.
+  const { parentContext, isPortalsClientCall, portalsContactId, portalCall } = portalCaller(store, c);
   const ctx = {
     name: row.uniquename,
     inputs,
@@ -1064,6 +1335,8 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     origin: c.origin,
     version: c.version,
     caller: c.caller,
+    isPortalsClientCall,
+    portalsContactId,
     target: c.target && { logicalName: c.target.mapping?.logicalName, id: c.target.id, row: c.target.row },
     trace: (text) => {
       plugin.traces.push(String(text));
@@ -1080,7 +1353,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       parameters: parametersOf(store, row),
       properties,
     },
-    record = c.target?.row ? structuredClone(c.target.row) : {},
+    record = c.target?.row ? cloneStateData(c.target.row) : {},
     identity = c.identity ?? { id: c.user?.systemuserid ?? null, admin: true },
     messageParameters = {
       inputParameters: pluginMessageParameters(store, customApi.parameters, inputs),
@@ -1103,12 +1376,12 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
   const acceptLanguage = c.headers?.get?.('accept-language') ?? c.headers?.['accept-language'] ?? '';
   let frame = {
       requestTag,
-      operationDepth: mainPluginDepth(store),
+      operationDepth: nextOperationDepth(store),
       suppliedRequestId: store.pluginRequestId,
       sharedVariables: {
         $type: 'ParameterCollection',
         values: {
-          ...(store.pluginODataChangeset && !(store.pluginParentContext ?? pluginInvocationSdkParent(store))
+          ...(store.pluginODataChangeset && !parentContext
             ? { IsODataTransaction: true, ODataChangesetRequestCount: store.pluginODataChangeset.requestCount }
             : {}),
           AcceptLang: String(acceptLanguage),
@@ -1119,7 +1392,6 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
     },
     mainFrame = false;
   plugin.depth = frame.operationDepth;
-  const parentContext = store.pluginParentContext ?? pluginInvocationSdkParent(store);
   const contextOf = (depth) => {
     frame ??= {};
     const executionUser = c.user?.systemuserid ?? identity.systemUserId ?? identity.id;
@@ -1145,6 +1417,8 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         IsolationMode: 2,
         UserId: { $type: 'Guid', value: executionUser },
         InitiatingUserId: parentContext?.values?.InitiatingUserId ?? { $type: 'Guid', value: executionUser },
+        IsPortalsClientCall: isPortalsClientCall,
+        PortalsContactId: { $type: 'Guid', value: portalsContactId },
         CorrelationId: { $type: 'Guid', value: frame.correlationId },
         OperationId: { $type: 'Guid', value: frame.operationId },
         RequestId: { $type: 'Guid', value: frame.requestId },
@@ -1183,6 +1457,7 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         bypassStepIds: c.bypassStepIds,
         bypassCustomPlugins: c.bypassCustomPlugins === true,
         customApi,
+        inheritedPortalCall: portalCall,
         messageParameters,
         ...((stage === 10 && frame) || (mainFrame && stage === 40) ? { initialFrame: frame } : {}),
         awaitIo: !synchronous,
@@ -1198,6 +1473,11 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       const runtime = yield* resolveClrMainRuntime(store, api, options, original, synchronous);
       frame ??= {};
       frame.customApi = customApi;
+      // Stage 30 can be the only registered plug-in. No earlier step need have initialized these fields.
+      if (portalCall) {
+        frame.portalRequest = true;
+        frame.portalContactId = portalsContactId;
+      }
       // The main operation reports its request's caller facts, such as the user agent (native customApi stage 30).
       frame.callerIdentity ??= identity;
       frame.inputParameters = messageParameters.inputParameters;
@@ -1214,10 +1494,11 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
         contract: { mode: 0 },
         images: [],
       };
-      const depth = mainPluginDepth(store),
+      const depth = nextOperationDepth(store),
         started = performance.now(),
         startedAt = new Date(stampMs(store, store.clock)).toISOString();
-      const answer = executeClrMainOperation({
+      const answer = yield* executeClrMainOperation({
+        synchronous,
         runtime,
         store,
         step,
@@ -1251,6 +1532,16 @@ function* invokeSteps(api, name, c, options, synchronous = false, span = null) {
       c,
       original,
       originalOutputs,
+      designer: designerSteps({
+        api,
+        options,
+        row,
+        handler: registration,
+        properties,
+        target: ctx.target ?? null,
+        synchronous,
+      }),
+      portalCall,
     });
     // Native MainOperation and synchronous PostOperation contain only authored
     // outputs. Missing declared properties are materialized by the response
@@ -1292,9 +1583,34 @@ const EXPORT_KEY = /^[a-z][a-z0-9_.{}!]*$/i;
 const hasExportKeys = (row, logical = null) =>
   EXPORT_KEY.test(row.uniquename ?? '') && (logical === null || !row[logical] || EXPORT_KEY.test(row[logical]));
 
-// CSDL for one API; '' when it is left out (private, or a function with no response, which is invalid CSDL).
-// Assumed: private APIs are left out of CSDL. A stored row whose names are not export keys (imported state) is left out, and so
-// is each parameter or property like that. Every name written is XML-escaped.
+// The facets the service writes on a parameter or return type: Nullable="false" when it must have a value, Unicode on
+// strings and Scale on decimals, in that order (live cov5-operations 1797647698206 r5-custom-api-csdl-accept-xml).
+function typeFacets(edm, { required = false } = {}) {
+  let facets = required ? ' Nullable="false"' : '';
+  if (edm === 'Edm.String' || edm === 'Collection(Edm.String)') facets += ' Unicode="false"';
+  else if (edm === 'Edm.Decimal') facets += ' Scale="Variable"';
+  return `Type="${xmlEscapeAttribute(edm)}"${facets}`;
+}
+const OPTIONAL_PARAMETER = '<Annotation Term="Org.OData.Core.V1.OptionalParameter" />';
+// A function's optional parameter carries the OptionalParameter annotation; an action's does not.
+function parameterCsdl(row, p) {
+  const head = `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" ${typeFacets(edmOf(p), { required: !p.isoptional })}`;
+  return row.isfunction && p.isoptional ? `${head}>${OPTIONAL_PARAMETER}</Parameter>` : `${head} />`;
+}
+// Entity and EntityReference properties are navigation properties that always have a value; an EntityCollection is one too.
+function responsePropertyCsdl(p) {
+  const type = typeOf(p.type);
+  const name = xmlEscapeAttribute(p.uniquename);
+  const edm = xmlEscapeAttribute(edmOf(p));
+  if (type === 'EntityCollection') return `<NavigationProperty Name="${name}" Type="${edm}" />`;
+  if (ENTITY_TYPES.has(type)) return `<NavigationProperty Name="${name}" Type="${edm}" Nullable="false" />`;
+  return `<Property Name="${name}" Type="${edm}" />`;
+}
+
+// CSDL for one API and its container import; '' when it is left out (private, or a function with no response, which is
+// invalid CSDL). Private APIs are left out (live cov5-operations 1797647698206: neither private API is in the document). A
+// stored row whose names are not export keys (imported state) is left out, and so is each parameter or property like that.
+// Every name written is XML-escaped.
 function csdlOf(store, name) {
   const row = apiNamed(store, name);
   if (!row || row.isprivate || !hasExportKeys(row, 'boundentitylogicalname')) return '';
@@ -1307,23 +1623,25 @@ function csdlOf(store, name) {
   else if (complex) returns = `mscrm.${row.uniquename}Response`;
   const L = xmlEscapeAttribute(row.boundentitylogicalname);
   let bound = '';
-  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" />`;
-  else if (row.bindingtype === 2) bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" />`;
+  if (row.bindingtype === 1) bound = `<Parameter Name="entity" Type="mscrm.${L}" Nullable="false" />`;
+  else if (row.bindingtype === 2)
+    bound = `<Parameter Name="entityset" Type="Collection(mscrm.${L})" Nullable="false" />`;
   const params = parametersOf(store, row)
     .filter((p) => hasExportKeys(p, 'logicalentityname'))
-    .map((p) => `<Parameter Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
+    .map((p) => parameterCsdl(row, p))
     .join('');
-  let complexType = '';
-  if (complex) {
-    const propertyElements = properties
-      .map((p) => `<Property Name="${xmlEscapeAttribute(p.uniquename)}" Type="${xmlEscapeAttribute(edmOf(p))}" />`)
-      .join('');
-    complexType = `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${propertyElements}</ComplexType>`;
-  }
+  const complexType = complex
+    ? `<ComplexType Name="${xmlEscapeAttribute(row.uniquename)}Response">${properties.map(responsePropertyCsdl).join('')}</ComplexType>`
+    : '';
   const element = row.isfunction ? 'Function' : 'Action';
+  const unique = xmlEscapeAttribute(row.uniquename);
   const attr = row.bindingtype ? ' IsBound="true"' : '';
-  const returnType = returns ? `<ReturnType Type="${xmlEscapeAttribute(returns)}" />` : '';
-  return `${complexType}<${element} Name="${xmlEscapeAttribute(row.uniquename)}"${attr}>${bound}${params}${returnType}</${element}>`;
+  const returnType = returns ? `<ReturnType ${typeFacets(returns, { required: true })} />` : '';
+  // An unbound API is imported under the full namespace, a function without IncludeInServiceDocument.
+  const imported = row.bindingtype
+    ? ''
+    : `<${element}Import Name="${unique}" ${element}="Microsoft.Dynamics.CRM.${unique}" />`;
+  return `${complexType}<${element} Name="${unique}"${attr}>${bound}${params}${returnType}</${element}>${imported}`;
 }
 
 // The fxexpression row a custom API names (customapi.fxexpressionid), or null.
@@ -1420,7 +1738,7 @@ function fxInvocation(api, row, inputs, c, contextOf, synchronous = false) {
       'PowerFxExpressionMissing',
     );
   const plugin = { name: row.uniquename, id: row.customapiid, type: row.uniquename, traces: [] };
-  const depth = mainPluginDepth(api.store),
+  const depth = nextOperationDepth(api.store),
     execution = pluginExecutionLifetime(api.store, depth, contextOf ? () => contextOf(depth) : undefined);
   const host = {
     ...dataverseHost(api, { c, assertActive: execution.assertActive }),
@@ -1500,7 +1818,8 @@ function fxLogic(store, row) {
   return {
     ...row,
     id: row.sdkmessageprocessingstepid,
-    bypassOwnership: store.observed?.businessLogicOwnership?.[key(row.fxexpressionid)] ?? row.bypassOwnership,
+    bypassOwnership:
+      projectOwnership(store.observed?.businessLogicOwnership, key(row.fxexpressionid)) ?? row.bypassOwnership,
   };
 }
 function automatedOf(store) {
@@ -1764,7 +2083,19 @@ function operationOf(api, row, options) {
     kind: row.isfunction ? 'function' : 'action',
     binding: BINDINGS[row.bindingtype],
     entity: row.bindingtype ? row.boundentitylogicalname : undefined,
+    // A bound function, like a bound action, runs with the reference of a row that does not exist (live cov3-operations-defs
+    // 1797639826792 r3-temp-custom-api-bound-function-on-probe.missing-row: 200, Reply null).
+    acceptsTargetReference: row.bindingtype === 1,
     handle: (c) => invoke(api, name, c, options),
+    // Resolves and validates the request (name, method, privilege, parameters) before it is queued in the background, so
+    // a refused request is refused at once with no background operation (live cov11-cross 1797705353232
+    // cross.respond-async-invalid-parameters: each invalid body answers as its twin without Prefer: respond-async).
+    prepare: (c) => {
+      preparedInvocations.set(
+        c,
+        resolveApiInvocation(api, name, c, options, options.handlers, options.pluginTypes ?? new Map()),
+      );
+    },
     // A getter, so the CSDL follows response properties and parameters added after registration.
     get csdl() {
       return csdlOf(api.store, name);
@@ -1777,9 +2108,10 @@ function operationOf(api, row, options) {
  * PerformUnboundAction): store.recordPipeline.executeMessageInternal({ principal, name, target: { entity, id } | null,
  * parameters }) -> { statusCode, body }. Runs the registered operation (a custom API, a Function, a built-in or pack
  * message) exactly as its Web API route: an action takes parameters as its body, a function (when no action has the name)
- * as its parameters. principal is an explicit local backend profile: it needs an execute grant naming the message
+ * as its parameters. principal is a local backend profile: with explicit grants it needs an execute grant naming the message
  * ({ message, operations: ['execute'] }, else 403 LocalBackendPermissionDenied) and a bound call its read grant on the
- * target row; the operation then runs as the profile's systemuser (never SYSTEM: a profile whose userId has no systemuser
+ * target row; for a profile of a Dataverse user (dataverseSecurity) that user's security roles decide both. The operation
+ * then runs as the profile's systemuser (never SYSTEM: a profile whose userId has no systemuser
  * answers 403 LocalBackendIdentityRequired), so execute privileges and the
  * writes inside it follow that user. The body drops its @odata.context. Unknown names answer 404 0x80060888.
  */
@@ -1802,16 +2134,25 @@ function resolveInternalMessageTarget(store, principal, target) {
   return { binding, entity, row, mapping };
 }
 
+// A pack handler without a definition looks like a broken one, so the refusal says what is missing.
+function unknownMessage(store, message) {
+  const error = notFound(message);
+  if (executionConfigurations.get(store)?.handlers.has(key(message)))
+    error.message += ` A data pack has a customApis handler of that name, but neither a Solution nor a customapi row defines the custom API.`;
+  return error;
+}
+
 function internalMessageContext(api, { principal, name, target = null, parameters = {} } = {}) {
   validateServiceProfile(principal);
-  if (!principal.grants.some((grant) => grant.message === name && grant.operations.includes('execute')))
-    throw new DataError(`Local backend profile denied execute on ${name}.`, 403, 'LocalBackendPermissionDenied');
+  authorizeMessage(principal, name);
+  // The registry holds bare names.
+  const message = messageName(name);
   const { store, registry } = api;
   const { binding, entity, row, mapping } = resolveInternalMessageTarget(store, principal, target);
   const op =
-    registry.find({ name, kind: 'action', binding, entity }) ??
-    registry.find({ name, kind: 'function', binding, entity });
-  if (!op) throw notFound(name);
+    registry.find({ name: message, kind: 'action', binding, entity }) ??
+    registry.find({ name: message, kind: 'function', binding, entity });
+  if (!op) throw unknownMessage(store, message);
   const user = api.principals?.byId?.(principal.userId) ?? null;
   if (!user)
     throw new DataError(
@@ -1821,7 +2162,7 @@ function internalMessageContext(api, { principal, name, target = null, parameter
     );
   const action = op.kind === 'action',
     origin = 'http://localhost';
-  const url = new URL(`${origin}/api/data/v9.2/${name}`);
+  const url = new URL(`${origin}/api/data/v9.2/${message}`);
   let bindingTarget;
   if (binding === 'entity') bindingTarget = { mapping, id: row[mapping.idColumn], row };
   else if (binding === 'collection') bindingTarget = { mapping };
@@ -1847,12 +2188,12 @@ function internalMessageContext(api, { principal, name, target = null, parameter
   // span and the writes it makes nest under it.
   const span = {
     kind: action ? 'action' : 'function',
-    name: entity ? `${name} ${entity}` : name,
+    name: entity ? `${message} ${entity}` : message,
     module: 'dataverse',
-    operation: name,
+    operation: message,
     entity: entity ?? null,
     recordId: row ? String(row[mapping.idColumn]) : null,
-    attributes: { message: name, binding, caller: 'internal', systemUserId: user.systemuserid ?? null },
+    attributes: { message, binding, caller: 'internal', systemUserId: user.systemuserid ?? null },
     input: () => ({ parameters }),
   };
   return { op, context, span };
@@ -1874,12 +2215,15 @@ function tracedMessage(api, spec, run) {
 
 async function executeMessageInternal(api, request) {
   const { op, context, span } = internalMessageContext(api, request);
+  // A message can take the call of a connector and refuse any other (RetrieveEnvironmentVariableSecretValue).
+  context.connectorCall = true;
   context.bypassStepIds = request.bypassStepIds;
   context.bypassCustomPlugins = request.bypassCustomPlugins === true;
   context.bypassCustomAsync = request.bypassCustomAsync === true;
   context.systemParameters = request.systemParameters;
   const result = await tracedMessage(api, span, () => op.handle(context));
   if (!result) return { statusCode: 204, body: {} };
+  if (result.unwritable) throw result.unwritable;
   const body =
     result.body !== null && typeof result.body === 'object' && !Buffer.isBuffer(result.body)
       ? Object.fromEntries(Object.entries(result.body).filter(([key]) => key !== '@odata.context'))
@@ -1887,7 +2231,7 @@ async function executeMessageInternal(api, request) {
   return { statusCode: result.status ?? 200, body };
 }
 
-function executeMessageSyncInternal(api, request, options) {
+function executeSdkMessageInternal(api, request, options, synchronous) {
   const parameters =
     request.parameters?.$type === 'ParameterCollection'
       ? pluginMessageValues(request.parameters, api.store)
@@ -1900,12 +2244,14 @@ function executeMessageSyncInternal(api, request, options) {
   context.sdkFromSandbox = request.sdkFromSandbox === true;
   if (!apiNamed(api.store, op.name))
     throw new DataError('This message has no synchronous SDK execution adapter.', 501, 'LocalPluginSdkUnsupported');
+  const drive = synchronous ? driveMessageSync : driveMessageAsync;
   const result = tracedMessage(api, span, () =>
     tracedInvocation(api, op.name, context, (invocation) =>
-      driveMessageSync(invokeSteps(api, op.name, context, options, true, invocation)),
+      drive(invokeSteps(api, op.name, context, options, synchronous, invocation)),
     ),
   );
-  return { statusCode: result.status, body: result.body ?? {}, outputs: result.sdkOutputs };
+  const answer = (value) => ({ statusCode: value.status, body: value.body ?? {}, outputs: value.sdkOutputs });
+  return synchronous ? answer(result) : result.then(answer);
 }
 
 export function prepareCustomApiRuntimes(api, { refresh = false } = {}) {
@@ -1950,7 +2296,11 @@ async function prepareRuntimesPass(api, options, refresh) {
       options.preparationFailures.delete(original.id);
     } catch (error) {
       options.preparationFailures.set(original.id, error);
-      api.diagnostic?.({ code: 'PLUGIN_CLR_PREPARATION_FAILED', customApi: original.name, message: error.message });
+      api.diagnostic?.({
+        code: 'PLUGIN_CLR_PREPARATION_FAILED',
+        customApi: original.name,
+        message: buildFailureNote(error),
+      });
     }
   }
 }
@@ -1958,10 +2308,11 @@ async function prepareRuntimesPass(api, options, refresh) {
 /**
  * Trusted pack handlers: a pack's `customApis` maps a custom API's unique name to `async (ctx) => ({ outputs })`, or to
  * { handler, pluginType } where pluginType is the full name of the provisioned plug-in type (named in plug-in messages;
- * the custom API name stands in when it is absent). ctx has name, inputs (typed by parameter, undefined when absent),
- * target ({ logicalName, id, row } when bound), caller, origin, version, api and trace(text), which records a plug-in
- * trace line. Throw { pluginFault: 'InvalidPluginExecutionException', message, errorCode? } for a plug-in fault; any
- * other throw is unhandled. Returns Map(lowercase unique name -> { handler, pluginType }).
+ * the custom API name stands in when it is absent). ctx has name, inputs (typed by parameter; an optional one that the
+ * caller leaves out holds the default of its type or null), target ({ logicalName, id, row } when bound), caller,
+ * isPortalsClientCall, portalsContactId (empty GUID without a signed-in visitor), origin, version, api and trace(text),
+ * which records a plug-in trace line. Throw { pluginFault: 'InvalidPluginExecutionException', message, errorCode? } for a
+ * plug-in fault; any other throw is unhandled. Returns Map(lowercase unique name -> { handler, pluginType }).
  */
 export function customApiHandlers(packs = []) {
   return new Map(
@@ -2028,6 +2379,16 @@ function checkExportKeys(mapping, creating, info, candidate) {
     throw exportKeyFailure(logical, component);
 }
 
+// Columns an update leaves as they are, with no error (live cov4-operations 1797644103755 r4-custom-api-immutable-columns:
+// each PATCH answers 204 and the next read and call show the created value).
+const IMMUTABLE_COLUMNS = new Map([
+  ['customapi', ['uniquename', 'isfunction', 'bindingtype', 'boundentitylogicalname']],
+  ['customapirequestparameter', ['type', 'isoptional']],
+]);
+function dropImmutableColumns(mapping, data) {
+  for (const column of IMMUTABLE_COLUMNS.get(mapping.logicalName) ?? []) if (data) delete data[column];
+}
+
 // A unique name is unique without regard to case: among the custom APIs, and among the parameters or properties of one API.
 // The API's own row is not a duplicate of itself.
 function checkDuplicateNames(store, mapping, creating, info, candidate) {
@@ -2044,13 +2405,11 @@ function checkDuplicateNames(store, mapping, creating, info, candidate) {
         key(row.uniquename) === name,
     );
   if (!taken) return;
-  if (scope.scoped)
-    throw new DataError(`The unique name '${candidate.uniquename}' is already used.`, 412, 'DuplicateRecord', {
-      innerCode: '0x80040237',
-    });
-  // A custom API's name is the database key of its row: the create (probe NP-9) and a rename onto a taken name both refuse with it.
+  // The name is the database key of the row, with the API for a parameter or property (probe NP-9; live cov4-operations
+  // 1797644103755 r4-custom-api-definition-create-refusals.duplicate-parameter).
+  const keyText = scope.scoped ? `${candidate.uniquename},customapiid: ${parent}` : candidate.uniquename;
   throw new DataError(
-    `Cannot complete the creation of CustomAPI because it violates a database constraint. The violation happens on the key uniquename: ${candidate.uniquename}. Please delete the existing record or use update.`,
+    `Cannot complete the creation of ${EXPORT_KEY_COMPONENT.get(mapping.logicalName)} because it violates a database constraint. The violation happens on the key uniquename: ${keyText}. Please delete the existing record or use update.`,
     400,
     'InvalidRequest',
     { innerCode: '0x80072013' },
@@ -2078,6 +2437,7 @@ export function install(api, options = {}) {
     runtimes: options.runtimes ?? previous?.runtimes ?? new Map(),
     mainRuntimeIds: previous?.mainRuntimeIds ?? new Set(),
     prepareRuntime: options.prepareRuntime,
+    processActionSteps: options.processActionSteps,
     preparing: previous?.preparing,
     // Read from the caller's options when a main operation runs (organization-host passes the catalogue or project value).
     get uploadedAssemblies() {
@@ -2107,7 +2467,8 @@ export function install(api, options = {}) {
     });
   if (api.records) {
     api.records.executeMessageInternal = (request) => executeMessageInternal(api, request);
-    api.records.executeMessageSyncInternal = (request) => executeMessageSyncInternal(api, request, resolved);
+    api.records.executeMessageSyncInternal = (request) => executeSdkMessageInternal(api, request, resolved, true);
+    api.records.executeSdkMessageAsyncInternal = (request) => executeSdkMessageInternal(api, request, resolved, false);
   }
   // Automated low-code plug-ins: one beforeWrite hook per hook list (install runs again on reset).
   if (api.recordHooks && !automatedHooks.has(api.recordHooks)) {
@@ -2117,10 +2478,15 @@ export function install(api, options = {}) {
       'beforeWrite',
       (_context, mapping, info) => {
         const creating = info.operation === 'create' || (info.operation === 'upsert' && !info.existing);
+        if (!creating) dropImmutableColumns(mapping, info.data);
         const candidate = { ...info.existing, ...info.data };
         checkExportKeys(mapping, creating, info, candidate);
         checkDuplicateNames(store, mapping, creating, info, candidate);
-        if (mapping.logicalName === 'customapirequestparameter') {
+        // A response property is checked the same way (live cov2-operations-defs setup.api.pqwp_tmpapicolf0d2ff.out.Rows).
+        if (
+          mapping.logicalName === 'customapirequestparameter' ||
+          mapping.logicalName === 'customapiresponseproperty'
+        ) {
           if (
             (creating ||
               Object.hasOwn(info.data ?? {}, 'logicalentityname') ||
@@ -2180,7 +2546,7 @@ export function install(api, options = {}) {
   }
   if (registry.setProvider) {
     registry.setProvider('dataverse-customapi', () =>
-      store.tableRows('customapi').map((row) => operationOf(api, row, resolved)),
+      customMessageRows(store).map((row) => operationOf(api, row, resolved)),
     );
     return { sync: () => {}, ready };
   }
@@ -2189,7 +2555,7 @@ export function install(api, options = {}) {
     const revision = store.dataRevision();
     if (revision === seen) return;
     seen = revision;
-    for (const row of store.tableRows('customapi'))
+    for (const row of customMessageRows(store))
       if (!registry.has(row.uniquename)) registry.register(operationOf(api, row, resolved));
   };
   sync();

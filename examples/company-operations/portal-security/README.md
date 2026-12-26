@@ -81,9 +81,9 @@ node --test examples/company-operations/test/portal-security.test.mjs
 **Never deactivate only a parent permission.** With a parent inactive and its descendants still active, the surviving
 child's parent condition degrades to a non-null lookup: both Liquid and the Web API returned fixture records of the
 descendant tables across organization boundaries and agreed with each other while both failed the oracle (observed
-live; Mirage replays it only through an evidenced `tablePermissionOrphans: "unrestricted"` site observation). Revoke
-access through grant principals, projections or role membership, and deactivate a complete subtree when removing its
-parent.
+live). A later recording of the direct child showed all of its rows, also those without a parent. Mirage shows the
+same rows by default. Revoke access through grant principals, projections or role membership, and deactivate a complete
+subtree when removing its parent.
 
 ## Deep-chain variant
 

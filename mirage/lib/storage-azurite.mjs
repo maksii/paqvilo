@@ -4,9 +4,16 @@
 // Blob REST reference: https://learn.microsoft.com/rest/api/storageservices/blob-service-rest-api; Azurite differences:
 // https://learn.microsoft.com/azure/storage/common/storage-use-azurite#differences-between-azurite-and-azure-storage
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { ProviderError, STORAGE_OPERATIONS, requestBound, validateKey } from './storage-provider.mjs';
+import {
+  ProviderError,
+  STORAGE_OPERATIONS,
+  isProviderErrorCode,
+  requestBound,
+  validateKey,
+} from './storage-provider.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
-import { clockFunction, systemClock } from './runtime-clock.mjs';
+import { syncIo } from './sync-io-bridge.mjs';
+import { clockFunction, computerTime, realNow, systemClock } from './runtime-clock.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 
@@ -291,6 +298,21 @@ export function createAzuriteStorage({
     return fail('Unavailable', message, azure);
   }
 
+  // The whole object for a caller that cannot await (a plug-in handler's SDK call). The worker of the synchronous bridge
+  // reads the connection string from the process environment itself, so only a provider configured there has the operation.
+  const bridged = !config.error && process.env[variable] === raw;
+  function readSync(key) {
+    if (closed) throw fail('Unavailable', `Storage provider '${id}' is closed.`);
+    const { connectionString } = settings;
+    const request = { id, settings: { connectionString, container, timeoutMs: requestTimeoutMs }, key };
+    try {
+      return Buffer.from(syncIo('azurite-get', request, { timeoutMs: requestTimeoutMs }));
+    } catch (error) {
+      const known = isProviderErrorCode(error.code);
+      throw fail(known ? error.code : 'Unavailable', error.message, error.details?.innerCode ?? error.code);
+    }
+  }
+
   const ensureContainer = () =>
     (containerReady ??= (async () => {
       const response = await send('PUT', `${endpoint()}/${container}?restype=container`);
@@ -374,11 +396,17 @@ export function createAzuriteStorage({
     );
   };
 
-  async function head(key) {
-    const response = await send('HEAD', blobUrl(key));
+  async function head(key, signal) {
+    const response = await send('HEAD', blobUrl(key), { signal });
     if (response.status === 404) return null;
     if (response.status !== 200) throw await failure(response, 'Get Blob Properties');
     return meta(key, response.headers);
+  }
+
+  async function notModified(key, signal) {
+    const current = await head(key, signal);
+    if (!current) throw fail('NotFound', 'Storage object does not exist.', 'BlobNotFound');
+    return { ...current, notModified: true, body: null };
   }
 
   const provider = {
@@ -474,6 +502,8 @@ export function createAzuriteStorage({
 
     async get(key, { range, ifNoneMatch, signal } = {}) {
       key = validateKey(key, id);
+      // Azurite rejects If-None-Match: * on GET. Only existence and metadata matter for this condition.
+      if (ifNoneMatch === '*') return notModified(key, signal);
       const headers = ifNoneMatch !== undefined ? { 'if-none-match': ifNoneMatch } : {};
       if (range) {
         const start = range.start ?? 0,
@@ -485,11 +515,14 @@ export function createAzuriteStorage({
       const response = await send('GET', blobUrl(key), { headers, signal });
       if (response.status === 304) {
         await response.body?.cancel().catch(() => {});
-        const current = await head(key);
-        if (!current) throw fail('NotFound', 'Storage object does not exist.', 'BlobNotFound');
-        return { ...current, notModified: true, body: null };
+        return notModified(key, signal);
       }
       if (response.status !== 200 && response.status !== 206) throw await failure(response, 'Get Blob');
+      // A nonempty inclusive byte range cannot produce zero bytes. Azurite 3.38.0 accepts a start at EOF.
+      if (range && response.headers.get('content-length') === '0') {
+        await response.body?.cancel().catch(() => {});
+        throw fail('InvalidRange', 'Requested range is not satisfiable.', 'InvalidRange');
+      }
       const contentLength = Number(response.headers.get('content-length') ?? 0);
       const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
       const result = meta(key, response.headers, match ? Number(match[3]) : contentLength);
@@ -555,7 +588,8 @@ export function createAzuriteStorage({
       key = validateKey(key, id);
       if (!['r', 'w', 'rw'].includes(permission)) throw fail('InvalidKey', "SAS permission must be 'r', 'w' or 'rw'.");
       endpoint();
-      const se = sasTime(expiresOn ?? now() + 3_600_000);
+      // Azurite checks the signature against the computer's time.
+      const se = sasTime(computerTime(clock, new Date(expiresOn ?? now() + 3_600_000).getTime()));
       const sig = hmac(accountKey, serviceSasStringToSign({ sp: permission, se, accountName, container, key }));
       return `${blobUrl(key)}?${new URLSearchParams({ sv: BLOB_API_VERSION, sr: 'b', sp: permission, se, sig })}`;
     },
@@ -589,7 +623,7 @@ export function createAzuriteStorage({
         given = Buffer.from(q('sig'));
       if (expected.length !== given.length || !timingSafeEqual(expected, given)) throw denied();
       const expiry = Date.parse(q('se'));
-      if (!Number.isFinite(expiry) || expiry <= now()) throw denied();
+      if (!Number.isFinite(expiry) || expiry <= realNow(clock)) throw denied();
       if (permission && ![...permission].every((p) => q('sp').includes(p))) throw denied();
       return { key, permission: q('sp'), expiresOn: q('se') };
     },
@@ -625,6 +659,8 @@ export function createAzuriteStorage({
       health = { ready: result.ready, reason: result.reason ?? null };
       return result;
     },
+
+    ...(bridged ? { readSync } : {}),
 
     /** Last observed endpoint state { ready: true | false | null (not contacted yet), reason } for the host graph. Never the key. */
     health() {

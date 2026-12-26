@@ -19,7 +19,7 @@ const READER = 'af000000-0000-4000-8000-000000000008';
 const PARENT = 'af000000-0000-4000-8000-000000000011';
 const FETCH = '<fetch><entity name="test_external"><attribute name="title"/></entity></fetch>';
 
-async function fixture(t, { parent = false, custom = false, intersect = null } = {}) {
+async function fixture(t, { parent = false, custom = false, intersect = null, parentRights = ['read'] } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-virtual-provider-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const sourceDir = path.join(directory, 'site');
@@ -207,7 +207,7 @@ export default { id: 'external-fixture', name: 'External fixture', description: 
           scope: 'contact',
           field: 'person',
           roles: ['Reader'],
-          operations: ['read'],
+          operations: parentRights,
         },
       ],
       simulator: {
@@ -314,6 +314,28 @@ test('portal Parent grants read their relationship predicate from the current pr
   assert.deepEqual(await collection(fetchxml), []);
   assert.equal((await get(`/_api/test_containers(${CONTAINER})?${odata}`)).status, 403);
   assert.deepEqual(app.store.tableRows('test_external'), stale);
+});
+
+// @test-kind security: the recorded rule for a parent permission without Read (2026-12-22, stored tables) applied to a virtual parent table: its scope is read from the current provider rows, and its own rows stay refused
+test('a virtual parent table filters its child rows although its permission grants no Read', async (t) => {
+  const { get, writeProviderRows } = await fixture(t, { parent: true, parentRights: ['update'] });
+  const child = '<fetch><entity name="test_container"><attribute name="title"/></entity></fetch>';
+  const routes = ['/_api/test_containers?$select=title', `/_api/test_containers?fetchXml=${encodeURIComponent(child)}`];
+  const titles = async () => {
+    const answers = [];
+    for (const route of routes) answers.push(await titlesOf(await get(route)));
+    return answers;
+  };
+  assert.deepEqual(await titles(), [['Container'], ['Container']]);
+  assert.equal((await get('/_api/test_externals?$select=title')).status, 403);
+  assert.equal((await get(`/_api/test_containers(${CONTAINER})?$select=title`)).status, 200);
+
+  await writeProviderRows('Provider moved away', OTHER);
+  assert.deepEqual(await titles(), [[], []]);
+  assert.equal((await get(`/_api/test_containers(${CONTAINER})?$select=title`)).status, 403);
+
+  await writeProviderRows(null);
+  for (const route of routes) await assertRefused(await get(route), 400, 'VirtualProviderFailed');
 });
 
 // @test-kind security: enabled enhanced Custom Access filters fresh provider rows rather than a formerly admitted mirror
@@ -457,23 +479,25 @@ test('portal OData any and all lambdas over a provider-backed collection are ref
   assert.deepEqual(app.store.tableRows('test_external'), mirror);
 });
 
-// @test-kind security+observation: a provider-backed table's own /$count counts fresh provider rows and refuses a disabled column before the provider read; a navigation /$count answers 400 9004010A and a filter path into the provider-backed table 500 9004010D, both before any provider read (hosted session F1 follow-up 2026-11-27, paqvilo-developer hosted-f1 summary-F1, runs/a and runs/b nav-followup and nav-followup-throw: navcount-*, lookup-filter)
+// @test-kind security+observation: a filtered read of a provider-backed table has fresh provider rows, and its /$count refuses the column list, a disabled column before the provider read; a navigation /$count answers 400 9004010A and a filter path into the provider-backed table 500 9004010D, both before any provider read (hosted session F1 follow-up 2026-11-27, paqvilo-developer hosted-f1 summary-F1, runs/a and runs/b nav-followup and nav-followup-throw: navcount-*, lookup-filter)
 test('portal OData count routes count the current provider rows', async (t) => {
   const { app, get, writeProviderRows } = await fixture(t);
   await staleProviderMirror(app);
   const query = (options) => new URLSearchParams(options).toString();
-  const counted = async (suffix) => {
-    const response = await get(suffix);
-    assert.equal(response.status, 200, await response.clone().text());
-    return response.text();
-  };
   const nested = `/_api/test_containers(${CONTAINER})/externals`;
 
   await writeProviderRows('Provider updated', CONTACT, { container: CONTAINER });
   for (const title of ['Provider updated', 'Stale mirror row']) {
-    const expected = title === 'Provider updated' ? '1' : '0';
-    assert.equal(await counted(`/_api/test_externals/$count?${query({ $filter: `title eq '${title}'` })}`), expected);
+    // The scalar /$count refuses a table with a column list (recorded), and so tells no number of rows.
+    const segment = await get(`/_api/test_externals/$count?${query({ $filter: `title eq '${title}'` })}`);
+    assert.equal(segment.status, 400, await segment.clone().text());
+    assert.equal((await segment.json()).error.cdscode, '0x80060888');
   }
+  const listed = await get(`/_api/test_externals?${query({ $select: 'title' })}`);
+  assert.deepEqual(
+    (await listed.json()).value.map((row) => row.title),
+    ['Provider updated'],
+  );
   const navigationCount = async (suffix) => {
     const response = await get(suffix);
     assert.equal(response.status, 400, await response.clone().text());
@@ -509,11 +533,10 @@ test('portal OData count routes count the current provider rows', async (t) => {
     `/_api/test_containers?${query({ $select: 'title', $count: 'true', $filter: "external/private_title eq 'x'" })}`,
   ])
     await assertRefused(await get(suffix), 403, 'WebApiFieldNotEnabled');
-  await assertRefused(
-    await get(`/_api/test_externals/$count?${query({ $filter: "title eq 'x'" })}`),
-    400,
-    'VirtualProviderFailed',
-  );
+  // The provider fails now: the scalar count is refused without asking it, and a read tells of the failure.
+  const filter = query({ $filter: "title eq 'x'" });
+  await assertRefused(await get(`/_api/test_externals/$count?${filter}`), 400, 'InvalidQuery');
+  await assertRefused(await get(`/_api/test_externals?$select=title&${filter}`), 400, 'VirtualProviderFailed');
 });
 
 // @test-kind security: options nested in $expand read fresh provider rows and refuse a disabled column before the provider read
@@ -670,8 +693,9 @@ test('portal OData $apply count after a navigation filter answers one empty obje
   assert.deepEqual(await applied("filter(children/any(e: e/title ne 'x'))/aggregate($count as total)"), [{}]);
   // A lookup path: both children of Parent match.
   assert.deepEqual(await applied("filter(parentRow/title eq 'Parent')/aggregate($count as total)"), [{}, {}]);
-  // Without a navigation path the count is the local aggregate.
-  assert.deepEqual(await applied("filter(title eq 'Parent')/aggregate($count as total)"), [{ total: 1 }]);
+  // Without a navigation path too (dec17-portal spare-more apply-aggregate-sum, runs a and b: a filter on the table's own
+  // column, then aggregate, answered one empty object per matching row).
+  assert.deepEqual(await applied("filter(title eq 'Parent')/aggregate($count as total)"), [{}]);
 });
 
 // @test-kind security+observation: a collection $expand into a provider-backed table hands the nested $select, $filter, $orderby and $top to the provider and applies none of them to its rows, which still pass the table permissions and the Web API column settings; a lookup $expand into it reads null on every row (hosted session F1 follow-up (2) 2026-11-27, paqvilo-developer hosted-f1 summary-F1, runs/a and runs/b nav-followup-nested: expand-collection-filter, expand-collection-filter-orderby-top, expand-lookup-select)

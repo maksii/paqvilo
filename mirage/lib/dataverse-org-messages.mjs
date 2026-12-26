@@ -1,5 +1,5 @@
 import { stripTrailingCharacter } from './text-scanning.mjs';
-import { argsOf, readMessageRecords } from './dataverse-message-context.mjs';
+import { argsOf, readMessageRecords, tablePrivilegeCheck, refId, ref } from './dataverse-message-context.mjs';
 import { organizationRecord } from './organization-context.mjs';
 // Simulated Dataverse organization, environment variable, license and deployment messages, through the registered operations.
 // Each answers from the store (organization row, solution, systemuser, workflow, environmentvariabledefinition and
@@ -7,12 +7,21 @@ import { organizationRecord } from './organization-context.mjs';
 // SetFeatureStatus is an internal-only message: registered with its native signature.
 // Not registered here: Validate (no documented contract).
 import { DataError } from './data-error.mjs';
-import { standardTableDef } from './dataverse-standard.mjs';
-import { ACCESS_MODE, isInteractiveUser, ownerColumns, privilegeName, uuidV5 } from './dataverse-security.mjs';
+import { invalidOrganizationSetting, settingsOf, writtenSettings } from './organization-settings.mjs';
+import { wrongOrganizationSetting } from './platform-settings.mjs';
+import { serializeXml } from './solution-xml.mjs';
+import { relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
+import { objectTypeCode } from './dataverse-metadata.mjs';
+import { ACCESS_MODE, isInteractiveUser, ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { webServerPage } from './dataverse-request-path.mjs';
 import { parseEntityReference } from './data.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
+import { hasInvalidSecretValue } from './secret-reference.mjs';
+import { payloadFault } from './dataverse-payload-reader.mjs';
+import { fxExpressionResult } from './fx-expression-answer.mjs';
 
+const TIMELINE_ROLLUP = new Set(['account', 'contact', 'opportunity', 'lead']);
 const ENV_DEFINITION = 'environmentvariabledefinition';
 const ENV_VALUE = 'environmentvariablevalue';
 // Environment variable types (UpsertEnvironmentVariable Type): String, Integer, Boolean, JSON, Data Source, Secret.
@@ -21,7 +30,7 @@ const ENV_TYPES = new Set([100000000, 100000001, 100000002, 100000003, 100000004
 const KEY_VAULT = 0;
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 // The simulator has no instance type, license, sku or storage model; these are fixed stand-ins.
-const INSTANCE_TYPE_DEVELOPER = 13; // OrganizationType Developer
+const INSTANCE_TYPE_DEVELOPER = 'Developer'; // the OrganizationType member, serialized by name
 const DEPLOYMENT_LICENSE_TYPE = 'Trial';
 const LIMITS = {
   MaxNumberOfActiveUsers: 1000,
@@ -33,14 +42,24 @@ const LIMITS = {
 
 const key = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => key(a) === key(b);
-const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value) ?? undefined;
-const ref = (logical, id) => (id == null ? null : { id, logical_name: logical, name: '' });
 const tableOf = (store, logical) => (store.state.tables[logical] ??= []);
 // Function parameters arrive as c.params and action parameters as the body; a SOAP call carries both.
 // Refusal wording is a guess; 0x80040203 (InvalidArgument) is the default code for a rejected argument.
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const notFound = (logical, id) =>
   new DataError(`${logical} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id, innerCode: '0x80040217' });
+// One text for a secret that is disabled, missing or not readable for the caller, and for a variable without a value.
+const unreadableSecret = () =>
+  invalid('Error occurred while reading secret. See server logs for details.', '0x80040216');
+const secretVariableName = (name) => {
+  if (name === '') throw invalid('Expected non-empty string.');
+  if (name === null)
+    throw payloadFault(
+      "Microsoft.OData.ODataException: A null value was found for the property named 'EnvironmentVariableName', which has the expected type 'Edm.String[Nullable=False]'. The expected type 'Edm.String[Nullable=False]' does not allow null values.",
+      { position: 'operation', reason: 'null-value' },
+    );
+  return requiredText(name, 'EnvironmentVariableName');
+};
 const requiredText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw invalid(`${name} is required.`);
   return value;
@@ -133,8 +152,22 @@ function referenceOf(store, value, name) {
   return { logical: store.resolveMapping(ref.set).logicalName, id: String(ref.id) };
 }
 
-// Keyword wildcards: * and % match any text; everything else is literal (case-insensitive by the caller).
-const escapeText = (text) => text.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
+/**
+ * Whether a text contains the keyword in any case; * and % match any text. Each part is looked for once, from the end of the
+ * one before it, so no wildcard backtracks.
+ */
+function keywordMatcher(keyword) {
+  const parts = String(keyword).toLowerCase().split(/[*%]/).filter(Boolean);
+  return (value) => {
+    const text = String(value ?? '').toLowerCase();
+    let end = 0;
+    return parts.every((part) => {
+      const found = text.indexOf(part, end);
+      end = found + part.length;
+      return found >= 0;
+    });
+  };
+}
 const WALL_PARAMS = [
   ['PageNumber', 'Edm.Int32'],
   ['PageSize', 'Edm.Int32'],
@@ -178,19 +211,40 @@ function upsertInputOf(args) {
   return { schemaName, type };
 }
 
+// Installed sample data: the organization row names its import, or the platform's sample data import row exists (an
+// organization whose sampledataimportid is the empty GUID reports installed sample data while that import is present).
+const SAMPLE_IMPORT_NAME = 'Sample Data';
+const isSampleImport = (row) => row.name === SAMPLE_IMPORT_NAME;
+const sampleDataInstalled = (store, org) =>
+  (given(org.sampledataimportid) && !sameId(org.sampledataimportid, ZERO_GUID)) ||
+  tableOf(store, 'import').some(isSampleImport);
+const removeSampleImports = (store) => {
+  const rows = tableOf(store, 'import');
+  for (let i = rows.length - 1; i >= 0; i--) if (isSampleImport(rows[i])) rows.splice(i, 1);
+};
+
+const PLATFORM_SOLUTIONS = new Set(['System', 'Active', 'Basic', 'Default']);
 function organizationInfo(store) {
+  const publishers = tableOf(store, 'publisher');
   return {
     InstanceType: INSTANCE_TYPE_DEVELOPER,
     SingletonScenarioName: null,
-    Solutions: tableOf(store, 'solution').map((s) => ({
-      FriendlyName: s.friendlyname ?? null,
-      Id: refId(s.solutionid) ?? null,
-      PublisherId: refId(s.publisherid) ?? null,
-      PublisherIdName: null, // publisher names are not joined here
-      PublisherUniqueName: null,
-      SolutionUniqueName: s.uniquename ?? null,
-      VersionNumber: s.version ?? null,
-    })),
+    // The layers the platform keeps for itself are not listed (live open29 plain.088).
+    Solutions: tableOf(store, 'solution')
+      .filter((s) => !PLATFORM_SOLUTIONS.has(s.uniquename))
+      .map((s) => {
+        const publisherId = refId(s.publisherid) ?? null;
+        const publisher = publishers.find((p) => sameId(p.publisherid, publisherId));
+        return {
+          Id: refId(s.solutionid) ?? null,
+          VersionNumber: s.version ?? null,
+          SolutionUniqueName: s.uniquename ?? null,
+          FriendlyName: s.friendlyname ?? null,
+          PublisherId: publisherId,
+          PublisherIdName: publisher?.friendlyname ?? null,
+          PublisherUniqueName: publisher?.uniquename ?? null,
+        };
+      }),
   };
 }
 
@@ -200,16 +254,17 @@ function organizationResources(store) {
   const customEntities = Object.entries(store.state.mappings).filter(
     ([logical, mapping]) => !standardTableDef(logical) && !mapping.dataverseOnly,
   ).length;
+  // Each count beside its limit (live operations-functions RetrieveOrganizationResources.empty).
   return {
     CurrentNumberOfActiveUsers: users.filter(isInteractiveUser).length,
-    CurrentNumberOfCustomEntities: customEntities,
-    CurrentNumberOfNonInteractiveUsers: users.filter((u) => u.accessmode === ACCESS_MODE.NonInteractive).length,
-    CurrentNumberOfPublishedWorkflows: tableOf(store, 'workflow').filter((w) => w.statecode === 1).length,
-    CurrentStorage: 0, // no blob storage is modelled
     MaxNumberOfActiveUsers: LIMITS.MaxNumberOfActiveUsers,
-    MaxNumberOfCustomEntities: LIMITS.MaxNumberOfCustomEntities,
+    CurrentNumberOfNonInteractiveUsers: users.filter((u) => u.accessmode === ACCESS_MODE.NonInteractive).length,
     MaxNumberOfNonInteractiveUsers: LIMITS.MaxNumberOfNonInteractiveUsers,
+    CurrentNumberOfCustomEntities: customEntities,
+    MaxNumberOfCustomEntities: LIMITS.MaxNumberOfCustomEntities,
+    CurrentNumberOfPublishedWorkflows: tableOf(store, 'workflow').filter((w) => w.statecode === 1).length,
     MaxNumberOfPublishedWorkflows: LIMITS.MaxNumberOfPublishedWorkflows,
+    CurrentStorage: 0, // no blob storage is modelled
     MaxStorage: LIMITS.MaxStorage,
   };
 }
@@ -275,22 +330,20 @@ const LICENSE_TYPES = `<ComplexType Name="ServicePlan">
 
 function operations(api) {
   const { store } = api;
+  // A table's object type code: the exported one, else the platform's.
+  const typeCodeOf = (logical) =>
+    store.state.mappings[logical]?.dataverseMetadata?.ObjectTypeCode ?? objectTypeCode(logical);
   // Every write is one isolated store transaction inside the change queue, as the other Dataverse messages write (dataverse-security-messages.mjs).
   const write = (fn) => api.change(() => store.transact(fn, { isolated: true }));
   // The privilege the caller needs on a table (Read or Write), refused as the platform refuses it.
-  const need = (c, logical, right) => {
-    const privilege = privilegeName(right, api.principals.privilegeNoun(logical));
-    // A missing privilege reads undefined: only a positive depth grants it.
-    const granted = api.principals.privileges(c.user).get(privilege) > 0;
-    if (!granted) throw api.principals.deniedError(c.user, privilege, logical);
-  };
+  const need = tablePrivilegeCheck(api);
   const respond = (c, name, payload) => ({
     status: 200,
     body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...payload },
   });
   // The privilege check and its refusal text are guesses.
   const requireAdmin = (c) => {
-    if (!api.principals.roles(c.user).some((r) => r.name === ADMIN))
+    if (!api.principals.holdsRole(c.user, ADMIN))
       throw new DataError('The caller is not a System Administrator.', 403, 'PrivilegeDenied', {
         innerCode: '0x80040220',
       });
@@ -371,12 +424,6 @@ function operations(api) {
     authorizeRead(c, ENV_VALUE, row);
     return row.value ?? null;
   };
-  // The value shown in a list: the default when no value row exists, else the value row when the caller may read it, else null.
-  const listedValue = (c, definition) => {
-    const row = valueRowOf(store, definition.environmentvariabledefinitionid);
-    if (!row) return definition.defaultvalue ?? null;
-    return mayReadValue(c, row) ? (row.value ?? null) : null;
-  };
 
   // SharePoint: the parent of a site or location row (parentsite, or parentsiteorlocation with its logical name), or null.
   const parentOfSharePoint = (row, logical) => {
@@ -411,7 +458,25 @@ function operations(api) {
     kind: 'function',
     binding: 'entity',
     entity: logical,
+    acceptsTargetReference: true,
     handle: (c) => {
+      // Without a SharePoint site the platform's call to the SharePoint service fails at its gateway, whatever the row.
+      // The gateway's page carries none of the service's headers but the request id.
+      if (!tableOf(store, 'sharepointsite').length)
+        return {
+          status: 502,
+          bare: true,
+          unmetered: true,
+          headers: {
+            'content-type': 'text/html',
+            'x-ms-service-request-id': c.requestId,
+            'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+          },
+          body: webServerPage(
+            '502 - Web server received an invalid response while acting as a gateway or proxy server.',
+            'There is a problem with the page you are looking for, and it cannot be displayed. When the Web server (while acting as a gateway or proxy) contacted the upstream content server, it received an invalid response from the content server.',
+          ),
+        };
       need(c, logical, 'Read');
       const row = rowNamed(store, logical, c.target?.id);
       if (!row) throw notFound(logical, c.target?.id);
@@ -439,9 +504,7 @@ function operations(api) {
     const start = given(args.StartDate) ? TIME(args.StartDate) : null;
     const end = given(args.EndDate) ? TIME(args.EndDate) : null;
     const source = given(args.Source) ? integerOf(args.Source, 'Source') : null;
-    const pattern = given(args.Keyword)
-      ? new RegExp(String(args.Keyword).split(/[*%]/).map(escapeText).join('.*'), 'i')
-      : null;
+    const matches = given(args.Keyword) ? keywordMatcher(args.Keyword) : null;
     const ascending = args.SortDirection === true || args.SortDirection === 'true';
     const candidates = tableOf(store, 'post').filter((p) => {
       const regarding = refId(p.regardingobjectid);
@@ -469,7 +532,7 @@ function operations(api) {
       if (start !== null && at < start) return false;
       if (end !== null && at > end) return false;
       if (source !== null && Number(p.source) !== source) return false;
-      return !pattern || pattern.test(p.text ?? '');
+      return !matches || matches(p.text);
     });
     // Equal createdon (whole seconds) follows the table's insertion order: the earlier inserted first ascending, the later
     // inserted first otherwise.
@@ -536,11 +599,8 @@ function operations(api) {
         const schemaName = requiredText(argsOf(c).DefinitionSchemaName, 'DefinitionSchemaName');
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, schemaName);
-        // The not-found wording and code for a schema name are guesses.
         if (!definition)
-          throw new DataError(`${ENV_DEFINITION} With SchemaName = ${schemaName} Does Not Exist`, 404, 'NotFound', {
-            innerCode: '0x80040217',
-          });
+          throw invalid(`No environment variable definition was found with schema name ${schemaName}`, '0x80040265');
         authorizeRead(c, ENV_DEFINITION, definition);
         return respond(c, 'RetrieveEnvironmentVariableValue', { Value: singleValue(c, definition) });
       },
@@ -553,14 +613,37 @@ function operations(api) {
       name: 'RetrieveEnvironmentVariables',
       kind: 'function',
       binding: 'unbound',
-      // The row shape is a guess: the definition row, with its current value under `value`.
-      handle: (c) => {
+      // Each definition as the table read writes it, typed, without its null columns (a null default stays), row version
+      // and overwrite time; a value row the caller may read follows as environmentvariablevalue1_x002e_value, before the
+      // managed property (live operations-functions RetrieveEnvironmentVariables.empty).
+      handle: async (c) => {
         need(c, ENV_DEFINITION, 'Read');
         const names = argsOf(c).SchemaNames;
         const wanted = Array.isArray(names) && names.length ? names : null;
-        const rows = readableRows(c, ENV_DEFINITION, tableOf(store, ENV_DEFINITION))
-          .filter((d) => !wanted || wanted.some((name) => sameId(name, d.schemaname)))
-          .map((d) => ({ ...d, value: listedValue(c, d) }));
+        const listed = readableRows(c, ENV_DEFINITION, tableOf(store, ENV_DEFINITION)).filter(
+          (d) => !wanted || wanted.some((name) => sameId(name, d.schemaname)),
+        );
+        const { entitySet, idColumn } = store.resolveMapping(ENV_DEFINITION);
+        const read = listed.length
+          ? (await readMessageRecords(api, c, new URL(`${c.origin}/api/data/${c.version}/${entitySet}`))).value
+          : [];
+        const formatted = new Map(read.map((row) => [key(row[idColumn]), row]));
+        const rows = listed.flatMap((definition) => {
+          const row = formatted.get(key(definition[idColumn]));
+          if (!row) return [];
+          const out = { '@odata.type': `#Microsoft.Dynamics.CRM.${ENV_DEFINITION}` };
+          const valueRow = valueRowOf(store, definition[idColumn]);
+          const value = valueRow && mayReadValue(c, valueRow) ? (valueRow.value ?? null) : null;
+          for (const [name, item] of Object.entries(row)) {
+            if (name === 'versionnumber' || name === 'overwritetime') continue;
+            if (item === null && name !== 'defaultvalue') continue;
+            if (name === 'iscustomizable' && value !== null) out.environmentvariablevalue1_x002e_value = value;
+            out[name] = item;
+          }
+          if (value !== null && !('environmentvariablevalue1_x002e_value' in out))
+            out.environmentvariablevalue1_x002e_value = value;
+          return [out];
+        });
         return {
           status: 200,
           body: { '@odata.context': contextUrl(c.origin, c.version, 'environmentvariabledefinitions'), value: rows },
@@ -584,6 +667,15 @@ function operations(api) {
         authorizeUpsert(c, ENV_DEFINITION, definition);
         const valueRow = definition ? valueRowOf(store, definition.environmentvariabledefinitionid) : null;
         if (args.Value !== undefined) authorizeUpsert(c, ENV_VALUE, valueRow);
+        // A type change also retains any omitted value and default. Check both before the first write.
+        if (
+          hasInvalidSecretValue(
+            type,
+            args.Value === undefined ? valueRow?.value : args.Value,
+            args.DefaultValue === undefined ? definition?.defaultvalue : args.DefaultValue,
+          )
+        )
+          throw invalid('Secret environment variable values must be Key Vault secret references.');
         await write(async () => {
           const id = await upsertDefinition(c, schemaName, definition, definitionFieldsOf(args, type));
           if (args.Value !== undefined) await upsertValue(c, id, schemaName, args.Value);
@@ -607,19 +699,27 @@ function operations(api) {
       name: 'RetrieveEnvironmentVariableSecretValue',
       kind: 'action',
       binding: 'unbound',
-      // Natively callable from a Power Automate flow only. Key Vault is never called: the value row holds the Key Vault reference
+      // Only the Dataverse connector of a flow gets a value. Every other call is refused, whoever calls and whatever the variable
+      // is, also from a plug-in (recorded 2026-12-23, two runs). Key Vault is never called: the value row holds the Key Vault reference
       // and api.secrets (secret-resolver.mjs, from the project `secrets` config) resolves it for the caller. Without a
       // `secrets` config the secret is refused with the not-simulated code the other messages use.
+      // The answers to a flow are recorded (2026-12-24, two runs): an expired secret is read, and every refusal has status 400.
+      // The resolver's diagnostic names the reason that the answer leaves out.
       handle: async (c) => {
-        const name = requiredText(argsOf(c).EnvironmentVariableName, 'EnvironmentVariableName');
+        if (!c.connectorCall)
+          throw new DataError('Access Denied.', 403, 'PrivilegeDenied', { innerCode: '0x80040256' });
+        const name = secretVariableName(argsOf(c).EnvironmentVariableName);
         need(c, ENV_DEFINITION, 'Read');
         const definition = definitionNamed(store, name);
         if (!definition)
-          throw new DataError(`${ENV_DEFINITION} With SchemaName = ${name} Does Not Exist`, 404, 'NotFound', {
-            innerCode: '0x80040217',
-          });
+          throw invalid(`No environment variable definition was found with schema name '${name}'`, '0x80040216');
         authorizeRead(c, ENV_DEFINITION, definition);
         const reference = singleValue(c, definition);
+        if (Number(definition.type) !== 100000005)
+          throw invalid(`Unsupported secret type '${definition.type}' found.`, '0x80040216');
+        if (Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
+          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
+        if (!reference) throw unreadableSecret();
         const secrets = api.secrets ?? null;
         if (!secrets)
           throw new DataError(
@@ -628,20 +728,13 @@ function operations(api) {
             'NotImplemented',
             { innerCode: '0x80040216' },
           );
-        if (Number(definition.type) !== 100000005 || Number(definition.secretstore ?? KEY_VAULT) !== KEY_VAULT)
-          throw invalid(`${name} is not a Key Vault Secret environment variable.`); // code and wording are guesses
         const answer = await secrets.resolve(reference, {
           principalId: (c.caller ?? c.user)?.systemuserid,
           purpose: 'RetrieveEnvironmentVariableSecretValue',
+          expired: true,
         });
-        if (answer.status === 'resolved')
-          return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
-        // The native status and code per refusal are guesses: denied 403, missing/unbound 404, expired/disabled 400.
-        if (answer.status === 'denied')
-          throw new DataError(answer.reason, 403, 'PrivilegeDenied', { innerCode: '0x80040220' });
-        if (answer.status === 'missing' || answer.status === 'unbound')
-          throw new DataError(answer.reason, 404, 'NotFound', { innerCode: '0x80040217' });
-        throw invalid(answer.reason);
+        if (answer.status !== 'resolved') throw unreadableSecret();
+        return respond(c, 'RetrieveEnvironmentVariableSecretValue', { EnvironmentVariableSecretValue: answer.value });
       },
       csdl: csdlOf('action', 'RetrieveEnvironmentVariableSecretValue', {
         params: [['EnvironmentVariableName', 'Edm.String']],
@@ -683,7 +776,8 @@ function operations(api) {
       handle: (c) => {
         integerOf(argsOf(c).AccessMode, 'AccessMode');
         return respond(c, 'RetrieveLicenseInfo', {
-          AvailableCount: 0, // no license pool is modelled
+          // No license pool is modelled: the count an environment without one answers (live open29 plain.096).
+          AvailableCount: 1_000_000,
           GrantedLicenseCount: tableOf(store, 'systemuser').filter(isInteractiveUser).length,
         });
       },
@@ -700,12 +794,9 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
-      // The simulator has no service plan model, so the plans list is empty.
-      handle: (c) => {
-        const id = c.target?.id;
-        if (!tableOf(store, 'systemuser').some((u) => sameId(u.systemuserid, id))) throw notFound('systemuser', id);
-        return respond(c, 'RetrieveUserLicenseInfo', { licenseInfo: { ServicePlans: [] } });
-      },
+      // The simulator has no service plan model, so the plans list is empty; an absent user gets the same answer.
+      acceptsTargetReference: true,
+      handle: (c) => respond(c, 'RetrieveUserLicenseInfo', { licenseInfo: { ServicePlans: [] } }),
       csdl: csdlOf('function', 'RetrieveUserLicenseInfo', {
         bound: 'systemuser',
         response: [['licenseInfo', 'mscrm.UserLicenseInfo']],
@@ -720,7 +811,7 @@ function operations(api) {
         const args = argsOf(c);
         const name = requiredText(args.SettingName, 'SettingName');
         const def = definitionOf(store, name);
-        if (!def) throw settingNotFound(name);
+        if (!def) return respond(c, 'RetrieveSetting', { SettingDetail: null });
         const app = given(args.AppUniqueName) ? appOf(store, args.AppUniqueName) : null;
         if (given(args.AppUniqueName) && !app) throw appNotFound(args.AppUniqueName);
         return respond(c, 'RetrieveSetting', {
@@ -825,13 +916,14 @@ function operations(api) {
       name: 'InstallSampleData',
       kind: 'action',
       binding: 'unbound',
-      // ponytail: no business rows are generated; the native sample row set is not reproduced. The refusal texts are guesses.
+      // ponytail: no business rows are generated; the native sample row set is not reproduced.
       handle: async (c) => {
         requireAdmin(c);
         await write(() => {
           const org = organizationRecord(store);
           if (!org) throw notFound('organization', orgIdOf(store));
-          if (org.sampledataimportid) throw invalid('Sample data is already installed.');
+          if (sampleDataInstalled(store, org))
+            throw new DataError('Sample Data is already Installed', 400, 'InvalidRequest', { innerCode: '0x80040216' });
           org.sampledataimportid = uuidV5(orgIdOf(store), 'sampledata');
         });
         return { status: 204 };
@@ -846,8 +938,9 @@ function operations(api) {
         requireAdmin(c);
         await write(() => {
           const org = organizationRecord(store);
-          if (!org?.sampledataimportid) throw invalid('Sample data is not installed.');
+          if (!org || !sampleDataInstalled(store, org)) throw invalid('Sample data is not installed.'); // wording is a guess
           org.sampledataimportid = null;
+          removeSampleImports(store);
         });
         return { status: 204 };
       },
@@ -876,17 +969,26 @@ function operations(api) {
       kind: 'function',
       binding: 'entity',
       entity: 'systemuser',
-      // The LicenseAccessInfo JSON is empty, since no license model is simulated.
+      // No license model is simulated. An application user is excluded from license enforcement whatever the app (observed:
+      // an id no app has answers the same); for another user the JSON stays empty.
       handle: (c) => {
         const id = c.target?.id;
-        if (!rowNamed(store, 'systemuser', id)) throw notFound('systemuser', id);
+        const user = rowNamed(store, 'systemuser', id);
+        if (!user) throw notFound('systemuser', id);
         const app = argsOf(c).ApplicationId;
         if (typeof app !== 'string' || !GUID_TEXT.test(app)) throw invalid('ApplicationId must be a GUID.');
-        const known = tableOf(store, 'appmodule').some(
-          (a) => sameId(a.appmoduleid, app) || sameId(a.appmoduleidunique, app),
-        );
-        if (!known) throw notFound('appmodule', app);
-        return respond(c, 'RetrieveUserApplicationLicenseAccess', { LicenseAccessInfo: JSON.stringify({}) });
+        const info = given(user.applicationid)
+          ? {
+              SystemUserId: user.systemuserid,
+              ApplicationId: app,
+              IsLicenseEnforcementOn: true,
+              HasLicenseAccess: true,
+              AccessType: 3,
+              AccessTypeName: 'ExcludedUser',
+              AccessReason: 'ApplicationUser',
+            }
+          : {};
+        return respond(c, 'RetrieveUserApplicationLicenseAccess', { LicenseAccessInfo: JSON.stringify(info) });
       },
       csdl: csdlOf('function', 'RetrieveUserApplicationLicenseAccess', {
         bound: 'systemuser',
@@ -916,6 +1018,12 @@ function operations(api) {
           authorizeRead(c, 'socialprofile', existing);
         } else {
           need(c, 'socialprofile', 'Create');
+          api.principals.authorize({
+            user: c.user,
+            entity: 'socialprofile',
+            operation: 'create',
+            mapping: store.resolveMapping('socialprofile'),
+          });
           await write(async () => {
             const owner = ownerColumns(store, { id: c.user.systemuserid, logical_name: 'systemuser' });
             id = (
@@ -963,6 +1071,15 @@ function operations(api) {
       entity: 'post',
       handle: (c) => {
         const target = referenceOf(store, argsOf(c).Entity, 'Entity');
+        // A wall exists only for a table enabled for activity feeds: one with posts regarding it (live operations-functions
+        // RetrieveRecordWall.post.success).
+        const feeds = Object.values(relationshipsOf(store, target.logical)).some(
+          (nav) => nav.entity === 'postregarding' && nav.to === 'regardingobjectid',
+        );
+        if (!feeds)
+          throw invalid(
+            `Regarding entity with object type ${typeCodeOf(target.logical)} does not have a relationship with object type ${typeCodeOf('post')}`,
+          );
         const row = rowNamed(store, target.logical, target.id);
         if (!row) throw notFound(target.logical, target.id);
         authorizeRead(c, target.logical, row);
@@ -987,6 +1104,15 @@ function operations(api) {
           throw invalid('RollupType must be 0, 1 or 2.');
         if (given(args.Target)) {
           const target = referenceOf(store, args.Target, 'Target');
+          // The wall rolls the target's activities up first, which only these tables support (live operations-functions
+          // RetrieveTimelineWallRecords.activitypointer.success).
+          if (!TIMELINE_ROLLUP.has(target.logical))
+            throw new DataError(
+              `Rollup on ${target.logical} is not supported.  Supported entities are Account, Contact, Opportunity and Lead.`,
+              400,
+              'InvalidRequest',
+              { innerCode: '0x8004021f' },
+            );
           const row = rowNamed(store, target.logical, target.id);
           if (!row) throw notFound(target.logical, target.id);
           authorizeRead(c, target.logical, row);
@@ -1014,20 +1140,15 @@ function operations(api) {
       kind: 'action',
       binding: 'unbound',
       // api.fxEvaluator (a function) wins; else the host's Power Fx provider (canvas-power-fx.mjs, a pack `powerFx` adapter) through
-      // its synchronous path. Neither present answers 501. The response property name Result is a guess.
+      // its synchronous path. Neither present answers 501. The result and the faults are those of fx-expression-answer.mjs; an
+      // api.fxEvaluator gives the members of its answer itself.
       handle: async (c) => {
         const args = argsOf(c);
         const expression = requiredText(args.expression, 'expression');
         const powerFx = api.providers?.powerFx;
         let evaluate;
         if (typeof api.fxEvaluator === 'function') evaluate = api.fxEvaluator;
-        else if (typeof powerFx?.evaluateSync === 'function')
-          evaluate = (input) => ({
-            Result: powerFx.evaluateSync(input.expression, {
-              values: input.inputparameters ?? {},
-              principal: input.user?.systemuserid ?? null,
-            }).value,
-          });
+        else if (typeof powerFx?.evaluateSync === 'function') evaluate = (input) => fxExpressionResult(powerFx, input);
         if (!evaluate)
           throw new DataError(
             'Power Fx expressions are not simulated: no evaluator is installed.',
@@ -1065,7 +1186,29 @@ function operations(api) {
   ];
 }
 
+// A write of orgdborgsettings merges: an element it leaves out keeps its value, and the stored text has no CDATA sections
+// and no space between elements (recorded). A value that the setting does not take is refused in the form recorded for a
+// comment; for a value that form is not recorded, nor is the answer to an element of an unknown name, which is stored here.
+// null and an empty text clear the column (not recorded either).
+function mergedSettings(before, after) {
+  const written = writtenSettings(after);
+  const wrong = wrongOrganizationSetting(written.settings);
+  if (wrong) throw invalidOrganizationSetting(wrong);
+  const kept = settingsOf(before);
+  return serializeXml({
+    name: 'OrgSettings',
+    attrs: { ...kept?.attrs, ...written.attrs },
+    text: '',
+    children: [...new Map([...(kept?.settings ?? []), ...written.settings]).values()],
+  });
+}
+function mergeOrganizationSettings(c, mapping, { operation, data, existing }) {
+  if (mapping.logicalName !== 'organization' || operation !== 'update' || !data.orgdborgsettings) return;
+  data.orgdborgsettings = mergedSettings(existing?.orgdborgsettings, data.orgdborgsettings);
+}
+
 export function install(api) {
+  api.recordHooks?.add('beforeWrite', mergeOrganizationSettings);
   for (const op of operations(api)) api.registry.register(op);
   // Internal-only message: https://learn.microsoft.com/power-apps/developer/data-platform/webapi/reference/setfeaturestatus
   registerInternalMessage(api, {

@@ -17,6 +17,7 @@ import {
 } from '../lib/message-bus.mjs';
 import { providerRequirements } from '../lib/organization-host.mjs';
 import { startFakeBroker } from '../testing/amqp-fake-broker.mjs';
+import { decodeMessage } from '../lib/amqp-client.mjs';
 
 const KEY = 'invented-key-7f3a9c';
 // hang guard only: a receive window that waits for a message already being sent to the in-process broker
@@ -48,6 +49,32 @@ async function fixture(t, { broker: brokerOptions = {}, bus: busOptions = {} } =
   });
   return { broker, bus };
 }
+
+// @test-kind compatibility+contract: Service Bus broker property mapping and AMQP 1.0 properties section (messaging 3.2.4)
+test('AMQP properties preserve broker metadata without masking the same names on application properties', async (t) => {
+  const { broker, bus } = await fixture(t);
+  const fields = {
+    messageId: 'one',
+    to: 'orders',
+    label: 'Order placed',
+    replyTo: 'replies',
+    correlationId: 'request-1',
+    contentType: 'text/plain',
+    properties: { label: 'other' },
+  };
+  const sent = await bus.send('fx-orders', 'MTIz', fields);
+  const wire = decodeMessage(broker.payloads[0]);
+  assert.deepEqual(wire.properties, ['one', null, 'orders', 'Order placed', 'replies', 'request-1', 'text/plain']);
+  assert.deepEqual(wire.applicationProperties, fields.properties);
+  const [received] = await bus.receive('fx-orders', { mode: 'receiveAndDelete' });
+  for (const message of [sent, received]) {
+    assert.equal(message.body, 'MTIz');
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(message[key], value, key);
+  }
+  for (const metadata of [{ label: { wrong: true } }, { contentType: 'text/plain\n' }])
+    await assert.rejects(bus.send('fx-orders', 'x', metadata), { code: 'InvalidRequest' });
+  assert.equal(broker.payloads.length, 1);
+});
 
 test('send, peek-lock receive and complete round-trip body, properties and messageId', async (t) => {
   const { broker, bus } = await fixture(t);
@@ -185,6 +212,17 @@ test('a message larger than the broker frame size crosses as a multi-frame trans
   const [message] = await bus.receive('fx-orders', { waitMs: WAIT_HANG_GUARD_MS });
   assert.equal(message.body.text, text);
   await assert.rejects(bus.send('fx-orders', { text: 'x'.repeat(300_000) }), { code: 'TooLarge' });
+});
+
+// @test-kind contract: next-incoming-id counts transfer frames (https://docs.oasis-open.org/amqp/core/v1.0/os/amqp-core-transport-v1.0-os.html#doc-session-flow-control).
+test('the session window counts the frames of a large message, not the message', async (t) => {
+  const { broker, bus } = await fixture(t, { broker: { maxFrameSize: 1024 } });
+  await bus.send('fx-orders', { text: 'x'.repeat(10_000) });
+  const [message] = await bus.receive('fx-orders', { waitMs: WAIT_HANG_GUARD_MS });
+  await bus.complete(message.lockToken);
+  await settled(bus);
+  const flows = broker.frames.filter(({ code }) => code === 0x13).map(({ fields }) => fields[0]);
+  assert.ok(flows.at(-1) >= 10, `the last flow names frame ${flows.at(-1)}`);
 });
 
 test('a scheduled message carries x-opt-scheduled-enqueue-time and stays invisible until due', async (t) => {

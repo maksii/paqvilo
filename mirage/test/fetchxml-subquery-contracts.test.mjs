@@ -87,6 +87,7 @@ test('ALL existence retains descendant joins while ignoring only its own filter'
 test('an evidenced unfiltered ALL failure remains separate from modeled and filtered quantifiers', () => {
   const store = fixture(),
     source = query('<filter>' + subquery('all') + '</filter>');
+  store.setObserved(observedConfig({ fetchAllWithoutFilter: 'modeled' }));
   assert.deepEqual(store.fetchXml(source, { admin: true }).entities, []);
   store.setObserved(
     observedConfig({
@@ -112,5 +113,5 @@ test('an evidenced unfiltered ALL failure remains separate from modeled and filt
   const denied = store.fetchXml(source, { contactId: 'visitor', roles: [] }, { portalRequest: true });
   assert.equal(denied.backendAdmission, 'denied-before-dataverse');
   assert.deepEqual(denied.entities, []);
-  assert.throws(() => observedConfig({ fetchAllWithoutFilter: 'sql-error' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ fetchAllWithoutFilter: 'sql-error' }));
 });

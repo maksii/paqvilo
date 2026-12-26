@@ -1,15 +1,29 @@
 import { LiquidError } from './liquid-engine.mjs';
 import { portalField } from './importer.mjs';
 import { portalLanguage } from './portal-languages.mjs';
+import { observedValue } from './observed-settings.mjs';
 
-/** Host service behavior is evidence-backed per site; the pinned reference stays the default. */
+/** The recorded site's answers, the default; `dotliquid` selects the empty output of the pinned reference. */
 function observedLiquidServiceTags(options = {}) {
-  return (options.observed ?? options.config?.observed ?? options.portal?.observed)?.liquidServiceTags === 'observed';
+  const observed = options.observed ?? options.config?.observed ?? options.portal?.observed;
+  return observedValue(observed, 'liquidServiceTags') === 'observed';
 }
 
-export function missingLiquidComponent(kind, options) {
+const COMPONENT_NAMES = { entitylist: 'List', entityview: 'View', webform: 'Advanced form' };
+
+export function missingLiquidComponent(kind, options, name) {
   if (!observedLiquidServiceTags(options)) return false;
-  if (kind === 'webform' || kind === 'entitylist') throw new LiquidError('Sequence contains no matching element');
+  const fails = kind === 'webform' || kind === 'entitylist';
+  // The site's text names no record, so the finding does.
+  if (fails || kind === 'entityview')
+    options.diagnostic?.({
+      code: 'COMPONENT_NOT_EXPORTED',
+      severity: 'warning',
+      component: kind,
+      name,
+      message: `${COMPONENT_NAMES[kind]} '${name}' is not in the export. The recorded site ${fails ? 'prints "Liquid error: Sequence contains no matching element"' : 'prints nothing'} for it.`,
+    });
+  if (fails) throw new LiquidError('Sequence contains no matching element');
   return kind === 'entityview';
 }
 

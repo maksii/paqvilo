@@ -8,6 +8,7 @@ import { Resolver, globToRegExp } from './resolver.mjs';
 import { HtmlRewriter, pageKey, INLINE_PREFIX, LOCAL_PREFIX, API_PREFIX } from './html-rewriter.mjs';
 import { GitBaseline, gitHead, gitHeadState } from './git.mjs';
 import { FileBodyCache } from './file-cache.mjs';
+import { MAX_ANSWER_BYTES, megabytes } from './intercept.mjs';
 import { scriptSourceBody, scriptResourceProof } from './script-source-evidence.mjs';
 import { createSourceInspector } from './source-inspection.mjs';
 import { ServedVersions } from './served-version.mjs';
@@ -74,6 +75,9 @@ export function byteRange(header, size) /* NOSONAR: a range, false and null are 
   if (!Number.isSafeInteger(start) || start >= size || end < start) return false;
   return { start, end };
 }
+
+const tooLargeToServe = (size) =>
+  Object.assign(new Error(`${megabytes(size)}, the limit is ${megabytes(MAX_ANSWER_BYTES)}`), { code: 'ETOOLARGE' });
 
 /** The status and payload of the answer to a range (`byteRange`'s result); sets the content-range header. */
 function rangeAnswer(range, body, headers) {
@@ -159,6 +163,10 @@ function classifyChange(file, sourceDir, knownFiles, routeRoots) {
   if (isPortalMetadata(rel) || inlineKindOf(file) || assetLocation) return { relevant: true, structural: true };
   return { relevant: false, structural: false };
 }
+/** Whether the answer of a navigation leaves the page on the document it shows: a download or an empty answer. */
+const keepsDocument = (response) =>
+  [204, 205].includes(response.status()) || /attachment/i.test(response.headers?.()?.['content-disposition'] ?? '');
+
 const hasRecordedSources = (hit) => hit.sources?.length || hit.type === 'file' || hit.matched?.length;
 function repeatedPageFileHit(hit, list) {
   return list.find(
@@ -173,10 +181,12 @@ export class OverlaySession extends EventEmitter {
     // Git runs while the metadata is read; each phase keeps at most two Git processes.
     const [model, { baseline, changedFiles }] = await Promise.all([
       PortalModel.create(cfg.sourceDir),
-      GitBaseline.create(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD').then(async (baseline) => ({
-        baseline,
-        changedFiles: await baseline.changedFilesAsync({ refreshRef: false }),
-      })),
+      GitBaseline.create(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD', Boolean(cfg.sourceSelection)).then(
+        async (baseline) => ({
+          baseline,
+          changedFiles: await baseline.changedFilesAsync({ refreshRef: false }),
+        }),
+      ),
     ]);
     const disabled = new Set();
     const [rewriter, head] = await Promise.all([
@@ -190,7 +200,7 @@ export class OverlaySession extends EventEmitter {
       }),
       // HEAD is shown, never used to serve sources: a Git that does not answer leaves it unknown (null) and the
       // source watcher's next HEAD check fills it in once Git answers. The baseline keeps its own state.
-      gitHead(cfg.sourceDir).catch(() => null),
+      gitHead(cfg.sourceDir, Boolean(cfg.sourceSelection)).catch(() => null),
     ]);
     const session = new OverlaySession(cfg, { model, baseline, changedFiles, disabled, rewriter });
     // Nothing can listen yet, so the first HEAD needs no 'head' event.
@@ -207,8 +217,12 @@ export class OverlaySession extends EventEmitter {
     super();
     this.cfg = cfg;
     this.fileBodies = new FileBodyCache();
+    // Local files too large to lay over, with the text said about each: a player asks for its film in many parts.
+    this.largeFiles = new Map();
     this.model = prepared.model ?? new PortalModel(cfg.sourceDir);
-    this.baseline = prepared.baseline ?? new GitBaseline(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD');
+    this.baseline =
+      prepared.baseline ??
+      new GitBaseline(cfg.sourceDir, cfg.site.markup?.baseline ?? 'HEAD', undefined, Boolean(cfg.sourceSelection));
     // Shared by the resolver, rewriter and panel, instead of independently scanning Git.
     this.changedFiles = prepared.changedFiles ?? this.baseline.changedFiles({ refreshRef: false });
     this.appliedBaselineCommit = this.baseline.available ? this.baseline.commit : null;
@@ -257,6 +271,14 @@ export class OverlaySession extends EventEmitter {
     this.requestLedgers = new WeakMap();
     /** @type {WeakMap<object, Map<string, string>>} integrity values the page's documents declare, per URL key */
     this.pageIntegrity = new WeakMap();
+    /**
+     * What the maps above and `pagePcf` hold for the document a page still shows while its next one is not committed:
+     * page -> {navigation, hits, bytes, trimmed, integrity, components, ledger, later}. `later` repeats what was
+     * recorded meanwhile, which belongs to the shown document when the navigation is cancelled.
+     */
+    this.shownDocuments = new WeakMap();
+    /** documents interception answered per page, so an observed navigation knows whether it was one of them */
+    this.documentCounts = new WeakMap();
     /** browser contexts whose page requests fill the ledgers: context -> {refs, remove} */
     this.requestObservers = new Map();
     this.observedRequests = new WeakMap();
@@ -266,6 +288,8 @@ export class OverlaySession extends EventEmitter {
      */
     this.served = new ServedVersions({
       sourceDir: cfg.sourceDir,
+      profiled: Boolean(cfg.sourceSelection),
+      gitFile: (file) => this.baseline.gitFile(file),
       rewriter: () => this.rewriter,
       baseline: () => ({
         spec: this.cfg.site.markup?.requestedBaseline ?? this.baseline.spec,
@@ -334,7 +358,7 @@ export class OverlaySession extends EventEmitter {
   #solutionChanges(root) {
     let pending = this.solutionChanges.get(root);
     if (!pending) {
-      pending = GitBaseline.create(root, 'HEAD')
+      pending = GitBaseline.create(root, 'HEAD', Boolean(this.cfg.sourceSelection))
         .then((baseline) => (baseline.available ? baseline.changedFilesAsync({ refreshRef: false }) : null))
         .catch(() => null)
         .then((changed) => {
@@ -374,14 +398,12 @@ export class OverlaySession extends EventEmitter {
 
   /**
    * Reads the code components a portal document (or fragment) declares and maps their resource addresses to the
-   * Solution files, before the browser requests them. A navigation starts the page's list again.
+   * Solution files, before the browser requests them. Answers the declared addresses, which #record keeps per page.
    */
-  async #notePcf(route, html, pathname, navigation) {
-    const page = this.#pageOf(route);
-    if (navigation && page) this.pagePcf.delete(page);
-    if (typeof html !== 'string' || html.length > MAX_PAGE_SOURCE_BYTES) return;
+  async #notePcf(html, pathname) {
+    if (typeof html !== 'string' || html.length > MAX_PAGE_SOURCE_BYTES) return [];
     const declarations = pcfDeclarations(html);
-    if (!declarations.length) return;
+    if (!declarations.length) return [];
     let sources = null;
     try {
       sources = await this.#solutionSources(pathname);
@@ -394,12 +416,8 @@ export class OverlaySession extends EventEmitter {
     this.#syncPcfRows();
     // Git tells which img and html resources of the page's controls are already edited (#solutionChanges).
     for (const root of this.solutionResources.unservedRoots()) void this.#solutionChanges(root);
-    if (page) {
-      const declared = this.pagePcf.get(page) ?? new Set();
-      for (const entry of entries) declared.add(entry.url);
-      this.pagePcf.set(page, declared);
-    }
     this.#announceFolders(folders);
+    return entries.map((entry) => entry.url);
   }
 
   /** Replaces the code component needsDeploy rows (pcfDeployment) with the index's current ones. */
@@ -536,6 +554,13 @@ export class OverlaySession extends EventEmitter {
     return { relevant, ignored, structural };
   }
 
+  #prepareRefresh(files) {
+    // Even files the browser ignores (such as Solution XML) can affect source inspection.
+    // The panel refreshes its shared inspector separately.
+    this.ownInspector?.invalidate();
+    return files.length ? this.classifyChanges(files) : { relevant: [], structural: true };
+  }
+
   #applyRefresh(files, { structural, inlineChanged, baselineChanged }) {
     if (structural) {
       this.fileBodies.clear();
@@ -587,16 +612,12 @@ export class OverlaySession extends EventEmitter {
   }
 
   refresh(files = [], { deferChangeTracking = false } = {}) {
-    // The export changed: the session's own view of it is read again (the panel refreshes the inspector it shares).
-    this.ownInspector?.invalidate();
-    const full = !files.length;
-    const { relevant, structural: rebuild } = full ? { relevant: [], structural: true } : this.classifyChanges(files);
-    if (!full && !relevant.length)
+    const { relevant, structural } = this.#prepareRefresh(files);
+    if (files.length && !relevant.length)
       return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
     files = relevant;
     // A saved img or html resource of a code component is reported at once: the live page never loads it.
     if (this.solutionResources.noteUnservedSaves(files).length) this.#syncPcfRows();
-    const structural = full || rebuild;
     const inlineChanged = files.some((file) => inlineKindOf(file));
     const changeTrackingDeferred =
       deferChangeTracking && !structural && !inlineChanged && this.cfg.site.scope !== 'changed';
@@ -615,11 +636,9 @@ export class OverlaySession extends EventEmitter {
   }
 
   async #refreshAsync(files, options) {
-    const full = !files.length;
-    const { relevant, structural: rebuild } = full ? { relevant: [], structural: true } : this.classifyChanges(files);
-    if (!full && !relevant.length)
+    const { relevant, structural } = this.#prepareRefresh(files);
+    if (files.length && !relevant.length)
       return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
-    const structural = full || rebuild;
     const inlineChanged = relevant.some((file) => inlineKindOf(file));
     // Web-only saves keep their fast path: fresh bytes first, badge tracking afterwards.
     if (!structural && !inlineChanged && options.deferChangeTracking && this.cfg.site.scope !== 'changed')
@@ -644,7 +663,7 @@ export class OverlaySession extends EventEmitter {
   async refreshHead() {
     const before = gitHeadState(this.repository);
     if (before !== null && before === this.headState) return this.head;
-    const head = await gitHead(this.cfg.sourceDir);
+    const head = await gitHead(this.cfg.sourceDir, Boolean(this.cfg.sourceSelection));
     this.headState = before !== null && before === gitHeadState(this.repository) ? before : null;
     const previous = this.head;
     if (previous?.commit === head?.commit && previous?.branch === head?.branch) return head;
@@ -668,7 +687,7 @@ export class OverlaySession extends EventEmitter {
       throw new Error('Only a HEAD baseline can be pinned again; explicit baseline refs are preserved');
     const head = await this.refreshHead();
     if (!head?.commit) throw new Error('Git HEAD of the checkout is not available');
-    const baseline = new GitBaseline(this.cfg.sourceDir, head.commit);
+    const baseline = new GitBaseline(this.cfg.sourceDir, head.commit, undefined, Boolean(this.cfg.sourceSelection));
     if (!baseline.available) throw new Error(baseline.error ?? 'Cannot read the current HEAD commit');
     const changed = await baseline.changedFilesAsync({ refreshRef: false });
     if (this.repository) baseline.followRepository(this.repository);
@@ -692,7 +711,7 @@ export class OverlaySession extends EventEmitter {
   }
 
   async #useBaseline(ref) {
-    const baseline = await GitBaseline.create(this.cfg.sourceDir, ref);
+    const baseline = await GitBaseline.create(this.cfg.sourceDir, ref, Boolean(this.cfg.sourceSelection));
     if (!baseline.available) throw new Error(baseline.error ?? `Cannot read baseline ${ref}`);
     const changed = await baseline.changedFilesAsync({ refreshRef: false });
     if (this.repository) baseline.followRepository(this.repository);
@@ -706,29 +725,92 @@ export class OverlaySession extends EventEmitter {
     return { spec: ref, commit: baseline.commit };
   }
 
-  /** Records a hit of the overlay; `ledger` also names the request's answer in the page's ledger. */
-  #record(route, hit, ledger = null) {
+  /**
+   * Starts the records of the document a page opens. Until the browser commits it the page still shows the previous
+   * one, whose records are kept aside: a download, a 204 answer or a stopped navigation brings them back.
+   */
+  #openDocument(page, navigation) {
+    if (navigation?.state === 'pending') {
+      const shown = this.shownDocuments.get(page) ?? {
+        hits: this.pageHits.get(page),
+        bytes: this.pageHitBytes.get(page),
+        trimmed: this.pageHitsTrimmed.get(page),
+        integrity: this.pageIntegrity.get(page),
+        components: this.pagePcf.get(page),
+        ledger: this.requestLedgers.get(page),
+        later: [],
+      };
+      if (shown.navigation !== navigation) navigation.onEnd((state) => this.#endNavigation(page, navigation, state));
+      shown.navigation = navigation;
+      this.shownDocuments.set(page, shown);
+    } else this.shownDocuments.delete(page);
+    this.documentCounts.set(page, (this.documentCounts.get(page) ?? 0) + 1);
+    this.pageHits.set(page, []);
+    this.pageHitBytes.set(page, 0);
+    this.pageHitsTrimmed.delete(page);
+    this.pageIntegrity.delete(page);
+    this.pagePcf.delete(page);
+    this.requestLedgers.set(page, new RequestLedger());
+  }
+
+  #endNavigation(page, navigation, state) {
+    const shown = this.shownDocuments.get(page);
+    // A later navigation has taken over: its own end decides.
+    if (!shown || (state === 'cancelled' && shown.navigation !== navigation)) return;
+    this.shownDocuments.delete(page);
+    if (state === 'cancelled') {
+      const restore = (map, value) => (value === undefined ? map.delete(page) : map.set(page, value));
+      restore(this.pageHits, shown.hits);
+      restore(this.pageHitBytes, shown.bytes);
+      restore(this.pageHitsTrimmed, shown.trimmed);
+      restore(this.pageIntegrity, shown.integrity);
+      restore(this.pagePcf, shown.components);
+      restore(this.requestLedgers, shown.ledger);
+      for (const repeat of shown.later) repeat();
+    }
+    this.emit(`navigation-${state}`, { page });
+  }
+
+  /** Runs `keep`, which adds to the records of the page's document, and again should the shown document come back. */
+  #keep(page, keep) {
+    keep();
+    const later = this.shownDocuments.get(page)?.later;
+    if (later && later.length < 500) later.push(keep);
+  }
+
+  #keepRecord(page, hit, components) {
+    if (components.length) this.pagePcf.set(page, new Set([...(this.pagePcf.get(page) ?? []), ...components]));
+    const list = this.pageHits.get(page) ?? [];
+    let bytes = this.pageHitBytes.get(page) ?? 0;
+    if (hasRecordedSources(hit)) bytes = this.#keepHit(page, hit, list, bytes);
+    this.pageHits.set(page, list);
+    this.pageHitBytes.set(page, bytes);
+  }
+
+  /**
+   * Records a hit of the overlay; `ledger` also names the request's answer in the page's ledger, and `components` the
+   * code component addresses its document declares.
+   */
+  #record(route, hit, ledger = null, components = []) {
     let page = null;
     try {
       page = route.request().frame().page();
     } catch {
       /* request without a frame (service worker, closed page) */
     }
-    if (page) {
-      if (hit.navigation) {
-        this.pageHits.set(page, []);
-        this.pageHitBytes.set(page, 0);
-        this.pageHitsTrimmed.delete(page);
-        this.pageIntegrity.delete(page);
-      }
-      if (ledger) this.#ledger(route, ledger, { navigation: hit.navigation });
-      const list = this.pageHits.get(page) ?? [];
-      let bytes = this.pageHitBytes.get(page) ?? 0;
-      if (hasRecordedSources(hit)) bytes = this.#keepHit(page, hit, list, bytes);
-      this.pageHits.set(page, list);
-      this.pageHitBytes.set(page, bytes);
+    // The answer of a navigation the browser gave up meanwhile opens no document.
+    if (page && hit.navigation && route.navigation?.state === 'cancelled') {
+      if (ledger) this.#ledger(route, ledger);
+      return;
     }
-    this.emit('hit', { ...hit, page });
+    if (page) {
+      if (hit.navigation) this.#openDocument(page, route.navigation);
+      if (ledger) this.#ledger(route, ledger);
+      if (hit.navigation) this.#keepRecord(page, hit, components);
+      else this.#keep(page, () => this.#keepRecord(page, hit, components));
+    }
+    const uncommitted = Boolean(page && hit.navigation && this.shownDocuments.has(page));
+    this.emit('hit', { ...hit, page, ...(uncommitted ? { uncommitted } : {}) });
   }
 
   /** Adds a hit that names sources to the page's list and trims the list; the retained bytes after it. */
@@ -958,7 +1040,7 @@ export class OverlaySession extends EventEmitter {
           solutionReason = 'pcf-transport-unverified';
         else if (!(await this.#solutionInScope(solution))) solutionReason = 'out-of-scope';
         else if (!isSourceFile(solution.folder, solution.file) || !isSourceFile(solution.solutionRoot, solution.file))
-          readFailed = solution.rel;
+          readFailed = { rel: solution.rel, reason: 'read-failed' };
         else {
           const served = await this.#serveLocal(route, request, url, method, {
             file: solution.file,
@@ -982,19 +1064,18 @@ export class OverlaySession extends EventEmitter {
     }
 
     // 2. pages: what the portal answers, with local inline blocks / markup changes laid over the HTML
-    // A GET or a plain form post is asked from the portal through route.fetch, from the bytes the browser hands
-    // over. The browser does not hand over uploaded files, and a request that is not a plain form must not be sent
-    // again: such a request (a multipart post, a POST from a script) is sent once by the browser itself and only its
-    // response is paused and read (route.response).
-    const replayable =
-      method === 'GET' ||
-      (method === 'POST' && /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? ''));
-    const isDocument = type === 'document' && (replayable || method === 'POST');
-    // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). Their
-    // response type is not known yet, so the browser sends such a request itself and its response is paused: HTML
-    // gets its chance for a changed snippet or template and for a form's or list's custom code, text that a page's
-    // template wrote for a changed template, anything else goes on untouched (reading it would hold back a stream).
-    // An endpoint of the portal's own data services never returns a page fragment.
+    // The browser sends the request itself, once, and only its response is paused (route.response): a response that is
+    // no page (a download of any size, a redirect) goes on without being read here. A plain form post is asked from the
+    // portal through route.fetch, from the bytes the browser hands over, and is failed rather than sent again.
+    const isDocument = type === 'document' && (method === 'GET' || method === 'POST');
+    const isFormPost =
+      isDocument &&
+      method === 'POST' &&
+      /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? '');
+    // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). The type is
+    // not known before the response is there: HTML gets its chance for a changed snippet or template and for a form's
+    // or list's custom code, text that a page's template wrote for a changed template, anything else goes on untouched
+    // (reading it would hold back a stream). An endpoint of the portal's own data services never returns a page fragment.
     const isDataRequest =
       (type === 'xhr' || type === 'fetch') &&
       (method === 'GET' || method === 'POST') &&
@@ -1013,33 +1094,25 @@ export class OverlaySession extends EventEmitter {
         isDocument ? { class: 'document', ...fields } : { ...this.#classify(url, method, type), ...fields };
       let response;
       try {
-        // Bound stalled upstream work. A failed POST is aborted below and is never submitted twice.
-        response =
-          isDocument && replayable
-            ? await route.fetch({ maxRedirects: 0, timeout: 120_000 })
-            : await route.response({ timeout: 120_000 });
+        // Bound stalled upstream work. A failed form post is aborted below and is never submitted twice.
+        response = isFormPost
+          ? await route.fetch({ maxRedirects: 0, timeout: 120_000 })
+          : await route.response({ timeout: 120_000 });
+        // A page without a network address of its own (one an overlay answered) may not load a frame from this computer:
+        // the browser fails such a request with this reason before it sends it. A frame's page is then asked for here.
+        if (response.error === 'Failed' && isDocument && method === 'GET' && !navigation)
+          response = await route.fetch({ maxRedirects: 0, timeout: 120_000 });
       } catch {
-        // The navigation was cancelled or the network failed. A GET can safely go again through
-        // the browser; anything else must not be repeated.
-        if (!(isDocument && replayable)) {
-          // Sent once by the browser: nothing to repeat and nothing to abort; an unanswered pause is released.
-          if (navigation)
-            this.#record(
-              route,
-              { type: 'html', url: url.pathname, sources: [], navigation },
-              answered({ reason: 'fetch-failed' }),
-            );
-          else this.#ledger(route, answered({ reason: 'fetch-failed' }));
-          return route.fallback().catch(() => {});
+        const fields = answered({ reason: 'fetch-failed' });
+        if (isFormPost) {
+          this.#ledger(route, fields);
+          return route.abort().catch(() => {});
         }
-        if (navigation && method === 'GET')
-          this.#record(
-            route,
-            { type: 'html', url: url.pathname, sources: [], navigation },
-            answered({ reason: 'fetch-failed' }),
-          );
-        else this.#ledger(route, answered({ reason: 'fetch-failed' }));
-        return (method === 'GET' ? route.fallback() : route.abort()).catch(() => {});
+        // The navigation was cancelled, the portal cannot be reached, or the response did not arrive in time: then the
+        // request is with the portal, and its response goes on to the browser untouched when it arrives.
+        if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
+        else this.#ledger(route, fields);
+        return route.fallback().catch(() => {});
       }
       const contentType = response.headers()['content-type'] ?? '';
       const isHtml = /text\/html/i.test(contentType);
@@ -1048,17 +1121,21 @@ export class OverlaySession extends EventEmitter {
       // Denied): its templates and custom code are the export's, so it is overlaid and identified like any page.
       const status = response.status();
       const pageStatus = status === 200 || (isDocument && status >= 400 && status < 600);
+      // A page too large to hand over in one DevTools message is not read either.
+      const tooLarge = Number(response.headers()['content-length'] ?? 0) > MAX_ANSWER_BYTES;
       const rewritable =
         !response.error &&
         pageStatus &&
         !isDownload &&
+        !tooLarge &&
         (isDocument ? isHtml : status === 200 && (isHtml || this.#templateText(url, contentType)));
       if (!rewritable) {
         let reason = 'not-text';
         if (response.error) reason = 'fetch-failed';
         else if (!pageStatus || status !== 200) reason = 'not-200';
         else if (isDownload) reason = 'download';
-        else if (isDocument) reason = 'not-html';
+        else if (isDocument && !isHtml) reason = 'not-html';
+        else if (tooLarge) reason = 'too-large';
         const fields = answered({ status: response.status(), ...(isDocument ? { reason } : {}) });
         if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
         else this.#ledger(route, fields);
@@ -1069,6 +1146,7 @@ export class OverlaySession extends EventEmitter {
       let result;
       let sourceIndex;
       let entry;
+      let components = [];
       try {
         original = await response.text();
         // A code site's root page: the local build's landing page laid over the deployed one the portal served.
@@ -1076,9 +1154,10 @@ export class OverlaySession extends EventEmitter {
           isDocument && method === 'GET' && status === 200 && isHtml ? await this.#compiledEntry(url, original) : null;
         // The code components the page declares are mapped before the browser requests their resources.
         if (isHtml)
-          await this.#notePcf(route, original, url.pathname, navigation).catch((error) =>
-            this.emit('fault', error, request.url()),
-          );
+          components = await this.#notePcf(original, url.pathname).catch((error) => {
+            this.emit('fault', error, request.url());
+            return [];
+          });
         // The export's view of the page: for a document it names every element; for a fragment it only decides
         // where a changed source may be laid.
         const inspector = isHtml ? this.#inspector() : null;
@@ -1102,7 +1181,8 @@ export class OverlaySession extends EventEmitter {
       } catch (err) {
         this.emit('fault', err, request.url());
         const fields = answered({ status: response.status(), reason: 'rewrite-failed' });
-        if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
+        const failed = { type: 'html', url: url.pathname, sources: [], navigation };
+        if (navigation) this.#record(route, failed, fields, components);
         else this.#ledger(route, fields);
         // Preserve the response already received, especially after a successful form save.
         // If it cannot be read, abort instead of repeating the request.
@@ -1139,6 +1219,7 @@ export class OverlaySession extends EventEmitter {
               }
             : {}),
         }),
+        components,
       );
       if (isDocument && isHtml && result.drift) this.served.note(url.pathname, result.drift, original, sourceIndex);
       // Integrity values the document declares, read from the portal's own HTML before any local change.
@@ -1219,7 +1300,7 @@ export class OverlaySession extends EventEmitter {
       return { class: 'export', ...fields };
     }
     let reason;
-    if (readFailed === entry.rel) reason = 'read-failed';
+    if (readFailed?.rel === entry.rel) reason = readFailed.reason;
     else if (this.disabled.has(entry.rel)) reason = 'paused';
     else if (servedReason) reason = servedReason;
     else if (observed) reason = 'not-intercepted';
@@ -1348,8 +1429,8 @@ export class OverlaySession extends EventEmitter {
 
   /**
    * Answers a GET or HEAD from the local file `found` names (resolver.explain): the record's headers, HTTP/* site
-   * settings, byte ranges. Returns true when answered, or the source's rel when it could not be read: the request then
-   * continues to the portal, and the fault and the ledger say so.
+   * settings, byte ranges. Returns true when answered, or `{ rel, reason }` when the file could not be read or is too
+   * large to hand over: the request then continues to the portal, and the fault and the ledger say so.
    */
   async #serveLocal(route, request, url, method, found) {
     const rel = found.rel ?? this.rel(found.file);
@@ -1366,15 +1447,7 @@ export class OverlaySession extends EventEmitter {
     try {
       read = this.#readLocal(found, method, isScript, sourceMaps);
     } catch (error) {
-      this.emit(
-        'fault',
-        new Error(
-          `Could not read the local file ${rel} (${error.code ?? error.message}); the portal answered ${url.pathname} instead`,
-          { cause: error },
-        ),
-        request.url(),
-      );
-      return rel;
+      return this.#localUnread(rel, error, request, url);
     }
     const { body, length } = read;
     const headers = this.#localHeaders(found, contentType, rel);
@@ -1395,6 +1468,22 @@ export class OverlaySession extends EventEmitter {
       })
       .catch(() => {});
     return true;
+  }
+
+  /** Reports a local file that is not served (one too large once per size), and what the ledger says about it. */
+  #localUnread(rel, error, request, url) {
+    const tooLarge = error.code === 'ETOOLARGE';
+    const problem = tooLarge
+      ? `The local file ${rel} is too large to lay over (${error.message})`
+      : `Could not read the local file ${rel} (${error.code ?? error.message})`;
+    if (!tooLarge || this.largeFiles.get(rel) !== problem)
+      this.emit(
+        'fault',
+        new Error(`${problem}; the portal answered ${url.pathname} instead`, { cause: error }),
+        request.url(),
+      );
+    if (tooLarge) this.largeFiles.set(rel, problem);
+    return { rel, reason: tooLarge ? 'too-large' : 'read-failed' };
   }
 
   /** Records a file answered from the local export in the page's hits and ledger. */
@@ -1420,12 +1509,17 @@ export class OverlaySession extends EventEmitter {
     );
   }
 
-  /** The body and the announced length of a local file; throws when it cannot be read. */
+  /**
+   * The body and the announced length of a local file; throws when it cannot be read, or is too large for one answer
+   * (code ETOOLARGE). The portal then answers every request for it, HEAD and byte ranges included: a client that joins
+   * ranges must not get parts of two versions.
+   */
   #readLocal(found, method, isScript, sourceMaps) {
+    const stat = fs.statSync(found.file);
+    if (stat.isFile() && stat.size > MAX_ANSWER_BYTES) throw tooLargeToServe(stat.size);
     // HEAD needs existence/type metadata, not the entire asset or generated source map. Its length is the file's
     // unless GET appends a source map, which HEAD does not generate: that length is not announced.
     if (method === 'HEAD') {
-      const stat = fs.statSync(found.file);
       if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
       return { body: Buffer.alloc(0), length: isScript && sourceMaps ? null : stat.size };
     }
@@ -1434,6 +1528,7 @@ export class OverlaySession extends EventEmitter {
     const body = this.fileBodies.read(found.file, variant, (bytes) =>
       isScript ? scriptSourceBody(bytes, found.file, { sourceMaps }) : bytes,
     );
+    if (body.length > MAX_ANSWER_BYTES) throw tooLargeToServe(body.length);
     return { body, length: body.length };
   }
 
@@ -1479,29 +1574,25 @@ export class OverlaySession extends EventEmitter {
     }
   }
 
-  #ledgerOf(page) {
-    let ledger = this.requestLedgers.get(page);
-    if (!ledger) {
-      ledger = new RequestLedger();
-      this.requestLedgers.set(page, ledger);
-    }
-    return ledger;
+  /** The page's ledger, and the one of the document it still shows while its next one is not committed. */
+  #ledgersOf(page) {
+    if (!this.requestLedgers.has(page)) this.requestLedgers.set(page, new RequestLedger());
+    return [this.requestLedgers.get(page), this.shownDocuments.get(page)?.ledger].filter(Boolean);
   }
 
-  /** Records in the page's ledger how interception answered one request; a navigation starts a new ledger. */
-  #ledger(route, fields, { navigation = false } = {}) {
+  /** Records in the page's ledger how interception answered one request. */
+  #ledger(route, fields) {
     const page = this.#pageOf(route);
     if (!page) return;
     try {
       const request = route.request();
-      const ledger = this.#ledgerOf(page);
-      if (navigation) ledger.reset();
-      ledger.route({
+      const entry = {
         url: ledgerUrl(request.url()),
         method: request.method(),
         type: request.resourceType(),
         ...fields,
-      });
+      };
+      for (const ledger of this.#ledgersOf(page)) ledger.route(entry);
     } catch {
       /* a request without its own details: nothing to record */
     }
@@ -1581,7 +1672,7 @@ export class OverlaySession extends EventEmitter {
 
   /** Why a file of the export that nothing else explains was not answered locally. */
   #notServedReason(rel, method, { servedReason, readFailed, observed }) {
-    if (readFailed === rel) return 'read-failed';
+    if (readFailed?.rel === rel) return readFailed.reason;
     if (this.disabled.has(rel)) return 'paused';
     if (servedReason) return servedReason;
     if (observed) return 'not-intercepted';
@@ -1592,11 +1683,16 @@ export class OverlaySession extends EventEmitter {
   #noteIntegrity(route, html, documentUrl, navigation) {
     const page = this.#pageOf(route);
     if (!page) return;
+    if (navigation && route.navigation?.state === 'cancelled') return;
     const found = integrityUrls(html, documentUrl, this.cfg.origin);
-    const current = navigation ? new Map() : (this.pageIntegrity.get(page) ?? new Map());
-    for (const [key, value] of found) if (current.size < MAX_INTEGRITY_URLS) current.set(key, value);
-    if (current.size) this.pageIntegrity.set(page, current);
-    else this.pageIntegrity.delete(page);
+    const keep = () => {
+      const current = new Map(navigation ? [] : this.pageIntegrity.get(page));
+      for (const [key, value] of found) if (current.size < MAX_INTEGRITY_URLS) current.set(key, value);
+      if (current.size) this.pageIntegrity.set(page, current);
+      else this.pageIntegrity.delete(page);
+    };
+    if (navigation) keep();
+    else this.#keep(page, keep);
   }
 
   /** `{ total, truncated, counts, items }`: every request of the page's current document and where it came from. */
@@ -1626,16 +1722,24 @@ export class OverlaySession extends EventEmitter {
         };
         const onRequest = guarded((request) => this.#observeRequest(page, request));
         const onResponse = guarded((response) =>
-          this.#observeAnswer(page, response.request(), { status: response.status() }),
+          this.#observeAnswer(page, response.request(), { status: response.status(), stays: keepsDocument(response) }),
         );
         const onFailed = guarded((request) => this.#observeAnswer(page, request, { failed: true }));
+        // The ledger describes this session's documents: one of another origin has none, once the page shows it.
+        const onNavigated = guarded((frame) => {
+          const { origin, protocol } = new URL(frame.url());
+          if (frame === page.mainFrame() && /^https?:$/.test(protocol) && origin !== this.cfg.origin)
+            this.requestLedgers.delete(page);
+        });
         page.on('request', onRequest);
         page.on('response', onResponse);
         page.on('requestfailed', onFailed);
+        page.on('framenavigated', onNavigated);
         const remove = () => {
           page.off('request', onRequest);
           page.off('response', onResponse);
           page.off('requestfailed', onFailed);
+          page.off('framenavigated', onNavigated);
           page.off('close', remove);
           removers.delete(remove);
         };
@@ -1675,12 +1779,9 @@ export class OverlaySession extends EventEmitter {
       /* a popup's first request has no frame yet */
     }
     if (mainNavigation) {
-      // The next document's own entry is recorded when it commits; one on another origin is not this session's.
-      if (url.origin !== this.cfg.origin) this.requestLedgers.delete(page);
-      else {
-        const ledger = this.#ledgerOf(page);
-        this.observedRequests.set(request, { ledger, generation: ledger.generation, navigation: true, url });
-      }
+      // The next document's own entry is recorded when it is answered; one on another origin is not this session's.
+      if (url.origin === this.cfg.origin)
+        this.observedRequests.set(request, { count: this.documentCounts.get(page) ?? 0, navigation: true, url });
       return;
     }
     let pageOrigin = null;
@@ -1698,36 +1799,33 @@ export class OverlaySession extends EventEmitter {
       type,
       ...classified,
     };
-    const ledger = this.#ledgerOf(page);
-    ledger.observe(fields);
-    this.observedRequests.set(request, { ledger, generation: ledger.generation, fields });
+    // A request made while the next document is not committed yet is in the ledger of both.
+    const ledgers = this.#ledgersOf(page);
+    for (const ledger of ledgers) ledger.observe(fields);
+    this.observedRequests.set(request, { ledgers, fields });
   }
 
   #observeAnswer(page, request, answer) {
     const seen = this.observedRequests.get(request);
     if (!seen) return;
     this.observedRequests.delete(request);
-    const { ledger } = seen;
-    if (ledger !== this.requestLedgers.get(page)) return;
-    if (seen.navigation) {
-      if (answer.failed) return;
-      const fields = {
-        url: ledgerUrl(request.url()),
-        method: request.method(),
-        type: request.resourceType(),
-        ...this.#classify(seen.url, request.method(), 'document', { observed: true }),
-      };
-      // Interception did not answer this navigation (it started the ledger then): the new document starts here.
-      if (ledger.generation === seen.generation) {
-        ledger.reset();
-        this.pageHits.set(page, []);
-        this.pageHitBytes.set(page, 0);
-        this.pageIntegrity.delete(page);
-        ledger.observe(fields);
-      }
-      ledger.answer(fields, answer);
+    if (!seen.navigation) {
+      for (const ledger of seen.ledgers) ledger.answer(seen.fields, answer);
       return;
     }
-    if (ledger.generation === seen.generation) ledger.answer(seen.fields, answer);
+    if (answer.failed) return;
+    const fields = {
+      url: ledgerUrl(request.url()),
+      method: request.method(),
+      type: request.resourceType(),
+      ...this.#classify(seen.url, request.method(), 'document', { observed: true }),
+    };
+    // Interception did not answer this navigation (it started the ledger then): the new document starts here.
+    if ((this.documentCounts.get(page) ?? 0) === seen.count) {
+      if (answer.stays) return;
+      this.#openDocument(page, null);
+      this.requestLedgers.get(page).observe(fields);
+    }
+    for (const ledger of this.#ledgersOf(page)) ledger.answer(fields, answer);
   }
 }

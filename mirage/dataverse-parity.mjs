@@ -1,10 +1,11 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { printableText } from '../lense/printable.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import { csdlAttributes } from './lib/csdl-attributes.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { parseArgs, isDeepStrictEqual } from 'node:util';
-import { parseFailureMessage } from '../lense/cli-options.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { parseOptions } from '../lense/cli-options.mjs';
 
 const credentialHeader =
   /^(authorization|proxy-authorization|cookie|set-cookie|x-ms-token-.*|__requestverificationtoken)$/i;
@@ -26,7 +27,7 @@ const credentialError = (message) => Object.assign(new Error(message), { code: '
 const usageError = (message) => Object.assign(new Error(message), { code: 'USAGE' });
 const planError = (message) => Object.assign(new Error(message), { code: 'PLAN' });
 // Errors whose message the operator needs: usage, plan validation, and missing or existing files and folders.
-const SHOWN_ERROR_CODES = new Set(['USAGE', 'PLAN', 'ENOENT', 'EEXIST']);
+const SHOWN_ERROR_CODES = new Set(['USAGE', 'PLAN', 'ENOENT', 'EEXIST', 'unsupported_option', 'invalid_argument']);
 
 function assertNoCredentials(value) {
   function walk(node) {
@@ -973,7 +974,7 @@ const USAGE =
   'record/replay options: --token-env NAME (bearer token from that environment variable), --allow-remote (an HTTPS --base off loopback), --allow-writes (a plan with writes)';
 
 async function main() {
-  const { values, positionals } = parseArgs({
+  const { values, positionals } = parseOptions({
     allowPositionals: true,
     options: {
       help: { type: 'boolean', short: 'h' },
@@ -1103,11 +1104,10 @@ function operatorMessage(error) {
   if (error.code === 'EEXIST')
     return `${error.path} already exists; evidence is never overwritten, so choose a new --out path or remove the old one.`;
   if (SHOWN_ERROR_CODES.has(error.code)) return error.message;
-  if (error.code?.startsWith('ERR_PARSE_ARGS_')) return parseFailureMessage(error);
   return 'Dataverse parity command failed; inspect private journal and arguments. No automatic retry was attempted.';
 }
-if (isEntryPoint(import.meta.url))
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(operatorMessage(error));
+    console.error(printableText(operatorMessage(error)));
     process.exitCode = 1;
   });

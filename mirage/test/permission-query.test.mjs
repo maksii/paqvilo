@@ -1,3 +1,4 @@
+// @test-kind contract: the local permission compiler: which grants select rows, the order of generated links and filters, aliases and join budgets
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compilePermissionFetchXml } from '../lib/permission-query.mjs';
@@ -108,14 +109,15 @@ test('executable expanded XML returns the scoped row from raw backend rows witho
   );
 });
 
-test('role union preserves alternatives and deduplicates one identical grant path', () => {
+test('role union preserves alternatives and does not merge an identical grant path', () => {
   const alternate = { ...base, id: 'alternate', field: 'reviewer' };
   const alternateAccount = { ...account, id: 'alternate-account', parentPermissionId: alternate.id };
   const alternateItem = { ...item, id: 'alternate-item', parentPermissionId: alternateAccount.id };
   const duplicate = { ...item, id: 'duplicate-item' };
   const query = compile([base, account, item, alternate, alternateAccount, alternateItem, duplicate]);
-  assert.equal(query.permissionLinkCount, 6);
-  assert.deepEqual(query.grantIds, ['item-grant', 'alternate-item']);
+  // Two records with one path each add their joins (recorded live 2026-12-24, two runs).
+  assert.equal(query.permissionLinkCount, 9);
+  assert.deepEqual(query.grantIds, ['item-grant', 'alternate-item', 'duplicate-item']);
   assert.match(query.xml, /entityname="generated_alias_access_0" attribute="principal"/);
   assert.match(query.xml, /entityname="generated_alias_access_1" attribute="reviewer"/);
 });
@@ -160,11 +162,19 @@ test('global roots and admin bypass do not append restrictive grants', () => {
   assert.equal(compile([base, account, item], xml, { identity: { admin: true } }).xml, xml);
 });
 
+// @test-kind security: a grant whose ancestors are inactive, missing, without Read or cyclic compiles to no permission path; the one recorded path without Read has its own test
 test('inactive, missing, nonreadable or cyclic ancestors are not silently granted', () => {
+  const unreadable = { operations: ['update'] };
+  const lookup = { entity: 'access', from: 'accessid', to: 'accessid' };
   for (const permissions of [
     [base, item],
     [{ ...base, enabled: false }, account, item],
-    [{ ...base, operations: ['update'] }, account, item],
+    [{ ...base, ...unreadable }, account, item],
+    [base, { ...account, ...unreadable }, item],
+    ...['global', 'account', 'self'].map((scope) => [
+      { ...base, scope, ...unreadable },
+      { ...item, parentPermissionId: base.id, relationship: lookup },
+    ]),
   ]) {
     const query = compile(permissions);
     assert.equal(query.permissionGranted, false);
@@ -179,6 +189,21 @@ test('inactive, missing, nonreadable or cyclic ancestors are not silently grante
     () => compile([cyclic, item]),
     (error) => error.code === 'InvalidPermission',
   );
+});
+
+// @test-kind observation: recorded 2026-12-22 on a Power Pages site, two runs: the query of a signed-in visitor's read through a Parent scope, one lookup below a Contact permission, is the same whether or not that permission grants Read; only this was recorded, so another right, a many-to-many step and a visitor who is not signed in still need it
+test('a read needs no Read on a Contact permission directly above it and any other right does', () => {
+  const byLookup = { ...account, relationship: { entity: 'access', from: 'accessid', to: 'accessid' } };
+  const unreadable = [{ ...base, operations: ['update'] }, byLookup];
+  const source = xml.replaceAll('item', 'account');
+  assert.equal(compile(unreadable, source).xml, compile([base, byLookup], source).xml);
+  assert.equal(compile([unreadable[0], account], source).permissionGranted, false);
+  const anonymous = { identity: { roles: ['member'] } };
+  assert.equal(compile(unreadable, source, anonymous).permissionGranted, false);
+  assert.equal(compile([base, byLookup], source, anonymous).permissionGranted, true);
+  const writable = [unreadable[0], { ...byLookup, operations: ['read', 'update'] }];
+  assert.equal(compile(writable, source, { operation: 'update' }).permissionGranted, false);
+  assert.equal(compile([base, writable[1]], source, { operation: 'update' }).permissionGranted, true);
 });
 
 test('deep alternative grant paths count every generated link and enforce the configured budget', () => {
@@ -391,6 +416,7 @@ test('the permission filter precedes authored links without changing compiler-ow
   assert.deepEqual(query.generatedLinkOrdinals, [1, 2, 3]);
 });
 
+// @test-kind observation: the captured XmlWriter bytes of a scoped portal query: CRLF, two-space indentation and attribute order
 test('modeled permission query serialization retains the captured XmlWriter bytes', () => {
   const expected = [
     '<fetch mapping="logical" distinct="true">',

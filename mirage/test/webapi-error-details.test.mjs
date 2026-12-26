@@ -247,8 +247,8 @@ test('observed ordinary writes reproduce the native entity identifiers and204 co
   }
 });
 
-test('write-header observations leave default and unrelated204 routes unchanged', async (t) => {
-  const app = await fixture(t, 'diagnostic');
+test('write-header observations leave local answers and unrelated204 routes unchanged', async (t) => {
+  const app = await fixture(t, 'diagnostic', { webApiWriteResponse: 'local' });
   const response = await fetch(app.url + '/_api/probes(' + id + ')', {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
@@ -269,7 +269,7 @@ test('write-header observations leave default and unrelated204 routes unchanged'
     () => observedConfig({ webApiWriteResponse: 'unknown', evidence: 'Invented invalid profile' }),
     /webApiWriteResponse/,
   );
-  assert.throws(() => observedConfig({ webApiWriteResponse: 'portal-classic' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiWriteResponse: 'portal-classic' }));
 });
 
 // @test-kind observation: two authenticated native read cohorts (2026-11-08): fixtures/webapi-native-portal-read-wire.json records exact read bodies and the hidden lookup response with origin and owned-record placeholders, while the requests are keyed to private owned records; not a replay case.
@@ -338,8 +338,8 @@ test('observed record reads reproduce exact native JSON formatting and hidden lo
   });
 });
 
-test('read JSON observations preserve defaults, unrelated responses and exact numeric tokens', async (t) => {
-  const app = await fixture(t, 'diagnostic');
+test('read JSON observations preserve local answers, unrelated responses and exact numeric tokens', async (t) => {
+  const app = await fixture(t, 'diagnostic', { webApiReadResponse: 'local' });
   const response = await fetch(app.url + '/_api/probes?$select=title', {
     headers: { __RequestVerificationToken: app.csrf },
   });
@@ -352,7 +352,7 @@ test('read JSON observations preserve defaults, unrelated responses and exact nu
     () => observedConfig({ webApiReadResponse: 'unknown', evidence: 'Invented invalid profile' }),
     /webApiReadResponse/,
   );
-  assert.throws(() => observedConfig({ webApiReadResponse: 'jsonnet-indented' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiReadResponse: 'jsonnet-indented' }));
   const exact = await fixture(
     t,
     'odata-wrapper',
@@ -748,7 +748,7 @@ test('gateway object decoding is explicit and an allowed empty update preserves 
     () => observedConfig({ webApiRequestBody: 'unknown', evidence: 'Invented invalid request profile' }),
     /webApiRequestBody/,
   );
-  assert.throws(() => observedConfig({ webApiRequestBody: 'portal-classic' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiRequestBody: 'portal-classic' }));
   assert.equal((await send(app, JSON.stringify('{}'))).status, 204);
   const row = app.store.snapshot().tables.probe[0];
   assert.equal(row.probeid, id);
@@ -829,12 +829,12 @@ test('default HTTP and direct data errors retain diagnostics without request-onl
   );
 });
 
-test('observed reader contract requires an explicit valid mode and site evidence', () => {
+test('observed reader contract requires an explicit valid mode', () => {
   assert.equal(
     observedConfig({ webApiErrorDetails: 'odata-wrapper', evidence: 'Synthetic fixture' }).webApiErrorDetails,
     'odata-wrapper',
   );
-  assert.throws(() => observedConfig({ webApiErrorDetails: 'odata-wrapper' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiErrorDetails: 'odata-wrapper' }));
   assert.throws(
     () => observedConfig({ webApiErrorDetails: 'native-stacks', evidence: 'Synthetic fixture' }),
     /webApiErrorDetails/,
@@ -866,4 +866,75 @@ test('server-side portal Web API errors keep their classified status and a non-e
   assert.deepEqual([large.status, large.body.error.code], [413, '0x8004418a']);
   const conflict = webApiErrorResponse(new DataError('Changed.', 409, 'StateConflict'));
   assert.deepEqual([conflict.status, conflict.body.error.code], [409, 'StateConflict']);
+});
+
+// @test-kind observation: Repeated portal PATCH probes and independent row reads with Prefer and stale If-Match.
+test('an observed portal can forward or ignore write preferences and conditions', async (t) => {
+  for (const classic of [true, false]) {
+    const app = await fixture(t, 'odata-wrapper', {
+      webApiWriteResponse: 'portal-classic',
+      webApiWriteHeaders: classic ? 'ignored' : 'local',
+    });
+    const created = await fetch(app.url + '/_api/probes', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        __RequestVerificationToken: app.csrf,
+        Prefer: 'return=representation',
+      },
+      body: '{"title":"Added"}',
+    });
+    assert.equal(created.status, classic ? 204 : 201);
+    assert.ok(created.headers.get('entityid'));
+    const sendPatch = (title, headers) =>
+      fetch(app.url + '/_api/probes(' + id + ')', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
+        body: JSON.stringify({ title }),
+      });
+    const preferred = await sendPatch('First', { Prefer: 'return=representation' });
+    assert.equal(preferred.status, classic ? 204 : 200);
+    if (classic) {
+      assert.equal(preferred.headers.get('entityid'), id);
+      assert.equal((await preferred.arrayBuffer()).byteLength, 0);
+    } else assert.equal((await preferred.json()).title, 'First');
+    const stale = await sendPatch('Second', { 'If-Match': 'W/"0"' });
+    assert.equal(stale.status, classic ? 204 : 412);
+    assert.equal(app.state().data.probe[0].title, classic ? 'Second' : 'First');
+    const existing = await sendPatch('Third', { 'If-None-Match': '*' });
+    assert.equal(existing.status, classic ? 204 : 412);
+    assert.equal(app.state().data.probe[0].title, classic ? 'Third' : 'First');
+    const remove = () =>
+      fetch(app.url + '/_api/probes(' + id + ')', {
+        method: 'DELETE',
+        headers: { __RequestVerificationToken: app.csrf, 'If-Match': 'W/"0"' },
+      });
+    assert.equal((await remove()).status, classic ? 204 : 412);
+    if (classic) {
+      const again = await remove();
+      assert.equal(again.status, 404);
+      const error = (await again.json()).error;
+      assert.equal(error.code, '9004010D');
+      assert.equal(error.innererror, undefined);
+    }
+  }
+});
+
+// @test-kind observation: The captured portal omitted Content-Type on property writes and entity deletes.
+test('the empty 204 response profile extends classic portal headers to property writes and entity deletion', async (t) => {
+  const app = await fixture(t, 'odata-wrapper', { webApiWriteResponse: 'portal-empty-204' });
+  for (const [method, path, body] of [
+    ['PUT', '/title', '{"value":"new"}'],
+    ['DELETE', '/title'],
+    ['DELETE', ''],
+  ]) {
+    const response = await fetch(app.url + '/_api/probes(' + id + ')' + path, {
+      method,
+      headers: { __RequestVerificationToken: app.csrf, 'content-type': 'application/json' },
+      body,
+    });
+    assert.equal(response.status, 204, method + path);
+    assert.equal(response.headers.has('content-type'), false);
+    assert.equal((await response.arrayBuffer()).byteLength, 0);
+  }
 });

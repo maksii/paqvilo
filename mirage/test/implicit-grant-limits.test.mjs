@@ -28,7 +28,7 @@ async function call(query, settings = {}) {
   return res;
 }
 const pick = ({ ErrorId, ErrorMessage }) => ({ ErrorId, ErrorMessage });
-const claims = (res) => JSON.parse(Buffer.from(res.body.split('.')[1], 'base64url').toString('utf8'));
+const jwtPart = (res, index) => JSON.parse(Buffer.from(res.body.split('.')[index], 'base64url').toString('utf8'));
 const errorOf = (res) => {
   assert.match(res.headers['content-type'], /^application\/json/);
   const body = JSON.parse(res.body);
@@ -53,7 +53,7 @@ test('state is accepted at 20 characters and refused at 21', async () => {
 test('nonce is accepted at 20 characters and refused at 21', async () => {
   const atLimit = await call({ nonce: 'n'.repeat(20) });
   assert.equal(atLimit.status, 200);
-  assert.equal(claims(atLimit).nonce, 'n'.repeat(20));
+  assert.equal(jwtPart(atLimit, 0).nonce, 'n'.repeat(20), 'the protected JWT header carries the nonce');
   const beyond = await call({ nonce: 'n'.repeat(21) });
   assert.equal(beyond.status, 400);
   assert.deepEqual(pick(errorOf(beyond)), {
@@ -62,13 +62,51 @@ test('nonce is accepted at 20 characters and refused at 21', async () => {
   });
 });
 
+// @test-kind security: unknown parameter names cannot alter the issued JWT claims or response headers.
+test('implicit grant ignores names outside the token parameter allowlist', async () => {
+  const reply = await call([
+    ['__proto__', 'unexpected'],
+    ['constructor', 'unexpected'],
+    ['sub', 'unexpected'],
+    ['expires_in', 'unexpected'],
+    ['StAtE', 'first'],
+    ['STATE', 'second'],
+  ]);
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.state, 'first');
+  assert.equal(reply.headers.expires_in, '900');
+  assert.equal(jwtPart(reply, 1).sub, CONTACT);
+  assert.equal(jwtPart(reply, 1).constructor, Object);
+});
+
+// @test-kind compatibility: Microsoft Learn specifies the implicit-grant default lifetime and clamps configured seconds to 60–3600.
+test('token lifetime defaults for absent or malformed values and clamps numeric settings', async () => {
+  for (const [setting, expected] of [
+    [undefined, 900],
+    ['abc30', 900],
+    ['0', 60],
+    ['59', 60],
+    ['60', 60],
+    ['1799', 1799],
+    ['3600', 3600],
+    ['3601', 3600],
+  ]) {
+    const reply = await call({}, { 'ImplicitGrantFlow/TokenExpirationTime': setting });
+    assert.equal(reply.status, 200, String(setting));
+    assert.equal(reply.headers.expires_in, String(expected));
+    const { exp, nbf } = jwtPart(reply, 1);
+    assert.equal(exp - nbf, expected);
+  }
+});
+
 test('client_id is accepted at 36 letters, digits and hyphens and refused beyond or with other characters', async () => {
   const id36 = 'a1b2c3d4-0000-4000-8000-00000000abcd';
   const id37 = `${id36}e`;
   const settings = { 'ImplicitGrantFlow/RegisteredClientId': `${id36};${id37};bad_client` };
   const atLimit = await call({ client_id: id36 }, settings);
   assert.equal(atLimit.status, 200);
-  assert.deepEqual([claims(atLimit).aud, claims(atLimit).appid], [id36, id36]);
+  const { aud, appid } = jwtPart(atLimit, 1);
+  assert.deepEqual([aud, appid], [id36, id36]);
   // Registration does not widen the documented format: 37 characters and an underscore stay refused.
   for (const [clientId, ErrorId] of [
     [id37, 'PortalSTS0010'],

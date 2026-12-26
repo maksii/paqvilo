@@ -39,7 +39,7 @@ test('a JSON profile serves a captured web file the export lists without content
   const app = ownedClose(
     t,
     await createSimulator({
-      ...fixture,
+      ...fixture.options,
       deploymentProfiles: { ...fixture.deploymentProfiles, default: 'test' },
       watch: false,
     }),
@@ -76,4 +76,128 @@ test('a supplied web file must be a file below the JSON profile folder', async (
       message,
     );
   }
+});
+
+test('ordered Pages files keep sibling fields, add web files, and expose the effective field sources', async (t) => {
+  const fixture = await suppliedFixture(t, { adx_partialurl: 'Bundle.js' });
+  const dir = path.join(fixture.root, 'profiles');
+  await fs.writeFile(
+    path.join(fixture.sourceDir, 'settings.sitesetting.yml'),
+    'adx_sitesettingid: theme\nadx_name: Theme\nadx_value: old',
+  );
+  await fs.writeFile(
+    path.join(dir, 'base.deployment.yml'),
+    `
+adx_sitesetting:
+- adx_sitesettingid: theme
+  adx_value: first
+adx_contentsnippet:
+- adx_contentsnippetid: greeting
+  adx_name: Title
+  adx_value: base
+adx_webtemplate:
+- adx_webtemplateid: main
+  adx_source: '<b>{{ snippets.Title }}</b>'
+adx_webfile:
+- adx_webfileid: core
+  filecontent: web-files/Core.js
+`,
+  );
+  await fs.mkdir(path.join(dir, 'local'));
+  await fs.writeFile(path.join(dir, 'local', 'other.txt'), 'secondary');
+  await fs.writeFile(
+    path.join(dir, 'local', 'a.yml'),
+    `
+adx_sitesetting:
+- adx_sitesettingid: theme
+  adx_value: second
+adx_contentsnippet:
+- adx_contentsnippetid: greeting
+  adx_value: middle
+adx_webfile:
+- adx_webfileid: extra
+  adx_name: other.txt
+  adx_parentpageid: home
+  adx_partialurl: other.txt
+  filecontent: other.txt
+`,
+  );
+  await fs.writeFile(
+    path.join(dir, 'test.json'),
+    JSON.stringify({
+      adx_webfile: [{ adx_webfileid: 'core', adx_partialurl: 'Bundle.js' }],
+      adx_contentsnippet: [{ adx_contentsnippetid: 'greeting', adx_value: 'last' }],
+    }),
+  );
+  const pages = ['base.deployment.yml', 'local/a.yml', 'test.json'].map((file) => path.join(dir, file));
+  const app = ownedClose(
+    t,
+    await createSimulator({
+      ...fixture.options,
+      watch: false,
+      port: 0,
+      deploymentProfiles: { default: 'dev', profiles: { dev: { pages } } },
+    }),
+  );
+  assert.equal(app.portal.settings.Theme, 'second');
+  assert.equal(app.portal.snippets.Title, 'last');
+  assert.match(await (await fetch(app.url)).text(), /<b>last<\/b>/);
+  assert.ok((await (await fetch(`${app.url}/Bundle.js`)).text()).startsWith(captured));
+  assert.equal(await (await fetch(`${app.url}/other.txt`)).text(), 'secondary');
+  const env = await (await fetch(`${app.url}/_sim/api/environment`)).json();
+  assert.deepEqual(env.profileSelection.sources.pages, pages);
+  assert.deepEqual(
+    env.pageChanges.filter((item) => item.recordId === 'greeting').map(({ fields, file }) => [fields, file]),
+    [
+      [['adx_name'], pages[0]],
+      [['adx_value'], pages[2]],
+    ],
+  );
+  assert.doesNotMatch(JSON.stringify(env.pageChanges), /secondary|middle|last/);
+});
+
+test('YAML web file paths stay inside the supplying profile folder', async (t) => {
+  const fixture = await suppliedFixture(t, {});
+  const file = path.join(fixture.root, 'profiles/dev.yml');
+  await fs.writeFile(file, 'adx_webfile:\n- adx_webfileid: core\n  filecontent: ../outside.js');
+  await assert.rejects(
+    importPortal(fixture.sourceDir, { deploymentProfile: 'dev', deploymentProfileFile: file }),
+    /not a file below the profile's folder/,
+  );
+});
+
+test('Pages table names match form metadata and short keys select the record by ID', async (t) => {
+  const fixture = await profileFixture(t);
+  const patches = {};
+  for (const [table, kind] of [
+    ['entityformmetadata', 'basicformmetadata'],
+    ['webformmetadata', 'advancedformmetadata'],
+    ['webformstep', 'advancedformstep'],
+  ]) {
+    const key = 'adx_' + table + 'id';
+    await fs.writeFile(
+      path.join(fixture.sourceDir, 'Rows.' + kind + '.yml'),
+      JSON.stringify([
+        { [key]: 'first', adx_name: 'Shared' },
+        { [key]: 'second', adx_name: 'Shared' },
+      ]),
+    );
+    patches['adx_' + table] = [{ [key]: 'second', adx_description: 'Sample' }];
+  }
+  const file = path.join(fixture.root, 'profiles/metadata.json');
+  const overlay = path.join(fixture.root, 'profiles/short.yml');
+  await fs.writeFile(file, JSON.stringify(patches));
+  await fs.writeFile(overlay, 'advancedformstep:\n- id: second\n  name: Shared\n  description: Updated');
+  const portal = await importPortal(fixture.sourceDir, {
+    deploymentProfile: 'metadata',
+    deploymentProfileFile: [file, overlay],
+  });
+  assert.deepEqual(
+    portal.profileChanges.map(({ kind, recordId, file }) => [kind, recordId, file]),
+    [
+      ['basicformmetadata', 'second', file],
+      ['advancedformmetadata', 'second', file],
+      ['advancedformstep', 'second', overlay],
+    ],
+  );
 });

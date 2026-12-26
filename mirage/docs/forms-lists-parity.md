@@ -7,11 +7,11 @@ adapters supply platform-shaped form events, validators, date and picklist contr
 actions, notes and attachments, and session-sensitive requests; permissions are checked by the local data layer.
 Generated fields and unsupported controls keep diagnostics.
 
-Only form postback replay cases ([test kinds](../../docs/test-kinds.md#replay-cases)) record native forms; the rules
-below are local models of Microsoft's documentation and site observations. A locally passing flow shows that the
-simulated scenario works. Compare the reference DOM and network behaviour before calling it platform parity
-([reference parity evidence](parity-evidence.md)); project tests should assert their own labels, relationships,
-actions and saved results against an explicitly registered dataset.
+Replay cases ([test kinds](../../docs/test-kinds.md#replay-cases)) record some native form behaviour: form postbacks
+and forms with code components. The other rules below rest on Microsoft's documentation and site observations. A locally
+passing flow shows that the simulated scenario works. Compare the reference DOM and network behaviour before calling it
+platform parity ([reference parity evidence](parity-evidence.md)); project tests should assert their own labels,
+relationships, actions and saved results against an explicitly registered dataset.
 
 ## Form selection and metadata
 
@@ -36,12 +36,31 @@ actions and saved results against an explicitly registered dataset.
   ignores defaults; stored values and prepopulation win, and the stored row is unchanged. DateOnly controls filled from
   the clock keep the observed UTC suffix in their hidden postback value; the submitter accepts it and the zone-free
   edited value.
+- **Changing a date format.** The local picker accepts `picker.format('DD/MM/YYYY')`,
+  `picker.options({ format: 'DD/MM/YYYY' })` and repeated `$(group).datetimepicker({ format: 'DD/MM/YYYY' })` calls.
+  For a bound field named `effectiveon`, get the instance with
+  `$('#effectiveon').next('.datetimepicker').data('DateTimePicker')`. Changing the Moment pattern redisplays the existing date
+  and updates parsing for typed edits. A typed DateOnly value appears in the bound box as `YYYY-MM-DD`. Both form
+  transports send it as midnight with seven fractional digits for the server validator. The native chooser and
+  programmatic writes retain the full timestamp. UserLocal values still use UTC.
 - **Global choices.** A native choice or choices (multi-select) field whose column is bound to a global choice lists
   the published options in the page language; an explicit authored options array keeps its own. A posted choice value
   outside the list fails event validation; a posted choices value outside it is refused as Dataverse refuses it
-  (`PicklistValueOutOfRange`) and nothing is written. A list's dynamic choice filter on a choices column matches the
-  rows that hold the selected option (`contain-values`, the operator Learn documents for choices columns); the hosted
-  filter's operator is not captured.
+  (`PicklistValueOutOfRange`) and nothing is written.
+- **List filters on a choices column.** A dynamic filter group on a choices (multi-select) column removes the whole filter
+  panel of the list, with the groups of all other columns, the text and lookup groups and the Apply button. Use a fixed
+  filter set with the operator `eq`, or filter another column. The list shows its rows unfiltered (recorded 2026-12-24,
+  two runs, as the rest of this entry). The address parameter still filters such a list: `?mf=0%3D771200001` and
+  `?mf=0=771200001` choose the value 771200001 of group 0. The request compares it with `eq`: only a row that holds
+  exactly this one choice is found, not a row that holds it beside another. Two values are two `eq` conditions of an `or`
+  (one run). A fixed filter set on such a column is drawn. With `contain-values` or `not-contain-values` its request
+  answers 500 `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. …"}`
+  (`DoesNotContainValues` for the second).
+- **Distinct rows of a filtered list.** A list's query has `distinct="true"` only when the filter definition says
+  `"distinct": true` and the visitor has chosen a filter (recorded 2026-12-24, two runs).
+- **A refused grid request.** The grid shows the message of the answer in `div.alert.alert-block.alert-danger`, keeps its
+  head and has no rows. The pager is hidden with `style="display: none;"`, and its old pages stay inside (recorded
+  2026-12-24, two runs, on a Bootstrap 5 list; subgrids, lookup grids and Bootstrap 3 do the same here, not recorded).
 - **Read security.** A form or advanced form step reads its record as Dataverse answers the reading principal: the
   site's application user under standard authorization, the visitor's mapped Dataverse user under enhanced authorization
   ([enhanced authorization](dataverse-parity.md#enhanced-authorization)). Unreadable secured columns are empty, masked
@@ -53,7 +72,7 @@ actions and saved results against an explicitly registered dataset.
 ## Submission
 
 A Power Pages export is a WebForms portal, so native forms post the page back by default: URL-encoded (multipart with
-the attach-file control) successful controls to the form action, including modal documents and auto-generated steps.
+an attach-file, file or image control) successful controls to the form action, including modal documents and auto-generated steps.
 `observed.nativeFormTransport: json` selects the local JSON form endpoint instead.
 Number boxes show and parse the page culture's marks for en-US and de-DE (captured); another page language keeps
 invariant numbers and reports `FORM_NUMBER_CULTURE_UNCAPTURED` unless `observed.nativeNumberCultures: locale-data`
@@ -62,8 +81,46 @@ takes its marks from the locale data (uncaptured).
 - Mirage resolves the page's forms, actor, record and advanced-form session before decoding the WebForms target;
   posted record or session controls cannot replace that context. ASP.NET view state and event validation are not
   emulated. The postback keeps exact decimal and Int64 tokens, repeated and omitted controls, and converts textarea line
-  endings to LF. Files post only through the attach-file control's multipart form; URL-encoded file submission is
-  rejected. File selections do not survive a reload.
+  endings to LF. URL-encoded file submission is rejected. File selections do not survive a reload, nor a move to
+  another tab of an auto-generated step form (`FORM_TAB_FILE_NOT_KEPT`).
+- **File and image columns.** An edit form or step stores, replaces and deletes the file of its editable file and image
+  columns in the same unit as the record: a refused file keeps the whole record unchanged, and a refused record stores no
+  file. The column's maximum size, the blocked extensions and the image format are checked as for a Web API upload, and
+  the refusal is a message at the form. An insert form has no file input: it shows that a file can be added after the
+  record is created. Other file inputs of the page, and those of a read-only column, are ignored. One form post takes at
+  most 128 MiB with all its files.
+
+  **A file over the column's size limit removes the stored file** (recorded 2026-12-24, two runs, on a basic edit form
+  whose column has a file). The page shows the size message and `No file selected`, hides the link and Delete, and sets
+  `<column>hidden_file_change` to `delete`. Submit then saves the form and removes the file that the column had. Mirage's
+  page does the same. The visitor gets no second warning. A post that sends such a file anyway answers a message at the
+  form in Mirage and changes nothing; the hosted site answers its error page. Not recorded: an empty file, a column
+  without a file, an image column. There Mirage keeps what is stored.
+
+  **The file is stored before the record** (recorded 2026-12-24, two runs, on a basic edit form with a file column). The
+  file comes with the one post of the form. A step on the row's `Update` can so read the new file, but its `Target` has no
+  file column. An unchanged name is not in that `Target` either. Mirage leaves out every unchanged single line of text and
+  every unchanged lookup. For the file itself Mirage runs the steps of a
+  [file request](dataverse-api.md#files-and-images); the recording could not show those.
+
+  The page's hidden field `<column>hidden_file_id` holds the id of the file. The save uses it for a deletion alone and
+  ignores any other value without an error (recorded 2026-12-24, two runs, on an own row). A deletion with the text `null`
+  removes nothing.
+
+  **The hosted form deletes the file whose id the page posts, not the file of the edited row.** With the file id of a second
+  row of the same table, on which the visitor has every right, that row loses its file and the edited row keeps its own
+  (same runs). Mirage does so on a basic form, for a signed-in visitor whose table permissions give every right on the other
+  row, and reports `FORM_FILE_OF_ANOTHER_ROW_DELETED`. A visitor can change the posted id: give Write and Delete only on rows
+  whose files the visitor may delete. With fewer rights, no right, a row of another table, or a visitor who is not signed in,
+  Mirage removes neither file; what the hosted site does then is not recorded.
+
+  Not recorded: a multistep form, a file that the column refuses, a required file column, an image column of a form and a
+  visitor who is not signed in. Mirage uses the same order there. The live bridge sends the file before the record update, so
+  a refused record leaves the new file there.
+
+- A URL-encoded POST to a page that names no form control (`__EVENTTARGET`) submits no form. It answers the page, with the
+  posted values in `request.params` (recorded 2026-12-22, two runs). A JSON or multipart body without a control was not
+  recorded and answers 400 on a page with header and footer.
 - **Attachments.** Both save transports validate the required-file setting and the remaining slots on the target
   record. A Dataverse attachment location saves the file in a note. An Azure Blob Storage location uses the configured
   `portalCloudAttachments` provider route. A form without an exported location uses the site-level storage setting.
@@ -72,7 +129,8 @@ takes its marks from the locale data (uncaptured).
     note the visitor cannot read, a text-only note and an orphan staged note each use a slot.
     `AttachFile_HiddenField_MaxFile` holds the remaining count. The hint reads "You can upload a maximum of N files,
     each up to …MB." when several files are allowed. With one file allowed it reads "You can upload a maximum of 1
-    file, up to …MB." while MaxFile is 0.
+    file, up to …MB." while MaxFile is 0. The hint then names the accepted types ("Supported files include image."), but
+    not for `*/*`. A form without accepted types has `*/*` (recorded 2026-12-24, two runs).
   - The record's existing notes do not satisfy the required-file setting. A save without a new file answers
     "<label> is a required field.", and the control stays `aria-required`.
   - `POST /_api/file/InitializeFileUpload/note` with the form (`formType`, `formId`) and a regarding record the visitor
@@ -85,17 +143,177 @@ takes its marks from the locale data (uncaptured).
   - `DELETE /_api/file/delete/note?noteId=` removes the visitor's own staged upload. Without annotation Delete it
     answers 403 `AU0005` "…to DELETE attachments." and the note stays. With it, it answers 204 and deletes the note.
   - The last upload block writes the file into the staged note when the form stores files in Dataverse, so an
-    upload that is never submitted leaves its note with the file. The save writes the file into the same note again
-    (an Azure location stores its placeholder there), so no second note is created.
+    upload that is never submitted leaves its note with the file. An Azure location stores its placeholder there when the
+    form is saved. No second note is created.
+  - A plug-in step on the note sees no `documentbody` in any `Target` (recorded 2026-12-24, two runs, on an edit form with one
+    file, all at depth 1):
+
+    | Request                       | Message and stages                                    | `Target`                                                                                                        |
+    | ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+    | `InitializeFileUpload`        | `Create` 10, 20, 40                                   | `objectid`, `objecttypecode`, `subject`, `notetext`, `isdocument` false, from 20 on `filesize` 0; no `filename` |
+    | `UploadFileBlock`, last block | `Update` 20, 40, under `CommitAnnotationBlocksUpload` | `filename`, `mimetype`, `filesize`, `isdocument` true, `filepointer`, `storagepointer`, `prefix`                |
+    | Submit                        | `Update` 10, 20, 40                                   | `annotationid`, `objectid`, `objecttypecode`                                                                    |
+
+    A step that checks the content or the name of a file in the `Create` finds neither. Check the name at `PreOperation` of the
+    `Update`. Mirage leaves `filepointer`, `storagepointer` and `prefix`
+    null, because their values were not recorded. Its `Create` also carries `isprivate` and `iscompressed`, both false. They
+    are defaults of the table, which a recorded `Create` of an account shows too; the recording of the note does not list
+    them. Not recorded either: an insert form, several files, uploads of the
+    timeline and of a subgrid, and `POST /_api/annotations`.
+
   - A postback re-render keeps the posted `AttachFile_HiddenField_MaxFile`, as an ASP.NET hidden field does, while the
     hint states the current count.
   - A basic form renders `AttachFile_HiddenField_InstanceId` without a value, so `x-ms-form-session-id` is empty.
-    The note's content type is `x-ms-file-type`.
+    The note's content type is `x-ms-file-type`. For a file whose type the browser does not know, the page sends
+    `application/octet-stream` there (recorded 2026-12-24, two runs).
+  - **The control needs AppendTo on the record** (recorded 2026-12-24, two runs, on a basic edit form). Without it there
+    is no file control and the form saves with no note; no refusal text shows. Append on the record is not needed.
   - Without annotation Create on the record (Read only, observed on the standard data model) the edit form renders no
     attach-file control, Required does not apply and the form saves with no file. An upload request sent anyway creates
-    no staged note. The hosted observations do not separate Create from Append.
+    no staged note. A recording of 2026-12-24 kept the control, and stored the note, when the note permission had every
+    other right but not Create. Which right then shows the control is not known, so Mirage asks for Create.
   - An upload without a resolvable form or regarding record, such as on an insert form, stays staged in memory until
     the form saves it as a new note.
+  - Files go up when they are chosen; Submit posts only the ids of their notes. **Submit does not wait for an upload**
+    (recorded 2026-12-24, two runs, on a basic edit form). Pressed before the answer of `InitializeFileUpload`, it saves
+    the form without the file: with no note when the request has not reached the server, with one empty note when only
+    the answer is late. A browser test must wait for the upload before it submits, for example until
+    `AttachFile_HiddenField_AnnotationIds` holds the id. A save that leaves such a file out writes
+    `FORM_ATTACHMENT_UPLOAD_PENDING` as a warning to the browser console. A refused file leaves the list with a
+    message that names it, its place is free again, and the other files go on. These cases were recorded 2026-12-24, two
+    runs, on an edit form with several files:
+
+    | Refused file                      | Request and answer                                                                                      | Message                                                                                          |
+    | --------------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+    | Over the form's size              | none; a request sent anyway: 400 `AU00038`, message null                                                | size dialog, or the form's own message in it                                                     |
+    | Type outside the form's           | none, also without Restrict Files To Accept; a request sent anyway with it: 400 `AU00029`, message null | type dialog, or the form's own message in it; both dialogs can be open                           |
+    | Extension the organization blocks | `InitializeFileUpload` 400 `AU00029`, message null                                                      | type dialog                                                                                      |
+    | Empty                             | `InitializeFileUpload` 400 `{"ErrorCode":"AU00010","ErrorMessage":"File is missing in the request."}`   | red line `<file> could not be uploaded because it has null size.`                                |
+    | No annotation permission          | `InitializeFileUpload` 403 `AU0005` with a message, which the page does not show                        | red line `<file> could not be uploaded because it doesn’t match the file storage configuration.` |
+    | More than the record takes        | `InitializeFileUpload` 400 `AU00039`, message null                                                      | dialog "File upload limit reached"; the Upload button stays disabled                             |
+    | Block with another upload token   | `UploadFileBlock` 400 `AU00036`, message null                                                           | red line `<file> could not be uploaded because it doesn’t match the file storage configuration.` |
+
+    For the rows with `AU0005` and `AU00039` the recording answered the page's request in the browser. They show what the
+    page does with the answer, not when a hosted site sends it. Not recorded: another answer with `AU00039`.
+
+  - **A request that fails without an answer shows nothing** (recorded 2026-12-24, on the same kind of form; the answers
+    were made in the browser). The file stays in the list with a cancel icon:
+
+    | Failed request                                                     | Submit         | Cancel icon                                                           |
+    | ------------------------------------------------------------------ | -------------- | --------------------------------------------------------------------- |
+    | `InitializeFileUpload`: an empty 500, a network error, an HTML 403 | stays free     | removes the file without a request                                    |
+    | `UploadFileBlock`: an empty 500, a network error                   | stays disabled | sends `DELETE /_api/file/delete/note`, removes the file, frees Submit |
+
+    The cancel after a network error of a block was read in one run only. Not recorded: an HTML 403 for a block, a
+    request that is never answered, a failed `DELETE`. The markup of Mirage's cancel icon is its own.
+
+  - **Restrict Files To Accept acts on the server only.** The page always refuses a type outside the form's. Without the
+    setting, the server takes such a file when a request is sent without the page's check, so set it when the type matters.
+    A file passes when its type **or** its extension is in the lists. The type `*/*` lets every file pass but one with an
+    extension that the organization blocks (recorded 2026-12-24, two runs, on a basic form).
+    A form save that carries the file itself, without the upload requests, uses the same check in Mirage. For `*/*` that was
+    not recorded.
+  - `InitializeFileUpload` checks in this order: empty (`AU00010`), type (`AU00029`), size (`AU00038`), extension the
+    organization blocks (`AU00029`). A file of exactly the maximum size is accepted. The refusal of a type has no text: the
+    finding `FORM_ATTACHMENT_TYPE_REFUSED` names the types that the form accepts. Not recorded: a multistep form, which
+    sends the same request and gets the same order; and an invalid name with another problem, which answers `AU0009`.
+  - Several files of one selection with the same problem share one text, with their names separated by `,`: one size
+    dialog, one type dialog, and one red line for empty files, which grows with each answer. A file that is over the size
+    and of another type opens both dialogs (recorded 2026-12-24, two runs). The hosted page sends its requests at once, so
+    the red line names the files in the order of the answers. Mirage sends one after the other.
+  - Submit is disabled from the first opened file until every opened file is complete. **A refused block leaves Submit
+    disabled until the page is loaded again**, and its staged note stays on the record without a file and keeps a slot: the
+    page sends no `DELETE`. Remove such notes yourself. A file that is refused before it is opened does neither.
+  - Without a configured `BlockedAttachments` the upload blocks the default extensions of a Dataverse organization, such as
+    `.bat`, `.js` and `.svg`.
+  - The page sends the file name percent-encoded in `x-ms-file-name`. With `exe` blocked, these names were recorded
+    2026-12-24, two runs. None of them stores the content, no block is sent, and Submit stays enabled:
+
+    | File name                               | `InitializeFileUpload`                                                       | Message                     | Note on the record                         |
+    | --------------------------------------- | ---------------------------------------------------------------------------- | --------------------------- | ------------------------------------------ |
+    | `x.exe`, `.exe`                         | 400 `AU00029`, message null                                                  | type dialog                 | none                                       |
+    | `x.exe::$DATA`, `x.exe..`               | 400 `AU0009` "… x-ms-file-name contains an invalid file name"                | the line of an empty file   | none                                       |
+    | `x.exe.`, `x.exe` with one blank behind | 500 `{"ErrorCode":"AU00016","ErrorMessage":"Failed to create note record."}` | the line of a refused block | **an empty note stays**, also after Submit |
+
+    Remove such empty notes yourself. Not recorded: other names that end with
+    `::$DATA` or with several dots and blanks, which answer like `x.exe..`; and `x.txt.`, whose type is allowed and which is
+    stored. A note that is written through Dataverse [has other rules](dataverse-api.md#files-and-images).
+
+  - More files than the remaining count upload none. `observed.nativeFormTransport: json` saves the same uploaded files.
+  - Not recorded, and local choices: other failures of an upload show the text of the refused block; several failures of
+    other kinds share one red line. An upload of another visitor answers 404 like an unknown one.
+- **Required columns.** The page's own validators check every required column, and a form that fails them sends no post.
+  When page script hides a column and removes its entries from `Page_Validators`, the server decides, by column kind, as
+  captured on a hosted site (basic form and multistep form):
+
+  | Column kind                                                             | Empty value in the post                                          | Evidence                   |
+  | ----------------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------- |
+  | Single-line text                                                        | refused: summary "<label> is a required field.", no row is saved | hosted capture, both forms |
+  | Choice, date, whole number                                              | refused like text, one line per column in form order             | hosted capture, both forms |
+  | Lookup chosen in a dialog                                               | saved without the lookup; the summary never names it             | hosted capture, both forms |
+  | File                                                                    | saved empty; the page has no validator for it either             | hosted capture, basic form |
+  | Yes/no                                                                  | the control posts its preselected No, which is saved as false    | hosted capture, basic form |
+  | Multiline text, email, decimal, float, money, choices, drop-down lookup | refused like text                                                | hosted capture, basic form |
+  | Rich text in its plain box                                              | refused like text, blanks too; `<p></p>` is saved                | hosted capture, both forms |
+  | Rich text editor                                                        | refused like text                                                | hosted capture, basic form |
+  | Image                                                                   | saved without an image; the page has no validator for it either  | hosted capture, basic form |
+
+  The captures used columns that are business required, and "Field is Required" in form metadata for text, rich text and
+  image columns. Mirage applies the same rule to every column that form metadata makes required ("Field is Required",
+  "Force All Fields Required"). Dataverse has no business-required image column: only form metadata can mark one, and that
+  adds the class `required` to its label and nothing else. To enforce a file, an image, or a lookup that page script may
+  hide, check it on the server, for example in a plug-in.
+
+- **Lookup values.** The save checks the record a changed lookup names, not the lookup's view, as recorded on a hosted
+  basic form (insert and edit alike):
+
+  | Posted record                  | Lookup with a dialog                                                                 | Drop-down lookup     |
+  | ------------------------------ | ------------------------------------------------------------------------------------ | -------------------- |
+  | Readable, listed by the view   | saved                                                                                | saved                |
+  | Readable, left out by the view | saved                                                                                | error page, HTTP 500 |
+  | The visitor may not read it    | the form again, summary "You don't have the appropriate permissions.", nothing saved | error page, HTTP 500 |
+  | An id without a row            | error page, HTTP 500, nothing saved                                                  | error page, HTTP 500 |
+
+  A view is therefore no protection: restrict the parents a visitor can choose with table permissions or a plug-in. The
+  returned form keeps every posted value, the lookup's name and table as posted included, and the summary entry has no
+  link to a field. A drop-down list offers only the rows of its view, so any other value fails like a choice outside its
+  column's options (`FormEventValidationInvalid`); the record the form itself shows (stored, prepopulated or named by the
+  page URL) is an option too. Append and Append To are checked with the write as before. The same rule applies locally to
+  multistep and modal forms, to hidden lookups, which post like a dialog, and to polymorphic lookups, where the
+  permissions of the posted table count. An unchanged lookup of an edit form is not checked. None of these local cases is
+  recorded. With live data, a record the portal's Web API answers with 404 is left to the portal's own save.
+
+- **A drop-down list over an inner join.** When the view of a drop-down lookup has an inner join to a table that the
+  visitor reads by a Contact scope permission, and the visitor has neither Append nor Append To, the list holds only
+  `Select` and no query of the view is sent (recorded 2026-12-24, two runs, a basic form in insert mode). Mirage reports
+  `LOOKUP_CHOICES_DENIED`, which names the joined table. A post that names a row there is refused like any value that the
+  list does not offer; that post is not recorded. Give Append on the looked-up table or Append To on the table of the
+  form, draw the lookup with its dialog, or remove the join. Account and Parent scopes are treated like the Contact scope.
+  Other views, one of the two rights alone, an edit form and both rights are not recorded and keep their rows.
+
+- **Unreadable dates.** A date the server cannot read is refused with "<label> must have a valid date format. Example:
+  {1}". The platform leaves that placeholder unfilled, so the text shows `{1}` as it is.
+- **Posted dates.** Every kind of date column takes only a round-trip time with seven decimals:
+  `2026-12-22T10:00:00.0000000`, alone or with `Z` or an offset such as `+02:00`. `2026-12-22` alone, and a time with 0
+  to 6, 8 or 9 decimals, are refused. A refused post shows the form again with one line per column, in form order. An
+  offset is turned into the UTC time first. A DateOnly column saves the date of that time, and a time-zone independent
+  column the time. A user-local column takes a time with `Z` as UTC and reads every other one, also after an offset, as
+  local time of the visitor's zone, with the summer time of the posted date.
+  The answer to a post keeps the posted text, saved or refused, and a new page shows the saved date: with a `Z` only in a
+  user-local column. This was recorded for basic forms that create and edit a row, and for a multistep form that creates
+  one. 9 decimals, and other digits than zeros outside seven decimals, were recorded on basic forms only.
+- **The visitor's zone.** A page's script writes the browser's zone to the cookies `timezoneoffset`, `isDSTSupport` and
+  `isDSTObserved`, and the server answers them once with `timeZoneCode`, a Dataverse time zone code such as 130. The
+  redirect of a private site to its sign-in carries it too. A form post uses the zone of that cookie. A script that posts
+  without these cookies gets UTC, so a time with an offset saves the right instant. The server never replaces a code that
+  the browser has; it chooses one only when the cookie is missing or empty. Its choice is recorded for every quarter hour
+  from -840 to 720 (2026-12-24, two runs). These offsets get a code, some only with or only without summer time: 720,
+  660, 600, 570, 540, 480, 420, 360, 300, 240, 210, 180, 150, 120, 60, 0, -60, -120, -180, -210, -240, -270, -300, -330,
+  -345, -360, -390, -420, -480, -525, -540, -570, -600, -630, -660, -690, -720, -765, -780, -825 and -840. Every other
+  quarter hour gets none, and its dates are read as UTC. What the site does with a value that is no such offset, such as
+  other minutes or text, is not recorded: Mirage gives it no code. A code that is no number also reads as UTC. With a
+  number that names no zone no date is saved, not even one with a `Z`: Mirage answers with a form message, while the site
+  sometimes answers 500.
 - **Number fields.** Every stock number box of a basic form or multistep form step (insert, edit, read-only and modal
   forms) shows and parses numbers in the page language, for example `1.234,5` in German; values that auto-generated
   steps carry in `__VIEWSTATE` are parsed the same way. Format and range messages are in the page language. A range
@@ -113,10 +331,48 @@ takes its marks from the locale data (uncaptured).
   writes the party rows with the record (no activityparty Create of their own) and adds the activity owner's party
   (Owner, 9) when the record has an owner. A provider that writes through the Web API (the live bridge) sends the
   contact's party as a deep insert of the record create.
-- **Metadata validators.** The constant sum, multiple choice and rank order groups of basic form metadata are checked
-  on the server as in the browser: `FormConstantSumInvalid`, `FormMultipleChoiceInvalid` and `FormRankOrderTie`
-  re-render the form with the group's message. A Geolocation Lookup Validator needs the hosted map service and reports
-  `FORM_GEOLOCATION_VALIDATOR_HOSTED`; Timeline metadata reports `FORM_TIMELINE_METADATA_UNSUPPORTED`.
+- **Set Value On Save.** A date for a date-only column is stored as its written calendar day, whatever the time zone. For
+  another date column a date without a zone is read as UTC, and a written zone or offset counts. An empty
+  column of the current contact clears the target; a column the contact table does not have still fails with 501.
+- **Parent record.** The parent of `refentity`, `refid` and `refrel`, or of Set Entity Reference, is the only value of
+  its lookup column on an insert: a posted value for the same column is replaced.
+- **Parent in the address of a basic form.** A basic insert form opened with `refentity`, `refid` and `refrel` of a
+  one-to-many relationship behaves the same in the create dialog of a subgrid and on an ordinary page. Its lookup opens
+  empty and names only the table. A parent that the visitor chooses is checked with the visitor's rights and then replaced
+  by the record of the address. The Create already carries that record. Then the portal sends an Associate of the record
+  and the new row, with its own correlation and operation id. The Associate runs an Update of the new row at depth 2, whose
+  Target names the lookup: every step runs, also one filtered on the lookup, although the value stays the same. All three
+  messages are portal calls of the visitor and run as the portal's application user. When the visitor may not use the
+  chosen record, or the record of the address, the form shows "You don't have the appropriate permissions." in its
+  validation summary and saves nothing: no Create is sent and no step runs (recorded 2026-12-24, two runs, for a signed-in
+  visitor).
+- **A step that refuses that Update.** When a synchronous plug-in step refuses only the Update inside the Associate, the
+  Associate and its Update are undone. The row stays with its parent, and the visitor sees the normal success (recorded
+  2026-12-24, two runs). Nothing on the page shows the failure, so Mirage reports the finding `FORM_ASSOCIATE_REFUSED`,
+  which names the step and the relationship.
+- **Many-to-many relationship in the address.** The create dialog of a many-to-many subgrid keeps the lookup as the visitor
+  posted it, also empty. The form sends the Create and then an Associate, without an Update (recorded 2026-12-24, two
+  runs). A Parent permission over that relationship lets the new row be linked when its parent permission has Contact
+  scope.
+- **Not recorded for a parent in the address.** A visitor who is not signed in, a multistep form, a dialog whose address
+  names a record that the visitor may not use, and a step that refuses the Associate itself (Mirage saves nothing then).
+  For a many-to-many relationship also an ordinary page, and a parent permission with another scope: Mirage refuses a new
+  row there that no other permission allows to be linked. A lookup that is required, hidden, read-only or a drop-down shows
+  the record of the address in Mirage. With enhanced authorization, or with Set Entity Reference beside a one-to-many
+  parameter, Mirage sends no Associate.
+- **Lookups of an insert.** The hosted form reads the record that a lookup names by its id, and once more with the filter of
+  the table permission unless a Global one applies; then it sends the Create. An empty lookup sends no query, and the
+  Create names it with null. A basic form in insert mode does the same here (recorded 2026-12-24, two runs). A hosted edit
+  form or multistep form sends these queries too, also for a lookup that did not change (two runs); Mirage does not. A
+  plug-in step that fails one of these reads fails the save. A hosted site then answers its error page with status 500
+  (two runs); Mirage shows the form again with the message.
+- **Metadata validators.** The multiple choice and rank order groups of basic form metadata are checked on the server:
+  `FormMultipleChoiceInvalid` and `FormRankOrderTie` (one message for each tied field) re-render the form with the posted
+  values, together with the messages of other fields. A constant sum is checked by the page's script only: a basic form of
+  a signed-in contact saves a post with another total, and `FORM_CONSTANT_SUM_NOT_CHECKED` says so. For a multistep form
+  and a visitor who is not signed in, which is not recorded, the server checks the sum (`FormConstantSumInvalid`). A
+  Geolocation Lookup Validator needs the hosted map service and reports
+  `FORM_GEOLOCATION_VALIDATOR_HOSTED`.
 - **Checkboxes** follow ASP.NET successful-control rules: a non-empty posted value (including a script's custom value)
   saves `true`, empty or omitted saves `false`. Only editable checkboxes rendered by the selected form participate.
   Boolean radio and select controls decode `1`/`0` and reject other text; the JSON API requires typed Booleans.
@@ -128,9 +384,20 @@ takes its marks from the locale data (uncaptured).
   submit response.
 - **Validation and write errors.** Required, format, range and length errors re-render the form as HTML with HTTP
   status 200. The posted values win over the column defaults and prepopulated values, and a lookup keeps its posted name
-  and table. The summary renders as the hosted site renders it: focusable (`tabindex="0"`), its header
-  `role="none"` and its list `role="presentation"`, each item linking to its field (`referencecontrolid`). A failed atomic basic-form write also re-renders with escaped posted values and
-  `#MessagePanel.alert-danger`; the original error stays in diagnostics. CSRF failures, malformed or forged controls,
+  and table. The answer has the summary with `role="alert"`, and each item of a field links to
+  it (`referencecontrolid`). Once the page has loaded, its script makes the summary focusable (`tabindex="0"`) and sets
+  `role="none"` on its header and `role="presentation"` on its list. A clicked save that the page refuses itself shows the
+  same lines and sets `aria-live` and `aria-atomic`. A failed atomic basic-form write also re-renders with escaped posted
+  values and `#MessagePanel.alert-danger`; the original error stays in diagnostics. The panel has a close button and the
+  text in `<p class="text-danger">` inside `#MessageLabel`. The markup is the same with Bootstrap 3 and 5, except for the
+  button: `class="close" data-dismiss="alert"` or `class="btn-close" data-bs-dismiss="alert"` (recorded 2026-12-24 on
+  insert and edit forms, two passes with each version; not recorded on multistep forms). A lookup that names a record the visitor may not
+  read is refused in the summary instead, without `#MessagePanel`: "You don't have the appropriate permissions." (recorded
+  2026-12-22 and 2026-12-24, two runs each). The create dialog of a list or a subgrid stays open and shows the same
+  summary (recorded 2026-12-24, two runs). Another missing right, such as Append, is not recorded: on a page it shows the
+  message panel, in the create dialog the summary. A site that sets `observed.formSubmissionErrorMarkup` or
+  `observed.formSubmissionErrorMessage` keeps the panel in the dialog too; neither changes the summary of a refused
+  lookup. CSRF failures, malformed or forged controls,
   inaccessible pages and errors before the write keep their error status. The JSON endpoint keeps its status and the
   browser reloads the document with the posted values and error panel. Advanced forms keep their inline save-error
   contract.
@@ -140,20 +407,35 @@ takes its marks from the locale data (uncaptured).
   choices control posts its selection as a JSON array of the selected options' metadata: the form stores the option
   values, `[]` clears the column and text that is not such an array answers 500. The control's option metadata lists
   every exported language label of an option, the site's base language first.
-- **Request validation.** Every basic and multistep form post is checked before the form handles it, every posted
-  text and repeated value included; a post to a form missing from the sources is checked as a whole. A refused post
+- **Request validation.** Every basic and multistep form post is checked before the form handles it, every posted text
+  and repeated value included; a post to a form missing from the sources is checked as a whole. A refused post
   re-renders the form with HTTP 200, saves nothing and shows "Request validation has detected potentially dangerous
-  input value(s) such as HTML, or script. Please review the input value(s) and try again." in `#MessagePanel`
-  (classes `message alert error alert alert-danger`). By default (`Site/DisableFormDataSafeHtmlValidation` absent or
-  true, as [Learn](https://learn.microsoft.com/power-pages/configure/basic-forms#request-validation) documents) only a
-  script block is refused, on a basic form and on a multistep step alike; other markup, event handlers, `javascript:`
-  links and frames included, is stored as posted, as a hosted site on the standard data model stores it. With that
-  setting false the safe-HTML rule refuses script blocks and event-handler attributes (an `onerror` handler is refused
-  and `<p><strong>` saved, as observed on a hosted site); its refusal of `javascript:`, `vbscript:` and
-  `data:text/html` URLs, entity-encoded text inside a tag and `iframe`, `object`, `embed` and `frame` elements is
-  inferred from Learn and not observed. A field the rich text editor renders follows the same rule as any other field;
-  the hosted editor post could not be captured, so this is inferred. With `DisableValidationWebTemplate` true nothing is
-  refused. The JSON endpoint does not apply request validation.
+  input value(s) such as HTML, or script. Please review the input value(s) and try again." in `#MessagePanel` (classes
+  `message alert error alert alert-danger`). The panel is above the form, which keeps the posted text, and the message is
+  in a `p.text-danger` with a warning icon. The panel of a multistep form has no close button. By
+  default (`Site/DisableFormDataSafeHtmlValidation` absent or true, as
+  [Learn](https://learn.microsoft.com/power-pages/configure/basic-forms#request-validation) documents) only a script
+  block is refused, on a basic form and on a multistep step alike; other markup, event handlers, `javascript:` links and
+  frames included, is stored as posted, as a hosted site on the standard data model stores it. On the enhanced data
+  model a plain or rich text multiline column of a basic form, and a plain one of a multistep form, answer the same
+  (recorded 2026-12-24, two runs each, 29 values). A page that prints such a column must encode it, for example with the
+  Liquid filter `escape`. Forms and list cells of Mirage show it as text. **The calendar of a list does not:** it shows
+  the markup of an event's title, description and location as it is, so a stored handler runs there. A live site's
+  calendar does the same (recorded 2026-12-24, two runs). The rich text editor posts its HTML as one JSON string, a hosted site stores the
+  decoded HTML exactly, and a refusal keeps the posted string in the hidden input. A script element that an author types
+  is text and is saved; a pasted one is dropped (recorded 2026-12-24, two runs). With `DisableValidationWebTemplate`
+  true nothing is refused. The JSON endpoint does not apply request validation.
+
+  - With the setting false the posted text is read as markup (recorded 2026-12-24, two runs, 29 values on a basic form, a
+    multistep form and the rich text input). Saved: plain text, entities, a stray `<`, an address as bare text, and the
+    elements `a`, `b`, `p` and `strong`, with an `https` link in `href` and a `title` on `b`. Refused: script blocks, event
+    attributes, `iframe`, `object`, `embed`, `frame`, `frameset`, an unknown element, links with a `javascript:`, `vbscript:`
+    or `data:text/html` address, and the element that the rich text editor writes around its text.
+  - The rich text input answers the same, but such links are saved there. The editor itself cannot save a changed value
+    while the setting is false: Mirage reports `RICHTEXT_REFUSED_BY_SAFE_HTML` for each such column from the start.
+  - Not recorded, so refused with the setting false: every other element, attribute and address, for example lists, `i`,
+    `br`, images without a handler, `http` links and attribute values that are not in double quotes.
+
 - **Rich text columns.** A rich text column renders the rich text editor only when its attribute metadata sets
   Control Style to Code Component; with the editor bound in FormXml alone it renders and posts the plain textarea of
   its column, with the column's maximum length, as on the hosted site, and shell capture asks for no editor assets for
@@ -163,35 +445,81 @@ takes its marks from the locale data (uncaptured).
     in its place (native CKEditor when captured, otherwise the compatibility editor) and reports
     `RICHTEXT_HOSTED_V2_CONTROL`. The compatibility toolbar wraps within the form control and shows a focus outline
     for each formatting button during keyboard navigation.
-  - The compatibility editor renders the hosted control's structure (hosted form captures): inside
-    `PcfControl_<hex>`, `<column>_Container`, `<column>_ControlView`, `td.fullPageEditorContainer` and
-    `iframe.fullPageContentEditorFrame`, whose document holds the toolbar (`.cke`, `.cke_top`) and `iframe.cke_wysiwyg_frame` with the editable
-    `body.cke_editable`. Both documents are written from the page (no `src`, no `srcdoc`, no sandbox), so portal scripts
-    that reach the editing body through the frames, readiness checks that read the first frame's text, and Lense (which
-    then names the chrome and body as the host column) work unchanged. What stays local: the toolbar is Mirage's
-    five formatting commands plus Image, not CKEditor's; the hosted frame's `src` and its scripts were not captured.
-  - The hidden input holds the HTML as one JSON string. An empty column renders the input without a `value` and posts
-    it empty, as hosted sites showed; `observed.richTextEmptyValue: json-string` (with evidence) writes `""` instead.
-    Every line sits in a block: text or
-    inline markup beside a block becomes a paragraph, so the value always starts with a tag, as the hosted editor's
-    does. The hosted value wraps the HTML in `<div data-wrapper="true" style=...>` (live note only; the style text was
-    not captured), which Mirage does not add.
-  - When the editor is ready it dispatches `rteEditorReady` on `window.top` with `detail.parentEntity` naming
-    `typeName` (table) and `fieldName` (column), as Learn documents for the control; this event was not observed on a
-    hosted portal page.
-  - Image: when the configuration does not set `disableImages` and the site enables `Webapi/<table>/enabled` for the
-    configuration's `imageEntity` (default `msdyn_richtextfiles`, `msdyn_imageblob`, `msdyn_parentid`), the toolbar
-    has Image. It sends the sequence the Power Pages rich text editor tutorial describes (no hosted capture of it):
-    `POST /_api/msdyn_richtextfiles` with
-    `msdyn_parententityname`, `msdyn_parententity_fieldname` and the parent row id, `PUT` of the raw bytes to
-    `/_api/msdyn_richtextfiles(<id>)/msdyn_imageblob`, then inserts
-    `<img src="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value?size=full">`. The portal origin
-    answers that `/api/data` image read (only that path, GET/HEAD) as the `/_api` read, with the same table
-    permissions; the image column must store full images (`CanStoreFullImage`), else the read is empty (204). Without
-    the table in the Web API, or when the runtime's schema does not declare its image column (the standard table
-    catalogue does not carry `msdyn_richtextfile` columns; a project declares them), there is no Image command. On a
-    form that creates its row Image is disabled ("Save the record to insert images."), which was not observed hosted. Drag and drop and paste of image files are not modelled;
-    pasted markup is sanitized.
+  - The compatibility editor stands in the page, without a frame, as recorded on a hosted site in two runs: inside
+    `PcfControl_<hex>`, `<column>_Container` and `<column>_ControlView` come `#RichTextEditorControlV2`,
+    `.fui-FluentProvider`, the toolbar (`role="toolbar"`, "Editor") and the text box, a
+    `div.ck.ck-content.ck-editor__editable.ck-editor__editable_inline` with `role="textbox"`, the label
+    "Rich Text Editor Control <table> value" and a height of 200 pixels. The hidden input follows the host. CSS and
+    scripts of the page therefore reach the text, as on the hosted site. How these elements nest inside the view was not
+    recorded. The "Compatibility editor" label, the hidden `<column>_editor` textarea and `CKEDITOR.instances` are
+    Mirage's own.
+  - The toolbar offers these hosted commands: Bold, Italic, Underline, Strikethrough, Remove Format, Bulleted List,
+    Numbered List, Block Quote, Subscript, Superscript, File Attachment, and Create or modify a link. Not offered: Undo (its key
+    works), Format Painter, Font Family, Font Size, the two color commands, Outdent, Indent, alignment, Text direction,
+    Insert Table and Accessibility Instructions. The hosted toolbar has no Image command, and neither has
+    Mirage's.
+  - Stored, pasted and script-set markup is sanitized before it is in the page. The text box also leaves out `<style>` and
+    form controls, so a changed text loses them. It holds `id`, `name`, `for` and `data-*` attributes under another name
+    while the text is shown and writes them back with the value, so the text cannot replace an element of the page. A
+    fixed or absolute position stays inside the text box.
+  - The hidden input holds the HTML as one JSON string, the form posts that text and the decoded HTML is stored exactly
+    (recorded in two runs). What the input holds depends on the author:
+
+    | Author does                                   | Posted text                                                            | Stored    |
+    | --------------------------------------------- | ---------------------------------------------------------------------- | --------- |
+    | nothing, in an empty column                   | an empty string; the input has no `value`                              | null      |
+    | types text and deletes it, or empties a value | `""` (two quotation marks)                                             | null      |
+    | nothing, in a column with a value             | the stored HTML as it is, without a wrapper                            | unchanged |
+    | changes the text                              | the HTML in `<div class="ck-content" data-wrapper="true" dir="ltr" …>` | the same  |
+
+    In the wrapper each paragraph has `style="margin: 0;"`, a bulleted or numbered list has
+    `style="list-style-position: inside;"` and each list item has a random `data-list-item-id`. Bold that the author sets is `<strong>`; a stored
+    `<b>` stays `<b>`. The other marks are `<i>`, `<u>`, `<s>`, `<sub>` and `<sup>`, and a list item whose whole text is
+    italic has the class `ck-list-marker-italic` (recorded in two runs). A script that calls `updateElement`, or sets
+    the text that `getData` returned, does not change a value either. Only a stored value with markup that the sanitizer
+    removes, such as a script or an event handler, is then written without that markup.
+    `observed.richTextEmptyValue: json-string` writes `""` for an untouched empty column too.
+
+  - Not recorded, so a local choice: a block quote holds its text without a paragraph, a list item that is bold as a
+    whole has no class, a value that already has the wrapper gets no second one, other markup keeps its own styles, and
+    a value that page script sets with `setData` or `$pages` is taken without a wrapper. The note dialogs and a captured
+    native editor write no wrapper either.
+  - A page script that gives the hosted editor HTML with a script element (`setData`) gets the script's text as a paragraph
+    inside the wrapper (recorded in two runs). Mirage drops the script element with its text and writes no wrapper.
+  - Every line sits in a block: text or inline markup beside a block becomes a paragraph, so a changed value always starts
+    with a tag, as the hosted editor's does.
+  - The hosted editor did not send `rteEditorReady` in 16 recorded page loads, so Mirage does not send it. A site where you
+    observed the event sets `observed.richTextReadyEvent: sent`. The editor then dispatches it on
+    `window.top` with `detail.parentEntity` naming `typeName` (table) and `fieldName` (column), as
+    [Learn](https://learn.microsoft.com/power-apps/maker/model-driven-apps/rich-text-editor-control#frequently-asked-questions)
+    documents.
+  - Images, as recorded in two runs: an author pastes or drops an image file, or takes File Attachment > "Upload from this
+    device". It works on a form that creates its row, too. The editor sends `POST /_api/msdyn_richtextfiles` with
+    `msdyn_parententityname`, `msdyn_parententity_fieldname` and, on an edit form, the row ID in `msdyn_parentid`, then
+    `PUT /_api/msdyn_richtextfiles(<id>)/msdyn_imageblob` with the bytes and `x-ms-file-name`. The text gets a block of
+    its own: `<figure class="image" …><img … src="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_imageblob/$value?size=full">`
+    with the image's width, height and aspect ratio. The portal address answers that read, and only that path with GET or
+    HEAD, as the `/_api` read with the visitor's table permissions.
+  - Text and PDF files, as recorded in two runs: File Attachment takes a `.txt` or `.pdf` file, and a `.txt` file can be
+    pasted. The requests are the same, with the column `msdyn_fileblob`. At the caret the text gets
+    `<a class="rte_attachment_txt" href="/api/data/v9.1/msdyn_richtextfiles(<id>)/msdyn_fileblob/$value?size=full" data-value="…">`
+    with the file name (`rte_attachment_pdf` for a PDF) and a no-break space. The portal address answers that GET with the
+    visitor's table permissions as `application/octet-stream`. Mirage adds `nosniff`, so a browser downloads the file and
+    never runs it.
+  - Set up the site as the
+    [tutorial on Learn](https://learn.microsoft.com/power-pages/configure/component-rte-tutorial) describes. Without
+    `Webapi/msdyn_richtextfile/enabled` the first request answers 404 `9004010C`, without the Create permission 403
+    `90040103`. The command stays, nothing more is sent, the text does not change and the editor shows
+    "File upload failed. Please try again" with Dismiss. Declare the columns of `msdyn_richtextfile` in the project,
+    because the standard table catalogue does not carry them. The image column must store full images
+    (`CanStoreFullImage`), else the read is empty (204).
+    An `imageEntity` with another table or column is not supported: Mirage reports `RICHTEXT_IMAGE_ENTITY_UNSUPPORTED` from
+    the start, and the editor of that column refuses images and stores nothing.
+  - Not recorded, so a local choice: a refused drop without the permission and a refused File Attachment behave like a
+    refused paste; an image goes after the line of the caret and replaces an empty line; characters outside ASCII in the
+    file name are percent-encoded. Any other file, SVG and HTML included, a dropped text or PDF file and a pasted PDF are
+    refused with a text that names the limit. The hosted editor's note while a file goes up is not shown. "Upload image with web address" is not offered. A configuration
+    with `disableImages` has no File Attachment.
   - The hosted control reads `/api/data/v9.1/EntityDefinitions(...)` from the page and gets 403 with an empty body.
     Mirage answers the same status from its apps-origin gate, whose body is its JSON refusal (`AppsOriginRequired`);
     that gate is a security boundary of the local runtime and keeps its body.
@@ -210,15 +538,21 @@ takes its marks from the locale data (uncaptured).
   only where Mirage sends the edit form's Retrieve. The platform's depth-2 Retrieve after a case Update (a Dynamics 365
   Customer Service plug-in running as SYSTEM) is not sent.
 - **Plug-in refusals.** When a plug-in refuses a basic form save with `InvalidPluginExecutionException` (a declarative
-  rule, a step handler's `reject(message)`, a plug-in type's throw or a CLR plug-in), the form re-renders with status
-  200 and `An unknown failure has occurred. Error ID # [<id>]`; `<id>` is a new GUID also sent as `x-ms-request-id` and
-  recorded as the diagnostic's `errorId`. With site setting `Site/EnableCustomPluginError` `true` (any case) the panel
-  shows the plug-in's message as escaped text. The trace and diagnostic always keep the message. Multistep steps answer
-  the simulator's request error page with the error's status, and lists keep their grid error message, even though
-  Microsoft documents the setting for them.
+  rule, a step handler's `reject(message)`, a plug-in type's throw or a CLR plug-in), the form re-renders with HTTP
+  status 200 and its error panel. On a page of a signed-in contact the panel shows the plug-in's message as escaped
+  text, whatever the site setting `Site/EnableCustomPluginError` says (recorded 2026-12-24 on insert and edit forms
+  with a synchronous step, two passes each: absent on two sites, `false` and `true` on one). Do not rely on `false` to
+  hide a plug-in's text: Microsoft Learn describes a generic text for it, but a hosted site showed a signed-in contact
+  the plug-in's own text on a basic form when a PreOperation step refused the insert or the update. A recording of
+  2026-11-15 showed the generic text without the setting; it no longer reproduces on the same site, table and step. A
+  form in a dialog and a visitor without a sign-in are not recorded: there Mirage shows the plug-in's message only
+  with `true` (any case), else `An unknown failure has occurred. Error ID # [<id>]`. `<id>` is a new GUID, also sent
+  as `x-ms-request-id` and recorded as the diagnostic's `errorId`. The trace and diagnostic always keep the message.
+  Multistep steps answer the simulator's request error page with the error's status, and lists keep their grid error
+  message, even though Microsoft documents the setting for them.
 - **Other write failures**, including an ordinary plug-in exception (0x80040224), show "An error occurred while
-  processing your request. Please try again." unless the site sets `observed.formSubmissionErrorMessage` with
-  `evidence`; that setting never changes a plug-in refusal. A permission failure inside the write uses the portal
+  processing your request. Please try again." unless the site sets `observed.formSubmissionErrorMessage`; that
+  setting never changes a plug-in refusal. A permission failure inside the write uses the portal
   access-denied wording unless that setting is set, which replaces it too.
 
 ## Actions, lookups and modals
@@ -227,18 +561,91 @@ takes its marks from the locale data (uncaptured).
   the configured query, current user or related record, checks read and update permissions, and changes only state and
   status in one atomic write. Status values need exported state/status metadata; unsupported actions and unresolved
   metadata keep diagnostics. Confirmation, labels and redirects come from the source.
-- An action's `FilterCriteria` (a full FetchXML query on the form table, or a bare `<filter>` read as a filter on the
-  form table) is evaluated for the record with the visitor's table permissions, at render and again in the action's
-  write; live mode evaluates it through the connected portal. An aggregate or grouped criterion, one on another table
-  or one that is not valid FetchXML hides the action with `FORM_ACTION_FILTER_UNRESOLVED` and its request answers 403
-  `FormActionFilterUnsupported`. The hosted evaluation of a bare filter and of an aggregate criterion is not captured
-  (local model; the legacy portal parsed only a full fetch).
+- The `FilterCriteria` of a Delete or Deactivate action hides the button only when the portal asks the criterion and gets
+  no row (recorded 2026-12-24, two runs). A full fetch on the form table is asked without its columns and with the row as
+  its last filter; `aggregate="true"` stays, so an aggregate works as a plain
+  filter. Two actions with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on
+  another table are not asked, and a query that fails hides nothing: the button is shown for every row, with the finding
+  `FORM_ACTION_FILTER_UNRESOLVED`. A hidden button is in the page with the class `hidden` and `style="display: none;"`.
+  The page script does that: the served HTML holds the button without them, and `data-form-layout` holds
+  `DeleteActionLink` or `DeactivateActionLink` with `"Enabled": false` and the `FilterCriteria` in clear text (recorded
+  2026-12-24, two runs). So every visitor of the form can read the criterion: put no secret in it.
+  Activate follows the same rule (recorded 2026-12-24, two runs); on an active row its button is hidden whatever the
+  criterion answers. This rule is for Delete, Deactivate and Activate only. The button of a table-specific action, Close
+  Case for example, is not recorded: it is drawn only when its request would accept the record (see below), and a criterion
+  that cannot be evaluated hides it with that finding.
+- **A row action of a list or subgrid with a `FilterCriteria` is on a row only when the criterion finds that row**
+  (recorded 2026-12-24, two runs, for Delete and Deactivate; other row actions are taken to follow them). The criterion is
+  asked once for all rows of the page, with their ids as the last filter and without a permission filter; two actions
+  with the same criterion send one query. A bare `<filter>`, text that is not valid XML and a fetch on another table are
+  not asked. For these, and for a query that fails, **every row has Delete and Deactivate** (two runs; plain text was
+  recorded on a list), with the finding `GRID_ACTION_FILTER_UNRESOLVED`. No other row action was recorded with such a
+  criterion: Mirage puts it on no row. Unlike on a form, a criterion with `aggregate="true"` takes the action from
+  every row (two runs). The grid data answer names the rows without an action in `DisabledItemActionLinks`. It also holds one entry with
+  the id of the signed-in contact for the Deactivate action. A delete from a subgrid asks no criterion either: the
+  Delete right of the table permission decides, with the answers of the delete service below (recorded for the buttons of
+  a form, not from a subgrid).
+- **The query of a criterion is not limited by the visitor's table permissions**, on forms, lists and subgrids (recorded
+  2026-12-24, two runs, for a form and a list). The permission is checked before, when the form or the grid reads its rows,
+  so only rows in reach are asked. A criterion with a join finds rows of a table that the visitor may not read. The visitor
+  learns only whether the button is offered, never a row or a value: do not write a criterion whose answer is itself a
+  secret. A column that column security hides from the visitor matches no row (not recorded). A form also
+  sends the query for a row that the visitor may not read, as a hosted site does (two runs): the form is not shown and the
+  answer is dropped. Mirage does so in the recorded case only: a signed-in contact with a Contact permission on the table,
+  for Delete and Deactivate. The
+  request of a list's workflow action asks no criterion in the recorded case below; otherwise it asks it with the permission
+  (not recorded).
+- **A `FilterCriteria` only hides a button. It protects no row.** Whoever holds the table right can send the Delete,
+  Deactivate or Activate request for any row in its reach, whether the button is shown or hidden. The request names no
+  form, asks no criterion and answers 204 (recorded 2026-12-24, two runs). Protect the rows with table permissions. The start reports
+  such forms with the warning `FORM_ACTION_CRITERION_NOT_ENFORCED`.
+- **Both requests work on every table for which the contact holds Delete (Delete) or Write (Deactivate), also when no
+  form or list of the site offers the action.** With these rights on Anonymous Users they work for a visitor who is not
+  signed in (recorded 2026-12-24, two runs). Give these rights only to roles that may delete or change the rows.
+- Delete, Deactivate and Activate ask for `X-Requested-With: XMLHttpRequest`, in this exact form, and for the
+  anti-forgery token in the header `__RequestVerificationToken` before everything else. Without one of them the answer is
+  500 with the error page and nothing is done, also with all rights (recorded 2026-12-24, two runs).
+- Then the table right decides. Without it, or for a row outside the scope, the row stays as it is and the answer depends
+  on the sign-in (recorded 2026-12-24, two runs). A signed-in contact gets 403. A visitor who is not signed in gets
+  **200**, and `X-Responded-JSON` holds the 403 and the sign-in address: a client must read this header, because the 200
+  is a refusal. Both get the `Message` `Permission Denied. You do not have the appropriate Table Permissions to delete
+this record.` for Delete and `You don't have the appropriate permissions.` for the other two, with the apostrophe as
+  `\u0027`.
+- After a refused click on a form or a list the page is not loaded again: the dialog closes, an alert in `.notifications`
+  shows the message, and the buttons and the row stay. The page of a visitor who is not signed in leaves for the sign-in
+  address without a message (both recorded 2026-12-24, two runs). A modern list shows a
+  [message bar](#modern-lists-and-the-client-api) to a signed-in contact, and its error view to a visitor who is not signed
+  in; the latter is not recorded.
+- For a signed-in contact a token that the site did not issue gets the same 500 as a missing one, and nothing is done:
+  an invented text, a real token with one character changed, or an empty header (recorded 2026-12-24, two runs).
+- Not recorded, and answered by Mirage in its own way: such a token of a visitor who is not signed in and a token that
+  was issued to another browser or sign-in (both 403), the `/_services/` addresses of the table-specific actions without
+  these headers, and a Delete that a subgrid refuses by its own configuration.
+- The button and the request of the table-specific actions under a criterion are not recorded. Mirage
+  checks it again in the write: a record that does not match, also a bare `<filter>`, answers 403
+  `FormActionNotEnabled`, and an aggregate or grouped criterion, one on another table and one that is not valid FetchXML
+  answer 403 `FormActionFilterUnsupported`. It asks a table-specific criterion for the button in the same way, with the
+  visitor's table permissions. Mirage's own endpoint for Activate refuses the same criteria although the button is shown;
+  the button of a hosted site posts to the service, which asks nothing. Live mode asks a criterion through the connected
+  portal's Web API, with the key as its only column.
   Repeated button IDs across forms dispatch through the button's full WebForms name.
 - A basic form `WorkflowAction` shows its **Run workflow** button (label, tooltip and dialog texts from the action and
   the form's `WorkflowDialog` settings) when its filter matches the record. Confirming runs the workflow on the record
   when it is an exported, published, on-demand real-time workflow of the form's table with a trusted local `workflows`
   handler ([Dataverse API](dataverse-api.md)); otherwise the button is absent and `FORM_WORKFLOW_UNRESOLVED` reports
   it. A local runtime with live data or a virtual table never shows it.
+- **The workflow button of a basic edit form posts the request of a list's workflow link (see below) and then
+  loads the page again once, without a message** (recorded 2026-12-24 with Bootstrap 5 for a signed-in contact with all
+  rights in Global scope, two runs). With `WorkflowId` alone it runs at once. With `ShowModal` 1, a `Confirmation` and all
+  three dialog texts it asks the `Confirmation` first, with its markup, in a dialog titled **Run workflow** with
+  **Proceed** and **Cancel**; the own title and button texts are not shown. An action that names its workflow only in
+  `Workflow` has no button. The request names the row and no form, so protect the row by table permissions: Mirage asks
+  for Read and Write. A `FilterCriteria` decides only whether the button shows. The service runs the workflow also for a row
+  that the criterion does not find (recorded 2026-12-24, two runs, for a signed-in contact with Read and Write in Global
+  scope, on a basic and a multistep edit form, without a question). For every other visitor Mirage checks it (not recorded).
+  Check the condition again in the workflow. Not recorded, and as in the entry above with Mirage's own dialog and request:
+  other combinations of `ShowModal` and texts, a question under a `FilterCriteria`, a `WorkflowDialog` of the form, and
+  Bootstrap 3.
 - The table-specific basic form actions Microsoft Learn lists run locally on their own table: Close Case
   (`CloseIncidentAction`, with the action's `DefaultResolution` texts, else "Case Closed" and "Case Closed via Web
   Portal"), Resolve Case (`ResolveCaseAction`: its dialog asks for the resolution and its description, both required),
@@ -293,13 +700,66 @@ takes its marks from the locale data (uncaptured).
   draws no row link for type 24.
 - A list or subgrid's record actions are its `ItemActions` followed by its `ExtendedItemActions`, ordered by
   `ActionIndex` (an equal index keeps that order, a missing one comes first), for rendering, row privileges, delete and
-  workflow admission. A workflow action (`WorkflowAction` in a PAC export, `CrmEntityFormView-WorkflowAction`) draws
-  no row link, in any configured shape, and a list always draws the default **Run workflow** dialog with its body
-  HTML-escaped; the grid `WorkflowDialog` and the actions' dialog texts are not drawn, as on a hosted site.
-  The action stays the list's own for `/_services/execute-workflow`: Mirage runs only that action on a record the
-  visitor can read and write, with the list's signed configuration, and reports `EXECUTE_WORKFLOW_HOSTED_ACCESS`,
+  workflow admission. A workflow action (`WorkflowAction` in a PAC export, `CrmEntityFormView-WorkflowAction`) of a
+  classic Bootstrap 5 list draws a row link when it holds `WorkflowId`. An action that names its workflow only in
+  `Workflow` draws nothing, and a list without another action has no action column then (recorded 2026-12-24, two runs); the
+  finding `LIST_WORKFLOW_ID_MISSING` names it. A list always holds the default **Run workflow** dialog with its body HTML-escaped; the grid
+  `WorkflowDialog` and the actions' titles and button texts are not drawn in the page, as on a hosted site. When the dialog
+  opens it can show the texts of the action, see below.
+- **The workflow link of a list needs no Write** (recorded 2026-12-24 for a signed-in contact with Read alone in Global
+  scope and a real-time workflow, two runs). Pressing it opens no dialog; the exception is below. The request goes out at once with the workflow
+  and the row, and with nothing that names the list. The answer is 204, the page shows no message and asks for the data
+  again. A row that a full `<fetch>` in `FilterCriteria` does not find has no link. A hosted site writes the text of the
+  criterion into the page, which Mirage leaves out for every row action: put nothing secret into it, and remember that it
+  decides only what is shown. Offer in a list only a workflow that
+  every reader of the table may start.
+- The default `observed.executeWorkflowAccess: list-action` runs only a workflow that a list offers, or one of the
+  subgrids and basic forms described here. Mirage finds the list by the table and `WorkflowId` and asks that the row is in one of its views. Only Read in Global scope is
+  recorded for this request. In every other scope, and for a visitor who is not signed in, Mirage asks for Write on the row
+  too (403 without it), as for a request with the signed configuration (not recorded). A background workflow
+  answers 501 (not recorded).
+- **The `FilterCriteria` of a workflow link decides only what is shown; the server does not check it** (recorded 2026-12-24
+  for a signed-in contact with all rights in Global scope, two runs). A row that stopped to match after the page was loaded
+  runs, and so does a request for a row that never matched. Protect the row by table permissions, or check the condition in
+  the workflow. With fewer rights Mirage asks for Write and checks the criterion (not recorded). Not recorded and without
+  a link: Bootstrap 3 lists.
+- **A subgrid of a basic edit form draws the same link and sends the same request** (recorded 2026-12-24 with Bootstrap 5,
+  one workflow action below a one-to-many relationship, for a signed-in contact with all rights in Global scope, two
+  runs). The page shows no message and is not loaded again. `ShowModal` 1 with a `Confirmation` and all three dialog texts
+  opens a dialog of its own, titled **Run workflow** with **Proceed** and **Cancel**. It shows only the `Confirmation`,
+  with its markup. The page leaves the null values of the link out.
+  Not recorded and without a link: a `WorkflowDialog` in the subgrid's settings, an action with a `FilterCriteria`, a row
+  without Write, Bootstrap 3, a many-to-many relationship, and the subgrids of read-only and multistep forms. For the
+  request Mirage asks for Write on the row and Read on its parent record (403 without them).
+- **The dialog comes with `ShowModal` 1 together with a `WorkflowDialogTitle` or one of the two dialog button texts**
+  (recorded 2026-12-24, two runs: each text alone, and all three with a `Confirmation`). It asks the `Confirmation` of the
+  action, with its markup. Without one it asks the platform's question and shows its tags:
+  `<p>Are you sure you want to run this workflow?</p>`.
+- **The own title and button texts are shown only when the list has a `WorkflowDialog`**, whose title and button texts then
+  fill the gaps (recorded 2026-12-24, two runs: a title alone, and all three texts with a `Confirmation`). Its size, classes
+  and dismiss text are not drawn. Without a `WorkflowDialog` the dialog says **Run workflow**, **Run workflow** and
+  **Cancel**, and the finding `LIST_WORKFLOW_TEXTS_IGNORED` names the list.
+- **Set a `Confirmation` on every action with a dialog.** The actions of a list share one dialog, and an action without a
+  `Confirmation` leaves the question as it is: after another action was opened and canceled, or run, the dialog asks the
+  question of that action (recorded 2026-12-24 for a list with a `WorkflowDialog`, two runs; not recorded without one).
+- The page holds the grid's `WorkflowDialog` in the action's `Modal`, with the own title and button texts in their place. The
+  link holds `data-modal` and `data-modal-confirmation`, and with a `WorkflowDialog` also `data-modal-title`,
+  `data-modal-primary-action` and `data-modal-cancel-action`. Mirage draws the markup of these texts and runs no script in
+  it. This is a safeguard of Mirage; what a hosted site does with a script is not recorded.
+- `ShowModal` 1 alone or with a `Confirmation` alone opens no dialog: **the workflow runs at once, and nobody reads the
+  question**. Nor does the list's `WorkflowDialog` alone, or any of these settings while `ShowModal` is not set (recorded
+  2026-12-24, two runs; all texts together with the list's dialog and no `ShowModal`: one run). Only for a `Confirmation`
+  alone on a list with a `WorkflowDialog` Mirage opens the dialog first (not recorded).
+- The texts are HTML: `&amp;` in a `Confirmation` is read as `&`, and a lone `<` stays a character. A missing `ButtonLabel`
+  gives **Run workflow**, and `WorkflowId` wins over another id in `Workflow` (recorded 2026-12-24, two runs).
+- The Delete link of a classic Bootstrap 5 list holds the grid's `DeleteDialog` in its `Modal`, except its `Body`, and the
+  platform's question in `Confirmation` when the action sets none (recorded 2026-12-24, two runs). The open Delete dialog of
+  such a list is not recorded.
+- A request with the list's signed configuration runs the list's own action, also one that draws no link, on a row that
+  the visitor can read and write. A request to the service reports `EXECUTE_WORKFLOW_HOSTED_ACCESS`
+  (for a refused run with the workflow and the criterion of the action),
   because a hosted site runs any on-demand workflow posted with an anti-forgery token, as its application user, without
-  them. `observed.executeWorkflowAccess: any-on-demand` reproduces the hosted service. It does not check the page or
+  these checks. `observed.executeWorkflowAccess: any-on-demand` reproduces the hosted service. It does not check the page or
   list the caller is on: a hosted site also ran the workflow posted from a page without any list. In both modes a post
   without a token runs nothing and answers 200 with an empty body, and a workflow of another table answers 500 with the
   Dataverse message (`Entity '<table>' With Id = <id> Does Not Exist`).
@@ -317,27 +777,72 @@ takes its marks from the locale data (uncaptured).
   The fields' names keep the form view's naming container without the platform's `ctl<n>` index.
 - Action filters of forms and lists match the record by its primary key, which the query selects even when the filter
   lists only other columns.
+- The page of a list with form dialogs holds four frames in this order: `modal-form-insert`, `modal-form-edit`,
+  `modal-form-details` and `modal-form-createrecord`, as recorded on 2026-12-24 (two runs, Bootstrap 5). An open one has
+  the address of its form without the origin. The details and edit frames have the text of the pressed link as `title`:
+  the name of the row for its name link, `View` or `Edit` for a menu item with that text, never the `title` attribute of
+  the link. The create frame has none. The frames of the form follow inside: the three closed dialogs of a subgrid, a quick
+  view and a web resource, in the order of the form. A quick view without a record is `about:blank` with `tabindex="-1"`.
+- Every frame of these dialogs is served with `src="about:blank"` and without a `title` (recorded 2026-12-24, two runs, as
+  the rest of this entry). Only the details frame has `aria-hidden`, served as `"true"`. It becomes `"false"` when its
+  form has loaded, not when the dialog opens, and never `"true"` again. After closing, the details and edit frames keep
+  `src` and `title`, so the closed form stays in the page; the create frame gets an empty `src`. Subgrids and Bootstrap 3
+  lists keep and empty the address the same way here, which is not recorded.
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
+  **New** is available when the selected view has an enabled insert action for a configured insert form on its table
+  and the visitor has Create permission. Switching views updates the action.
+- List and subgrid headers for linked columns use the target field and the lookup that leads to it, for example
+  `Serial Number (Parent Widget)`. Mirage resolves the FetchXML link's `to` field on its immediate parent table.
+  The suffix appears in the layout column's `Name` and the rendered header. The target attribute's metadata keeps
+  its own label. A column override's `DisplayName` replaces the entire heading, followed in precedence by an explicit
+  cell label. Joins without a known lookup label keep the target label alone.
+- A list, its Excel download, a subgrid, an `entityview` and the dialogs that look up rows or associate those of a
+  subgrid show the joined columns of a view for rows that the visitor may not read, for the
+  [joins that were recorded](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview), and the
+  finding `PERMISSION_VIEW_JOIN_UNCHECKED` names the joined table. The search uses columns of the listed table only, and
+  a sort by a joined column sends no order. The dialog that associates rows searches and sorts in the same way, and it
+  offers rows that are associated already, also those of a one-to-many subgrid that belong to the parent record
+  (recorded 2026-12-24, two runs). For that dialog the click on **Add existing** is not recorded: its grid was asked with
+  the configuration that the page holds. The dataset code component of a list shows these values too, filters by
+  them and sorts by none of them ([code components](code-components.md#data-transport)). See
+  [joined tables of lists](dataverse-parity.md#joined-tables-of-lists-subgrids-and-entityview).
+- A calendar shows columns of the listed table only. When a calendar field of the list names a joined column, such as
+  `a_case.x_name`, the feed answers `{"success": 0, "error": "There was a problem loading data for this calendar."}` and the
+  iCalendar address the site's error page with status 500 (recorded 2026-12-24, two runs). The finding `CALENDAR_JOINED_COLUMN` names the column.
+  The iCalendar file has a `LOCATION` line with the location of the event, markup included (recorded 2026-12-24, two runs).
+- **CSV downloads.** `POST /_services/download-as-csv/<website id>` takes the body of the Excel
+  download and answers a `sessionKey`; `GET` with `?key=` answers the file as `text/csv` with the name of the view, and
+  without a key the site's error page with status 500 (recorded 2026-12-24, two runs, for a list). Every field is quoted and
+  followed by a comma, the last one too. An empty value is left out with its place, as in the row `"F3",`, so later values of a row
+  stand under the header of an earlier column. The finding `CSV_DOWNLOAD_COLUMNS_MOVED` names the view and says how many
+  rows its latest download has this way; it is listed once for each view. Use the Excel download when columns can be empty. Every line ends with CR/LF, the last one too, and the CSV file of
+  a subgrid has the same form (recorded 2026-12-24, two runs). Mirage writes a byte order mark (not recorded) and puts `'` before text
+  that a spreadsheet would read as a formula. A hosted site was seen to write such a joined value without it (two runs):
+  the `'` is a safeguard of Mirage.
+- **A list without a download action** has no button and no download link, but both download services answer for the
+  configuration that the page delivers, with the rows of the view and its joined values (recorded 2026-12-24, three
+  runs). The action only shows the button, so protect the rows with table permissions. In one of these runs the hosted
+  site answered the `GET` of two workbooks with 204 and no body, for an unknown cause; Mirage always gives the file.
+- A list with its OData feed switched on has no feed: `/_odata`, `/_odata/$metadata` and `/_odata/<entity set>` answer 404 with
+  the page "Page Not Found" (recorded 2026-12-24, two runs). For a site that still serves the feeds, set
+  `observed.listODataFeeds: served`.
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
   order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
-  basic-form subgrids did) sets `observed.gridDisableSorting: ignored` with evidence; those headers then sort through
-  the grid service like any other column.
+  basic-form subgrids did) sets `observed.gridDisableSorting: ignored`; those headers then sort through
+  the grid service like any other column of the listed table.
 - Native subgrid quick-find visibility follows the exported FormXml flag. Native PCF fields need explicit portal
   attribute enablement and a desktop binding. Standard dataset controls can use qualified list and subgrid view
   bindings. See [code components](code-components.md) for supported bindings and fallback.
-- On sites where a signed-in page opens an authored modal iframe, configure `observed.modalFormShell` with site
-  evidence. `signed-in-zero-website` allows the all-zero website ID with a non-empty query.
-  `signed-in-exported-or-zero-website` also allows the current exported website ID and permits either ID without a
-  query. The broader mode was observed on an Enhanced site. Both modes apply to signed-in reads with pages and data
-  served locally. The route is `/_portal/modal-form-template-path/<website-id>/`. Its query cannot include
-  `entityformid` or `entityform` in any case. The document provides the platform assets and `#content-container` for
-  the host's controls. A non-empty `pageid` still requires access to the exported page and uses the exact lowercase key.
-  When `observed.requestValidation` is `aspnet-query`, GET query values are validated before rendering the shell.
+- `/_portal/modal-form-template-path/<website-id>/` without a form answers 200 with an empty document, signed in, and
+  signed out for an address without a query, as recorded. Signed out with a query is not recorded and answers 404. A page can open it in its own frame. The document provides the platform assets and
+  `#content-container` for the host's controls, and no record. Its query cannot include `entityformid` or `entityform` in
+  any case; an unknown form answers 404. A non-empty `pageid` still requires access to the exported page and uses the exact
+  lowercase key. GET query values are validated before rendering the document
+  ([refused page addresses](liquid-parity.md#refused-page-addresses)). It needs pages and data served locally.
   URLs that supply a form continue through the usual exported Basic Form lookup and permission checks.
-  By default a website segment other than the exported or all-zero ID answers 404.
-  `observed.modalFormWebsite: any-segment` (with evidence) accepts any segment value for forms and the shell, as a
-  hosted site did; the route without a segment still answers 404.
+  The website segment can be any text, for forms and for the empty document, as recorded; the route without a segment
+  answers 404.
 - Modal and quick-view documents hold the browser's `load` event with a pending image until jQuery's ready promise and
   one more macrotask (DOMContentLoaded without jQuery); a throwing ready callback does not block others. A marker script
   at the end of the body requests the image once every parser-blocking script before it has arrived and run, so
@@ -347,7 +852,14 @@ takes its marks from the locale data (uncaptured).
   `Content-Security-Policy` without `'unsafe-inline'` or the `'nonce'` placeholder, whose nonce the document's own
   scripts carry) is not held; after 60 s `FRAME_READY_TIMEOUT` with ordering
   `never-requested` reports it. Set
-  `observed.modalLoadOrdering: immediate` (with evidence) to opt out. This stabilizes local timing only.
+  `observed.modalLoadOrdering: immediate` to opt out. This stabilizes local timing only.
+- Ordinary portal pages use the browser's own load timing by default. Over loopback, `load` may fire before jQuery 3
+  runs ready callbacks. Set [`mirage.compat.jqueryReadyBeforeLoad: true`](../../docs/configuration.md#local-assets-and-compatibility)
+  to hold the browser's single `load` event until queued ready callbacks have run. This lets a Basic Form load handler
+  read DOM nodes synchronously appended by a web file's ready callback. Mirage checks for jQuery's asynchronous ready
+  queue at `DOMContentLoaded`, including when the template omits `</body>`. Without that queue there is no blocker
+  request. The same image and timeout limits apply as for frames. A Web API read started in a callback can still be in
+  progress at `load`. This option leaves modal and quick-view ordering unchanged.
 - A form subgrid on Document Locations renders the local document control
   ([SharePoint](sharepoint.md#adapter-a-dataverse-document-integration)).
 
@@ -355,30 +867,30 @@ takes its marks from the locale data (uncaptured).
 
 Every action type of the legacy portal's JSON configuration (Adxstudio `ActionSerializationBinder.cs`: the form actions
 of `FormActionMetadata.cs` and the grid item and view actions of `GridMetadata.cs`, with the `LinkActionType` codes of
-`IViewActionLink.cs`), and where Mirage handles it. Line numbers are those of this release's sources; every row's test
-is a local model (`unproven` or `contract`) unless it names a hosted capture.
+`IViewActionLink.cs`), and where Mirage handles it. Every row's test is a local model (`unproven` or `contract`) unless
+it names a hosted capture.
 
-| Legacy type (link code)                                                                                                                            | Where it applies                                     | Mirage handling                                                                                                          | Test                                                                                                                        |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `SubmitAction` (26)                                                                                                                                | form                                                 | `lib/platform.mjs:5164` (button), `lib/form-service.mjs:2038` (refused when not configured)                              | `test/native-form-actions.test.mjs` "native action requests re-resolve …" (`FormSubmitNotEnabled`)                          |
-| `NextAction` (27), `PreviousAction` (28)                                                                                                           | multistep step; form with auto-generated steps       | `lib/platform.mjs:5193` (step buttons), `lib/platform.mjs:5564` (an action's label and class on auto-generated steps)    | `test/multistep-markup.test.mjs`, `test/auto-steps-http.test.mjs`, `test/form-step-actions.test.mjs`                        |
-| `DeleteAction` (4)                                                                                                                                 | form, grid item                                      | `lib/platform.mjs:5263` (form), `lib/native-services.mjs:236` and `:4186` (grid)                                         | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
-| `ActivateAction` (18), `DeactivateAction` (17)                                                                                                     | form, grid item                                      | `lib/native-form-actions.mjs:135`, `lib/platform.mjs:5283`, `lib/native-services.mjs:4230`                               | `test/native-form-actions.test.mjs`                                                                                         |
-| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs:5337` (form), `lib/native-services.mjs:4330` (execute-workflow); no grid row link (as hosted)          | `test/basic-form-workflow.test.mjs`, `test/list-workflow-dialog-markup.test.mjs` (observation)                              |
-| `CreateRelatedRecordAction` (29)                                                                                                                   | form, grid item                                      | `lib/platform.mjs:5356`, `lib/native-services.mjs:249`                                                                   | `test-browser/form-create-related.test.mjs`                                                                                 |
-| `CloseIncidentAction` (9), `ResolveCaseAction` (14), `ReopenCaseAction` (15), `CancelCaseAction` (16)                                              | form, grid item                                      | `lib/native-form-actions.mjs:137-177`, `lib/native-services.mjs:254-261`                                                 | `test/native-form-table-actions.test.mjs`, `test/grid-record-actions.test.mjs`                                              |
-| `QualifyLeadAction` (10)                                                                                                                           | form, grid item                                      | `lib/native-form-actions.mjs:282` (`QualifyLead` message, `lib/dataverse-addon-d365.mjs`), `lib/native-services.mjs:255` | `test/native-form-message-actions.test.mjs`, `test/grid-sales-actions.test.mjs`, `test-browser/grid-sales-actions.test.mjs` |
-| `ConvertQuoteToOrderAction` (11), `ConvertOrderToInvoiceAction` (12), `CalculateOpportunityAction` (13), `GenerateQuoteFromOpportunityAction` (23) | form, grid item                                      | `lib/native-form-actions.mjs:235-281`, `:324`, `lib/native-services.mjs:256-258`, `:266`                                 | `test/native-form-message-actions.test.mjs`                                                                                 |
-| `ActivateQuoteAction` (19), `ReopenOpportunityAction` (25)                                                                                         | form, grid item                                      | `lib/native-form-actions.mjs:190`, `:223`, `lib/native-services.mjs:262`, `:268`                                         | `test/native-form-table-actions.test.mjs`, `test/grid-sales-actions.test.mjs`                                               |
-| `SetOpportunityOnHoldAction` (20), `WinOpportunityAction` (21), `LoseOpportunityAction` (22)                                                       | form, grid item                                      | `lib/native-form-actions.mjs:178`, `:200`, `:211`, `lib/native-services.mjs:263-265`                                     | `test/native-form-table-actions.test.mjs`                                                                                   |
-| `UpdatePipelinePhaseAction` (24)                                                                                                                   | form only (the legacy grid draws no row link for 24) | `lib/native-form-actions.mjs:315`, `lib/platform.mjs` `pipelinePhaseDialog`                                              | `test/native-form-message-actions.test.mjs`, `test/native-form-table-actions.test.mjs`                                      |
-| `DetailsAction` (1), `EditAction` (2)                                                                                                              | grid item                                            | `lib/native-services.mjs:236` (link types), `lib/platform.mjs` grid modals                                               | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
-| `CreateAction` (3)                                                                                                                                 | grid view                                            | `lib/native-services.mjs:434` (view action links)                                                                        | `test/platform.test.mjs`, `test/list-bootstrap5-markup.test.mjs`                                                            |
-| `AssociateAction` (5)                                                                                                                              | subgrid view                                         | `lib/native-services.mjs:1059`, `:4252`                                                                                  | `test/form-dialogs-notes.test.mjs`, `test/portal-host-surfaces.test.mjs`                                                    |
-| `DisassociateAction` (6)                                                                                                                           | subgrid item                                         | `lib/native-services.mjs:242`, `:4252`                                                                                   | `test/platform-services.test.mjs`                                                                                           |
-| `DownloadAction` (8)                                                                                                                               | grid view                                            | `lib/native-services.mjs:246`, `:4292`                                                                                   | `test-browser/grid-download.test.mjs`                                                                                       |
-| `SearchAction`                                                                                                                                     | grid view                                            | `lib/platform.mjs:1817` (its tooltip, button label and placeholder replace the search box texts)                         | `test/grid-view-search.test.mjs`                                                                                            |
-| `NotSupportedAction` and any other type                                                                                                            | —                                                    | `lib/platform.mjs:5421` (`FORM_ACTION_UNSUPPORTED` diagnostic, no button)                                                | `test/native-form-actions.test.mjs` "native rendering keeps state action-only forms …"                                      |
+| Legacy type (link code)                                                                                                                            | Where it applies                                     | Mirage handling                                                                                                  | Test                                                                                                                        |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `SubmitAction` (26)                                                                                                                                | form                                                 | `lib/platform.mjs` (button), `lib/form-service.mjs` (refused when not configured)                                | `test/native-form-actions.test.mjs` "native action requests re-resolve …" (`FormSubmitNotEnabled`)                          |
+| `NextAction` (27), `PreviousAction` (28)                                                                                                           | multistep step; form with auto-generated steps       | `lib/platform.mjs` (step buttons), `lib/platform.mjs` (an action's label and class on auto-generated steps)      | `test/multistep-markup.test.mjs`, `test/auto-steps-http.test.mjs`, `test/form-step-actions.test.mjs`                        |
+| `DeleteAction` (4)                                                                                                                                 | form, grid item                                      | `lib/platform.mjs` (form), `lib/native-services.mjs` (grid)                                                      | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
+| `ActivateAction` (18), `DeactivateAction` (17)                                                                                                     | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/platform.mjs`, `lib/native-services.mjs`                                     | `test/native-form-actions.test.mjs`                                                                                         |
+| `WorkflowAction` (7)                                                                                                                               | form, grid item                                      | `lib/platform.mjs` (form), `lib/native-services.mjs` (execute-workflow); row link on Bootstrap 5 lists           | `test/basic-form-workflow.test.mjs`, `test/list-workflow-link.test.mjs` (observation)                                       |
+| `CreateRelatedRecordAction` (29)                                                                                                                   | form, grid item                                      | `lib/platform.mjs`, `lib/native-services.mjs`                                                                    | `test-browser/form-create-related.test.mjs`                                                                                 |
+| `CloseIncidentAction` (9), `ResolveCaseAction` (14), `ReopenCaseAction` (15), `CancelCaseAction` (16)                                              | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`, `test/grid-record-actions.test.mjs`                                              |
+| `QualifyLeadAction` (10)                                                                                                                           | form, grid item                                      | `lib/native-form-actions.mjs` (`QualifyLead` message, `lib/dataverse-addon-d365.mjs`), `lib/native-services.mjs` | `test/native-form-message-actions.test.mjs`, `test/grid-sales-actions.test.mjs`, `test-browser/grid-sales-actions.test.mjs` |
+| `ConvertQuoteToOrderAction` (11), `ConvertOrderToInvoiceAction` (12), `CalculateOpportunityAction` (13), `GenerateQuoteFromOpportunityAction` (23) | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-message-actions.test.mjs`                                                                                 |
+| `ActivateQuoteAction` (19), `ReopenOpportunityAction` (25)                                                                                         | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`, `test/grid-sales-actions.test.mjs`                                               |
+| `SetOpportunityOnHoldAction` (20), `WinOpportunityAction` (21), `LoseOpportunityAction` (22)                                                       | form, grid item                                      | `lib/native-form-actions.mjs`, `lib/native-services.mjs`                                                         | `test/native-form-table-actions.test.mjs`                                                                                   |
+| `UpdatePipelinePhaseAction` (24)                                                                                                                   | form only (the legacy grid draws no row link for 24) | `lib/native-form-actions.mjs`, `lib/platform.mjs` `pipelinePhaseDialog`                                          | `test/native-form-message-actions.test.mjs`, `test/native-form-table-actions.test.mjs`                                      |
+| `DetailsAction` (1), `EditAction` (2)                                                                                                              | grid item                                            | `lib/native-services.mjs` (link types), `lib/platform.mjs` grid modals                                           | `test/list-bootstrap5-markup.test.mjs`, `test-browser/bootstrap5-list.test.mjs`                                             |
+| `CreateAction` (3)                                                                                                                                 | grid view                                            | `lib/native-services.mjs` (view action links)                                                                    | `test/platform.test.mjs`, `test/list-bootstrap5-markup.test.mjs`                                                            |
+| `AssociateAction` (5)                                                                                                                              | subgrid view                                         | `lib/native-services.mjs`                                                                                        | `test/form-dialogs-notes.test.mjs`, `test/portal-host-surfaces.test.mjs`                                                    |
+| `DisassociateAction` (6)                                                                                                                           | subgrid item                                         | `lib/native-services.mjs`                                                                                        | `test/platform-services.test.mjs`                                                                                           |
+| `DownloadAction` (8)                                                                                                                               | grid view                                            | `lib/native-services.mjs`                                                                                        | `test-browser/grid-download.test.mjs`                                                                                       |
+| `SearchAction`                                                                                                                                     | grid view                                            | `lib/platform.mjs` (its tooltip, button label and placeholder replace the search box texts)                      | `test/grid-view-search.test.mjs`                                                                                            |
+| `NotSupportedAction` and any other type                                                                                                            | —                                                    | `lib/platform.mjs` (`FORM_ACTION_UNSUPPORTED` diagnostic, no button)                                             | `test/native-form-actions.test.mjs` "native rendering keeps state action-only forms …"                                      |
 
 ## Notes and the activity timeline
 
@@ -391,8 +903,9 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   one record (the rows are held to order and count them): a record with more answers 503 `NotesRowLimitExceeded` with a
   diagnostic (the activity timeline likewise, `TimelineRowLimitExceeded`). The portal Web API applies no notes filter:
   `$expand` of a record's notes and a single read return plain and `*PRIVATE*` notes alike. A note download
-  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`. A signed-in reader's download is
-  cached with `private, max-age=3600` and carries the note's `Last-Modified`.
+  (`/_entity/annotation/<id>`) names the file as `attachment;filename*=UTF-8''<name>`, and `inline` for an image. A
+  space of the name is `%20`, and the note's type ends with `; charset=utf-8` (recorded 2026-12-24, two runs). A
+  signed-in reader's download is cached with `private, max-age=3600` and carries the note's `Last-Modified`.
 - **Rich text notes.** With the site setting `Timeline/RTEEnabled` set to `true`
   ([Learn](https://learn.microsoft.com/power-pages/configure/configure-notes#enable-rich-text-editor)), the add and
   edit note dialogs use the rich text editor that rich text columns use (native CKEditor, or the compatibility editor).
@@ -411,10 +924,67 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
   `adx_portalcomment` and AppendTo on the record, otherwise the control is hidden and the service answers 403. The
   service creates the comment (text in `description`, no subject, direction Incoming, regarding the record, owned by
   the record's owner) with the contact as Sender, the owner as To Recipient (not for a team) and the Owner and
-  Regarding parties, then updates it to Completed / Received; both writes are portal calls of the contact, and a chosen
-  file becomes a note on the comment. The messages and parties are as a hosted Customer Self-Service site records them;
-  the route and the permission checks follow the open-sourced portal code. A later read of the comment by a platform
-  step is not simulated, and the timeline does not list activity attachments.
+  Regarding parties, then updates it to Completed / Received; both writes are portal calls of the contact. The messages
+  and parties are as a hosted Customer Self-Service site records them; the permission checks follow the open-sourced
+  portal code. A later read of the comment by a platform step is not simulated, and the timeline does not list activity
+  attachments.
+- **Files of a timeline comment.** The settings are in the form metadata of type Timeline (`timeline_settings`), on a basic
+  form and on a multistep form step alike. The keys are `CreateEnabled`, `AddNoteButtonLabel`, `CreateDialog` (`Title`,
+  `NoteFieldLabel`, `DisplayAttachFile`, `AttachFileLabel`, `PrimaryButtonText`, `CloseButtonText`), `AttachFileAccept`,
+  `AttachFileAcceptExtensions`, `AttachFileRestrictAccept`, `AttachFileRestrictErrorMessage`, `AttachFileMaximumSize`
+  (KB) and `AttachFileMaximumSizeErrorMessage`. Without this metadata, or with `CreateEnabled` false, there is no Add
+  button. The page sends every chosen file unchecked and `AddPortalComment` decides. A file passes if its stated type or
+  its extension is accepted, and becomes a note on the comment. The recorded answers (2026-12-24, two runs):
+
+  | Files, in the order of the request                                     | Answer                                                            | Stored                                                   |
+  | ---------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------- |
+  | none, or all accepted                                                  | 201, empty body                                                   | the comment and its files                                |
+  | one with neither type nor extension                                    | 400 `The uploaded file does not match the required MIME type(s).` | nothing                                                  |
+  | the first one above the limit, alone or with others                    | 400 `The uploaded file size exceeds the maximum allowed size.`    | nothing                                                  |
+  | a good one, then one above the limit, with or without another good one | 500 `We're sorry, but something went wrong. …`                    | the comment and the files before the one that is too big |
+
+  The form's own messages replace the texts of both 400 answers. The dialog stays open with the text and the chosen files.
+  **Two surprises:** settings under other names, such as `AcceptMimeTypes` or `MaximumFileSize`, have no effect and the
+  timeline then refuses every file; the start names such a form with `FORM_TIMELINE_KEY_WITHOUT_EFFECT`. And a good file
+  before one that is too big stores the comment although the answer is 500, so sending it again stores it twice. The finding
+  `TIMELINE_COMMENT_PARTLY_STORED` says so: check the size of every file in the page before sending.
+
+  The files need no permission on `annotation`. Without Create on `adx_portalcomment` there is no Add button and the request
+  answers 400 `{"Message":null}`.
+
+  The page sends its `attachmentSettings` with each comment. Changed settings answer the 500 of the table above and store
+  nothing, also without a file. The usual local reason is a page that was opened before Mirage was restarted: load it again.
+  The finding `TIMELINE_ATTACHMENT_SETTINGS_CHANGED` says so.
+
+  **Do not rely on the file rules of the form alone.** A live site stores a comment whose `attachmentSettings` are missing or
+  empty with 201 and checks no file (recorded 2026-12-24, two runs), so a visitor can skip the rules. Mirage refuses such a
+  file with 403 on purpose, and the finding `TIMELINE_ATTACHMENT_SETTINGS_MISSING` says so. Check the files in a plug-in as
+  well. A comment without a file needs no settings, here and on a live site.
+
+  **The settings that the request sends decide, not the form of the page.** The settings of another basic form of the same
+  table, or of another record, are taken with the file rules and the texts of their form, and the comment is stored on the
+  record that the request names (recorded 2026-12-24, two runs each). So a visitor can choose the most generous settings of
+  the site's forms for a table. Give these forms the same rules, or check the files in a plug-in. The finding
+  `TIMELINE_ATTACHMENT_SETTINGS_OTHER_RECORD` warns when the record differs. The request does not name the form, so the
+  settings of another form for the same record give no finding. A file with the settings of another table or site, or with
+  those of another record from a multistep form, answers 403 (not recorded).
+
+  **An open page keeps its file rules.** When the Timeline metadata of a basic form changes, a page that was opened before
+  still uses the rules and texts it was written with, and it can still add after `CreateEnabled` became false (recorded
+  2026-12-24, two runs). The visitor's rights are always those of now. The finding `TIMELINE_ATTACHMENT_SETTINGS_OLDER`
+  says when older rules were used: load the page again to test the new ones. Mirage's own limits: after a restart the
+  settings of an older page answer 500, as above; a step of a multistep form follows the changed metadata; and a form
+  whose Timeline metadata was removed takes no file (403). These last two, and how long a live site takes older settings,
+  are not recorded.
+
+  **A timeline reads metadata of type Timeline only.** With metadata of type Notes alone there is no Add button and no
+  dialog, as without any metadata (recorded in two runs on a basic form). The finding `PORTAL_TIMELINE_METADATA_MISSING`
+  names such a form: add metadata of type Timeline with `CreateEnabled`.
+
+  Not recorded: `AttachFileRestrictAccept` false, a file that is too big before one of a wrong type (400 with the
+  message about the type here), Bootstrap 3, `attachmentSettings` of another table, site or visitor, a visitor who is
+  not signed in, and a visitor without Append on the comment or Append to on the record (403 here).
+
 - **Activities.** The timeline admits the activity tables named by the activitytypecode conditions of the **Portal
   Timeline View** (the activitypointer view `620cdb5e-d7c9-e511-80d1-00155d20b011`, or that name in the Solutions). The
   view's first order sets the order; the default is newest first by `createdon`. Each admitted table is read through
@@ -426,9 +996,11 @@ is a local model (`unproven` or `contract`) unless it names a hosted capture.
 - **CustomerSupport/DisplayAllUserActivitiesOnTimeline.** Unless this setting is `true`, a case (`incident`) timeline
   shows only portal comments (`adx_portalcomment`), and `PORTAL_TIMELINE_PORTAL_COMMENTS_ONLY` says so. Other tables
   are not restricted.
-- The timeline service shape, the page size limits, the portal-comment rule and the `DefaultTabId` rule come from the
-  open-sourced portal code (xRM Portals Community Edition: `EntityActivityController`, `ActivityDataAdapter`,
-  `ViewDataAdapter`, `FormXmlCellMetadata`). No live capture confirms them, and the activity card markup is local.
+- The shape of the activity list service, the page size limits and the portal-comment rule come from the open-sourced
+  portal code (xRM Portals Community Edition: `EntityActivityController`, `ActivityDataAdapter`,
+  `ViewDataAdapter`, `FormXmlCellMetadata`). No live capture confirms them, and the activity card markup and its pager are local. The
+  `DefaultTabId` rule was recorded on 2026-12-24 (two runs): a `notescontrol` without it is the notes control, which
+  ignores the Timeline metadata.
 
 ## Liquid form tags
 
@@ -499,15 +1071,46 @@ data_grid control from `content.powerapps.com/resource/powerappsportal/controls/
 `locales/en-US/GridTranslation.json` among the page's requests), which Mirage does not serve: a local adapter
 (`data-mirage-component="modern-list"`) draws the grid inside the container; it posts only to a `/_services/` route
 of the portal and opens forms only from the portal's modal form route, refusing other URLs in the configuration. The
-configuration route answers only for a list a source includes as a modern list the adapter serves and a visitor who may
-read its table; otherwise it answers 404 with an empty object, or 403 `{"AccessDenied":true}` to a visitor who may not read the table, which the grid shows as access denied: inferred refusals, since a hosted site's answer to an anonymous visitor or for another list is not captured. Views and view selector, search,
+configuration route answers for every list whose table the visitor may read, whether or not a page includes it as a
+modern list. A visitor or signed-in contact who may not read the table gets 500 with `{"message":"You don\u0027t have the
+appropriate permissions."}`, which the grid shows as access denied. An unknown id, or words in its place, answers 404 with
+`{"message":"The requested record was not found."}`. The id of a basic form answers the configuration with empty
+`layouts` and no default view, under the same permission check (recorded 2026-12-24, two runs). Views and view selector,
+search,
 filters, sorting and the details, edit, create, delete and download actions come from the classic grid engine; a URL
 target opens its page and a basic form opens in a dialog over the modal form route. The import diagnostic
-`MODERN_LIST_LOCAL_MARKUP` names these includes. A workflow action draws nothing, as hosted; other configured actions
+`MODERN_LIST_LOCAL_MARKUP` names these includes. Other configured actions
 (associate, disassociate, activate, deactivate, create related record) are absent and report
 `MODERN_LIST_FEATURES_UNSERVED` with the blocking row `portal:modern-list/<list>`. A map list renders the modern grid
 of its view, as hosted, and so does a calendar or dataset code component list: the page shows no calendar and mounts no
 code component.
+
+Delete in a modern list (recorded 2026-12-24 for a signed-in contact, two runs):
+
+- Every row that the contact may read offers the action, also one that the contact may not delete. Nothing marks it.
+- Delete **sends at once, without a confirmation**: `POST /_services/entity-grid-delete/<website>` with
+  `{"EntityReference":{"Id":"<id>","LogicalName":"<table>"}}`. The page shows `Deleting record ...` while it waits.
+- Without the right the answer is 403, the row stays, and the page shows `Record deletion failed`
+  (`ms-MessageBar--error`), not the message of the server.
+- With the right the answer is 204. The page shows `Record deleted successfully` (`ms-MessageBar--success`) and asks for
+  the data again.
+- Not recorded, and answered by Mirage in its own way: the page of a visitor who is not signed in, another failure than
+  the 403 (the same bar), the place of the bar (above the table) and how long it stays (until the next Delete). The site
+  opens the actions from an `Action Menu` button of the row; the local list draws one button for each action.
+
+A workflow action in a modern list (recorded 2026-12-24 for a signed-in contact with a real-time workflow in
+`WorkflowId`, two runs each):
+
+- It sends the request of a classic list's link at once: 204, `Workflow Initiated Successfully`
+  (`ms-MessageBar--success`), and the list asks for the data again. **Read alone in Global scope is enough**, so offer only
+  a workflow that every reader of the table may start.
+- A row that the `FilterCriteria` does not find has the action disabled. An action that names its workflow only in
+  `Workflow` draws nothing (`LIST_WORKFLOW_ID_MISSING`).
+- `ShowModal` 1 with a `Confirmation` and all three dialog texts opens a dialog titled **Workflow** with **Confirm** and
+  **Cancel**. The visitor reads the tags of the `Confirmation`; the own title and button texts are not shown.
+- Not recorded, so the action is absent and `MODERN_LIST_FEATURES_UNSERVED` names it: other combinations of `ShowModal` and
+  texts, a `WorkflowDialog` of the list, and Bootstrap 3. The page after a refused request is not recorded either: the
+  list shows its error view.
 
 Every page runs the local [`$pages` client API](https://learn.microsoft.com/en-us/power-pages/configure/client-api)
 (`mirage/lib/pages-client-api.js`), loaded right after the page runtime script: inline on pages that load the
@@ -518,9 +1121,9 @@ platform bundles, otherwise from `/__sim-static/pages-client-api.js`.
 | `Microsoft.PowerPages.onPagesClientApiReady(callback)`     | Calls back, and resolves with `$pages`, once the document is parsed. The deprecated `Microsoft.Dynamic365.Portal.onPagesClientApiReady` warns once. `isClientApiEnabled` is `"True"`                                                                                        |
 | `currentPage.lists`                                        | `getAll`, `getListById`; per list `id`, `isModern`, `rows`, `columns`, `getColumn`, `getVisible`, `setVisible`, `getHtmlElement`, `on`/`off` with `loaded`, `rowclick` and `cellclick`. A classic list answers empty rows and columns and ignores `on`/`off`, as documented |
 | `currentPage.forms`                                        | `getAll`, `getFormById`, `getFormByName` over rendered basic and multistep forms; see below                                                                                                                                                                                 |
-| `ajax.request`, `webAPI`, `user.signIn`, `user.signOut`    | Work; `webAPI` record methods use `/_api`                                                                                                                                                                                                                                   |
-| `webAPI.uploadFileToColumn(set, id, column, file)`         | Sends the whole file in one request with `x-ms-file-name` (no 4 MB chunks)                                                                                                                                                                                                  |
-| `webAPI.downloadFileFromColumn(set, id, column, { size })` | Combines 4 MiB ranges into a Blob typed from the `mimetype` header. `size` is `full` (default) or `thumbnail` for images. A replaced file fails the download. Errors are the request's `AjaxError`                                                                          |
+| `ajax.request`, `webAPI`, `user.signIn`, `user.signOut`    | Work; `webAPI` record methods use `/_api` with the platform library's headers (`Accept`, the OData version headers, the token only on writes) and reject with the answer's `error` object, as recorded                                                                      |
+| `webAPI.uploadFileToColumn(set, id, column, file)`         | PUTs the whole file in one request with the `x-ms-file-name` header (no 4 MB chunks); a name outside printable ASCII goes in the query parameter                                                                                                                            |
+| `webAPI.downloadFileFromColumn(set, id, column, { size })` | Combines 4 MiB ranges into a Blob typed from the `mimetype` header. `size` is `full` (default) or `thumbnail` for images. A replaced file fails the download. Errors are the answer's `error` object, or an `AjaxError` when the answer has none                            |
 | `languages.getAll()`, `languages.setActive(code)`          | The site's published languages (else the page language). `setActive` loads the page under `/<code>` like the language picker; an unknown code throws `TypeError` without navigating                                                                                         |
 
 `getAll` lists every basic form wrapper (`EntityFormControl_…`), then every multistep form wrapper
@@ -557,7 +1160,7 @@ and AddressComposite.
   `GET /_services/agent/BotConfiguration`, which lists the agents whose Bot Consumer grants one of the visitor's web
   roles; when it lists none named `schema`, the error callback receives "Invalid bot schema name or access denied.
   Please check the bot schema name and try again". For a listed agent it posts `/_services/auth/portalusertoken`
-  (200 `application/jwt`, signed with the implicit grant key) and requests the agent's Direct Line token at
+  (200 `application/jwt`, [its claims](sim-administration.md#implicit-grant-tokens)) and requests the agent's Direct Line token at
   `/powervirtualagents/botsbyschema/<schema>/directline/token`. A missing or failed token gives "Something went wrong
   while creating direct line connection: Please try again". `POST /_api/agents/<schema>/activities` answers 400
   `9004010A`, as on a hosted site.

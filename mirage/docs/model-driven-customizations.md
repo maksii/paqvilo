@@ -35,7 +35,7 @@ optional static check of authored JavaScript, see [web resource lint](model-driv
 | Exported component                          | Local behaviour                                                                                                |
 | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Main form XML                               | Tabs, sections, fields, labels, supported related grids and controls                                           |
-| JavaScript web resources                    | Declared local files load in exported form-library order; no remote lookup or expression evaluation            |
+| JavaScript web resources                    | Local form libraries load in parallel before OnLoad. Only declared local scripts run.                          |
 | Form events                                 | OnLoad, column OnChange, OnSave; execution context, named functions, constant parameters and save cancellation |
 | Classic ribbon and modern AppAction actions | Exported buttons, named handlers and supported parameters and rules                                            |
 | Standard field and dataset PCF              | Declared compiled bundle and CSS, manifest properties, lifecycle, outputs and disposal                         |
@@ -111,8 +111,9 @@ and serves one version of each library to every control
   subgrid view, narrowed to the parent record: `records`, `sortedRecordIds`, `columns`, `getFormattedValue`, paging
   (`setPageSize` up to 100, `loadNextPage`, `loadPreviousPage`, `loadExactPage`, `reset`), one sort column (`sorting`,
   then `refresh()`), one AND group of filter conditions, `linking.addLinkedEntity` with `addColumn(name, alias)`,
-  selection and `openDatasetItem`. Other filter shapes, several sort columns and `In` conditions set `error` with a
-  reason. Table home grids keep the standard grid. After `context.mode.trackContainerResize(true)` in `init`,
+  selection and `openDatasetItem`. Other filter shapes and `In` conditions make `setFilter` throw; several sort
+  columns set `error`. Both give a reason. Table home grids keep the standard grid. After
+  `context.mode.trackContainerResize(true)` in `init`,
   `allocatedWidth` is the container width from the first `updateView` (height stays `-1`), and width changes call
   `updateView` with `layout` in `updatedProperties`; disabling tracking, destruction or a failed render restores `-1`
   and stops observing (see the documented [sizing

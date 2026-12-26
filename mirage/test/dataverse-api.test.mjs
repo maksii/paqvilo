@@ -115,20 +115,25 @@ describe('dataverse API router', () => {
     assert.equal(body.BusinessUnitId, uuidV5(organizationId, 'businessunit:root'));
   });
 
+  // @test-kind observation: live cov2-cross auth-missing-www-authenticate (run 1797632289585) challenges with unquoted values
   it('answers a missing token with a 401 challenge and no body', async () => {
     const response = await fetch(`${origin}${apiPath('WhoAmI')}`);
     assert.equal(response.status, 401);
-    const challenge = response.headers.get('www-authenticate');
-    assert.ok(challenge.includes(`authorization_uri="${origin}/${tenantId}/oauth2/authorize"`));
-    assert.ok(challenge.includes(`resource_id="${origin}/"`));
-    assert.ok(!challenge.includes('invalid_token'));
+    assert.equal(
+      response.headers.get('www-authenticate'),
+      `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
+    );
     assert.equal(await response.text(), '');
   });
 
-  it('answers a garbage token with a 401 invalid_token challenge', async () => {
+  // @test-kind observation: live cov2-cross auth-malformed-bearer, auth-bad-signature-jwt (run 1797632289585) refuse a bad token with the same challenge as a missing one
+  it('answers a garbage token with a 401 and the challenge a missing token gets', async () => {
     const response = await get(apiPath('WhoAmI'), { authorization: 'Bearer not.a.token' });
     assert.equal(response.status, 401);
-    assert.ok(response.headers.get('www-authenticate').includes('error="invalid_token"'));
+    assert.equal(
+      response.headers.get('www-authenticate'),
+      `Bearer authorization_uri=${origin}/${tenantId}/oauth2/authorize, resource_id=${origin}/`,
+    );
   });
 
   it('returns 404 with an empty code for POST to a function', async () => {
@@ -172,17 +177,29 @@ describe('dataverse API router', () => {
     const { Detail } = body;
     assert.ok(body['@odata.context'].endsWith('#Microsoft.Dynamics.CRM.RetrieveCurrentOrganizationResponse'));
     assert.equal(Detail.OrganizationId, organizationId);
-    assert.deepEqual(Detail.Endpoints.Keys, ['OrganizationService', 'OrganizationDataService', 'WebApplication']);
+    // Order recorded natively (operations-functions RetrieveCurrentOrganization.success).
+    assert.deepEqual(Object.keys(Detail).slice(-4), ['State', 'SchemaType', 'OrganizationType', 'Endpoints']);
+    assert.deepEqual(Detail.Endpoints.Keys, ['WebApplication', 'OrganizationService', 'OrganizationDataService']);
     assert.equal(Detail.Endpoints.Values.length, 3);
-    assert.equal(Detail.Endpoints.Values[2], `${origin}/`);
+    assert.equal(Detail.Endpoints.Values[0], `${origin}/`);
   });
 
-  it('answers a URL over 32,768 characters with 400 0x80060888', async () => {
+  // @test-kind observation: the organization facts come from settings, with these defaults when absent (live gaps
+  // ops.retrieve-current-organization)
+  it('answers RetrieveCurrentOrganization with the default organization facts', async () => {
+    const response = await get(apiPath("RetrieveCurrentOrganization(AccessType='Default')"));
+    const { Detail } = await response.json();
+    assert.equal(Detail.Geo, 'NA');
+    assert.equal(Detail.DatacenterId, '00000000-0000-0000-0000-000000000000');
+    assert.equal(Detail.UniqueName, dataverseSettings(true).uniqueName);
+  });
+
+  // @test-kind observation: recorded native read with a URL over 32,768 characters answers the front end's 414 text/html page
+  it('answers a URL over 32,768 characters with the 414 Request URL Too Long page', async () => {
     const response = await get(apiPath(`widgets?$filter=${'x'.repeat(40 * 1024)}`));
-    assert.equal(response.status, 400);
-    const { error } = await response.json();
-    assert.equal(error.code, '0x80060888');
-    assert.equal(error.message, 'Invalid URI: The Uri string is too long.');
+    assert.equal(response.status, 414);
+    assert.match(response.headers.get('content-type'), /^text\/html/);
+    assert.match(await response.text(), /HTTP Error 414\. The request URL is too long\./);
   });
 
   it('accepts a 20 KB URL without 431', async () => {
@@ -190,10 +207,11 @@ describe('dataverse API router', () => {
     assert.equal(response.status, 200);
   });
 
-  it('echoes x-ms-client-request-id as a response header', async () => {
+  // @test-kind observation: recorded native reads sent with x-ms-client-request-id answer without that header
+  it('does not echo x-ms-client-request-id as a response header', async () => {
     const response = await get(apiPath('widgets'), { 'x-ms-client-request-id': 'client-req-42' });
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get('x-ms-client-request-id'), 'client-req-42');
+    assert.equal(response.headers.get('x-ms-client-request-id'), null);
   });
 
   it('answers a header that cannot be written with a 500 JSON envelope instead of hanging', async () => {
@@ -270,6 +288,14 @@ describe('dataverse API router', () => {
     assert.deepEqual(await privileges(makerUserId), [], 'a user without roles holds no privileges');
   });
 
+  // @test-kind observation: the platform lists a user's privileges by privilege id (live gaps ops.retrieve-user-privileges)
+  it('orders RetrieveUserPrivileges by privilege id', async () => {
+    const response = await get(apiPath(`systemusers(${appUserId})/Microsoft.Dynamics.CRM.RetrieveUserPrivileges()`));
+    const ids = (await response.json()).RolePrivileges.map((entry) => entry.PrivilegeId.toLowerCase());
+    assert.ok(ids.length > 1);
+    assert.deepEqual(ids, [...ids].sort());
+  });
+
   it('passes collection reads to the record handler with the caller', async () => {
     recordCalls.length = 0;
     const response = await get(apiPath('widgets'));
@@ -290,6 +316,7 @@ describe('dataverse API router', () => {
     assert.equal(recordCalls.at(-1).caller.systemuserid, appUserId);
   });
 
+  // @test-kind observation: recorded native GrantAccess with an AccessMask word that names no right answers 500 0x0 "Requested value '<word>' was not found."
   it('shares a row with GrantAccess, reports it through RetrievePrincipalAccess and removes it with RevokeAccess', async () => {
     const widgetId = 'aaaaaaaa-0000-0000-0000-000000000001';
     const target = { widgetid: widgetId, '@odata.type': 'Microsoft.Dynamics.CRM.widget' };
@@ -333,7 +360,11 @@ describe('dataverse API router', () => {
       Target: target,
       PrincipalAccess: { AccessMask: 'FlyAccess', Principal: principal },
     });
-    assert.equal(unknownRight.status, 400);
+    assert.equal(unknownRight.status, 500);
+    assert.deepEqual((await unknownRight.json()).error, {
+      code: '0x0',
+      message: "Requested value 'FlyAccess' was not found.",
+    });
   });
 
   it('GrantAccess and RevokeAccess accept a systemuser or team principal keyed by ownerid', async () => {
@@ -464,10 +495,14 @@ describe('dataverse API router', () => {
     }
   });
 
-  it('answers an unknown route with 404 0x8006088a', async () => {
-    const response = await get('/api/data/v8.0/widgets');
-    assert.equal(response.status, 404);
-    assert.equal((await response.json()).error.code, '0x8006088a');
+  // @test-kind observation: live cov2-cross version-unknown-v93 (run 1797632289585) answers a version the service does not serve with 501
+  it('answers a version the service does not serve with 501 0x8006088a', async () => {
+    const response = await get('/api/data/v9.3/widgets');
+    assert.equal(response.status, 501);
+    assert.deepEqual((await response.json()).error, {
+      code: '0x8006088a',
+      message: "Requested API Version 'v9.3' is not available",
+    });
   });
 
   it('answers an unauthenticated SOAP POST with a 401 challenge, and an authenticated SOAP WhoAmI with 200', async () => {
@@ -587,9 +622,10 @@ describe('dataverse API router', () => {
     );
   });
 
-  it('sends CORS headers only to a cross-origin caller', async () => {
+  // @test-kind observation: live cov2-cross cors-same-origin (run 1797632289585) answers the service's own Origin with CORS headers
+  it('sends CORS headers to a Web API caller that names an Origin, its own included', async () => {
     assert.equal((await get(apiPath('WhoAmI'))).headers.get('access-control-allow-origin'), null);
-    assert.equal((await get(apiPath('WhoAmI'), { origin })).headers.get('access-control-allow-origin'), null);
+    assert.equal((await get(apiPath('WhoAmI'), { origin })).headers.get('access-control-allow-origin'), '*');
     assert.equal(
       (await get(apiPath('WhoAmI'), { origin: 'http://other.test' })).headers.get('access-control-allow-origin'),
       '*',
@@ -607,9 +643,9 @@ describe('dataverse API router', () => {
       (await get(apiPath('widgets'), { 'accept-encoding': 'identity' })).headers.get('content-encoding'),
       null,
     );
-    const refused = await get(apiPath('widgets'), { 'accept-encoding': 'gzip;q=0, *;q=1' });
-    assert.equal(refused.headers.get('content-encoding'), null);
-    assert.equal((await refused.json()).echo, 'collection');
+    const brotli = await get(apiPath('widgets'), { 'accept-encoding': 'gzip, deflate, br' });
+    assert.equal(brotli.headers.get('content-encoding'), 'br');
+    assert.equal((await brotli.json()).echo, 'collection');
     const empty = await get(apiPath('widgets?empty'), { 'accept-encoding': 'gzip' });
     assert.equal(empty.status, 204);
     assert.equal(empty.headers.get('content-encoding'), null);
@@ -819,6 +855,34 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.ok((await response.text()).includes('EntityType Name="widget"'));
   });
 
+  // @test-kind observation: The default and repeated direct Dataverse service documents on 2026-12-15 declare Keys.AlternateKeys, including lookup property paths.
+  it('includes alternate key references in the default HTTP metadata document', async (t) => {
+    t.after(() =>
+      store.transact(() => {
+        delete store.state.mappings.widget.alternateKeys;
+      }),
+    );
+    await store.transact(() => {
+      store.state.mappings.widget.alternateKeys = [{ name: 'owned_name', attributes: ['name', 'ownerid'] }];
+    });
+    const response = await send(apiPath('$metadata'), { headers: bearer(token) });
+    assert.equal(response.status, 200);
+    const xml = await response.text();
+    assert.ok(xml.includes('<edmx:Include Namespace="OData.Community.Keys.V1" Alias="Keys" />'));
+    const widget = xml.match(/<EntityType Name="widget"[^>]*>([\s\S]*?)<\/EntityType>/)[1];
+    assert.ok(widget.includes('<Property Name="widgetid" Type="Edm.Guid" />'));
+    assert.ok(widget.includes('<Property Name="name" Type="Edm.String" Unicode="false" />'));
+    assert.match(widget, /<NavigationProperty Name="ownerid" Type="mscrm\.principal" Nullable="false"/);
+    assert.ok(widget.includes('<Annotation Term="Keys.AlternateKeys">'));
+    assert.ok(widget.includes('<Record Type="Keys.AlternateKey">'));
+    assert.equal(widget.split('<Record Type="Keys.PropertyRef">').length, 3);
+    for (const name of ['name', '_ownerid_value']) {
+      assert.ok(widget.includes(`<PropertyValue Property="Alias" String="${name}" />`));
+      assert.ok(widget.includes(`<PropertyValue Property="Name" PropertyPath="${name}" />`));
+    }
+    assert.ok(!widget.includes('Org.OData.Core.V1.Computed'));
+  });
+
   it('service and metadata share a strong local ETag that changes with schema, not record edits', async (t) => {
     const serviceTag = (await send(apiPath(''), { headers: bearer(token) })).headers.get('etag');
     const metadataTag = (await send(apiPath('$metadata'), { headers: bearer(token) })).headers.get('etag');
@@ -840,6 +904,47 @@ describe('dataverse API batch, metadata and sign-in', () => {
     const changed = (await send(apiPath('$metadata'), { headers: bearer(token) })).headers.get('etag');
     assert.notEqual(changed, metadataTag);
     assert.equal((await send(apiPath(''), { headers: bearer(token) })).headers.get('etag'), changed);
+  });
+
+  // @test-kind observation: Two direct Dataverse Web API runs on 2026-12-15, property.unknown, errors.method-put, property.raw-missing and errors.unknown-set.
+  it('repeats the service request ID for an unknown property read and a PUT on a record', async () => {
+    const record = apiPath(`widgets(${WIDGET_ID})`);
+    for (const [path, method, status, copies] of [
+      [record + '/unknownproperty', 'GET', 404, 2],
+      [record, 'PUT', 405, 2],
+      [record + '/unknownproperty/$value', 'GET', 400, 1],
+      [apiPath('missingset'), 'GET', 404, 1],
+    ]) {
+      const response = await send(path, {
+        method,
+        headers: { ...bearer(token), 'content-type': 'application/json' },
+        ...(method === 'PUT' ? { body: '{}' } : {}),
+      });
+      assert.equal(response.status, status, path);
+      assert.equal((await response.json()).error.code, '0x80060888');
+      const id = response.headers.get('x-ms-service-request-id');
+      assert.ok(id);
+      assert.deepEqual(response.headers.get('req_id').split(', '), Array(copies).fill(id), path);
+      assert.equal(response.headers.get('x-content-type-options'), null);
+    }
+  });
+
+  // @test-kind compatibility: Route failures in batch parts retain their own header rules.
+  it('omits request IDs on batch route errors even when a direct request would repeat them', async () => {
+    const record = apiPath(`widgets(${WIDGET_ID})`);
+    const response = await batch(
+      'batch_routes',
+      [
+        httpPart({ method: 'GET', path: record + '/unknownproperty' }),
+        httpPart({ method: 'PUT', path: record, json: {} }),
+      ],
+      { prefer: 'odata.continue-on-error' },
+    );
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.match(text, /HTTP\/1\.1 404/);
+    assert.match(text, /HTTP\/1\.1 405/);
+    assert.doesNotMatch(text, /REQ_ID:|X-Content-Type-Options:/i);
   });
 
   it('conditional records, unresolved callers and route errors retain their distinct response headers', async () => {
@@ -903,6 +1008,7 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.equal(category.OptionSet.Options[0].Label.LocalizedLabels[0].Label, 'Standard');
   });
 
+  // @test-kind observation: Dataverse Web API v9.2 Attributes(...)/<cast>/OptionSet reads captured 2026-12-17 (private evidence dec17-metadata) write the keyed context EntityDefinitions('<table>')/Attributes('<column>')/<cast>/OptionSet/$entity.
   it('answers the OptionSet of one attribute through its sub-path', async () => {
     const path = apiPath(
       "EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='category')/Microsoft.Dynamics.CRM.PicklistAttributeMetadata/OptionSet",
@@ -911,7 +1017,86 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.equal(response.status, 200, await response.clone().text());
     const body = await response.json();
     assert.equal(body.Options.map((option) => option.Value).join(','), '1,2');
-    assert.ok(body['@odata.context'].endsWith('EntityDefinitions/Attributes/OptionSet/$entity'));
+    assert.ok(
+      body['@odata.context'].endsWith(
+        "EntityDefinitions('widget')/Attributes('category')/Microsoft.Dynamics.CRM.PicklistAttributeMetadata/OptionSet/$entity",
+      ),
+      body['@odata.context'],
+    );
+  });
+
+  // @test-kind observation: private live run q17w-s7 (2026-12-17) p.metadata.49 to .62: a column's value and a count below a
+  // table read their options on their own type.
+  it('reads the options of a column value and of a count on their own type', async () => {
+    const refusal = async (suffix) => {
+      const response = await send(apiPath(suffix), { headers: bearer(token) });
+      assert.equal(response.status, 400, suffix);
+      return (await response.json()).error.message;
+    };
+    const column = "EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='name')/AttributeType";
+    assert.match(
+      await refusal(`${column}?$select=LogicalName`),
+      /The type 'Microsoft\.Dynamics\.CRM\.AttributeTypeCode' is not a structured type/,
+    );
+    assert.equal(
+      await refusal(`${column}?$filter=LogicalName eq 'name'`),
+      "Could not find a property named 'LogicalName' on type 'Microsoft.Dynamics.CRM.AttributeTypeCode'.",
+    );
+    const count = "EntityDefinitions(LogicalName='widget')/Attributes/$count";
+    assert.match(await refusal(`${count}?$expand=Attributes`), /The type 'Edm\.Int32' is not a structured type/);
+    assert.equal(
+      await refusal(`${count}?$filter=LogicalName eq 'name'`),
+      "Could not find a property named 'LogicalName' on type 'Edm.Int32'.",
+    );
+    const ordered = await send(apiPath(`${count}?$orderby=LogicalName`), { headers: bearer(token) });
+    assert.equal(ordered.status, 200);
+  });
+
+  // @test-kind observation: private live run q17w-s7 (2026-12-17) p.metadata.27, .41 to .43 and .74: a keyed column read with a
+  // $filter, a cast the column does not have, and the options of one column's reference.
+  it('answers keyed column reads with a filter, a foreign cast and a reference as the service does', async () => {
+    const filtered = await send(
+      apiPath(
+        "EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='name')?$select=LogicalName&$filter=LogicalName eq 'category'",
+      ),
+      { headers: bearer(token) },
+    );
+    assert.equal(filtered.status, 200);
+    assert.equal((await filtered.json()).LogicalName, 'category');
+    const cast =
+      "EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='name')/Microsoft.Dynamics.CRM.PicklistAttributeMetadata";
+    for (const [suffix, accept] of [
+      ['', 'application/json'],
+      ['?$expand=OptionSet,GlobalOptionSet', 'application/json;odata.metadata=full'],
+      ["?$filter=LogicalName eq 'category'", 'application/json'],
+    ]) {
+      const missing = await send(apiPath(cast + suffix), { headers: { ...bearer(token), accept } });
+      assert.equal(missing.status, 404, suffix);
+      assert.equal(
+        (await missing.json()).error.message,
+        "Navigation property Attributes With Id = LogicalName='name' with attribute type PicklistAttributeMetadata does not exist on Metadata Entity with ID = LogicalName='widget'",
+      );
+    }
+    const reference = await send(
+      apiPath("EntityDefinitions(LogicalName='widget')/Attributes(LogicalName='name')/$ref?$select=Nothing"),
+      { headers: bearer(token) },
+    );
+    assert.equal(reference.status, 405);
+  });
+
+  // @test-kind observation: every routing refusal recorded (for example open19 option.054, q17w-s7 p.options.15) has a service
+  // request id of its own, and a bare $format=json answers minimal JSON whatever Accept names (q17w-s7 p.single.23, .107).
+  it('gives a routing refusal its own service request id and answers $format=json as minimal JSON', async () => {
+    const refused = await send(apiPath('widgets?select=name&select=name'), { headers: bearer(token) });
+    assert.equal(refused.status, 400);
+    const requestId = refused.headers.get('x-ms-service-request-id');
+    assert.match(requestId, /^[0-9a-f-]{36}$/);
+    assert.notEqual(requestId, refused.headers.get('req_id'));
+    const read = await send(apiPath(`widgets(${WIDGET_ID})/name?$format=json`), {
+      headers: { ...bearer(token), accept: 'application/json;odata.metadata=full' },
+    });
+    assert.equal(read.status, 200);
+    assert.equal(read.headers.get('content-type'), 'application/json; odata.metadata=minimal');
   });
 
   it("answers RetrieveAttribute with the attribute's metadata and 404 for an unknown column", async () => {
@@ -1007,9 +1192,11 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.equal(response.status, 400);
   });
 
-  it('answers GET on $batch with 405', async () => {
+  // @test-kind observation: live cov6-cross cross.batch-get-method: a GET of $batch without a media type is refused for it
+  it('answers GET on $batch without a media type with 400', async () => {
     const response = await send(apiPath('$batch'), { headers: bearer(token) });
-    assert.equal(response.status, 405);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { Message: 'The batch request must have a "Content-Type" header.' });
   });
 
   const authorizeQuery = () =>
@@ -1117,13 +1304,14 @@ describe('dataverse API batch, metadata and sign-in', () => {
     assert.ok(!text.includes('"code":"NotFound"'));
   });
 
-  it('rejects $filter on GlobalOptionSetDefinitions with 400 0x80060888', async () => {
+  // @test-kind observation: Dataverse Web API v9.2 GlobalOptionSetDefinitions?$filter captured 2026-12-17 (private evidence dec17-metadata) answers 405 with 0x80060888.
+  it('rejects $filter on GlobalOptionSetDefinitions with 405 0x80060888', async () => {
     const query = new URLSearchParams({ $filter: "Name eq 'x'" });
     const response = await send(apiPath(`GlobalOptionSetDefinitions?${query}`), { headers: bearer(token) });
-    assert.equal(response.status, 400);
+    assert.equal(response.status, 405);
     const { error } = await response.json();
     assert.equal(error.code, '0x80060888');
-    assert.equal(error.message, 'The $filter query option is not supported for GlobalOptionSetDefinitions.');
+    assert.equal(error.message, 'The query parameter $filter is not supported on GlobalOptionSetDefinitions');
   });
 
   it('requires prvBypassCustomPlugins for the MSCRM bypass header', async () => {
@@ -1174,29 +1362,36 @@ describe('dataverse API batch, metadata and sign-in', () => {
       headers: { ...bearer(token), MSCRMCallerID: '99999999-9999-4999-8999-999999999999' },
     });
     assert.equal(unknown.status, 404);
+    assert.equal(unknown.headers.get('x-ms-dop-hint'), null);
     assert.equal((await unknown.json())._error.Code, '0x80040217');
     const denied = await send(apiPath('WhoAmI'), { headers: { ...bearer(userToken), MSCRMCallerID: makerUserId } });
     assert.equal(denied.status, 403);
     const { error } = await denied.json();
-    assert.equal(error.code, '0x80040220');
+    // The answer of runs a to e of list-bg-enhanced caller3 (2026-12-25; dataverse-portal-user-impersonation.test.mjs).
+    assert.equal(error.code, '0x8004a110');
     assert.ok(
-      error.message.includes('roleCount=') &&
-        error.message.includes('privilegeCount=') &&
-        error.message.includes('accessMode='),
+      error.message.startsWith(
+        `contextUserId=${makerUserId} is missing privilege prvActOnBehalfOfAnotherUser(PrivilegeId: `,
+      ),
     );
-    assert.ok(error.message.includes('is missing prvActOnBehalfOfAnotherUser privilege'));
-    assert.ok(error.message.includes(`context.Caller=${makerUserId}`));
+    assert.ok(error.message.endsWith(`, Parameter'user'=${makerUserId}, callerId=${makerUserId})`));
   });
 
-  it('answers impersonation of a disabled user with 401 0x80040225', async () => {
+  // @test-kind observation: live cov5-writes/1797648510646 writes.r5-impersonate-other-disabled-user refuses a disabled user that
+  // is neither the organization's system nor its integration user with 400 0x80040225, naming the impersonating caller
+  it('answers impersonation of a disabled user with 400 0x80040225', async () => {
     await store.transact(() => {
       store.tableRows('systemuser').find((row) => row.systemuserid === makerUserId).isdisabled = true;
     });
     const response = await send(apiPath('WhoAmI'), { headers: { ...bearer(token), MSCRMCallerID: makerUserId } });
-    assert.equal(response.status, 401);
+    assert.equal(response.status, 400);
     const { error } = await response.json();
     assert.equal(error.code, '0x80040225');
     assert.ok(error.message.includes(`(Id = ${makerUserId}) is disabled`));
+    assert.match(
+      error.message,
+      /Additional Details: User IsDisabled=True, IsLicensed=(True|False)\. ImpersonatingSystemUserId=[0-9a-f-]{36}\. OriginalCaller=0{8}-0{4}-0{4}-0{4}-0{12} is different\.$/,
+    );
   });
 
   it('re-seeds the SYSTEM user and the application registrations through reseed()', async () => {
@@ -1371,6 +1566,26 @@ describe('dataverse API change tracking and shares inside batches', () => {
   const sharesOf = (target) => store.state.tables.principalobjectaccess.filter((row) => row.objectid === target);
   const deletedIn = (body) =>
     body.value.filter((item) => String(item['@odata.context'] ?? '').endsWith('$deletedEntity'));
+
+  // @test-kind observation: Direct Dataverse Web API captures on 2026-12-15 and 2026-11-08 put the delta link before value on initial and empty follow-up reads.
+  it('puts the delta link before the values on initial and subsequent change tracking reads', async () => {
+    const first = await (await read(apiPath('widgets?$select=name'), TRACK)).json();
+    assert.deepEqual(Object.keys(first), ['@odata.context', '@odata.deltaLink', 'value']);
+    const next = await (await send(first['@odata.deltaLink'], { headers: { ...bearer(token), ...TRACK } })).json();
+    assert.deepEqual(Object.keys(next), ['@odata.context', '@odata.deltaLink', 'value']);
+    assert.deepEqual(next.value, []);
+  });
+
+  // @test-kind unproven: The local tracking model keeps the ordinary next link last until the final page publishes a delta link.
+  it('keeps next links after the values on incomplete change tracking pages', async () => {
+    const prefer = { prefer: 'odata.track-changes, odata.maxpagesize=2' };
+    const first = await (await read(apiPath('widgets?$select=name'), prefer)).json();
+    assert.deepEqual(Object.keys(first), ['@odata.context', 'value', '@odata.nextLink']);
+    const last = await (await send(first['@odata.nextLink'], { headers: { ...bearer(token), ...prefer } })).json();
+    assert.deepEqual(Object.keys(last), ['@odata.context', '@odata.deltaLink', 'value']);
+    assert.equal(first.value.length, 2);
+    assert.equal(last.value.length, 1);
+  });
 
   it('runs GrantAccess inside a changeset: the part answers 204, the share exists and a later request is served', async () => {
     const response = await batch('batch_share', [

@@ -11,7 +11,7 @@ For model-driven apps, the
 exported JavaScript, PCF bundles and styles to the environment's observed resource paths with the same panel, X-ray,
 reload and agent/debugger workflow; its [Actions tab](model-driven-actions.md) adds native inspection and form tools.
 Installation and a first catalogue are in [getting started](getting-started.md); settings are in
-[configuration](configuration.md).
+[configuration](configuration.md). For a keyboard walkthrough, see the [panel guide](https://paqvilo.dev/guide.html#lense-panel).
 
 ## Your edit-preview loop
 
@@ -54,7 +54,8 @@ reload alone does not mean an edit was applied.
   listening runtime or loaded document does not prove the application is ready: page scripts, sign-in and later requests
   can still be pending. Native model-driven overlays finish startup at document load; Mirage model-driven dev also waits
   for the catalogue, staff identity and initial view.
-- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms) is the longest silence without startup
+- `--startup-timeout` (mirage start/dev, model-driven dev; default 120000 ms, or `mirage.startupTimeout` for mirage
+  start/dev) is the longest silence without startup
   progress; each progress record and the runtime's discovery file restart it, and 600000 ms is an absolute cap. Source
   discovery and ownership checks run before the runtime starts and count against the same value as a total.
   `mirage start --json` prints its result on stdout and startup events on stderr. Ctrl+C stops pending startup and the
@@ -63,13 +64,20 @@ reload alone does not mean an edit was applied.
   local failure page). Other tabs, drafts, watchers and agent endpoints keep working; open a fresh tab to retry. Losing
   the shared browser connection ends the session.
 - Interactive dev leaves `alert`, `confirm`, `prompt` and before-unload dialogs to the user. Owned headless dev
-  dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Each dialog's type, redacted
-  message and disposition appear in Activity and agent events. Attached browsers keep control of their dialogs.
-- The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one
-  is selected. Target selection in the panel commits only on Go or Enter. Leaving a local runtime for a live target, or
-  opening a `caution` environment, needs an in-panel confirmation; Cancel or a failed switch restores the current
-  target. UI state is per browser profile (in memory for a CDP attachment without a known profile). Automated headless
-  sessions start collapsed.
+  dismisses alerts, confirms and prompts and accepts before-unload so navigation completes. Headless dev records each
+  dialog that it answers, with its type, redacted message and disposition, in Activity and agent events. Attached
+  browsers keep control of their dialogs.
+- The panel stays usable while the page shows a modal. It moves into the page's topmost modal `<dialog>` and back, and
+  focus in it is hidden from the page, so a focus trap (Bootstrap) does not take it. A listener that a page adds to
+  `window` before Lense, or a trap that polls the focused element, can still take focus.
+- A visible browser that Lense opens saves downloads to your Downloads folder and prints where. A file that cannot be
+  written there is reported as `download not saved` with the reason.
+- The **Portal / environment** row appears only when there is another target; **Go** is enabled once a different one is
+  selected. Target selection in the panel commits only on Go or Enter. Under `mirage dev`, leaving for a live target
+  needs an in-panel confirmation. Opening a `caution` environment always needs one. Check the destination before
+  confirming. Choosing another target or collapsing the panel cancels the prompt. Cancel or a failed switch restores the
+  current target. UI state is per browser profile (in memory for a CDP attachment without a known profile). Automated
+  headless sessions start collapsed.
 
 ### Which browser profile
 
@@ -82,13 +90,14 @@ response before the page runs it.
 for that selection as `browser profile:` and `user-data root`, with `browser profile cannot be used:` when the selection
 cannot launch; `dev` repeats the choice on its `browser` line.
 
-| Option                                                 | Browser                                                                                 |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser |
-| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                            |
-| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`     |
-| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                   |
-| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                  |
+| Option                                                 | Browser                                                                                                         |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| none                                                   | The target's toolkit profile, `<profiles>/<site>-<env>`, isolated from your own browser                         |
+| `--profile <name>`                                     | A named toolkit profile, `<profiles>/named/<channel>/<name>`                                                    |
+| `--browser-profile <name>`                             | The same, also when `--profile` names a Mirage [startup profile](../mirage/docs/data-packs.md#startup-profiles) |
+| `--user-data-dir <root>` + `--profile-directory <dir>` | An existing profile; `<root>` is the parent of the Profile Path in `edge://version`                             |
+| `--cdp-url <endpoint>`                                 | A browser you started with a debugging endpoint; Lense attaches to it                                           |
+| `--cdp-url msedge` + `--profile-directory <dir>`       | Your running everyday Edge (or `chrome`), in the open profile you name                                          |
 
 `<profiles>` is `browser.profileDir`, by default `.paqvilo/profiles` beside the catalogue (Chrome and Chromium use a
 `default/<channel>/` subfolder). `mirage dev` keeps its own toolkit profile, `<profiles>/<site> Mirage-<env>`.
@@ -176,6 +185,8 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   Lense only and source diagnostics stay warnings; each site line names all three states. Duplicate exported YAML keys
   fail Sources. `--lint-profiles` also scans every exported `deployment-profiles` directory for JSON/YAML syntax errors
   (`profileDiagnostics`: file, parser code, line, column, bound flag); these are warnings.
+- `doctor`, `audit` and `list` take `--summary`, and `doctor` takes `--min-severity`
+  ([findings](cli.md#findings)).
 - `dev --no-overrides` shows the environment as served, for reference captures. `--scope changed` overlays only files
   that differ from the baseline.
 - `map --check` and `status` request every mapped web file anonymously, without the dev profile's sign-in (even when
@@ -215,6 +226,11 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   `*_substitution` attributes and names the template declares in scope (`assign`, `capture`, `for`/`tablerow`
   variables, include parameters) are not reported; `.url` of a `website.languages` loop variable is. An absent,
   unresolved or duplicated setting reports nothing.
+- `analyze` reports `PP-API-005` (warning) when a `Webapi/<table>/fields` list names a navigation property that the
+  site's page code binds only in another letter case, such as `x_region` for `"x_Region@odata.bind"`: the portal compares
+  the list case-sensitively with the name as sent and refuses the write with 403 `90040101`. A name that any list of the
+  site holds exactly, a name built at run time, a table that takes its columns from a view and a site with an unresolved
+  list report nothing.
 - `analyze` reports the Power Pages limits of a PCF manifest: a required `uses-feature` (`APP-PCF-013`, warning), a
   declared Device capture, location, barcode or file API or Utility (`APP-PCF-014`), a bound type outside the Power
   Pages field types (`APP-PCF-015`; a type group passes when one of its types is supported), more than one bound
@@ -233,32 +249,34 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   run on a private page fails with `<path> needs a sign-in (ended on <sign-in URL>)` and prints the rerun command with
   `--headed --signed-in`, and a missed deadline fails with `Sign-in did not complete within the configured deadline`.
   Both report `errorCode` `VERIFY_FAILED`, coverage `incomplete` and exit status 1 after removing the temporary copy.
-  An interrupt (Ctrl+C, SIGINT, SIGTERM) ends the run with `errorCode` `VERIFY_INTERRUPTED` and exit status 1 after
-  closing the panel, interception, watcher and browser and removing the temporary copy (kept when `PAQVILO_KEEP_TEMP`
-  is set). A second signal is absorbed; a third writes `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or
-  143 (SIGTERM).
+  An interrupt (Ctrl+C, SIGINT, SIGTERM, or a closed terminal on macOS and Linux) ends the run with `errorCode`
+  `VERIFY_INTERRUPTED` and exit status 1 after closing the panel, interception, watcher and browser and removing the
+  temporary copy (kept when `PAQVILO_KEEP_TEMP` is set). A second signal is absorbed; a third writes
+  `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or 143 (SIGTERM).
 - `mirage start` refuses settings that differ from a live runtime owning the same state file, naming its pid and file;
   stop it or pass `--state <other file>`. A runtime recorded on another host (Windows and WSL, or runners sharing a
   checkout) is never listed, selected, pruned or signalled here, and a start on its state file is refused; when that
   host no longer runs it, delete its entry from the ownership file the message names. `mirage stop` exits 2 only for a
-  selected runtime of this host it could not verify. `mirage status` and `mirage stop` select runtimes by the
-  [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If `mirage dev` is
-  killed instead of closed, its browser closes but the runtimes it started keep running: `mirage status` lists them and
-  `mirage stop` stops them. Each `mirage` action accepts only the options its `--help` lists; another fails with
-  `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive
-  `mirage dev` rejects `--json`; use `start` plus the agent API for automation.
+  selected runtime of this host it could not verify or that still runs after `--timeout`. `mirage status` and `mirage stop` select runtimes by the
+  [scoping rule](../mirage/docs/toolkit-integration.md#which-runtimes-status-and-stop-select). If a `mirage dev` or
+  `mirage serve` command is killed instead of closed, the runtimes it started save and stop by themselves; Windows ends
+  those of `mirage serve` together with the command. A runtime of
+  `mirage start` keeps running. Each `mirage` action accepts only the options its `--help` lists; another fails with
+  `--<option> is not supported by mirage <action>` (`by mirage` for an option no action takes). Interactive `mirage dev`
+  rejects `--json`; use `start` plus the agent API for automation.
 
 ### JSON envelope
 
 Lense `--json` output is `{ schemaVersion, command, ok, offline, writesFiles, errors }`, where `writesFiles` lists files
-actually written and `errors` holds `{ code, message }` objects; a failure also carries its primary error as `error`.
+actually written and `errors` holds `{ code, message }` objects; a command that could not run also sets `error`.
 Generic codes are `invalid_argument`, `unsupported_option`, `unknown_command`, `configuration_error`, `command_failed`
 and `check_failed`; strict inventory failures use `strict_failed` with blocked/gap counts. `status` and Mirage
 `status`/`start`/`stop` set `offline: false`; `status --json` fails when a comparison is incomplete. `verify --json`
 reports its result after cleanup. `mirage init` names its project file, writes `--solution-root` as its Solution roots
 and carries `--state`, `--port`, `--preset` and `--preset-mode` into the `dev` command it prints; `start` names state,
 discovery, ownership and startup log files; `stop` names the updated ownership file and reports removed discoveries
-separately. `lense mirage inspect` is offline and writes nothing.
+separately. `lense mirage inspect` and `mirage inspect` are one command: both accept the same options and print the same
+report. It is offline and writes nothing; `errors` lists the findings of unreadable sources, which make it exit 1.
 
 ## Source mapping and comparison scope
 
@@ -266,6 +284,15 @@ JavaScript, CSS, images and inline fields map from discovered export metadata; l
 rejects ambiguous matches. Enhanced XML and code-bearing YAML fields are edited through their discovered field/JSON
 descriptors: [`lense/source-edit.mjs`](../lense/source-edit.mjs) preserves sibling values and rejects stale identity or
 paths outside the export.
+
+A page title is compared as text. The hosted `<title>` holds a dash or a Greek or Cyrillic letter as a number, such as
+`&#8212;`, and a heading holds the letter itself. Lense finds the title in both and writes the new one as that place does.
+Markup in a title shows as text. A web link name or snippet in such a form, for example in a tooltip, is found as well.
+
+A title of one or two characters is changed in `<title>` only. A longer title also changes in a heading that encodes it,
+as the standard page header does. A heading that prints a title with `&`, `<`, `>`, `"` or `'` as it is
+(`{{ page.title }}`) keeps its old text until you deploy: the hosted page writes these characters there unencoded, as
+markup.
 
 HEAD is pinned as the baseline when a target activates, so a later commit does not erase it; an explicit `--baseline`
 ref stays explicit. The panel reports Git drift and can pin a fresh HEAD. Create the initial source commit before
@@ -296,6 +323,14 @@ the local build over the live site, as `pac pages upload-code-site` would deploy
   laid over: the export has no deployed landing page, the portal answered the route with another document, or the
   portal and the build changed the same line (deploy to see that change).
 
+The source watcher also finds a save whose file event the operating system lost, by comparing the watched files shortly
+after it started and after a burst of events (a branch switch, for example). A saved file that another program still
+holds is read as soon as it is released; until then the pages keep its previous version, and the terminal and the event
+log of the panel say so.
+When the source folder is replaced, or is a link that you point at another folder, Lense notices it within about a
+second and refreshes for the files that differ.
+When a link in the source folder leads to a second link, Lense does not notice that you point the second one elsewhere.
+Create the link in the source folder again, or restart Lense.
 The source watcher also watches `powerpages.config.json` and the build folder it names, also before the first build
 creates it: a rebuild reloads the open tabs with the new build. A configuration Lense cannot use (a `compiledPath`
 outside the project, a missing landing page) is reported once as a session fault and the export alone is overlaid.
@@ -333,6 +368,17 @@ A change on a line that also holds Liquid code is laid over by position: where t
 two of its tags, the file's text goes there. Text right beside what Liquid code prints, and a change to the Liquid
 code itself, stay under **Needs deploy**. The portal closing an element a template leaves open is not a difference.
 
+A changed line that is not the only one of its kind in its file (the same markup in both branches of an `if`, equal table
+cells) is laid over only where the page shows which of these lines wrote the text. Elsewhere the served text stays, and
+**Differs from deployed, not applied** says so. That is usually the case for both branches of an `if` / `else` with the
+same markup around different values, and always in HTML that a script loads after the page. An `id` or a class of its own
+on one of the lines makes it distinct.
+
+The browser takes at most 72 MB in one local answer. A larger web file, build file or Solution resource is not laid over:
+the portal answers its address, and the terminal and **Page requests** say so. A download from the portal goes to the
+browser unread and may have any size, except as the answer to a plain form post: there a file over 72 MB fails with a
+message, and the post is not sent again. Switch to **Online** before you repeat it.
+
 Panel keys: **Alt+Shift+P** panel, **Alt+Shift+L** hide/show, **Alt+Shift+O** Online/Local, **Alt+Shift+X** X-ray;
 **Esc** closes a comparison, then clears the filter, then collapses the panel. When the environment is the site's own
 local Mirage (a loopback origin on the port in `sites.<id>.mirage.port`, or on Mirage's default port 8787 when the site
@@ -348,10 +394,17 @@ keeps the **Local**/**Online** switch: Lense lays your sources over what that Mi
 identity and scenarios; **Mirage** (under `mirage dev`) shows the runtime, its diagnostics and content policy, and opens
 the Mirage admin pages for the current page. Targets stay isolated by origin, environment and source selection.
 
-The panel, X-ray and the model-driven panel follow the operating system's light or dark colour scheme, whatever the
-page's own theme.
+The panel, X-ray and the model-driven panel follow the operating system's light or dark colour scheme. Drag the
+panel header or the collapsed pill to reposition it. With focus on the pill or a tab, press **Shift** and an arrow
+key to move it to that edge. On a tab, use **Left** and **Right** to switch tabs or **Home** and **End** to jump
+to the first and last tabs. Short windows let you scroll the controls and results together.
 
-In **Tweaks**, the first line says who this browser is; its tooltip says how the portal signs in. A signed-in contact
+Press **/** to focus the current tab's search box. Each tab keeps its own search during this page visit. Use
+**Clear filter** or **Esc** to remove the text. Searches look through the full list, including collapsed groups.
+Large groups initially show up to 80 matches. Choose **Show all** to reveal the rest. Folding a group during a
+search leaves its original setting intact when you clear the filter.
+
+In **Tweaks**, **Browser session** says who is signed in. Its tooltip says how the portal signs in. A signed-in contact
 whose web role has the **Preview Unpublished Entities** website access permission also gets a **Publishing preview**
 On/Off switch, the classic Enable and Disable preview; switching it reloads the page
 ([publishing preview toggle](../mirage/docs/sim-administration.md#publishing-preview-toggle)). Each persona row
@@ -360,7 +413,27 @@ favorite, listed first under **Favorites** in this browser. The persona this bro
 **signed in**, and **Activity** logs each sign-in and sign-out when it starts and when it finished or failed. **/**
 focuses the persona search and **Esc** clears it. The filter button beside the persona search opens web role, tag,
 account and group chips, each facet with the same **any** chip (personas with any value of it); the next button opens
-the full picker in Mirage admin.
+the full picker in Mirage admin. Under a startup profile with `personaGroups`, **Show all groups** also lists the
+personas the profile hides, in this browser tab until you switch back.
+
+**Switch local data in Tweaks.** In a local Mirage Power Pages preview, open **Tweaks → Data presets**. Search by
+task, description, ID or pack. Compare the source and ID when names match. An unavailable entry explains what to
+check. Choose a preset explicitly, then **Review preset**. Check the site, loopback address and where changes will
+be saved. **Cancel** or **Esc** leaves the data alone. **Apply now** replaces the sections the preset supplies and
+reloads the preview. Other tabs using the same runtime see the changed data too.
+
+For example, with the [example project](../examples/project/README.md), search for `accounts`. Choose
+`example-empty` to try the empty workspace, then `example-demo` to restore the **sample** 12 accounts. Switching back
+recreates the sample, so save any edits you need separately first. Even without **Also apply linked configuration**,
+a preset can supply permissions, roles, identity and settings. The checkbox additionally applies the named
+[configuration preset](../mirage/docs/configuration-experiments.md). To change who is signed in to this browser,
+use the persona picker. To repeat a whole scenario, select that scenario.
+
+**Last applied** records the last successful preset in this run. Later edits can change the data. **Startup** shows
+what this preview was launched with. **Apply now** leaves that setting alone. Use **Refresh** to read choices again
+after a change. If a switch cannot be confirmed, check the local records before trying again. In `simulation` and
+`deep`, applying can write project DATA files. See [preset persistence and startup](../mirage/docs/sim-administration.md#data-presets)
+for restart behavior and standalone hosts. This switch is unavailable on online sites.
 
 In **Overrides**, **Local files: all | changed vs Git** chooses which local files override the site (the same choice as
 `dev --scope`; switching reloads the page). A row says **differs from deployed** or **same as deployed** when Lense
@@ -371,12 +444,16 @@ row and in the comparison (**local vs deployed**, or **local vs served**). The f
 the search box. While the page uses no local file they are hidden, unless **changed vs Git** is on; a filter with
 nothing to show is hidden, and without a Git baseline **Edited** and **changed vs Git** are not offered. The footer
 counts what is laid over the site, so a paused override leaves it. Every file row, on every tab, opens its file with a
-click on the row and copies its path with the copy button; a page or address row navigates with the arrow button.
+click on the row and copies its path with the copy button. In Explore, select a page or address row to navigate.
+Explore searches the entire catalogue. Use **Next** and **Previous** for more than 80 matches. Changing the search
+returns to the first page. In a comparison, use **Up** and **Down** to move between local lines or **Home** and
+**End** for the first and last. **Enter** opens the line in the editor. **Esc** returns to the comparison button.
 The first column names a row's kind in words (Template, Snippet, Script, Style, Table, ...), with the full name in the
 tooltip, unless the row's own name already says it. A Solution file named by an ID shows `{…}` in its place
 (`FormXml/main/{…}.xml`); the full path is its tooltip and what Copy copies.
 
-**Page requests** lists every request of the open page by where its answer came from: **From your sources**,
+**Page requests** groups recorded requests by response source. Search by method, resource type, address,
+status or reason. The page total stays fixed while group counts reflect the matches. The groups are **From your sources**,
 **Pages**, **In your sources, not laid over** (under Mirage: **Served by Mirage**), **Portal data**, **Portal runtime
 files**, **Other sites** and **Not identified**, each with its count. **Pages** also holds a request a script makes
 to an address that is a web page of your sources (a web template that answers JSON, a page loaded into a dialog).
@@ -397,7 +474,7 @@ button on a row selects the element that loads the file. **Differs from deployed
 differ from your file and are not laid over, with the reason on each row.
 
 In **Inspect**, the icon buttons beside the filter refresh the inspection, select an element and expand or collapse
-every group; the section chips sit on one line under the filter. **Page & templates** covers page copy, scripts,
+the groups in the current section. The section chips sit on one line under the filter. **Page & templates** covers page copy, scripts,
 styles and template dependencies; **Forms & controls** joins exported forms, lists, views and fields to rendered
 controls. Selecting an element picks a node without activating it; its details open under the section chips, headed
 by its kind and name as in X-ray, and scroll with the tab; on the other tabs they stay folded under that header. The
@@ -536,7 +613,9 @@ Rules that decide attribution:
   intercepted (a portal page nested in it is served with your local changes), and a portal page in it gets the same
   provenance registry as the tab. Only a document of the portal origin runs the registry, and a frame of another origin
   is otherwise neither read nor changed. A frame that reloads or navigates in its target keeps this setup; one that
-  moves to another process is set up again as a new target.
+  moves to another process is set up again as a new target. Each parent routes DevTools messages by child session ID.
+  Detaching a frame releases its pending commands and timers without disturbing sibling frames. A frame that arrives
+  paused during shutdown is resumed without starting new interception.
 - **Code components** link FormXml properties and bound columns to manifests and portal settings, distinguish the
   desktop control from other form factors, and report portal enablement separately. Constructor and mount details appear
   only when observed.
@@ -544,12 +623,12 @@ Rules that decide attribution:
   Matching uses static IDs, classes and component attributes, not positional DOM paths. Classes are weighted by rarity,
   so common framework classes stay candidates. Static Liquid matching cannot prove which branch rendered.
 
-The open button of a row (its accessible name is "Open <row> in editor") rechecks the selected node, source identity and
-revisions before opening; outdated, conflicting and missing files cannot open, and the button's tooltip says why.
+The open button of a row (its accessible name is "Open <row> in the editor") rechecks the selected node, source identity
+and revisions before opening; outdated, conflicting and missing files cannot open, and the button's tooltip says why.
 Saving the file while the browser check is pending makes the action outdated: refresh inspection and select again. The
 copy button copies the displayed reference; **Markup matches** and its **Open in editor** buttons are suggestions, not
-attribution. The inspector never reads input values or page text, and
-notifications use opaque document, frame and anchor identifiers.
+attribution. The inspector never reads input values or page text, and notifications use opaque document, frame and
+anchor identifiers.
 
 The picker keeps the selected node while X-ray is hidden; if the node is replaced, its frame navigates or its shadow
 host disappears, the selection clears instead of moving to another element. **Clear selection** removes it explicitly.
@@ -564,19 +643,22 @@ same-origin frames and open shadow roots. **Tap Ctrl** (alone) or click **Inspec
 holding Ctrl no longer interacts. When focus moves into a cross-origin or sandboxed frame, X-ray reclaims it one task
 later, so one keystroke can reach that frame.
 
-A hover summary appears beside the element, left of it when there is room, else right, below or above; it hides over
-the selected element while its card is open, and wherever it would cover the card. An element with no matching
-component says so; picking it opens **Parent elements**. In a narrow window the card is 45% of the window wide, but at
-least 340 pixels, and as tall as the room beside the element allows; it scrolls inside when a section grows. Outlines
-leave the Lense pill and panel uncovered, and the legend hides while either is under it. **Details** shows the card; off
-leaves hover summaries only.
+Hover to see a summary, then click to select. On a touch screen, tap to select or swipe to scroll. A swipe keeps
+the single-use picker ready for your next tap. To start from the keyboard, press **Right arrow** in Inspect mode.
+**Left arrow** and **Right arrow** cycle through the visible outlines in the current highlight layer. **Selection only**
+hides those outlines. In the layer selector, the arrow keys change the layer.
 
-The details card opens beside the picked element (right of it, else left, below or above), inside the window and
-above the legend, and follows it on scroll and resize; it covers the element only when no side has room. The **Move
-details to the other side** button or dragging its header keeps it where you put it until the next pick. Card controls:
-**Parent** and **Child** (also the Up and Down arrow keys), **[ / ]** to cycle overlapping elements, **Reveal**,
-**Details**, **Tab / Shift+Tab**; **Esc** clears the selection, then turns off X-ray. Context and
-permission lists page eight entries at a time. X-ray is removed when the session detaches.
+The details card follows the selection on scroll and resize. If there is room, it stays beside the element, between
+the toolbar and legend. Hover summaries stay clear of the card. The legend hides when the Lense pill or panel is under
+it. Drag the header or use **Move details** to dock the card on the other side until the next pick. In a narrow window
+the button moves the card between the top and bottom. Turn **Details** off to see hover summaries alone. Picking
+another element turns **Details** back on.
+
+- **Parent** and **Child** (Up and Down arrows) move through the element hierarchy. Picking an element without a
+  matching component opens **Parent elements**. **[ / ]** cycle through elements under the pointer.
+- **Reveal** scrolls the page to the selected element. **Tab** and **Shift+Tab** move between X-ray controls.
+  Long lists of context and permission entries show eight at a time. **Retry** repeats a failed source inspection.
+- **Esc** clears the selection, then turns off X-ray. X-ray is removed when the session detaches.
 
 Limits: a markup source above 1,048,576 UTF-16 code units is skipped and reported; outlines are searched among the 800
 elements in view and 250 are drawn per view (scroll or zoom in for the rest; the legend says when a view is cut);
@@ -646,9 +728,9 @@ the service refuses appears as `{ available: false, reason, status }`. `reason` 
 ## Agent API reference
 
 `paqvilo lense agent <action> --json` (the action defaults to `sessions`; output is always JSON). Every action except
-`sessions` needs `--session <discovery file>`; `state`, `snapshot`, `screenshot`, `viewport`, `navigate` and `reload`
-also need `--page-id` from `agent pages`. The API is confined to the session's portal origin and has no evaluation,
-form-action or proxy endpoint. Agent envelopes add `action` to the [JSON envelope](#json-envelope).
+`sessions` needs `--session <discovery file>`; `state`, `snapshot`, `screenshot`, `viewport`, `coverage`, `navigate` and
+`reload` also need `--page-id` from `agent pages`. The API is confined to the session's portal origin and has no
+evaluation, form-action or proxy endpoint. Agent envelopes add `action` to the [JSON envelope](#json-envelope).
 
 `--timeout` (2000–120000 ms, default 35000) is the action deadline sent to the server; the client waits 30000 ms longer
 before reporting `request_timeout`. The server bounds snapshot, screenshot and viewport by the same value (default 60000
@@ -728,9 +810,9 @@ PNG. Paths are forward-slash and relative to the catalogue directory (or working
 `--limit` (1–50000 elements, default 20000), `--samples` (0–200, default 40). Asks every element of the page, of its
 accessible same-origin frames and of open shadow roots what a selection is asked, and returns `page` and `coverage`:
 `total`, `truncated`, `counts` (`direct`: the element itself is identified; `contained`: it stands inside an identified
-element; `likely`; `conflict`; `none`), `kinds` (how many elements each kind of answer names) and `unidentified` (the
-tag and tag path of up to `--samples` elements that are not identified). Tags only: no text and no attribute values. A
-session without the dev panel answers `coverage_unavailable` (409).
+element; `likely`; `conflict`; `none`; `failed`: identification threw for the element), `kinds` (how many elements each
+kind of answer names) and `unidentified` (the tag and tag path of up to `--samples` elements that are not identified).
+Tags only: no text and no attribute values. A session without the dev panel answers `coverage_unavailable` (409).
 
 ### agent navigate
 
@@ -741,7 +823,8 @@ return `foreign_origin`; a redirect off the origin returns `origin_changed`; a b
 ### agent reload
 
 Returns page and status. Only an observed GET document with no pending navigation can reload; unknown, restored-history
-and POST documents return `unsafe_reload` (409). Reload issues an explicit GET so a form post is never repeated.
+and POST documents return `unsafe_reload` (409). A download, an empty answer (204) or a stopped navigation leaves the
+open document as it was observed. Reload issues an explicit GET so a form post is never repeated.
 
 ### agent stop
 

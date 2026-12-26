@@ -3,9 +3,11 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, loadCatalogue, loadDevTargets } from '../lense/config.mjs';
+import { loadConfig, loadCatalogue, loadDevTargets, resolveMirageConfig } from '../lense/config.mjs';
 import { setEnvLine, rememberSelection } from '../lense/commands/use.mjs';
 import { resolveCatalogue } from '../lense/api.mjs';
+import { pickSiteAndEnv } from '../lense/prompt.mjs';
+import analyze from '../lense/commands/analyze.mjs';
 import { tempDirSync } from './fixture.mjs';
 
 const CATALOGUE = `
@@ -92,6 +94,21 @@ test('source root keeps absolute and named personal source paths independent and
   );
 });
 
+test('PAQVILO_SOURCE_ROOT follows shell and file precedence, with --repo and same-layer PAQVILO_REPO winning', () => {
+  const resolved = (shell = {}, opts = {}) => loadCatalogue({ config, ...opts }, shell);
+  write('.env', 'PAQVILO_SOURCE_ROOT=personal\n');
+  assert.equal(resolved().sourceRoot, path.join(dir, 'personal'));
+  assert.equal(resolved().provenance.sourceRoot, '.env');
+  assert.equal(resolved({ PAQVILO_REPO: 'checkout' }).sourceRoot, path.join(dir, 'checkout'));
+  write('.env', 'PAQVILO_REPO=personal\nPAQVILO_SOURCE_ROOT=other\n');
+  assert.equal(resolved().sourceRoot, path.join(dir, 'personal'));
+  const shell = { PAQVILO_SOURCE_ROOT: 'shell' };
+  assert.equal(resolved(shell).sourceRoot, path.join(dir, 'shell'));
+  assert.equal(resolved(shell).provenance.sourceRoot, 'shell');
+  assert.equal(resolved({ ...shell, PAQVILO_REPO: 'preferred' }).sourceRoot, path.join(dir, 'preferred'));
+  assert.equal(resolved(shell, { repo: 'explicit', cwd: dir }).sourceRoot, path.join(dir, 'explicit'));
+});
+
 test('with nothing chosen the catalogue defaults apply', async () => {
   const cfg = await load();
   assert.equal(cfg.siteName, 'alpha');
@@ -123,6 +140,71 @@ test('.env chooses site and environment', async () => {
   assert.deepEqual(cfg.chosen, { site: '.env', env: '.env' });
   // a site's own settings win over the shared defaults
   assert.equal(cfg.site.markup.baseline, 'origin/beta');
+});
+
+// Windows PowerShell 5.1 writes UTF-16 for `>` and a byte order mark for `-Encoding utf8`.
+const utf16 = (text) => Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+
+test('.env is read without a byte order mark, and one saved as UTF-16 is refused by its name', async () => {
+  const lines = 'PAQVILO_ENV=test\r\nPAQVILO_BROWSER=chrome\r\n';
+  const settings = (text) => loadCatalogue({ config }, {}, text && ((file) => (file.endsWith('.env') ? text : null)));
+  write('.env', lines);
+  const expected = settings().settings.values;
+  assert.deepEqual(expected, { PAQVILO_ENV: 'test', PAQVILO_BROWSER: 'chrome' });
+  write('.env', '\uFEFF' + lines);
+  assert.deepEqual(settings().settings.values, expected);
+  assert.deepEqual(settings('\uFEFF' + lines).settings.values, expected, 'a supplied reader answers decoded text');
+  assert.equal((await load()).envName, 'test');
+  const refused = {
+    code: 'configuration_error',
+    message: `${path.join(dir, '.env')} is saved as UTF-16. Save it as UTF-8.`,
+  };
+  for (const bytes of [utf16(lines), utf16(lines).swap16(), utf16('')]) {
+    write('.env', bytes);
+    assert.throws(() => settings(), refused);
+    assert.throws(() => settings(bytes.toString('utf8')), refused);
+  }
+});
+
+test('a .env that Windows PowerShell 5.1 appended to in UTF-16 is refused by its name', () => {
+  const file = path.join(dir, '.env');
+  for (const text of ['PAQVILO_ENV=test\r\n', '']) {
+    write('.env', Buffer.concat([Buffer.from(text), Buffer.from('PAQVILO_SITE=beta\r\n', 'utf16le')]));
+    assert.throws(() => loadCatalogue({ config }, {}), {
+      code: 'configuration_error',
+      message: `${file} holds UTF-16 text or other NUL characters. Save it as UTF-8.`,
+    });
+  }
+});
+
+test('a Windows path in double quotes in .env keeps a part that starts with n, wherever it stands', () => {
+  const paths = {
+    PAQVILO_REPO: String.raw`D:\new checkout\exports`,
+    PAQVILO_EDITOR: String.raw`C:\Program Files\Contoso\new editor\notes.exe`,
+    PAQVILO_ALPHA_SOURCE: String.raw`D:\exports\new portal`,
+    PAQVILO_BETA_SOURCE: String.raw`\new\exports`,
+    PAQVILO_SOURCE_ROOT: String.raw`D:\exports\n`,
+    PAQVILO_SOURCE: String.raw`..\n`,
+    PAQVILO_USER_DATA_DIR: String.raw`\\contoso\new\n`,
+    PAQVILO_PROFILE_DIR: String.raw`D:\\new\\n`,
+  };
+  const read = (quote) => {
+    write(
+      '.env',
+      Object.entries(paths)
+        .map(([key, value]) => `${key}=${quote}${value}${quote}\n`)
+        .join(''),
+    );
+    return loadCatalogue({ config }, {}).settings.values;
+  };
+  assert.deepEqual(read("'"), paths);
+  assert.deepEqual(read('"'), paths);
+  // A real line break is one: it is dropped at an end, and no text of its own appears in its place.
+  write('.env', 'PAQVILO_REPO="D:\\new\n"\nPAQVILO_BASELINE="a\nb"\n');
+  assert.deepEqual(loadCatalogue({ config }, {}).settings.values, {
+    PAQVILO_REPO: String.raw`D:\new`,
+    PAQVILO_BASELINE: 'a\nb',
+  });
 });
 
 test('precedence: command line > shell > .env > catalogue', async () => {
@@ -240,6 +322,21 @@ test('agent access defaults to enabled and can be disabled with validated person
   assert.equal((await load()).agent.enabled, false);
 });
 
+test('a site without environments says which key to add, and a URL of the command line still works', async () => {
+  const text = `Site "bare" has no environments. Add one under sites.bare.environments in ${config}.`;
+  for (const environments of ['', '\n    environments: {}']) {
+    write('paqvilo.config.local.yml', `sites:\n  bare:\n    source: portals/gamma${environments}\n`);
+    await assert.rejects(load({ site: 'bare' }), { message: text, code: 'configuration_error' });
+    await assert.rejects(load({ site: 'bare', env: 'dev' }), { message: text, code: 'invalid_argument' });
+    await assert.rejects(pickSiteAndEnv(loadCatalogue({ config }, {}), { site: 'bare' }), { message: text });
+    await assert.rejects(targets({ portals: 'all' }), { message: text });
+    await assert.rejects(analyze(null, { config, site: 'bare', env: 'dev' }), { message: text });
+    assert.equal((await load({ site: 'bare', url: 'https://bare.example.com' })).envName, 'custom');
+  }
+  write('paqvilo.config.local.yml', 'sites:\n  alpha:\n    defaultEnv: nope\n');
+  await assert.rejects(load(), /(Unknown environment|defaultEnv).*"?nope/);
+});
+
 test('mistakes are explained', async () => {
   await assert.rejects(load({ site: 'nope' }), /Unknown site "nope"\. Known sites: alpha, beta/);
   await assert.rejects(load({ env: 'nope' }), /Unknown environment "nope" for site "alpha"\. Known: dev, test, prod/);
@@ -260,8 +357,10 @@ test('a catalogue that is not valid YAML is named with the parser code and posit
   await assert.rejects(load(), (error) => {
     assert.match(
       error.message,
-      /^paqvilo\.config\.yml is not valid YAML \([A-Z_]+ at line 3, column \d+\)\. Fix the file\.$/,
+      /^\S*paqvilo\.config\.yml is not valid YAML \([A-Z_]+ at line 3, column \d+\)\. Fix the file\.$/,
     );
+    // The file is outside the working directory: its whole path is given.
+    assert.ok(path.isAbsolute(error.message.split(' is not valid')[0]), error.message);
     assert.doesNotMatch(error.message, /invented-secret-value|:$/);
     return true;
   });
@@ -825,6 +924,44 @@ test('Mirage settings resolve projects and data packs from the catalogue folder 
     'a personal null clears inherited settings',
   );
   assert.equal((await load()).mirage, undefined, 'the resolved settings never collide with the Mirage-mode flag');
+});
+
+test('a Solution root takes the spelling of pluginAssemblySources, with the meaning of its string form', async (t) => {
+  const root = tempDirSync('solution-root-spelling-');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const config = path.join(root, 'paqvilo.config.yml');
+  const read = (spelled) => {
+    const roots = JSON.stringify([spelled('../solutions/Base'), '../solutions/Business']);
+    fs.writeFileSync(
+      config,
+      `sourceRoot: checkout
+defaults: { mirage: { solutionRoots: ${roots} } }
+sites:
+  alpha: { source: alpha, mirage: { solutionRoots: ${roots} } }
+  beta: { source: beta }
+  gamma: { source: gamma }
+organizations:
+  shared: { portals: [gamma], solutionRoots: ${roots} }
+`,
+    );
+    return loadCatalogue({ config }, {});
+  };
+  const named = read((sourceRoot) => ({ sourceRoot }));
+  assert.deepEqual(
+    named,
+    read((text) => text),
+  );
+  const { solutionRoots } = resolveMirageConfig(named.sites.alpha.mirage, {
+    configDir: root,
+    sourceRoot: named.sourceRoot,
+  });
+  // The checkout is the base in both spellings, not the folder of the catalogue.
+  assert.deepEqual(
+    solutionRoots,
+    ['Base', 'Business'].map((name) => path.join(root, 'solutions', name)),
+  );
+  for (const refused of [{ sourceRoot: 1 }, { path: '../solutions' }, { sourceRoot: '../a', extra: true }])
+    assert.throws(() => read(() => refused), /solutionRoots\[0\] must be a non-empty string/);
 });
 
 test('Mirage settings are schema checked', async () => {

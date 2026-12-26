@@ -21,6 +21,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { releaseStaleUploadedRuntimes } from '../lib/plugin-uploaded.mjs';
+import { buildFailureNote } from '../lib/clr-toolchain.mjs';
 import { CLR_SKIP, clrSdk, compileClr, hostCommand, removeHostLeftovers } from './fixtures/clr-sdk.mjs';
 
 const USER = '10000000-0000-4000-8000-000000000001';
@@ -666,7 +667,7 @@ test(
     const run = (...call) => {
       seen.push(call[2].timeout);
       return {
-        error: Object.assign(new Error('spawnSync invented-csc ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        error: Object.assign(new Error(`spawnSync ${call[0]} ETIMEDOUT`), { code: 'ETIMEDOUT', path: call[0] }),
         status: null,
         stdout: '',
         stderr: '',
@@ -674,13 +675,71 @@ test(
     };
     await buildFails(
       run,
-      { compileGuardMs: 2000 },
+      { compileGuardMs: 2000, compiler: path.join(os.tmpdir(), 'invented-csc') },
       (error) =>
-        /did not exit within the 2000 ms guard/.test(error.message) &&
-        error.message.includes('invented-csc') &&
+        /the compiler invented-csc did not exit within the 2000 ms guard/.test(error.message) &&
         error.message.includes('compileGuardMs'),
     );
     assert.deepEqual(seen, [2000], 'the compile step runs once, under the compile guard');
+  },
+);
+
+// @test-kind security: the failure of a build reaches API callers, so its message has no folder of this computer; the diagnostic has the path
+test(
+  'a compiler that does not start is named without its path to an API caller, and the diagnostic has the path',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paq-clr-release-'));
+    ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    const compiler = path.join(root, 'Contoso', 'csc.exe'),
+      message = 'CLR host compilation failed: spawnSync csc.exe ENOENT';
+    const read = async (...names) => ({ path: path.join(...names), bytes: await fs.readFile(path.join(...names)) });
+    const prepareRuntime = async (descriptor) =>
+      buildClrRuntime(
+        descriptor,
+        {
+          assembly: await read(descriptor.root, descriptor.assembly),
+          sdk: await read(descriptor.sdkRoot, descriptor.sdkAssembly),
+        },
+        { compiler, compileCache: false },
+      );
+    const f = await customApiHarness(root, { prepareRuntime });
+    await assert.rejects(f.call(), { message });
+    const backend = await createOrganizationBackend({
+      store: await new DataStore({ state: emptyState() }).init(),
+      items: () => [{ id: FIRST_STEP, mode: 'clr', clrAvailable: true }],
+      descriptors: new Map([[FIRST_STEP, mainDescriptor(root, FIRST_STEP)]]),
+      prepareRuntime,
+      diagnostic: f.api.diagnostic,
+    });
+    await backend.close();
+    const local = { code: 'PLUGIN_CLR_PREPARATION_FAILED', message: `${message} (${compiler})` };
+    assert.deepEqual(f.diagnostics, [
+      { ...local, customApi: RELEASE_API },
+      { ...local, stepId: FIRST_STEP },
+    ]);
+  },
+);
+
+// @test-kind contract: a compiler that the system loader refuses writes the reason and its own path to stderr only
+test(
+  'a compiler that the system loader refuses gives its reason without its path, and the diagnostic has the path',
+  { skip: CLR_SKIP },
+  async () => {
+    let program;
+    const reason = 'error while loading shared libraries: libcontoso.so.1: cannot open shared object file';
+    // The injected run answers as the loader of Linux does.
+    const run = (compiler) => {
+      program = compiler;
+      return { status: 127, stdout: '', stderr: `${compiler}: ${reason}` };
+    };
+    await buildFails(
+      run,
+      { compiler: path.join(os.tmpdir(), 'Contoso', 'invented-csc') },
+      (error) =>
+        error.message === `CLR host compilation failed: invented-csc: ${reason}` &&
+        buildFailureNote(error) === `${error.message} (${program})`,
+    );
   },
 );
 

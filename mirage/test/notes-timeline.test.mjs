@@ -339,16 +339,19 @@ test('timeline diagnostics name an absent view and view conditions the local tim
 });
 
 const FORM = 'f2000000-0000-4000-8000-000000000001';
+// The form has the metadata that its control reads: Notes, or Timeline for a timeline.
 async function renderNotesForm({ entity = 'incident', recordId = caseId, cell, settings = {}, bootstrap5 = true }) {
   const diagnostics = [];
+  const enabled = JSON.stringify({ CreateEnabled: true, EditEnabled: true, DeleteEnabled: true });
   const portal = {
     forms: [{ id: FORM, name: 'Record', mode: 100000001, metadata: { adx_entityformid: FORM } }],
     records: [
       {
         kind: 'basicformmetadata',
         adx_entityform: FORM,
-        adx_type: 100000005,
-        adx_notes_settings: JSON.stringify({ CreateEnabled: true, EditEnabled: true, DeleteEnabled: true }),
+        ...(cell.defaultTab
+          ? { adx_type: 756150000, adx_timeline_settings: enabled }
+          : { adx_type: 100000005, adx_notes_settings: enabled }),
       },
     ],
     website: { id: 'site' },

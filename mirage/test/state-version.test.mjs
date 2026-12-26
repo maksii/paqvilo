@@ -56,7 +56,7 @@ const refusal = (stateFile) => (error) => {
 for (const [name, text] of Object.entries({
   'a state file of a later version': JSON.stringify(seed(99)),
   'a journal of a later state version': journal(seed(99)),
-  'a journal of a later format': journal(seed(1), 3),
+  'a journal of a later format': journal(seed(1), 4),
   'a journal of a much later format': journal(seed(1), 12),
 }))
   test(`${name} is refused by every reader and left as it is`, async (t) => {
@@ -73,7 +73,12 @@ for (const [name, text] of Object.entries({
 
 test('states without a version and of the current version open, from a file or a journal', async (t) => {
   for (const version of [undefined, 1])
-    for (const text of [JSON.stringify(seed(version)), journal(seed(version)), journal(seed(version), 2)]) {
+    for (const text of [
+      JSON.stringify(seed(version)),
+      journal(seed(version)),
+      journal(seed(version), 2),
+      journal(seed(version), 3),
+    ]) {
       const { stateFile } = await workspace(t);
       await fs.writeFile(stateFile, text);
       assert.deepEqual((await readStateFile(stateFile)).tables, seed().tables);

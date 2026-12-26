@@ -71,10 +71,9 @@ const MATRIX = {
   tabname: { render: 'tab label' },
   // Subgrid, Notes and Timeline rows are configured by their own documents.
   subgrid_name: { elsewhere: ['platform.test.mjs', 'adx_subgrid_name'] },
-  subgrid_settings: { elsewhere: ['subgrid-actions.test.mjs', 'subgrid_settings'] },
+  subgrid_settings: { elsewhere: ['platform.test.mjs', 'adx_subgrid_settings'] },
   notes_settings: { elsewhere: ['form-dialogs-notes.test.mjs', 'notes_settings'] },
-  // Learn lists the Timeline settings by label only; the adx_timeline_settings shape is not documented.
-  timeline_settings: { diagnostic: 'FORM_TIMELINE_METADATA_UNSUPPORTED' },
+  timeline_settings: { elsewhere: ['timeline-files.test.mjs', 'timeline metadata'] },
 };
 // The writable columns the Learn reference lists for mspp_entityformmetadata, without the mspp_ prefix.
 const DOCUMENTED_COLUMNS = `adddescription attributelogicalname constantsummaximumtotal constantsumminimumtotal
@@ -123,7 +122,7 @@ const RENDERED = [
   { name: 'note', label: 'Note', dataverseType: 'nvarchar' },
   { name: 'mail', label: 'Mail', dataverseType: 'nvarchar' },
   { name: 'place', label: 'Place', dataverseType: 'nvarchar' },
-  { name: 'ownerref', label: 'Owner', dataverseType: 'lookup', lookupTargets: ['owner'] },
+  { name: 'ownerref', label: 'Owner', type: 'lookup', dataverseType: 'lookup', lookupTargets: ['owner'] },
 ];
 const attribute = (name, extra) => ({
   kind: 'basicformmetadata',
@@ -133,13 +132,15 @@ const attribute = (name, extra) => ({
   ...extra,
 });
 
-async function render(records, { random } = {}) {
+async function render(records, { random, rules, createMode, lookupTargets } = {}) {
   const diagnostics = [];
   const store = {
+    rules,
     resolveMapping: (entity) =>
       entity === 'owner'
-        ? { entitySet: 'owners', idColumn: 'ownerid', nameColumn: 'name' }
+        ? { logicalName: 'owner', entitySet: 'owners', idColumn: 'ownerid', nameColumn: 'name' }
         : {
+            logicalName: 'sample',
             entitySet: 'samples',
             idColumn: 'sampleid',
             relationships: { sample_owner: { from: 'ownerref', entity: 'owner', many: false } },
@@ -151,7 +152,7 @@ async function render(records, { random } = {}) {
   const portal = {
     forms: [
       { id: 'form', name: 'Sample', mode: 100000000 },
-      { id: 'ownercreate', name: 'Owner create', mode: 100000000 },
+      { id: 'ownercreate', name: 'Owner create', entityName: 'owner', mode: 100000000 },
     ],
     records,
     website: { id: 'site' },
@@ -197,7 +198,17 @@ async function render(records, { random } = {}) {
       {
         portal,
         store,
-        schemas: { form: { entity: 'sample', title: 'Sample', fields: RENDERED, layout } },
+        schemas: {
+          form: {
+            entity: 'sample',
+            title: 'Sample',
+            fields: RENDERED.map((field) =>
+              field.name === 'ownerref' && lookupTargets ? { ...field, lookupTargets } : field,
+            ),
+            layout,
+          },
+          ownercreate: { entity: 'owner', mode: createMode },
+        },
         metadata: { views },
         diagnostic: (entry) => diagnostics.push(entry),
       },
@@ -270,6 +281,35 @@ test('attribute, section and tab metadata change the rendered form', async () =>
   assert.deepEqual(diagnostics, []);
 });
 
+test('the lookup footer follows the effective insert link and keeps the configured form reference', async () => {
+  const layouts = (html) => JSON.parse(Buffer.from(html.match(/data-view-layouts="([^"]+)"/)[1], 'base64').toString());
+  const metadata = [attribute('ownerref', { adx_entityformforcreate: 'ownercreate' })];
+
+  const denied = await render(metadata, { rules: (entity) => (entity === 'sample' ? [{}] : []) });
+  assert.match(denied.html, /data-lookup-reference_entityformid="ownercreate"/);
+  assert.equal(layouts(denied.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(denied.html, /class="[^"]*\bnew-value\b/);
+
+  const allowed = await render(metadata, { rules: () => [{}] });
+  assert.equal(layouts(allowed.html)[0].Configuration.InsertActionLink.Enabled, true);
+  assert.match(allowed.html, /class="[^"]*\bnew-value\b/);
+
+  const mixed = await render(metadata, { rules: () => [{}], lookupTargets: ['sample', 'owner'] });
+  assert.deepEqual(
+    layouts(mixed.html).map((layout) => layout.Configuration.InsertActionLink.Enabled),
+    [false, true],
+  );
+  assert.match(mixed.html, /class="[^"]*\bnew-value\b[^"]*"[^>]* hidden style="display:none"/);
+
+  const overridden = await render(metadata, { rules: () => [{}], createMode: 100000001 });
+  assert.equal(layouts(overridden.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(overridden.html, /class="[^"]*\bnew-value\b/);
+
+  const unconfigured = await render([], { rules: () => [{}] });
+  assert.equal(layouts(unconfigured.html)[0].Configuration.InsertActionLink.Enabled, false);
+  assert.doesNotMatch(unconfigured.html, /class="[^"]*\bnew-value\b/);
+});
+
 test('Randomize Option Set Values shuffles the rendered options', async () => {
   const plain = await render([attribute('shuffled', { adx_controlstyle: 100000000 })]);
   const shuffled = await render(
@@ -284,14 +324,12 @@ test('Randomize Option Set Values shuffles the rendered options', async () => {
   assert.deepEqual(order(shuffled.html), ['2', '1']);
 });
 
-test('Timeline metadata, whose settings shape is undocumented, is reported when the export has it', async () => {
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a timeline reads its settings from this metadata, so the form no longer reports it as not applied
+test('Timeline metadata is applied and not reported', async () => {
   const { diagnostics } = await render([
     { kind: 'basicformmetadata', adx_entityform: 'form', adx_type: 756150000, adx_timeline_settings: '{}' },
   ]);
-  assert.deepEqual(
-    diagnostics.map((entry) => entry.code),
-    ['FORM_TIMELINE_METADATA_UNSUPPORTED'],
-  );
+  assert.deepEqual(diagnostics, []);
 });
 
 test('Geolocation Lookup Validator is reported as hosted-only when the export uses it', async () => {
@@ -316,7 +354,7 @@ const SUBMITTED = [
   ...['pick1', 'pick2', 'pick3'].map((name) => ({ name, label: name, dataverseType: 'bit' })),
 ];
 
-async function submission(records) {
+async function submission(records, identity = { id: 'visitor', roles: [] }) {
   const store = await new DataStore({
     state: {
       mappings: { sample: { entitySet: 'samples', idColumn: 'sampleid' } },
@@ -329,7 +367,7 @@ async function submission(records) {
     store,
     portal: { forms: [{ id: 'form', name: 'Sample', mode: 100000000 }], records },
     schemas: { form: { entity: 'sample', fields: SUBMITTED } },
-    identity: { id: 'visitor', roles: [] },
+    identity,
     sessions: createWebFormSessions(),
     diagnostic: (entry) => diagnostics.push(entry),
   };
@@ -402,13 +440,21 @@ test('Regular Expression and Validation Error Message apply on the server', asyn
 });
 
 test('a constant sum group totals within its minimum and maximum', async () => {
-  const { failure, store } = await submission(
-    group(['sum1', 'sum2', 'sum3'], 100000003, 'budget', {
-      adx_constantsumminimumtotal: 10,
-      adx_constantsummaximumtotal: 10,
-      adx_constantsumvalidationerrormessage: 'The budget must total 10',
-    }),
+  const records = group(['sum1', 'sum2', 'sum3'], 100000003, 'budget', {
+    adx_constantsumminimumtotal: 10,
+    adx_constantsummaximumtotal: 10,
+    adx_constantsumvalidationerrormessage: 'The budget must total 10',
+  });
+  // Recorded: a basic form of a signed-in contact saves another total, because only the page's script checks it.
+  const signedIn = await submission(records);
+  assert.deepEqual(await signedIn.failure({ sum1: 3, sum2: 3, sum3: 3 }), []);
+  assert.equal(signedIn.store.snapshot().tables.sample.length, 1);
+  assert.deepEqual(
+    signedIn.diagnostics.map((entry) => entry.code),
+    ['FORM_CONSTANT_SUM_NOT_CHECKED'],
   );
+  // Not recorded without sign-in: the server keeps the check.
+  const { failure, store } = await submission(records, { roles: [] });
   assert.deepEqual(
     (await failure({ sum1: 3, sum2: 3, sum3: 3 })).map((error) => [error.field, error.code, error.message]),
     [['sum3', 'FormConstantSumInvalid', 'The budget must total 10']],
@@ -444,23 +490,30 @@ test('a rank order scale without ties refuses a repeated rank, and allowing ties
   );
   assert.deepEqual(
     (await failure({ rank1: 1, rank2: 2, rank3: 1 })).map((error) => [error.field, error.code, error.message]),
-    [['rank3', 'FormRankOrderTie', 'Each rank once']],
+    [
+      ['rank1', 'FormRankOrderTie', 'Each rank once'],
+      ['rank3', 'FormRankOrderTie', TIE],
+    ],
   );
   assert.deepEqual(await failure({ rank1: 1, rank2: 2, rank3: 3 }), []);
   const ties = await submission(group(['rank1', 'rank2', 'rank3'], 100000005, 'ranks'));
   assert.deepEqual(await ties.failure({ rank1: 1, rank2: 1, rank3: 1 }), []);
 });
 
+const TIE = "Another response has already been ranked with the same value. Ties aren't permitted.";
+
 // @test-kind unproven: the default copy of the survey group validators and the choice of the first member's bounds are not captured from a hosted site
 test('survey groups without a configured message use a default message', async () => {
-  const sum = await submission(group(['sum1', 'sum2'], 100000003, 'budget', { adx_constantsumminimumtotal: 5 }));
+  const sum = await submission(group(['sum1', 'sum2'], 100000003, 'budget', { adx_constantsumminimumtotal: 5 }), {
+    roles: [],
+  });
   assert.equal((await sum.failure({ sum1: 1, sum2: 1 }))[0].message, 'The total of budget must be at least 5.');
   const picks = await submission(
     group(['pick1', 'pick2'], 100000007, 'choices', { adx_maxmultiplechoiceselectedcount: 1 }),
   );
   assert.equal((await picks.failure({ pick1: true, pick2: true }))[0].message, 'Select at most 1 options for choices.');
   const ranks = await submission(group(['rank1', 'rank2'], 100000004, 'ranks'));
-  assert.equal((await ranks.failure({ rank1: 2, rank2: 2 }))[0].message, 'rank1 and rank2 have the same rank.');
+  assert.equal((await ranks.failure({ rank1: 2, rank2: 2 }))[0].message, TIE);
 });
 
 test('a Geolocation Lookup Validator field saves unvalidated with a hosted-only diagnostic', async () => {

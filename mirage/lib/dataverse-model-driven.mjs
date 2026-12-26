@@ -9,7 +9,7 @@ import { isSecuredField } from './dataverse-fls.mjs';
 import { plainDataObject } from './state-clone.mjs';
 import { immutableFieldRights } from './field-rights.mjs';
 import { Readable } from 'node:stream';
-import { gunzipSync } from 'node:zlib';
+import { decodeContent } from './http-content-encoding.mjs';
 
 function recordCapabilityRights(permits, storage, id) {
   const canRead = permits('read'),
@@ -128,6 +128,8 @@ export function createModelDrivenWebApi({ organization }) {
           environmentId: runtime.environmentId,
           host: hostname,
           clock: runtime.clock,
+          tokenClock: runtime.tokenClock,
+          elapsedClock: runtime.elapsedClock,
           limits: runtime.limits,
         }),
       );
@@ -141,7 +143,13 @@ export function createModelDrivenWebApi({ organization }) {
       user = runtime?.principals.byId(principal?.principalId);
     if (!user) return null;
     try {
-      runtime.principals.authorize({ user, entity, operation, mapping: runtime.store.resolveMapping(entity) });
+      runtime.principals.authorize({
+        user,
+        entity,
+        operation,
+        mapping: runtime.store.resolveMapping(entity),
+        privilegeOnly: true,
+      });
       return null;
     } catch (error) {
       if ([401, 403].includes(error.status)) return error;
@@ -213,8 +221,8 @@ export function createModelDrivenWebApi({ organization }) {
         handlerFor(runtime, hostname)(req, res).catch(reject);
       });
       let payload = Buffer.concat(out.chunks);
-      if (out.headers['content-encoding'] === 'gzip') {
-        payload = gunzipSync(payload);
+      if (out.headers['content-encoding']) {
+        payload = decodeContent(payload, out.headers['content-encoding']);
         delete out.headers['content-encoding'];
       }
       return { status: out.status, headers: out.headers, body: payload.toString('utf8') };
@@ -344,7 +352,8 @@ export function createModelDrivenRecordService({
           entity,
           operation,
           mapping,
-          row: operation === 'create' ? undefined : row,
+          // Whether the table offers a create: the owner of the new row is tested when it is created.
+          ...(operation === 'create' ? { privilegeOnly: true } : { row }),
         });
         return !id || operation === 'create' || Boolean(row);
       } catch (error) {

@@ -933,7 +933,10 @@ function rollupColumnsOf(api, logical, metadata = api.metadataSnapshot?.()) {
   const memo = memoOf(api, metadata);
   if (memo.columns.has(logical)) return memo.columns.get(logical);
   const definitions =
-    api.store.fieldDefinitions(logical, metadata ? (name) => metadata[name]?.fields : api.metadataFields) ?? {};
+    // The catalogue reads the columns of every table: no transaction takes their mappings for it.
+    api.store.fieldDefinitions(logical, metadata ? (name) => metadata[name]?.fields : api.metadataFields, {
+      readOnly: true,
+    }) ?? {};
   const result = {};
   for (const [name, definition] of Object.entries(definitions)) {
     const column = facts(definition);
@@ -1046,7 +1049,7 @@ function competingSourcesOf(api, state, table) {
   if (!memo.competingTargets) {
     memo.competingTargets = new Map();
     for (const parent of polymorphicTargets(api, state)) {
-      if (!api.store.state.mappings?.[parent]) continue;
+      if (!Object.hasOwn(api.store.state.mappings ?? {}, parent)) continue;
       for (const [column, formula] of Object.entries(rollupColumnsOf(api, parent, metadata)))
         addCompetingSources(memo.competingTargets, parent, rollupDetail(api.store, state, parent, column, formula));
     }
@@ -1413,6 +1416,13 @@ function scheduleMass(api, state) {
   if (!api.scheduler?.schedule) return;
   // Tracing: a run with stale columns is a job root (dataverse-async.mjs runJob, kind rollup-mass) whose rows event counts
   // the recalculated columns; a run with nothing stale records nothing.
+  const schedule = () =>
+    api.scheduler.schedule(run, MASS_INTERVAL_MS, {
+      name: MASS_JOB,
+      label: () => MASS_JOB,
+      recurrence: MASS_JOB,
+      again: () => MASS_INTERVAL_MS,
+    });
   const run = async () => {
     state.massHandle = null;
     try {
@@ -1427,9 +1437,9 @@ function scheduleMass(api, state) {
         `ROLLUP_MASS_RECALCULATION_FAILED\u0000${error.message}`,
       );
     }
-    if (!state.closed) state.massHandle = api.scheduler.schedule(run, MASS_INTERVAL_MS, { name: MASS_JOB });
+    if (!state.closed) state.massHandle = schedule();
   };
-  state.massHandle = api.scheduler.schedule(run, MASS_INTERVAL_MS, { name: MASS_JOB });
+  state.massHandle = schedule();
   state.massScheduled = state.massHandle !== null;
 }
 
@@ -1726,6 +1736,14 @@ function install(api, options = {}) {
   api.store.beforeTransactionCommit = state.commitCheck;
   api.store.afterTransactionRollback = state.rollbackCheck;
   targetBaseline(api, state);
+  // Moved dates of the source rows (record-dates.mjs) make a rollup stale as a write of these columns does.
+  state.unsubscribeRestamped = api.store.onRestamped?.((table, columns) => {
+    const sources = rollupsSourcedFrom(api, state, table).filter((source) => readsAnyColumn(source, columns));
+    if (!sources.length) return null;
+    return (before, after) => {
+      for (const parent of parentsOf(api.store, sources, after)) markStale(api, parent);
+    };
+  });
   scheduleMass(api, state);
   /* NOSONAR */ api.recordHooks.add('beforeWrite', (c, mapping, { operation, data, existing }) => {
     const table = mapping.logicalName;
@@ -1838,6 +1856,7 @@ function reset(api) {
 function close(api) {
   const state = stateOf(api);
   state.closed = true;
+  state.unsubscribeRestamped?.();
   if (api.store.beforeRowMembershipChange === state.membershipChange) delete api.store.beforeRowMembershipChange;
   if (api.store.beforeTransactionCommit === state.commitCheck) delete api.store.beforeTransactionCommit;
   if (api.store.afterTransactionRollback === state.rollbackCheck) delete api.store.afterTransactionRollback;

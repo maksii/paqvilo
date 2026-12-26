@@ -33,6 +33,13 @@ test('a frame whose jQuery arrives late requests the blocker image after it and 
     }
     if (url.pathname === '/sentinel.gif') return res.writeHead(204).end();
     res.writeHead(200, { 'content-type': 'text/html' });
+    if (url.pathname === '/plain')
+      return res.end(
+        readiness.decorate('<!doctype html><html><body>Plain document</body></html>', {
+          path: '/plain',
+          jqueryOnly: true,
+        }),
+      );
     if (url.pathname !== '/frame') return res.end('<!doctype html><html><body></body></html>');
     // The sentinel image follows the blocker in the markup: the browser looks ahead for images in document order, so
     // once it asks for the sentinel it has passed any blocker image it would fetch ahead of the parser.
@@ -91,4 +98,8 @@ test('a frame whose jQuery arrives late requests the blocker image after it and 
     diagnostics.map(({ code, ordering }) => ({ code, ordering })),
     [{ code: 'FRAME_LOAD_ORDERING', ordering: 'jquery-ready' }],
   );
+  requested.length = 0;
+  await page.goto(`http://127.0.0.1:${server.address().port}/plain`);
+  assert.ok(!requested.some((path) => path.includes('/__sim/frame-ready/')), JSON.stringify(requested));
+  assert.equal(await page.locator('[data-paqvilo-frame-ready]').count(), 0);
 });

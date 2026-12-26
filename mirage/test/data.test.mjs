@@ -198,7 +198,7 @@ test('Authored cache-refresh FetchXML parenthesized GUIDs identify the same perm
         product: [
           {
             productid: id,
-            name: 'Medicinal Product',
+            name: 'Sample Item',
             owner: 'c1',
             text: '(literal)',
           },
@@ -225,8 +225,8 @@ test('Authored cache-refresh FetchXML parenthesized GUIDs identify the same perm
     // Scoped portal queries default to distinct; project a required identity
     // explicitly rather than depending on an implicit primary key.
     const xml = `<fetch><entity name="product"><attribute name="productid"/><attribute name="name"/><filter><condition attribute="productid" operator="in"><value>${value}</value></condition></filter></entity></fetch>`;
-    assert.deepEqual(store.fetchXml(xml, user).entities, [{ productid: id, name: 'Medicinal Product' }]);
-    assert.equal(store.get('product', value, user).name, 'Medicinal Product');
+    assert.deepEqual(store.fetchXml(xml, user).entities, [{ productid: id, name: 'Sample Item' }]);
+    assert.equal(store.get('product', value, user).name, 'Sample Item');
   }
   assert.equal(store.query('product', { $filter: "text eq 'literal'" }, user).value.length, 0);
   assert.equal(store.query('product', { $filter: "text eq '(literal)'" }, user).value.length, 1);

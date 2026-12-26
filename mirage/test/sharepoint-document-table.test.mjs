@@ -95,6 +95,59 @@ test('with the storage route a regarding read lists the record folder as sharepo
   assert.equal(await count.text(), '-1');
 });
 
+// @test-kind contract: the guide's rule of prvReadSharePointDocument (Solution roles and profiles): a new role has it (recorded 2026-12-24, two runs), and it opens only the documents of a record whose row and location the caller can read; the rows with the integration on are Mirage's own
+test('a new role reads the documents of a record only when it can read the record and its location too', async (t) => {
+  const accessOf = async (fixture) => {
+    const { request, json } = fixture;
+    const [{ businessunitid }] = (await json(await request('GET', '/businessunits?$select=businessunitid'), 200)).value;
+    const unit = { 'businessunitid@odata.bind': `/businessunits(${businessunitid})` };
+    const post = async (path, body, status = 201) => json(await request('POST', path, body), status);
+    const { roleid } = await post('/roles', { name: 'Contoso Clerk', ...unit });
+    const person = { firstname: 'Ada', lastname: 'Clerk', domainname: 'ada@contoso.example', ...unit };
+    const { systemuserid } = await post('/systemusers', person);
+    const link = { '@odata.id': `${fixture.server.origin}/api/data/v9.2/roles(${roleid})` };
+    await post(`/systemusers(${systemuserid})/systemuserroles_association/$ref`, link, 204);
+    const allow = async (name) => {
+      const [row] = (await json(await request('GET', `/privileges?$filter=name eq '${name}'`), 200)).value;
+      const Privileges = [{ PrivilegeId: row.privilegeid, Depth: 'Global', BusinessUnitId: businessunitid }];
+      await post(`/roles(${roleid})/Microsoft.Dynamics.CRM.AddPrivilegesRole`, { Privileges }, 204);
+    };
+    const read = async (query) => {
+      const headers = { MSCRMCallerID: systemuserid };
+      const response = await request('GET', `/sharepointdocuments?$select=fullname${query}`, undefined, headers);
+      const body = await response.json();
+      return [response.status, body.value?.map((row) => row.fullname) ?? body.error.code];
+    };
+    return { allow, read };
+  };
+  const regarding = `&$filter=_regardingobjectid_value eq ${CASE}`;
+  const fixture = await withStorage(t);
+  const sp = fixture.api.sharepoint;
+  const { sharepointdocumentlocationid: id } = await sp.ensureLocation({ logicalName: 'x_case', id: CASE }, {}, ADMIN);
+  await sp.upload(id, { name: 'report.pdf', bytes: Buffer.from('invented bytes') }, ADMIN);
+  for (const order of [
+    ['prvReadx_case', 'prvReadSharePointDocumentLocation'],
+    ['prvReadSharePointDocumentLocation', 'prvReadx_case'],
+  ]) {
+    const { allow, read } = await accessOf(fixture);
+    assert.deepEqual(await read(regarding), [200, []]);
+    await allow(order[0]);
+    assert.deepEqual(await read(regarding), [200, []], order[0]);
+    await allow(order[1]);
+    assert.deepEqual(await read(regarding), [200, ['report.pdf']]);
+    assert.deepEqual(await read(''), [200, []]);
+  }
+
+  // With SharePoint off there is nothing to read.
+  const off = await contractModuleFixture(
+    { after: (callback) => ownedFixture(t).add(callback) },
+    { mappings, tables, extension: EXTENSION, options: {} },
+  );
+  const { read } = await accessOf(off);
+  assert.deepEqual(await read(''), [200, []]);
+  assert.deepEqual(await read(regarding), [400, '0x80071017']);
+});
+
 test('without the storage route the regarding read fails as the platform plug-in does', async (t) => {
   const { request, json } = await contractModuleFixture(
     { after: (callback) => ownedFixture(t).add(callback) },
@@ -143,7 +196,7 @@ test('a wildcard column list refuses any table as 403 90040122', async (t) => {
     path.join(options.sourceDir, 'sitesetting.yml'),
     "- adx_name: Webapi/pqf7_case/fields\n  adx_value: '*'\n",
   );
-  const app = await createSimulator({ ...options, observed: { evidence: 'Invented site without inner errors.' } });
+  const app = await createSimulator({ ...options, observed: {} });
   ownedFixture(t).add(() => app.close());
   const { cookie } = signInHeaders(app, F7_CONTACT, { roles: [F7_ROLE] });
   const response = await fetch(`${app.url}/_api/pqf7_cases(${F7_RECORD})?$select=pqf7_name`, {
@@ -151,7 +204,15 @@ test('a wildcard column list refuses any table as 403 90040122', async (t) => {
   });
   assert.equal(response.status, 403);
   assert.deepEqual(await response.json(), {
-    error: { code: '90040122', message: 'You are unauthorized to process this request.' },
+    error: {
+      code: '90040122',
+      message: 'You are unauthorized to process this request.',
+      innererror: {
+        code: '90040122',
+        message: 'You are unauthorized to process this request.',
+        type: 'WebApiUnAuthorizedAccess',
+      },
+    },
   });
 });
 

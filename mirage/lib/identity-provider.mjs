@@ -26,6 +26,7 @@ import {
 } from './identity-federation.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 import { createOauth1Provider, Oauth1Problem } from './identity-oauth1.mjs';
+import { loopbackName } from './loopback-url.mjs';
 
 /**
  * Local identity provider for the portal's external sign-in. Each runtime starts one on its
@@ -306,11 +307,14 @@ function verifyPkce(entry, verifier) {
         )
         .slice(0, 20),
     );
+  /** The provider with the reply URL that a request states, when it is a registered one: the site has one for each public name. */
+  const replyingTo = (provider, uri) =>
+    provider.redirectUris?.includes(uri) ? { ...provider, redirectUri: uri } : provider;
   /** Like an online provider: an unknown client or unregistered reply URL is never redirected to. */
   const registrationProblem = (provider, params) => {
     if (params.client_id !== provider.clientId)
       return `The client_id "${params.client_id}" is not registered for this provider (expected "${provider.clientId}").`;
-    if (params.redirect_uri !== provider.redirectUri)
+    if (params.redirect_uri !== replyingTo(provider, params.redirect_uri).redirectUri)
       return `The redirect_uri "${params.redirect_uri}" is not the provider's registered reply URL (${provider.redirectUri}).`;
     return null;
   };
@@ -454,7 +458,15 @@ function verifyPkce(entry, verifier) {
   /** This browser's session at the provider (prompt=none, sign-out); the header that sets its cookie. */
   const startSession = (provider, user, sessionIndex = null) => {
     const session = randomBytes(18).toString('base64url');
-    remember(sessions, session, { subject: user.subject, provider: provider.slug, user, sessionIndex, at: clock() });
+    const { slug, redirectUri } = provider;
+    remember(sessions, session, {
+      subject: user.subject,
+      provider: slug,
+      redirectUri,
+      user,
+      sessionIndex,
+      at: clock(),
+    });
     return { 'set-cookie': `${cookieName}=${session}; Path=/; HttpOnly; SameSite=Lax` };
   };
   const chooser = (provider, params, extras, list, query, route = 'oauth2/authorize') /* NOSONAR */ => {
@@ -464,8 +476,8 @@ function verifyPkce(entry, verifier) {
       .map(([key, value]) => `<input type="hidden" name="${escapeHtml(key)}" value="${escapeHtml(value)}">`)
       .join('');
     const action = `/${provider.slug}/${route}`,
-      report = chooserReport(personaCatalog(), list);
-    const parameters = new URLSearchParams(query);
+      parameters = new URLSearchParams(query),
+      report = chooserReport(personaCatalog(parameters), list);
     for (const [key, value] of Object.entries({ ...extras, ...params })) if (value) parameters.set(key, value);
     if (parameters.get('view') === 'picker') return chooserResults(report, parameters, action, chooserWork);
     const policy = siteAdmission(params)
@@ -742,7 +754,7 @@ function verifyPkce(entry, verifier) {
       );
     if (request.destination && request.destination !== ssoUrl(provider))
       throw new FederationProblem('The AuthnRequest is addressed to another endpoint.');
-    if ((request.acs ?? provider.redirectUri) !== provider.redirectUri)
+    if (request.acs && request.acs !== replyingTo(provider, request.acs).redirectUri)
       throw new FederationProblem(
         `The AssertionConsumerServiceURL "${request.acs}" is not the registered reply URL (${provider.redirectUri}).`,
       );
@@ -795,10 +807,11 @@ function verifyPkce(entry, verifier) {
     const user = request.forceAuthn ? null : sessionUser(req, provider);
     return samlAnswer(res, provider, { user, request, relayState, ...(user ? {} : { subStatus: SAML.noPassive }) });
   }
-  async function samlSignOn(req, res, provider, url, unsolicited) {
+  async function samlSignOn(req, res, registered, url, unsolicited) {
     const form = req.method === 'POST' ? await readForm(req) : Object.fromEntries(url.searchParams);
     const relayState = typeof form.RelayState === 'string' && form.RelayState.length <= 1024 ? form.RelayState : '';
-    const request = unsolicited ? null : samlRequestOf(provider, form.SAMLRequest);
+    const request = unsolicited ? null : samlRequestOf(registered, form.SAMLRequest);
+    const provider = replyingTo(registered, request?.acs);
     if (req.method === 'GET' && request?.passive) return samlPassive(req, res, provider, request, relayState);
     const params = {
       redirect_uri: provider.redirectUri,
@@ -835,12 +848,14 @@ function verifyPkce(entry, verifier) {
     const current = sessionCookie(req);
     const entry = sessions.get(current ?? '');
     if (entry?.provider === provider.slug && entry.subject === request.nameId) sessions.delete(current);
+    // The request states no reply URL: the answer goes to the name of the site that this browser signed in to.
+    const { redirectUri } = replyingTo(provider, entry?.redirectUri);
     const { privateKey } = await signingKey();
     const query = signedRedirectQuery(
       'SAMLResponse',
       logoutResponseXml({
         issuer: provider.id,
-        destination: provider.redirectUri,
+        destination: redirectUri,
         inResponseTo: request.id,
         now: clock(),
       }),
@@ -848,7 +863,7 @@ function verifyPkce(entry, verifier) {
       privateKey,
     );
     res.writeHead(302, {
-      location: provider.redirectUri + (provider.redirectUri.includes('?') ? '&' : '?') + query,
+      location: redirectUri + (redirectUri.includes('?') ? '&' : '?') + query,
       'cache-control': 'no-store',
       'set-cookie': `${cookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
     });
@@ -865,7 +880,7 @@ function verifyPkce(entry, verifier) {
         `The wtrealm "${form.wtrealm ?? ''}" is not registered for this provider (expected "${provider.clientId}").`,
       );
     const reply = form.wreply || provider.redirectUri;
-    if (reply !== provider.redirectUri)
+    if (reply !== replyingTo(provider, reply).redirectUri)
       throw new FederationProblem(`The wreply "${reply}" is not the provider's registered reply URL.`);
     const wctx = typeof form.wctx === 'string' && form.wctx.length <= 2048 ? form.wctx : '';
     const whr = typeof form.whr === 'string' ? form.whr.slice(0, 256) : '';
@@ -934,9 +949,9 @@ function verifyPkce(entry, verifier) {
     if (route !== 'oauth/authenticate' || !['GET', 'POST'].includes(req.method))
       return fail(res, 404, 'Unknown identity provider endpoint.');
     const form = req.method === 'POST' ? await readForm(req) : Object.fromEntries(url.searchParams);
-    if (!oauth1.pendingToken(provider, form.oauth_token))
-      return fail(res, 400, 'The request token is unknown, expired or already authorized.');
-    const params = { redirect_uri: provider.redirectUri, prompt: '', acr_values: '', oauth_token: form.oauth_token };
+    const pending = oauth1.pendingToken(provider, form.oauth_token);
+    if (!pending) return fail(res, 400, 'The request token is unknown, expired or already authorized.');
+    const params = { redirect_uri: pending.callback, prompt: '', acr_values: '', oauth_token: form.oauth_token };
     const list = await presetUsers(provider);
     if (req.method === 'GET')
       return respond(res, 200, chooser(provider, params, {}, list, url.searchParams, 'oauth/authenticate'));
@@ -1116,8 +1131,11 @@ function verifyPkce(entry, verifier) {
       });
     return fail(res, 404, 'Unknown identity provider endpoint.');
   }
+  // A page under another name that points at this machine could read the sign-in pages and sign in as a preset user.
+  const answered = async (req, res) =>
+    loopbackName(req.headers.host) ? handle(req, res) : fail(res, 403, 'Invalid Host header.');
   const serve = (req, res) =>
-    handle(req, res).catch((error) => {
+    answered(req, res).catch((error) => {
       if (!res.headersSent) fail(res, error.status ?? 500, error.message);
       else res.end();
     });

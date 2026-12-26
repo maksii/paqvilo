@@ -5,10 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { MODES, b64, routingApi, tempRoot, widgetRef } from './storage-routing-fixture.mjs';
+import { MODES, b64, routingApi, tempRoot } from './storage-routing-fixture.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 
 const NOTE = '77777777-7777-4777-8777-7777777777c1';
+const BLOCK_NOTE = '77777777-7777-4777-8777-7777777777c2';
+const BLOCK_ATTACHMENT = '77777777-7777-4777-8777-7777777777c3';
+const BLOCK_EMAIL = '77777777-7777-4777-8777-7777777777c4';
 const BODY = b64('invented note body '.repeat(40));
 const note = (id = NOTE, documentbody = BODY) => ({
   annotationid: id,
@@ -59,6 +62,11 @@ for (const mode of MODES) {
       assert.equal(stored.documentbody, BODY);
       assert.equal(saved.includes(BODY.slice(0, 40)), true);
     }
+    // The raw value is the stored Base64 text (live list-bg-enhanced c-more note.file, 2026-12-25, two runs).
+    const raw = await h.call('GET', `annotations(${NOTE})/documentbody/$value`);
+    assert.equal(raw.status, 200);
+    assert.equal(raw.headers.get('content-type'), 'text/plain');
+    assert.equal(raw.buffer.toString(), `\ufeff${BODY}`, 'after the byte order mark of every raw value');
     let reads = 0;
     if (h.provider) {
       const get = h.provider.get;
@@ -94,24 +102,42 @@ for (const mode of MODES) {
     assert.deepEqual(await annotationKeys(h), []);
   });
 
+  // @test-kind observation: live operations-actions InitializeAnnotationBlocksUpload.success and CommitAnnotationBlocksUpload.success:
+  // both name the new row itself as Target (its id, filename and mimetype; the fixture declares no regarding navigation), and the
+  // commit declares no FileName parameter ($metadata document.012), so the attachment is sent the same way.
   test(`block-committed notes and attachments store their bytes once and download unchanged ${mode.label}`, async (t) => {
     const h = await routingApi(t, { storage: mode.storage });
-    const blocks = async (kind, chunks, commit) => {
-      const init = await h.call('POST', `Initialize${kind}BlocksUpload`, { Target: widgetRef });
+    const blocks = async (logical, kind, chunks, id, filename, object = {}) => {
+      const Target = {
+        '@odata.type': `Microsoft.Dynamics.CRM.${logical}`,
+        [`${logical}id`]: id,
+        filename,
+        mimetype: 'text/plain',
+        ...object,
+      };
+      const init = await h.call('POST', `Initialize${kind}BlocksUpload`, { Target });
       const token = init.json.FileContinuationToken,
         ids = chunks.map((_, i) => b64(`block-${i}`));
       for (const [i, chunk] of chunks.entries())
         await h.call('POST', 'UploadBlock', { BlockId: ids[i], BlockData: b64(chunk), FileContinuationToken: token });
-      return h.call('POST', `Commit${kind}BlocksUpload`, {
-        Target: widgetRef,
-        BlockList: ids,
-        FileContinuationToken: token,
-        ...commit,
-      });
+      return h.call('POST', `Commit${kind}BlocksUpload`, { Target, BlockList: ids, FileContinuationToken: token });
     };
-    const committedNote = await blocks('Annotation', ['hello ', 'notes'], { FileName: 'notes.txt' });
+    const committedNote = await blocks('annotation', 'Annotation', ['hello ', 'notes'], BLOCK_NOTE, 'notes.txt');
     assert.equal(committedNote.status, 200, JSON.stringify(committedNote.json));
-    const attachment = await blocks('Attachment', ['attached ', 'bytes'], { FileName: 'attached.txt' });
+    // An attachment's Target names its activity, without which the commit is refused (live cov12-writes/1797712228306
+    // writes.r12-note-blocks-update-existing.attachment): a draft email of the fixture.
+    assert.equal((await h.call('POST', 'emails', { activityid: BLOCK_EMAIL, subject: 'carrier' })).status, 204);
+    const attachment = await blocks(
+      'activitymimeattachment',
+      'Attachment',
+      ['attached ', 'bytes'],
+      BLOCK_ATTACHMENT,
+      'attached.txt',
+      {
+        'objectid_activitypointer@odata.bind': `/activitypointers(${BLOCK_EMAIL})`,
+        objecttypecode: 'email',
+      },
+    );
     assert.equal(attachment.status, 200, JSON.stringify(attachment.json));
     const noteId = committedNote.json.AnnotationId,
       attachmentId = attachment.json.ActivityMimeAttachmentId;
@@ -126,7 +152,8 @@ for (const mode of MODES) {
     const stored = row(h, 'activitymimeattachment', attachmentId);
     if (mode.storage) {
       assert.equal(stored.body, null);
-      assert.equal(stored.__blobkey, `annotations/${attachmentId}/1`);
+      // The row's own key; a session that names its row numbers it apart from any stored bytes.
+      assert.match(stored.__blobkey, new RegExp(String.raw`^annotations/${attachmentId}/\d+$`));
     } else assert.equal(stored.body, b64('attached bytes'));
 
     const target = {
@@ -150,7 +177,7 @@ for (const mode of MODES) {
 
     assert.equal((await h.call('DELETE', `activitymimeattachments(${attachmentId})`)).status, 204);
     await h.settle();
-    if (mode.storage) assert.deepEqual(await annotationKeys(h), [`annotations/${noteId}/1`]);
+    if (mode.storage) assert.deepEqual(await annotationKeys(h), [row(h, 'annotation', noteId).__blobkey]);
   });
 }
 

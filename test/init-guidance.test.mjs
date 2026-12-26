@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { prepareProject } from '../lense/project-scaffold.mjs';
@@ -59,8 +60,17 @@ test('the scaffold marker warning runs the check script in the project and names
     'Project scaffold has unfinished markers; run npm run check:scaffold.',
   );
   const elsewhere = scaffoldWarning(directory, path.dirname(directory));
-  assert.ok(elsewhere.includes(` init --check ${directory}.`), elsewhere);
+  // A printed Windows path has slashes: Git Bash changes backslashes.
+  const shown = process.platform === 'win32' ? directory.replaceAll('\\', '/') : directory;
+  assert.ok(elsewhere.includes(` init --check ${shown}.`), elsewhere);
   assert.doesNotMatch(elsewhere, /npm run/);
+  // Editors write a byte order mark into package.json: the project keeps its warning.
+  const manifest = path.join(directory, 'package.json');
+  await fs.writeFile(manifest, '\uFEFF' + (await fs.readFile(manifest, 'utf8')));
+  assert.equal(
+    scaffoldWarning(directory, directory),
+    'Project scaffold has unfinished markers; run npm run check:scaffold.',
+  );
 });
 
 test('init --ready hints run the project scripts from the project folder', async (t) => {
@@ -93,6 +103,39 @@ test('a prompt without a terminal names its own option', async (t) => {
     sites: { portal: { environments: { dev: { url: 'http://127.0.0.1:1' }, test: { url: 'http://127.0.0.1:2' } } } },
   };
   await assert.rejects(pickSiteAndEnv(catalogue, { site: 'portal' }), /e\.g\. --env dev$/);
+  catalogue.sites.portal.defaultEnv = 'test';
+  await assert.rejects(pickSiteAndEnv(catalogue, { site: 'portal' }), /e\.g\. --env test$/);
+});
+
+// @test-kind security: the picker respects the configured default and never prints credentials, URL query values or fragments.
+test('environment selection uses the site default and keeps warnings visible without private URL parts', async (t) => {
+  const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+  t.after(() => (tty ? Object.defineProperty(process.stdin, 'isTTY', tty) : delete process.stdin.isTTY));
+  const output = [];
+  const answers = ['unknown', '', '', '1', 'DeV'];
+  t.mock.method(console, 'log', (line) => output.push(line));
+  t.mock.method(readline, 'createInterface', () => ({
+    question: (prompt) => {
+      output.push(prompt);
+      return answers.shift();
+    },
+    close() {},
+  }));
+  const environments = {
+    live: { url: 'http://127.0.0.1:8801/portal/?private=value#fragment', caution: true },
+    dev: { url: 'http://invented@127.0.0.1:8802/' },
+  };
+  const catalogue = { sites: { portal: { defaultEnv: 'dev', environments } } };
+  const pick = (env) => pickSiteAndEnv(catalogue, {}, { site: 'portal', env });
+  assert.equal((await pick()).env, 'dev');
+  assert.equal((await pick('live')).env, 'live');
+  assert.equal((await pick()).env, 'live');
+  assert.equal((await pick('live')).env, 'dev');
+  const text = output.join('\n');
+  assert.match(text, /"unknown" is not in the list/);
+  assert.match(text, /127\.0\.0\.1:8801\/portal\/\?\[redacted\].*CAUTION: real data/);
+  assert.doesNotMatch(text, /private|fragment|invented/);
 });
 
 test('init --check reports an inherited solutionRoots warning at its defaults key', async (t) => {

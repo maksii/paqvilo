@@ -1,3 +1,4 @@
+// @test-kind contract+security: the local resolver binds only references, enforces principal and version checks and keeps values out of metadata.
 // Secret resolver: Key Vault reference forms, every status, the fail-closed allow list, versions, expiry with a fixed
 // clock, and that values never reach describe(), diagnostics or JSON.
 import test from 'node:test';
@@ -55,6 +56,29 @@ test('resolve answers the value to an allowed principal through either form', as
   }
 });
 
+// @test-kind compatibility: Microsoft Learn Azure Key Vault keys, secrets and certificates overview, case-insensitive object identifiers.
+test('Key Vault version comparisons ignore case for both identifier forms', async () => {
+  const version = 'abcd0123456789efabcd0123456789ef';
+  const { secrets } = resolver(entry({ versions: { current: version } }));
+  for (const reference of [ARM, URI]) {
+    const answer = await secrets.resolve(reference + '/' + version.toUpperCase(), { principalId: ALLOWED });
+    assert.equal(answer.status, 'resolved');
+    assert.equal(answer.value, VALUE);
+  }
+});
+
+// @test-kind security: only a Key Vault identifier may enter diagnostics and effective variable metadata.
+test('invalid references are absent from metadata and diagnostics', async () => {
+  const { secrets, diagnostics } = resolver(entry());
+  for (const reference of [VALUE, ARM + '?sample=' + VALUE, URI.replace('fx-vault', VALUE + '@fx-vault')]) {
+    assert.equal(parseSecretReference(reference), null);
+    const effective = effectiveEnvironmentVariables(state(), { overrides: { fx_Key: reference } });
+    assert.equal(effective.fx_key.reference, null);
+    await secrets.resolve(reference, { principalId: ALLOWED });
+    assert.doesNotMatch(JSON.stringify(diagnostics), new RegExp(VALUE));
+  }
+});
+
 test('the allow list fails closed: absent or not listing the principal is denied', async () => {
   assert.equal((await resolver(entry()).secrets.resolve(URI, { principalId: OTHER })).status, 'denied');
   assert.equal((await resolver(entry()).secrets.resolve(URI, {})).status, 'denied');
@@ -78,6 +102,9 @@ test('unbound, disabled, missing and expired answer their status with a reason a
     assert.equal(typeof answer.reason, 'string');
     assert.equal('value' in answer, false);
   }
+  const { secrets: expired } = resolver(entry({ expiresOn: '2026-10-21T00:00:00Z' }));
+  assert.equal((await expired.resolve(URI, { principalId: ALLOWED, expired: true })).value, VALUE);
+  assert.equal((await expired.resolve(URI, { principalId: OTHER, expired: true })).status, 'denied');
   const later = resolver(entry({ expiresOn: '2026-10-23T00:00:00Z' }));
   assert.equal((await later.secrets.resolve(URI, { principalId: ALLOWED })).expiresOn, '2026-10-23T00:00:00.000Z');
 });

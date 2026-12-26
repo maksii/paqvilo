@@ -17,6 +17,9 @@ using System.Web.Script.Serialization;
 #endif
 using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Query;
+#if PAQVILO_WORKFLOW
+using Microsoft.Xrm.Sdk.Workflow;
+#endif
 
 #if !PAQVILO_CORECLR
 // The sandbox worker targets .NET Framework 4.7 or later: ServicePointManager.SecurityProtocol is SystemDefault there
@@ -38,7 +41,7 @@ public static class PaqviloPluginHost {
 
  // Callbacks are accepted from any thread the plug-in starts (native sandbox pq.p.5 Thread.Join and pq.p.6 Task.Run complete
  // nested SDK calls); a handle used after its invocation returned has expired.
- sealed class InvocationLease {public readonly Dictionary<string,object> Context;public readonly string Id;readonly Dictionary<Exception,int> CallbackErrors=new Dictionary<Exception,int>();volatile bool Closed;public InvocationLease(Dictionary<string,object> context,string id){Context=context;Id=id;}public void Check(){if(Closed)throw Unsupported("The CLR invocation has completed; its retained service or context handle has expired.");}public bool IsClosed{get{return Closed;}}public void NoteError(Exception error,int code){lock(CallbackErrors)CallbackErrors[error]=code;}public bool TryError(Exception error,out int code){lock(CallbackErrors)return CallbackErrors.TryGetValue(error,out code);}public void Close(){Closed=true;ReleaseCalls(this);}}
+ sealed class InvocationLease {public Assembly Plugin;public readonly Dictionary<string,object> Context;public readonly string Id;readonly Dictionary<Exception,int> CallbackErrors=new Dictionary<Exception,int>();volatile bool Closed;public InvocationLease(Dictionary<string,object> context,string id){Context=context;Id=id;}public void Check(){if(Closed)throw Unsupported("The CLR invocation has completed; its retained service or context handle has expired.");}public bool IsClosed{get{return Closed;}}public void NoteError(Exception error,int code){lock(CallbackErrors)CallbackErrors[error]=code;}public bool TryError(Exception error,out int code){lock(CallbackErrors)return CallbackErrors.TryGetValue(error,out code);}public void Close(){Closed=true;ReleaseCalls(this);}}
  // An SDK callback waits for the answer the protocol reader routes to it by call number, so concurrent callers queue.
  sealed class PendingCall {public readonly InvocationLease Lease;public readonly ManualResetEventSlim Done=new ManualResetEventSlim(false);public Dictionary<string,object> Answer;public PendingCall(InvocationLease lease){Lease=lease;}}
  static readonly Dictionary<long,PendingCall> Calls=new Dictionary<long,PendingCall>();static long NextCall;
@@ -135,6 +138,8 @@ public static class PaqviloPluginHost {
   public override Type ResolveName(string typeName,string typeNamespace,Type declaredType,System.Runtime.Serialization.DataContractResolver knownTypeResolver){var known=knownTypeResolver.ResolveName(typeName,typeNamespace,declaredType,null);if(known!=null)return known;var contracts=Contracts??(Contracts=Build());Type type;if(contracts.TryGetValue(typeNamespace+"|"+typeName,out type))return type;if(typeName.StartsWith("ArrayOf",StringComparison.Ordinal)){if(typeNamespace=="http://schemas.microsoft.com/2003/10/Serialization/Arrays"){switch(typeName){case "ArrayOfstring":return typeof(string[]);case "ArrayOfint":return typeof(int[]);case "ArrayOfguid":return typeof(Guid[]);case "ArrayOflong":return typeof(long[]);case "ArrayOfboolean":return typeof(bool[]);}}var element=ResolveName(typeName.Substring(7),typeNamespace,null,knownTypeResolver);if(element!=null)return element.MakeArrayType();}return null;}
   public override bool TryResolveType(Type type,Type declaredType,System.Runtime.Serialization.DataContractResolver knownTypeResolver,out System.Xml.XmlDictionaryString typeName,out System.Xml.XmlDictionaryString typeNamespace){return knownTypeResolver.TryResolveType(type,declaredType,null,out typeName,out typeNamespace);}
  }
+ // The PluginHttpStatusCode a plug-in gives its exception; an older SDK has none.
+ static object HttpStatus(InvalidPluginExecutionException cause){var status=Optional(cause,"HttpStatus");return status==null?null:(object)Convert.ToInt32(status);}
  static object Optional(object value,string property){var p=value.GetType().GetProperty(property);return p==null?null:p.GetValue(value,null);}
  static void SetOptional(object value,string property,object setting){if(setting==null)return;var p=value.GetType().GetProperty(property);if(p==null)throw Unsupported("Installed SDK lacks "+property+".");p.SetValue(value,setting,null);}
  static ColumnSet Columns(object value){if(value==null)return null;var m=Map(value);var columns=Convert.ToBoolean(Get(m,"allColumns",false))?new ColumnSet(true):new ColumnSet(Array(Get(m,"columns")).Select(v=>Convert.ToString(v)).ToArray());var expressions=Array(Get(m,"attributeExpressions")).ToArray();if(expressions.Length>0){var list=Optional(columns,"AttributeExpressions") as IList;if(list==null)throw Unsupported("Installed SDK lacks ColumnSet.AttributeExpressions.");foreach(var item in expressions)list.Add(Decode(item));}return columns;}
@@ -200,7 +205,7 @@ public static class PaqviloPluginHost {
  // installed SDK, so interface checks behave as they do online; the concrete type is local (native
  // CDSRunTime.Sandbox.Contract.GrpcSandboxPluginExecutionContext), so GetType names differ.
  static object ContextProxy(Dictionary<string,object> context,InvocationLease lease=null){return new LocalContext(context,lease);}
- sealed class LocalContext:
+ class LocalContext:
 #if PAQVILO_CONTEXT7
   IPluginExecutionContext7
 #else
@@ -252,6 +257,43 @@ public static class PaqviloPluginHost {
   public bool IsApplicationUser{get{return V<bool>("IsApplicationUser");}}
 #endif
  }
+#if PAQVILO_WORKFLOW
+ sealed class WorkflowContext:LocalContext,IWorkflowContext {
+  internal WorkflowContext(Dictionary<string,object> data,InvocationLease lease):base(data,lease){}
+  public string StageName {get{return Stage==20?"PreOperation":"PostOperation";}}
+  public int WorkflowCategory {get{Lease.Check();return 0;}}
+  public int WorkflowMode {get{Lease.Check();return 1-Mode;}}
+  IWorkflowContext IWorkflowContext.ParentContext {get{Lease.Check();return null;}}
+ }
+
+ // The trigger supplies a registered type and bound values only. Neither XAML nor VB is loaded by the worker.
+ static void RunActivity(Type type,Dictionary<string,object> context,InvocationLease lease) {
+  if(!typeof(System.Activities.CodeActivity).IsAssignableFrom(type))throw Unsupported("The registered type is not a CodeActivity.");
+  var activity=(System.Activities.CodeActivity)Activator.CreateInstance(type);
+  var invoker=new System.Activities.WorkflowInvoker(activity);
+  invoker.Extensions.Add(new WorkflowContext(context,lease));
+  invoker.Extensions.Add(new LocalServiceFactory(lease));
+  invoker.Extensions.Add(new LocalTracing(lease));
+  var inputs=new Dictionary<string,object>();
+  foreach(var pair in (ParameterCollection)context["InputParameters"]) {
+   var property=type.GetProperty(pair.Key);
+   if(property==null || !typeof(System.Activities.InArgument).IsAssignableFrom(property.PropertyType))
+    throw Unsupported("Unknown CodeActivity input "+pair.Key);
+   var argumentType=property.PropertyType.GetGenericArguments()[0];
+   var value=pair.Value;
+   if(value!=null && !argumentType.IsInstanceOfType(value)){
+    if(argumentType==typeof(Guid))value=Guid.Parse((string)value);
+    else if(argumentType==typeof(Money))value=new Money(Convert.ToDecimal(value,CultureInfo.InvariantCulture));
+    else if(argumentType==typeof(OptionSetValue))value=new OptionSetValue(Convert.ToInt32(value,CultureInfo.InvariantCulture));
+    else if(argumentType==typeof(DateTime))value=DateTime.Parse((string)value,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);
+    else value=Convert.ChangeType(value,argumentType,CultureInfo.InvariantCulture);
+   }
+   inputs.Add(pair.Key,value);
+  }
+  var outputs=(ParameterCollection)context["OutputParameters"];
+  foreach(var pair in invoker.Invoke(inputs))outputs[pair.Key]=pair.Value;
+ }
+#endif
  sealed class Services:IServiceProvider {
   readonly Dictionary<string,object> Context;readonly InvocationLease Lease;
   public Services(Dictionary<string,object> context,InvocationLease lease){Context=context;Lease=lease;}
@@ -359,10 +401,12 @@ public static class PaqviloPluginHost {
 #endif
  {
   readonly InvocationLease Lease;public LocalServiceFactory(InvocationLease lease){Lease=lease;}
+  // The assembly of the early-bound classes a service created afterwards answers with; unset, the plug-in assembly when it
+  // carries ProxyTypesAssemblyAttribute.
   public Assembly ProxyTypesAssembly{get;set;}
-  public IOrganizationService CreateOrganizationService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId);}
+  public IOrganizationService CreateOrganizationService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId,ProxyTypes.Of(ProxyTypesAssembly,Lease.Plugin));}
 #if PAQVILO_CONTEXT7
-  public IClusterService CreateClusterService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId);}
+  public IClusterService CreateClusterService(Guid? userId){Lease.Check();return new LocalOrganizationService(Lease,userId,ProxyTypes.Of(ProxyTypesAssembly,Lease.Plugin));}
 #endif
   // Posts the execution context to the registered service endpoint (Azure-aware plug-in) and returns its answer.
   public string Execute(EntityReference serviceEndpoint,IExecutionContext context){Lease.Check();if(serviceEndpoint==null||context==null)throw new ArgumentNullException(serviceEndpoint==null?"serviceEndpoint":"context");return (string)Rpc(Lease,"IServiceEndpointNotificationService.Execute",new object[]{serviceEndpoint,RemoteContextJson(context)},null);}
@@ -378,14 +422,50 @@ public static class PaqviloPluginHost {
   }
   public void Dispose(){}
  }
+ // The early-bound table classes of one assembly (pac modelbuilder, CrmSvcUtil). The rows an organization service answers
+ // become instances of them, as Entity.ToEntity<T> builds one, so that LINQ over a generated class and a cast work. The
+ // execution context stays late-bound (Learn, Write a plug-in). A table without a class stays Entity.
+ sealed class ProxyTypes {
+  static readonly Dictionary<Assembly,ProxyTypes> Known=new Dictionary<Assembly,ProxyTypes>();
+  readonly Dictionary<string,Func<Entity,Entity>> Classes=new Dictionary<string,Func<Entity,Entity>>(StringComparer.Ordinal);
+  public static ProxyTypes Of(Assembly configured,Assembly plugin){
+   var assembly=configured??(plugin!=null&&plugin.IsDefined(typeof(Microsoft.Xrm.Sdk.Client.ProxyTypesAssemblyAttribute),false)?plugin:null);if(assembly==null)return null;
+   lock(Known){ProxyTypes known;if(!Known.TryGetValue(assembly,out known))Known[assembly]=known=new ProxyTypes(assembly);return known;}
+  }
+  ProxyTypes(Assembly assembly){
+   Type[] types;try{types=assembly.GetTypes();}catch(ReflectionTypeLoadException error){types=error.Types.Where(t=>t!=null).ToArray();}
+   var convert=typeof(Entity).GetMethod("ToEntity");
+   foreach(var type in types){
+    if(type.IsAbstract||type.ContainsGenericParameters||!type.IsSubclassOf(typeof(Entity))||type.GetConstructor(Type.EmptyTypes)==null)continue;
+    var name=type.GetCustomAttributes(typeof(Microsoft.Xrm.Sdk.Client.EntityLogicalNameAttribute),false).Cast<Microsoft.Xrm.Sdk.Client.EntityLogicalNameAttribute>().Select(a=>a.LogicalName).FirstOrDefault();
+    if(String.IsNullOrEmpty(name)||Classes.ContainsKey(name))continue;
+    Classes[name]=(Func<Entity,Entity>)Delegate.CreateDelegate(typeof(Func<Entity,Entity>),convert.MakeGenericMethod(type));
+   }
+  }
+  public object Typed(object value){
+   var row=value as Entity;if(row!=null)return Row(row);
+   var rows=value as EntityCollection;if(rows!=null){for(var i=0;i<rows.Entities.Count;i++)rows.Entities[i]=Row(rows.Entities[i]);return rows;}
+   var response=value as OrganizationResponse;if(response!=null){foreach(var key in response.Results.Keys.ToArray())response.Results[key]=Typed(response.Results[key]);return response;}
+   var items=value as ExecuteMultipleResponseItemCollection;if(items!=null){foreach(var item in items)Typed(item.Response);return items;}
+   var responses=value as OrganizationResponseCollection;if(responses!=null){foreach(var item in responses)Typed(item);return responses;}
+   return value;
+  }
+  // The rows inside a row too: generated properties cast its related rows and its row lists.
+  Entity Row(Entity row){
+   if(row==null)return null;
+   foreach(var related in row.RelatedEntities)Typed(related.Value);
+   foreach(var attribute in row.Attributes)if(attribute.Value is EntityCollection)Typed(attribute.Value);
+   Func<Entity,Entity> convert;return Classes.TryGetValue(row.LogicalName??"",out convert)?convert(row):row;
+  }
+ }
  sealed class LocalOrganizationService:IOrganizationService
 #if PAQVILO_CONTEXT7
   ,IClusterService
 #endif
  {
-  readonly InvocationLease Lease;readonly Guid? User;
-  public LocalOrganizationService(InvocationLease lease,Guid? user){Lease=lease;User=user;}
-  object Call(string method,object[] args){return Rpc(Lease,method,args,User);}
+  readonly InvocationLease Lease;readonly Guid? User;readonly ProxyTypes Proxies;
+  public LocalOrganizationService(InvocationLease lease,Guid? user,ProxyTypes proxies){Lease=lease;User=user;Proxies=proxies;}
+  object Call(string method,object[] args){var answer=Rpc(Lease,method,args,User);return Proxies==null?answer:Proxies.Typed(answer);}
   public Guid Create(Entity entity){return (Guid)Call("Create",new object[]{entity});}
   public Entity Retrieve(string entityName,Guid id,ColumnSet columnSet){return (Entity)Call("Retrieve",new object[]{entityName,id,columnSet});}
   public void Update(Entity entity){Call("Update",new object[]{entity});}
@@ -430,8 +510,66 @@ public static class PaqviloPluginHost {
  static readonly Dictionary<string,Assembly> Plugins=new Dictionary<string,Assembly>(StringComparer.Ordinal);
  static Assembly LoadPlugin(string file){var full=Path.GetFullPath(file);lock(Plugins){Assembly loaded;if(!Plugins.TryGetValue(full,out loaded))Plugins[full]=loaded=new PluginLoadContext().LoadFromAssemblyPath(full);return loaded;}}
 #else
- static Assembly LoadPlugin(string file){return Assembly.LoadFrom(file);}
+ // UnsafeLoadFrom: LoadFrom refuses a file on a share whose server name has a dot, which Windows counts as the Internet.
+ // The file is a verified copy of an assembly the project already trusts.
+ static Assembly LoadPlugin(string file){return Assembly.UnsafeLoadFrom(file);}
 #endif
+ // The simple names of the assemblies of a pluginSandboxAssemblies folder: a reference to one binds its exact version only.
+ static volatile string[] ExactVersions=new string[0];
+ // The simple names of the files a plug-in package supplies: a reference to one binds it whatever its version is.
+ static volatile string[] AnyVersions=new string[0];
+ // The sandbox takes the file <assembly name>.dll beside the plug-in and ignores the version, also for a strong name and a
+ // reference that is newer than the file (recorded 2026-12-23, two runs). .NET Framework binds a strong-named reference to its
+ // exact version, and modern .NET refuses a file that is older than the reference. Any other file the host supplies (the SDK
+ // among them) serves older references only: how the sandbox answers a newer one was not recorded.
+ // This event is raised only for a reference .NET could not bind itself. On .NET Framework a configuration file applies before
+ // it. The host's own (plugin-clr.mjs writeSdkRedirects) names the SDK only: a redirect of every assembly would put a package's
+ // System.Net.Http, which can have its own transport, in place of the one the HTTP check covers.
+ //
+ // A file of the package also wins over a handler of the plug-in that is there already: the sandbox asks the handler only for
+ // an assembly the package does not have (recorded 2026-12-24, two runs: the package's file older or newer than the copy).
+ // For any other file the host is the last resort: a plug-in that embeds an assembly keeps getting that copy.
+ // .NET asks the handlers in the order they were added, and a plug-in can add one at any time, so each one is asked from
+ // here first. Only the field of the event lists them.
+#if PAQVILO_CORECLR
+ static readonly FieldInfo Handlers=typeof(System.Runtime.Loader.AssemblyLoadContext).GetField("AssemblyResolve",BindingFlags.NonPublic|BindingFlags.Static);
+#else
+ static readonly FieldInfo Handlers=typeof(AppDomain).GetField("_AssemblyResolve",BindingFlags.NonPublic|BindingFlags.Instance);
+#endif
+ static readonly ResolveEventHandler LastResort=ResolveSupplied;
+ static Assembly ResolveSupplied(object sender,ResolveEventArgs request){
+  var packaged=Packaged(request.Name);if(packaged!=null)return packaged;
+  try{foreach(ResolveEventHandler handler in ((Delegate)Handlers.GetValue(AppDomain.CurrentDomain)).GetInvocationList()){var own=handler==LastResort?null:handler(sender,request);if(own!=null)return own;}}
+  // As in .NET Framework, no other handler is asked after one that throws, and its exception is the reason of the failure.
+  catch(Exception){var supplied=Supplied(request.Name);if(supplied==null)throw;return supplied;}
+  return Supplied(request.Name);
+ }
+ static Assembly Packaged(string name){
+  AssemblyName wanted;try{wanted=new AssemblyName(name);}catch(Exception){return null;}
+  if(!Listed(AnyVersions,wanted))return null;
+  // The plug-in may still have a copy of a file whose path is too long for .NET Framework.
+  try{return Supplied(name);}catch(DependencyPathTooLong){return null;}
+ }
+ static bool Listed(string[] names,AssemblyName wanted){return names.Contains(wanted.Name,StringComparer.OrdinalIgnoreCase);}
+ static Assembly Supplied(string name){
+  // Type.GetType and Assembly.Load take any text. The host has no file for one that is no assembly name or no file name.
+  AssemblyName wanted;try{wanted=new AssemblyName(name);}catch(Exception){return null;}
+  if(wanted.Name.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return null;
+  var file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,wanted.Name+".dll");AssemblyName found;
+#if !PAQVILO_CORECLR
+  // .NET Framework finds no assembly at a path of 260 characters or more. Only a reference that is used gets here.
+  if(file.Length>=260&&Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory).Contains(file,StringComparer.OrdinalIgnoreCase))throw new DependencyPathTooLong("Could not load "+wanted.Name+".dll: its path is "+file.Length+" characters long. Use a shorter project or cache path.");
+#endif
+  if(wanted.Version==null||Listed(ExactVersions,wanted))return null;
+  try{found=AssemblyName.GetAssemblyName(file);}catch(Exception){return null;}
+  // The same version again is the load below that failed: it must not start another one.
+  if(found.Version==wanted.Version||found.Version<wanted.Version&&!Listed(AnyVersions,wanted)||Token(found)!=Token(wanted))return null;
+  // After a null reference in a handler, a caught one included, .NET Framework ignores the answer. Another exception that is
+  // thrown and caught lifts that.
+  try{throw new FileNotFoundException();}catch(FileNotFoundException){}
+  return Assembly.Load(found);
+ }
+ static string Token(AssemblyName name){return BitConverter.ToString(name.GetPublicKeyToken()??new byte[0]);}
  static EntityImageCollection Images(object value){var result=new EntityImageCollection();foreach(var pair in Map(value))result[pair.Key]=(Entity)Decode(pair.Value);return result;}
  public static int Main(string[] args){
   // A trailing `--label <text>` names the host in a debugger's process picker; the host ignores its value.
@@ -452,11 +590,24 @@ public static class PaqviloPluginHost {
   System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 #endif
   Input=new StreamReader(Console.OpenStandardInput(),new System.Text.UTF8Encoding(false));Output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));Console.SetOut(TextWriter.Null);Console.SetError(TextWriter.Null);
-  SandboxCulture();Send(new {kind="ready"});
+  AppDomain.CurrentDomain.AssemblyResolve+=LastResort;
+#if PAQVILO_CORECLR
+  AppDomain.CurrentDomain.FirstChanceException+=WordNotFound;
+#endif
+  SandboxCulture();InstallOutboundPolicy();SequentialGuids();Send(new {kind="ready"});
   // The reader routes SDK answers to their waiting callers and runs every invocation on its own thread, so a nested Execute
   // enters this process while its caller waits in an SDK call (native depth: nested steps run on the same worker process).
   // Exit, not return: a foreground thread the plug-in started would keep the process alive after Main returns.
   while(true){var line=Input.ReadLine();if(line==null)Environment.Exit(0);var message=Map(Json.DeserializeObject(line));if(Str(message,"kind")=="rpc-answer"){Answer(message);continue;}new Thread(()=>ExecuteLine(message)){IsBackground=true}.Start();}
+ }
+ // OrganizationServiceContext.SaveChanges gives a new row without an id one from rpcrt4.dll, which only Windows has. The
+ // SDK asks its own delegate first when one is set. An SDK without that field keeps the native call.
+ static void SequentialGuids(){
+#if PAQVILO_CORECLR
+  if(OperatingSystem.IsWindows())return;
+  var source=typeof(Microsoft.Xrm.Sdk.Client.OrganizationServiceContext).GetField("SequentialGuidOverride",BindingFlags.NonPublic|BindingFlags.Static);
+  if(source!=null&&typeof(Delegate).IsAssignableFrom(source.FieldType)&&source.GetValue(null)==null)source.SetValue(null,Delegate.CreateDelegate(source.FieldType,typeof(Guid).GetMethod("NewGuid"),false));
+#endif
  }
  // The online sandbox runs plug-ins in en-US and UTC (native sandbox body.sandbox, both captures: culture and uiCulture en-US,
  // timeZone UTC, utcOffsetMinutes 0). Threads the plug-in starts inherit the default cultures.
@@ -577,15 +728,187 @@ public static class PaqviloPluginHost {
  static void PinUtc(){const BindingFlags S=BindingFlags.NonPublic|BindingFlags.Static,I=BindingFlags.NonPublic|BindingFlags.Instance;var cached=typeof(TimeZoneInfo).GetField("s_cachedData",S);var data=cached==null?null:cached.GetValue(null);var type=data==null?null:data.GetType();var local=type==null?null:type.GetField("m_localTimeZone",I);var year=type==null?null:type.GetField("m_oneYearLocalFromUtc",I);var rule=typeof(TimeZoneInfo).GetNestedType("OffsetAndRule",BindingFlags.NonPublic);var zone=typeof(TimeZone).GetField("currentTimeZone",S);if(local==null||year==null||rule==null||zone==null)throw new InvalidOperationException("The CLR host cannot pin the sandbox time zone to UTC on this .NET Framework.");lock(data){local.SetValue(data,TimeZoneInfo.Utc);year.SetValue(data,Activator.CreateInstance(rule,I|BindingFlags.Public,null,new object[]{DateTime.UtcNow.Year,TimeSpan.Zero,null},null));}zone.SetValue(null,new UtcZone());if(TimeZoneInfo.Local.Id!="UTC"||TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow)!=TimeSpan.Zero||(DateTime.Now-DateTime.UtcNow).Duration()>TimeSpan.FromMinutes(1)||TimeZone.CurrentTimeZone.GetUtcOffset(DateTime.Now)!=TimeSpan.Zero)throw new InvalidOperationException("The CLR host time zone is not UTC.");}
 #endif
  sealed class UtcZone:TimeZone {public override string StandardName{get{return TimeZoneInfo.Utc.StandardName;}}public override string DaylightName{get{return TimeZoneInfo.Utc.DaylightName;}}public override DaylightTime GetDaylightChanges(int year){return new DaylightTime(DateTime.MinValue,DateTime.MinValue,TimeSpan.Zero);}public override TimeSpan GetUtcOffset(DateTime time){return TimeSpan.Zero;}}
+ // The listener and proxy are process-wide. Each invocation supplies its own rules to the executing thread
+ // and the async work that inherits its ExecutionContext, including nested calls into a pooled host.
+ static readonly AsyncLocal<OutboundPolicy> Outbound=new AsyncLocal<OutboundPolicy>();
+ sealed class OutboundPolicy {
+  public readonly string InvocationId;
+  readonly KeyValuePair<string,string>[] Rules;
+  public OutboundPolicy(string id,object rules){
+   InvocationId=id;
+   Rules=Array(rules).Select(Map).Select(rule=>new KeyValuePair<string,string>(Str(rule,"from"),Str(rule,"to"))).ToArray();
+  }
+  public Uri Rewrite(Uri request){
+   foreach(var rule in Rules)if(request.AbsoluteUri.StartsWith(rule.Key,StringComparison.Ordinal))
+    return new Uri(rule.Value+request.AbsoluteUri.Substring(rule.Key.Length),UriKind.Absolute);
+   return request;
+  }
+ }
+ static Uri LocalDestination(Uri request,bool rewrite){
+  var policy=Outbound.Value;
+  var destination=rewrite&&policy!=null?policy.Rewrite(request):request;
+  // No name resolution and no system HTTP proxy. Check the final URI, even for a configured rewrite.
+  if((destination.Scheme=="http"||destination.Scheme=="https")&&
+    (destination.Host=="localhost"||destination.Host=="[::1]"||
+     (destination.HostNameType==UriHostNameType.IPv4&&destination.Host.StartsWith("127.",StringComparison.Ordinal))))return destination;
+  string message="CLR plug-in HTTP permits loopback only. Refused "+request.Scheme+"://"+request.Authority+request.AbsolutePath;
+  // Framework may follow a redirect without its ExecutionContext. The pool routes an untagged diagnostic
+  // only if one invocation is in flight. A missing context never enables rewrites.
+  Send(new {kind="outbound-denied",invocationId=policy==null?null:policy.InvocationId,message=message});
+  throw new InvalidOperationException(message);
+ }
+ sealed class LoopbackProxy:System.Net.IWebProxy {
+#if !PAQVILO_CORECLR
+  readonly object RewriteGate=new object();
+#endif
+  public System.Net.ICredentials Credentials{get;set;}
+  public Uri GetProxy(Uri request){IsBypassed(request);return request;}
+  public bool IsBypassed(Uri request){
+#if PAQVILO_CORECLR
+   // Also refuse external requests if HTTP diagnostics are disabled.
+   LocalDestination(request,false);
+#else
+   // Framework HttpClient creates HttpWebRequest directly, bypassing WebRequest.RegisterPrefix. Both use
+   // ServicePointManager's proxy decision before DNS. Its hook exposes only the existing destination Uri.
+   lock(RewriteGate){
+    var local=LocalDestination(request,true);
+    if(!Object.ReferenceEquals(local,request)){
+     var replace=typeof(Uri).GetMethod("CreateThisFromUri",BindingFlags.Instance|BindingFlags.NonPublic);
+     if(replace==null)throw new InvalidOperationException("This .NET Framework cannot rewrite plug-in HTTP requests.");
+     replace.Invoke(request,new object[]{local});
+     LocalDestination(request,false);
+     if(request.AbsoluteUri!=local.AbsoluteUri)throw new InvalidOperationException("The CLR HTTP rewrite failed.");
+    }
+   }
+#endif
+   return true;
+  }
+ }
+#if PAQVILO_CORECLR
+ // SocketsHttpHandler emits Start before selecting a connection, also for automatic redirects and HttpWebRequest.
+ sealed class HttpObserver:IObserver<DiagnosticListener>,IObserver<KeyValuePair<string,object>> {
+  public void OnNext(DiagnosticListener listener){
+   if(listener.Name=="HttpHandlerDiagnosticListener")listener.Subscribe(this);
+  }
+  public void OnNext(KeyValuePair<string,object> entry){
+   if(entry.Key!="System.Net.Http.HttpRequestOut.Start")return;
+   var request=(System.Net.Http.HttpRequestMessage)entry.Value.GetType().GetProperty("Request").GetValue(entry.Value);
+   request.RequestUri=LocalDestination(request.RequestUri,true);
+  }
+  public void OnCompleted(){}
+  public void OnError(Exception error){}
+ }
+#else
+ // The default proxy is not asked when a plug-in sets its own proxy or none. Whatever its proxy, HttpWebRequest (also below
+ // HttpClient and WebClient) takes a connection group from its ServicePoint before it resolves a name or connects, so the
+ // check is there. The address of a ServicePoint is the host of the connection: the destination, or the custom proxy.
+ // Looking up a ServicePoint to change its settings sends nothing and stays allowed. .NET Framework has no public event
+ // for this; the System.Diagnostics.DiagnosticSource package observes requests through the same two fields.
+ static FieldInfo ConnectionGroupTable;
+ static FieldInfo TableField(Type type,string name,BindingFlags scope){
+  var field=type.GetField(name,BindingFlags.NonPublic|scope);
+  if(field==null||field.FieldType!=typeof(Hashtable))throw new InvalidOperationException("The CLR host cannot limit plug-in HTTP to loopback: this .NET Framework has no "+type.Name+"."+name+".");
+  return field;
+ }
+ // Passes every call on to the table it replaces, which can already be the replacement of a diagnostics package.
+ class TableView:Hashtable,IEnumerable {
+  readonly Hashtable Inner;
+  protected TableView(Hashtable inner){Inner=inner;}
+  public override int Count{get{return Inner.Count;}}
+  public override bool IsReadOnly{get{return Inner.IsReadOnly;}}
+  public override bool IsFixedSize{get{return Inner.IsFixedSize;}}
+  public override bool IsSynchronized{get{return Inner.IsSynchronized;}}
+  public override object SyncRoot{get{return Inner.SyncRoot;}}
+  public override ICollection Keys{get{return Inner.Keys;}}
+  public override ICollection Values{get{return Inner.Values;}}
+  public override object this[object key]{get{return Inner[key];}set{Inner[key]=value;}}
+  public override void Add(object key,object value){Inner.Add(key,value);}
+  public override void Clear(){Inner.Clear();}
+  public override object Clone(){return Inner.Clone();}
+  public override bool Contains(object key){return Inner.Contains(key);}
+  public override bool ContainsKey(object key){return Inner.ContainsKey(key);}
+  public override bool ContainsValue(object value){return Inner.ContainsValue(value);}
+  public override void CopyTo(System.Array array,int index){Inner.CopyTo(array,index);}
+  public override IDictionaryEnumerator GetEnumerator(){return Inner.GetEnumerator();}
+  IEnumerator IEnumerable.GetEnumerator(){return Inner.GetEnumerator();}
+  public override void Remove(object key){Inner.Remove(key);}
+ }
+ // ServicePointManager stores each new ServicePoint here, before any request can use it.
+ sealed class ServicePoints:TableView {
+  public ServicePoints(Hashtable inner):base(inner){}
+  public override object this[object key]{
+   get{return base[key];}
+   set{
+    var reference=value as WeakReference;
+    var point=reference==null?null:reference.Target as System.Net.ServicePoint;
+    // A "ByHost:" entry (SmtpClient) has no address and never serves HttpWebRequest.
+    if(point!=null&&!((string)key).StartsWith("ByHost:",StringComparison.Ordinal))
+     ConnectionGroupTable.SetValue(point,new ConnectionGroups(point.Address,(Hashtable)ConnectionGroupTable.GetValue(point)));
+    base[key]=value;
+   }
+  }
+ }
+ // A refused request adds no group, so the next request to the same host is checked again.
+ sealed class ConnectionGroups:TableView {
+  // A copy: the address is the Uri of the first request, which a rewrite of the proxy hook can change afterwards. Its path
+  // belongs to that request only, so it is left out.
+  readonly Uri Host;
+  public ConnectionGroups(Uri address,Hashtable inner):base(inner){Host=new Uri(address.GetLeftPart(UriPartial.Authority));}
+  public override object this[object key]{
+   get{return base[key];}
+   set{
+    // .NET Framework does not ask a proxy for an address with IsLoopback, so the same addresses pass here.
+    if(!Host.IsLoopback)LocalDestination(Host,false);
+    base[key]=value;
+   }
+  }
+ }
+#endif
+ static void InstallOutboundPolicy(){
+  var proxy=new LoopbackProxy();
+#if PAQVILO_CORECLR
+  // An inherited opt-out of HTTP activity propagation must not disable the request-start policy.
+  AppContext.SetSwitch("System.Net.Http.EnableActivityPropagation",true);
+  System.Net.Http.HttpClient.DefaultProxy=proxy;
+  DiagnosticListener.AllListeners.Subscribe(new HttpObserver());
+#else
+  ConnectionGroupTable=TableField(typeof(System.Net.ServicePoint),"m_ConnectionGroupList",BindingFlags.Instance);
+  var points=TableField(typeof(System.Net.ServicePointManager),"s_ServicePointTable",BindingFlags.Static);
+  points.SetValue(null,new ServicePoints((Hashtable)points.GetValue(null)));
+#endif
+  System.Net.WebRequest.DefaultWebProxy=proxy;
+ }
+ // .NET Framework can wrap the exception of a handler, and a static initializer that needs the dependency hides it.
+ sealed class DependencyPathTooLong:PathTooLongException{public DependencyPathTooLong(string message):base(message){}}
+ // Modern .NET words an assembly that it does not find in another way than .NET Framework, whose text the sandbox answers,
+ // also to a plug-in that catches the exception (recorded 2026-12-23 and 2026-12-24, two runs). So the message is set
+ // while the exception is thrown, before any catch reads it.
+#if PAQVILO_CORECLR
+ static readonly FieldInfo ExceptionMessage=typeof(Exception).GetField("_message",BindingFlags.NonPublic|BindingFlags.Instance);
+ static void WordNotFound(object sender,System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs raised){
+  var missing=raised.Exception as FileNotFoundException;if(missing==null||ExceptionMessage==null)return;
+  var text=System.Text.RegularExpressions.Regex.Replace(missing.Message,@"^(Could not load file or assembly '[^']*')\. (The system cannot find the file specified\.)\s*$","$1 or one of its dependencies. $2");
+  if(text!=missing.Message)ExceptionMessage.SetValue(missing,text);
+ }
+#endif
  static int ExecuteLine(Dictionary<string,object> input){
   InvocationLease lease=null;bool pluginExecuting=false;var invocationId=Get(input,"invocationId") as string;try{
    PinUtc();InstallSandboxCultures();var context=Map(Get(input,"context")).ToDictionary(p=>p.Key,p=>Decode(p.Value));context["InputParameters"]=Decode(Get(input,"inputParameters"));context["OutputParameters"]=Decode(Get(input,"outputParameters"));context["SharedVariables"]=Decode(Get(input,"sharedVariables"));context["PreEntityImages"]=Images(Get(input,"preImages"));context["PostEntityImages"]=Images(Get(input,"postImages"));
-   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
+   Outbound.Value=new OutboundPolicy(invocationId,Get(input,"outboundRewrites"));
+   ExactVersions=Array(Get(input,"exactAssemblies")).Cast<string>().ToArray();AnyVersions=Array(Get(input,"anyVersionAssemblies")).Cast<string>().ToArray();
+   lease=new InvocationLease(context,invocationId);var assembly=LoadPlugin(Str(input,"assembly"));lease.Plugin=assembly;var expected=Str(input,"expectedAssemblyName");if(expected.Length>0&&assembly.GetName().Name!=expected)throw Unsupported("CLR assembly identity differs from the exported registration.");var type=assembly.GetType(Str(input,"typeName"),true);
    // Debug is a trusted local descriptor opt-in. Gate before construction so constructor and Execute breakpoints bind.
    if(Object.Equals(Get(input,"debug"),true)&&!Debugger.IsAttached){Send(new {kind="debug-wait",invocationId=invocationId,pid=Process.GetCurrentProcess().Id});while(!Debugger.IsAttached)Thread.Sleep(50);}
+#if PAQVILO_WORKFLOW
+   pluginExecuting=true;
+   RunActivity(type,context,lease);
+#else
+   if(!typeof(IPlugin).IsAssignableFrom(type))throw Unsupported("The configured original type does not implement IPlugin.");
    object plugin;var ctor=type.GetConstructor(new[]{typeof(string),typeof(string)});if(ctor!=null)plugin=ctor.Invoke(new object[]{Get(input,"unsecureConfiguration"),Get(input,"secureConfiguration")});else{ctor=type.GetConstructor(new[]{typeof(string)});plugin=ctor!=null?ctor.Invoke(new object[]{Get(input,"unsecureConfiguration")}):Activator.CreateInstance(type);}
-   pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
-  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails:null});return 1;}finally{if(lease!=null)lease.Close();}
+   pluginExecuting=true;((IPlugin)plugin).Execute(new Services(context,lease));
+#endif
+   pluginExecuting=false;var parameters=(ParameterCollection)context["InputParameters"];Send(new {kind="result",invocationId=invocationId,target=parameters.Contains("Target")?Wire(parameters["Target"]):null,inputParameters=Wire(parameters),outputParameters=Wire(context["OutputParameters"]),sharedVariables=Wire(context["SharedVariables"]),assemblyFullName=type.Assembly.FullName,sdkFullName=typeof(IPlugin).Assembly.FullName});return 0;
+  }catch(Exception cause){while(cause is TargetInvocationException&&cause.InnerException!=null)cause=cause.InnerException;if(cause is FileLoadException||cause is TypeInitializationException)cause=cause.GetBaseException() as DependencyPathTooLong??cause;var plugin=cause as InvalidPluginExecutionException;var fault=cause as FaultException<OrganizationServiceFault>;var detail=fault==null?null:fault.Detail;int callbackCode=0;bool callback=lease!=null&&lease.TryError(cause,out callbackCode);Send(new {kind="failure",invocationId=invocationId,duringPluginExecute=pluginExecuting,pluginException=plugin!=null,code=cause is NotSupportedException&&(!pluginExecuting||IsAdapterUnsupported(cause))?"LocalPluginSdkUnsupported":"PluginValidation",message=cause.Message,exceptionType=cause.GetType().FullName,errorCode=plugin!=null?(object)plugin.ErrorCode:detail!=null?(object)detail.ErrorCode:callback?(object)callbackCode:null,operationStatus=plugin==null?null:plugin.Status.ToString(),httpStatus=plugin==null?null:HttpStatus(plugin),exceptionDetails=plugin!=null?(object)plugin.ExceptionDetails:detail!=null?(object)detail.ErrorDetails.ToDictionary(p=>p.Key,p=>Wire(p.Value)):null});return 1;}finally{if(lease!=null)lease.Close();}
  }
 }
 #if PAQVILO_IDENTITY

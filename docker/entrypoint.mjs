@@ -74,7 +74,9 @@ export function plan(argv, { demoDir = DEMO_DIR } = {}) {
   if (!first || first === 'demo') return { kind: 'demo', demoDir, args: rest };
   if (first === 'help') return { kind: 'help' };
   if (PAQVILO_COMMANDS.has(first)) {
-    const kind = first === 'mirage' && rest[0] === 'start' ? 'start' : 'paqvilo';
+    // The help of `mirage start` starts nothing, so there is nothing to supervise.
+    const help = rest.includes('--help') || rest.includes('-h');
+    const kind = first === 'mirage' && rest[0] === 'start' && !help ? 'start' : 'paqvilo';
     return { kind, command: 'paqvilo', args: argv };
   }
   return { kind: 'program', command: first, args: rest };

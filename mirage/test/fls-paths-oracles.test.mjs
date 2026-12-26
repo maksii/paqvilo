@@ -1,10 +1,15 @@
+// @test-kind security: a caller learns nothing about a secured column it cannot read or reads masked, on any query path
 // Column security on every query path: a navigation, lambda, $expand option, $apply step or FetchXML link-entity/root
 // condition, order or aggregate over a secured column must not tell a right guess from a wrong one. Hidden columns (no read
-// permission) evaluate as null; masked columns (read with a masking rule, no unmask) are refused as operands with 400
-// 0x80041155 (CannotFilterOnMaskedAttribute). Lookups cannot be secured, so joins still work. CUST is a System Customizer.
+// permission) evaluate as null; a condition written on a masked column (read with a masking rule, no unmask) is refused with
+// 400 0x80041155 (CannotFilterOnMaskedAttribute). A masked reader does learn stored values where Dataverse lets them: a
+// condition through a lookup or any(), an order, a group and distinct rows (recorded 2026-12-24, two runs:
+// dataverse-masked-queries-recorded.test.mjs). The answers show the masks there too. The lookups here
+// are not secured, so joins still work (a secured one: dataverse-hidden-lookups-recorded.test.mjs). CUST is a System
+// Customizer.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CUST, readFixture } from './read-projection-fixture.mjs';
+import { ADMIN, CUST, readFixture } from './read-projection-fixture.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 
@@ -204,7 +209,7 @@ test('a hidden column on a navigation, lambda, $expand, $apply or FetchXML path 
     assert.doesNotMatch(a.body, /TOP-SECRET|CHILD-SECRET|AAA-LOW/, name);
   }
   assert.deepEqual(await f.answer(linkOrder(false)), await f.answer(linkOrder(true)), 'FetchXML link-entity order');
-  // Lookups are join keys and are never nulled: the child still reaches its parent.
+  // The lookup is not secured: the child still reaches its parent.
   const joined = JSON.parse(
     (await f.answer(`/x_children?$select=x_name&$expand=${q('x_itemid($select=x_name)')}&$orderby=x_name`)).body,
   );
@@ -217,60 +222,88 @@ test('a hidden column on a navigation, lambda, $expand, $apply or FetchXML path 
   );
 });
 
-test('a navigation groupby or aggregate over a hidden column answers 403', async (t) => {
+// @test-kind security: a group of a hidden column of a lookup is one group without a value (Dataverse Web API, recorded 2026-12-23, two runs); an extreme of it, in $apply and in a FetchXML link-entity, has the refusal of every caller (recorded 2026-12-24, two runs with different hidden values)
+test('a navigation groupby over a hidden column shows no value and an aggregate answers the refusal of every caller', async (t) => {
   const f = await setup(t, 'hidden');
-  for (const path of [
-    `/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`,
-    `/x_children?$apply=${q('groupby((x_name),aggregate(x_itemid/x_secret with max as m))')}`,
-    fx(
-      'x_children',
-      '<fetch aggregate="true"><entity name="x_child"><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="p"><attribute name="x_secret" aggregate="max" alias="m"/></link-entity></entity></fetch>',
-    ),
+  const grouped = await f.answer(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`);
+  assert.equal(grouped.status, 200, grouped.body);
+  assert.deepEqual(JSON.parse(grouped.body).value, [{}]);
+  for (const [path, code] of [
+    [`/x_children?$apply=${q('groupby((x_name),aggregate(x_itemid/x_secret with max as m))')}`, '0x80041103'],
+    [
+      fx(
+        'x_children',
+        '<fetch aggregate="true"><entity name="x_child"><link-entity name="x_item" from="x_itemid" to="x_itemid" alias="p"><attribute name="x_secret" aggregate="max" alias="m"/></link-entity></entity></fetch>',
+      ),
+      '0x8004112f',
+    ],
   ]) {
     const { status, body } = await f.answer(path);
-    assert.equal(status, 403, `${path}: ${body}`);
-    assert.equal(JSON.parse(body).error.code, '0x8004f508');
+    assert.equal(status, 400, `${path}: ${body}`);
+    assert.equal(JSON.parse(body).error.code, code);
     assert.doesNotMatch(body, /TOP-SECRET|AAA-LOW/);
   }
 });
 
-test('a masked column on any of those paths, an order or an aggregate answers 400 0x80041155 for any guess', async (t) => {
+// The guesses that Dataverse answers with the rows that hold the value (recorded 2026-12-24, two runs).
+const ANSWERED_GUESSES = new Set(['$filter navigation', '$filter lambda any', '$expand then navigation $filter']);
+
+test('a masked column answers 400 0x80041155 for any guess in a condition, and its mask everywhere else', async (t) => {
   const f = await setup(t, 'masked');
-  const refused = async (path, guess) => {
+  const refused = async (path, guess, code = '0x80041155') => {
     const { status, body } = await f.answer(path, guess);
     assert.equal(status, 400, `${path}: ${body}`);
-    assert.equal(JSON.parse(body).error.code, '0x80041155', path);
+    assert.equal(JSON.parse(body).error.code, code, path);
     return body;
   };
+  const answered = async (path, guess) => {
+    const { status, body } = await f.answer(path, guess);
+    assert.equal(status, 200, `${path}: ${body}`);
+    assert.doesNotMatch(body, /TOP-SECRET|CHILD-SECRET|AAA-LOW|ZZZ/, path);
+    return JSON.parse(body).value;
+  };
   for (const [name, right, build] of GUESSES)
-    assert.equal(await refused(build(right), right), await refused(build(WRONG), WRONG), name);
-  await refused(linkOrder(false));
-  // Only filtering is documented; min/max/groupby over the clear value are assumed to be the same order and equality oracle.
+    if (ANSWERED_GUESSES.has(name)) {
+      assert.equal((await answered(build(right), right)).length, 1, name);
+      assert.equal((await answered(build(WRONG), WRONG)).length, 0, name);
+    } else assert.equal(await refused(build(right), right), await refused(build(WRONG), WRONG), name);
+  assert.deepEqual(
+    (await answered(linkOrder(false))).map((row) => row.x_name),
+    ['C2', 'C1'],
+  );
+  // The minimum and maximum of a text are refused for its type, whoever asks.
   for (const apply of [
     'aggregate(x_secret with max as m)',
     'aggregate(x_secret with min as m)',
-    'groupby((x_secret))',
     'groupby((x_name),aggregate(x_secret with max as m))',
   ])
-    await refused(`/x_items?$apply=${q(apply)}`);
-  await refused(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`);
-  await refused(`/x_items?$select=x_name&$expand=${q('x_item_children($select=x_name;$orderby=x_csecret)')}`);
-  for (const xml of [
-    '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="max" alias="m"/></entity></fetch>',
-    '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" groupby="true" alias="g"/><attribute name="x_itemid" aggregate="count" alias="n"/></entity></fetch>',
-  ])
-    await refused(fx('x_items', xml));
-  // A presence count reads nothing of the clear value and is not refused.
-  const counted = await f.answer(
+    await refused(`/x_items?$apply=${q(apply)}`, '', '0x8004112f');
+  await refused(
     fx(
       'x_items',
-      '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="countcolumn" alias="n"/></entity></fetch>',
+      '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="max" alias="m"/></entity></fetch>',
+    ),
+    '',
+    '0x8004112f',
+  );
+  const masks = (rows, key) => rows.map((row) => row[key]).sort();
+  const both = ['*'.repeat('AAA-LOW'.length), '*'.repeat(SECRET.length)];
+  assert.deepEqual(masks(await answered(`/x_items?$apply=${q('groupby((x_secret))')}`), 'x_secret'), both);
+  assert.deepEqual(
+    masks(await answered(`/x_children?$apply=${q('groupby((x_itemid/x_secret))')}`), 'x_item_x_secret'),
+    both,
+  );
+  await answered(`/x_items?$select=x_name&$expand=${q('x_item_children($select=x_name;$orderby=x_csecret)')}`);
+  const grouped = await answered(
+    fx(
+      'x_items',
+      '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" groupby="true" alias="g"/><attribute name="x_itemid" aggregate="count" alias="n"/></entity></fetch>',
     ),
   );
-  assert.equal(counted.status, 200, counted.body);
+  assert.deepEqual(masks(grouped, 'g'), both);
 });
 
-test('a FetchXML presence count over a masked column is allowed and answers the count itself', async (t) => {
+test('a FetchXML presence count over a masked column answers the mask of the count', async (t) => {
   const f = await setup(t, 'masked');
   const counted = await f.answer(
     fx(
@@ -278,17 +311,23 @@ test('a FetchXML presence count over a masked column is allowed and answers the 
       '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="countcolumn" alias="n"/></entity></fetch>',
     ),
   );
-  assert.equal(JSON.parse(counted.body).value[0].n, 2);
+  assert.equal(JSON.parse(counted.body).value[0].n, '*');
 });
 
-test('FetchXML distinct over a masked column answers 400 0x80041155', async (t) => {
+test('FetchXML distinct over a masked column answers a masked row per stored value', async (t) => {
   const f = await setup(t, 'masked');
   for (const inner of ['<attribute name="x_secret"/>', '<all-attributes/>']) {
     const { status, body } = await f.answer(
       fx('x_items', `<fetch distinct="true"><entity name="x_item">${inner}</entity></fetch>`),
     );
-    assert.equal(status, 400, body);
-    assert.equal(JSON.parse(body).error.code, '0x80041155');
+    assert.equal(status, 200, body);
+    assert.doesNotMatch(body, /TOP-SECRET|AAA-LOW/);
+    assert.deepEqual(
+      JSON.parse(body)
+        .value.map((row) => row.x_secret.length)
+        .sort((a, b) => a - b),
+      ['AAA-LOW'.length, SECRET.length],
+    );
   }
   assert.equal(
     (
@@ -300,7 +339,7 @@ test('FetchXML distinct over a masked column answers 400 0x80041155', async (t) 
   );
 });
 
-test('the SDK service applies the same rules: masked operands answer 0x80041155, hidden ones cannot tell a guess', async (t) => {
+test('the SDK service applies the same rules: masked conditions answer 0x80041155, hidden ones cannot tell a guess', async (t) => {
   const service = (f) => {
     const user = f.store.state.tables.systemuser.find((row) => String(row.applicationid ?? '').toLowerCase() === CUST);
     return localOrganizationService(f.store, {
@@ -320,15 +359,21 @@ test('the SDK service applies the same rules: masked operands answer 0x80041155,
     refused(() => masked.fetch(condition(g)));
     refused(() => masked.query('x_item', { $select: 'x_name', $filter: `x_secret eq '${g}'` }));
   }
-  refused(() => masked.query('x_item', { $select: 'x_name', $orderby: 'x_secret' }));
-  refused(() =>
-    masked.fetch(
-      '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="max" alias="m"/></entity></fetch>',
-    ),
+  // As on the Web API, an order and distinct rows run on the stored values, and a maximum of a text is refused for its type.
+  const secrets = (rows) => rows.map((row) => row.x_secret);
+  const both = ['*'.repeat('AAA-LOW'.length), '*'.repeat(SECRET.length)];
+  assert.deepEqual(secrets(masked.query('x_item', { $select: 'x_name,x_secret', $orderby: 'x_secret' }).value), both);
+  assert.throws(
+    () =>
+      masked.fetch(
+        '<fetch aggregate="true"><entity name="x_item"><attribute name="x_secret" aggregate="max" alias="m"/></entity></fetch>',
+      ),
+    (e) => e.status === 400 && e.details?.innerCode === '0x8004112f',
   );
-  refused(() =>
-    masked.fetch('<fetch distinct="true"><entity name="x_item"><attribute name="x_secret"/></entity></fetch>'),
+  const distinct = masked.fetch(
+    '<fetch distinct="true"><entity name="x_item"><attribute name="x_secret"/></entity></fetch>',
   );
+  assert.deepEqual(secrets(distinct.entities).sort(), both);
   const hidden = service(await setup(t, 'hidden'));
   const names = (answer) => JSON.stringify((answer.entities ?? answer.value).map((row) => row.x_name));
   assert.equal(names(hidden.fetch(condition(SECRET))), names(hidden.fetch(condition(WRONG))));
@@ -359,7 +404,7 @@ const ENCODED_AGGREGATES = [
 const custUser = (f) =>
   f.store.state.tables.systemuser.find((row) => String(row.applicationid ?? '').toLowerCase() === CUST);
 
-test('an entity-encoded or respelled FetchXML operand on a masked column is refused on the Web API, the SDK and List rows', async (t) => {
+test('an entity-encoded or respelled FetchXML condition on a masked column is refused on the Web API, the SDK and List rows', async (t) => {
   const f = await setup(t, 'masked');
   const principal = {
     userId: custUser(f).systemuserid,
@@ -404,16 +449,21 @@ test('an entity-encoded or respelled FetchXML operand on a masked column is refu
         spell('?'),
       );
   }
+  const [extreme, group] = ENCODED_AGGREGATES;
+  assert.equal(JSON.parse((await f.answer(fx('x_items', extreme))).body).error.code, '0x8004112f');
+  assert.equal((await outcome(() => sdk.fetch(extreme))).code, '0x8004112f');
   for (const xml of [
-    ...ENCODED_AGGREGATES,
+    group,
     '<fetch distinct="true"><entity name="x_item"><attribute name="x&#95;secret"/></entity></fetch>',
-  ]) {
-    assert.equal(JSON.parse((await f.answer(fx('x_items', xml))).body).error.code, '0x80041155', xml);
-    assert.equal((await outcome(() => sdk.fetch(xml))).code, '0x80041155', xml);
-  }
+  ])
+    for (const text of [(await f.answer(fx('x_items', xml))).body, (await outcome(() => sdk.fetch(xml))).ok]) {
+      assert.match(text, /"\*{14}"/, xml);
+      assert.doesNotMatch(text, /TOP-SECRET|AAA-LOW/, xml);
+    }
 });
 
-test('an entity-encoded FetchXML aggregate on a hidden column answers the same 403 as the plain spelling', async (t) => {
+// @test-kind security: the Web API answers a group of a hidden column as one group without a value (recorded 2026-12-23, two runs) and refuses the maximum of a text by its type for every caller (recorded 2026-12-23, two runs); a plug-in gets the same answers (recorded 2026-12-24, two runs)
+test('an entity-encoded FetchXML aggregate on a hidden column answers the same as the plain spelling', async (t) => {
   const f = await setup(t, 'hidden');
   const sdk = localOrganizationService(f.store, {
     userId: custUser(f).systemuserid,
@@ -422,11 +472,18 @@ test('an entity-encoded FetchXML aggregate on a hidden column answers the same 4
   });
   for (const xml of ENCODED_AGGREGATES) {
     const web = await f.answer(fx('x_items', xml));
-    assert.equal(web.status, 403, web.body);
-    assert.throws(
-      () => sdk.fetch(xml),
-      (e) => e.status === 403 && e.details?.innerCode === '0x8004f508',
-    );
+    if (xml.includes('groupby')) {
+      assert.equal(web.status, 200, web.body);
+      assert.deepEqual(JSON.parse(web.body).value, [{ n: 2 }]);
+      assert.deepEqual(sdk.fetch(xml).entities, [{ n: 2 }]);
+    } else {
+      assert.equal(web.status, 400, web.body);
+      assert.equal(JSON.parse(web.body).error.code, '0x8004112f');
+      assert.throws(
+        () => sdk.fetch(xml),
+        (e) => e.status === 400 && e.details?.innerCode === '0x8004112f',
+      );
+    }
   }
 });
 
@@ -461,24 +518,27 @@ test('InitializeFrom and ExportRetainedData answer masked values and refuse a ma
     return { status: response.status, body: await response.text() };
   };
   const exported = await exportOf(
-    '<fetch><entity name="x_item"><attribute name="x_name"/><attribute name="x_secret"/></entity></fetch>',
+    '<fetch datasource="retained"><entity name="x_item"><attribute name="x_name"/><attribute name="x_secret"/></entity></fetch>',
   );
   assert.equal(exported.status, 200, exported.body);
   const id = JSON.parse(exported.body).ExportedExcelId;
-  const workbook = Buffer.from(
-    f.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent,
-    'base64',
-  ).toString();
+  const held = f.store.state.tables.retaineddataexcel.find((row) => row.retaineddataexcelid === id).excelcontent;
+  const workbook = Buffer.from(f.store.state.dataverse.files[held].data, 'base64').toString();
   assert.match(workbook, /Archived/);
   assert.doesNotMatch(workbook, /TOP-SECRET/);
-  const right = await exportOf(spelled(`<condition attribute="x&#95;secret" operator="eq" value="${SECRET}"/>`));
-  const wrong = await exportOf(spelled(`<condition attribute="x&#95;secret" operator="eq" value="${WRONG}"/>`));
+  const filtered = (guess) =>
+    spelled(`<condition attribute="x&#95;secret" operator="eq" value="${guess}"/>`).replace(
+      '<fetch>',
+      '<fetch datasource="retained">',
+    );
+  const right = await exportOf(filtered(SECRET));
+  const wrong = await exportOf(filtered(WRONG));
   assert.equal(right.status, 400, right.body);
   assert.equal(JSON.parse(right.body).error.code, '0x80041155');
   assert.deepEqual(right, wrong);
 });
 
-test('ExecuteCosmosSqlQuery answers masked values and refuses a masked WHERE or ORDER BY operand', async (t) => {
+test('ExecuteCosmosSqlQuery refuses every query of a table with a secured column, whoever asks', async (t) => {
   const elastic = {
     x_el: {
       logicalName: 'x_el',
@@ -529,25 +589,53 @@ test('ExecuteCosmosSqlQuery answers masked values and refuses a masked WHERE or 
       maskingruleid: { id: RULE, logical_name: 'maskingrule' },
     });
   });
-  const cosmos = async (sql) => {
+  const cosmos = async (sql, caller = CUST) => {
     const query = new URLSearchParams({ '@p0': `'${sql.replaceAll("'", "''")}'`, '@p1': "'x_el'" });
     const response = await f.request(
       'GET',
       `/ExecuteCosmosSqlQuery(QueryText=@p0,EntityLogicalName=@p1)?${query}`,
       undefined,
       {},
-      CUST,
+      caller,
     );
     return { status: response.status, body: await response.text() };
   };
-  const all = await cosmos('SELECT c.props.x_name, c.props.x_secret FROM c');
-  assert.equal(all.status, 200, all.body);
-  assert.doesNotMatch(all.body, /TOP-SECRET/);
-  assert.match(all.body, /\*{14}/);
-  const right = await cosmos(`SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${SECRET}'`);
-  const wrong = await cosmos(`SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${WRONG}'`);
-  assert.equal(right.status, 400, right.body);
-  assert.equal(JSON.parse(right.body).error.code, '0x80041155');
-  assert.deepEqual(right, wrong);
-  assert.equal((await cosmos('SELECT c.props.x_name FROM c ORDER BY c.props.x_secret DESC')).status, 400);
+  // Recorded 2026-12-24 in two runs, for the masked reader and the System Administrator: a masked column in the list or as an
+  // operand, a query of an unsecured column alone and count(1) have one refusal, before the text of the query is read.
+  const queries = [
+    'SELECT c.props.x_name, c.props.x_secret FROM c',
+    'SELECT c.props.x_name FROM c',
+    'SELECT * FROM c',
+    'SELECT COUNT(1) FROM c',
+    'SELECT c.props.x_name FROM c ORDER BY c.props.x_secret DESC',
+    `SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${SECRET}'`,
+    `SELECT c.props.x_name FROM c WHERE c.props.x_secret = '${WRONG}'`,
+  ];
+  const assertRefused = async () => {
+    for (const caller of [CUST, ADMIN])
+      for (const sql of queries) {
+        const { status, body } = await cosmos(sql, caller);
+        assert.equal(status, 400, body);
+        const { error } = JSON.parse(body);
+        assert.equal(error.code, '0x8009724b', sql);
+        assert.equal(error.message, 'ExecuteCosmosSqlQuery is not supported for entities with secured attributes.');
+      }
+  };
+  await assertRefused();
+  // The rule does not matter: the column stays secured without it.
+  await f.store.transact(() => {
+    f.store.state.tables.attributemaskingrule = [];
+  });
+  await assertRefused();
+  // Without a secured column both callers get the documents. A column no read returns stays null in them.
+  await f.store.transact(() => {
+    f.store.state.mappings.x_el.fields.x_secret = { dataverseType: 'nvarchar' };
+    f.store.state.mappings.x_el.fields.x_name = { dataverseType: 'nvarchar', validForRead: false };
+  });
+  for (const caller of [CUST, ADMIN]) {
+    const { status, body } = await cosmos('SELECT c.props.x_name, c.props.x_secret FROM c', caller);
+    assert.equal(status, 200, body);
+    assert.deepEqual(JSON.parse(JSON.parse(body).Result), [{ x_name: null, x_secret: SECRET }]);
+    assert.equal((await cosmos("SELECT c.props.x_secret FROM c WHERE c.props.x_name = 'A'", caller)).status, 400);
+  }
 });

@@ -1,11 +1,14 @@
 import { DataError } from './data-error.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
+import { assertReferenceTable, missingReference } from './reference-target.mjs';
+import { withoutPrivileges } from './dataverse-security.mjs';
 const fail = (message, code = 'LocalSdkRelationshipUnsupported', status = 501) => {
   throw new DataError(message, status, code);
 };
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const validId = (value, allowLocalIds) =>
   typeof value === 'string' && (uuid.test(value) || (allowLocalIds && value.trim().length > 0));
+const RELATED_REFERENCES = 'Related SDK references must have unique valid IDs and one exact target table.';
 const scalar = (value) => (value && typeof value === 'object' && value.id ? value.id : value);
 /** SDK schema names are not navigation properties. Select one source-defined
  * direction, retaining explicit EntityRole for self-referential relationships. */
@@ -23,6 +26,14 @@ export function navigationRole(mapping, navigation, rel) {
   if (String(navigation).toLowerCase() === schema) return 'Referencing';
   if (String(rel.partner ?? '').toLowerCase() === schema) return 'Referenced';
   return null;
+}
+
+// The rows of a many-to-many relationship are looked up in its other table, whatever table the references name.
+function relatedReferences(store, related, rel) {
+  if (!rel.intersect) return related;
+  for (const { logicalName } of related.values)
+    if (logicalName !== rel.entity) assertReferenceTable(store, logicalName);
+  return { ...related, values: related.values.map((ref) => ({ ...ref, logicalName: rel.entity })) };
 }
 
 export function associationBinding(
@@ -43,19 +54,10 @@ export function associationBinding(
   )
     fail('SDK relationship and one or more typed related references are required.');
   if (
-    related.values.some(
-      (ref) =>
-        ref?.$type !== 'EntityReference' ||
-        !validId(ref.id, allowLocalIds) ||
-        ref.logicalName !== related.values[0].logicalName,
-    ) ||
+    related.values.some((ref) => ref?.$type !== 'EntityReference' || !validId(ref.id, allowLocalIds)) ||
     new Set(related.values.map((ref) => ref.id.toLowerCase())).size !== related.values.length
   )
-    fail(
-      'Related SDK references must have unique valid IDs and one exact target table.',
-      'LocalSdkRelationshipInput',
-      400,
-    );
+    fail(RELATED_REFERENCES, 'LocalSdkRelationshipInput', 400);
   const mapping = store.resolveMapping(entity),
     role = relationship.primaryEntityRole;
   if (role !== null && role !== undefined && !['Referencing', 'Referenced'].includes(role))
@@ -64,7 +66,7 @@ export function associationBinding(
     ([navigation, rel]) =>
       (rel.schemaName ?? (navigationFallback ? navigation : null))?.toLowerCase() ===
         relationship.schemaName.toLowerCase() &&
-      rel.entity === related.values[0].logicalName &&
+      (rel.intersect || rel.entity === related.values[0].logicalName) &&
       (!role ||
         (!rel.intersect && role === (rel.many === false ? 'Referencing' : 'Referenced')) ||
         (rel.intersect && navigationRole(mapping, navigation, rel) === role)),
@@ -78,9 +80,11 @@ export function associationBinding(
       'SDK relationship schema/direction must resolve to one exact source mapping; self-reference needs source EntityRole metadata.',
     );
   const [navigation, rel] = candidates[0];
+  if (!rel.intersect && related.values.some((ref) => ref.logicalName !== rel.entity))
+    fail(RELATED_REFERENCES, 'LocalSdkRelationshipInput', 400);
   if (rel.many === false && related.values.length !== 1)
     fail('A referencing lookup accepts one related SDK reference.', 'LocalSdkRelationshipInput', 400);
-  return { mapping, navigation, rel };
+  return { mapping, navigation, rel, related: relatedReferences(store, related, rel) };
 }
 export function associationRequestBinding(store, parameters, identity, options) {
   const target = parameters?.Target;
@@ -105,7 +109,6 @@ export function associationRequestBinding(store, parameters, identity, options) 
     ),
     entity: target.logicalName,
     id: target.id,
-    related: parameters.RelatedEntities,
   };
 }
 
@@ -116,7 +119,7 @@ function authorizeIntersectBefore(store, rel, source, records, associate, author
     const values = { [rel.intersect.from]: scalar(source[rel.from]), [rel.intersect.to]: scalar(row[rel.to]) };
     const existing = edges.filter((edge) => Object.keys(values).every((key) => scalar(edge[key]) === values[key]));
     for (const edge of existing.length ? existing : [values])
-      authorize(rel.intersect.entity, associate ? 'create' : 'delete', edge);
+      authorize(rel.intersect.entity, associate ? 'create' : 'delete', edge, { link: true });
   }
 }
 
@@ -127,16 +130,16 @@ function authorizeLookupBefore(entity, rel, source, records, associate, authoriz
       column = rel.many === false ? rel.from : rel.to,
       value = scalar(rel.many === false ? records[0][rel.to] : source[rel.from]);
     authorize(table, 'update', row);
-    if (associate || scalar(row[column]) === value)
-      authorize(table, 'update', { ...row, [column]: associate ? value : null });
+    authorize(table, 'update', { ...row, [column]: associate ? value : null });
   }
 }
 
 function checkAssociationPermissions({ store, entity, id, rel, related, operation, associate, get, authorize }) {
   const source = get(entity, id),
-    records = related.values.map((ref) => get(ref.logicalName, ref.id));
-  authorize(entity, operation, source);
-  for (const row of records) authorize(rel.entity, operation, row);
+    records = related.values.map((ref) => get(ref.logicalName, ref.id, missingReference));
+  const pair = Boolean(rel.intersect) && withoutPrivileges(store.resolveMapping(rel.intersect.entity));
+  authorize(entity, operation, source, { pair });
+  for (const row of records) authorize(rel.entity, operation, row, { pair });
   if (rel.intersect) authorizeIntersectBefore(store, rel, source, records, associate, authorize);
   else authorizeLookupBefore(entity, rel, source, records, associate, authorize);
   return { source, records };
@@ -149,7 +152,7 @@ function authorizeIntersectAfter(store, rel, source, records, authorize) {
     const values = { [rel.intersect.from]: scalar(source[rel.from]), [rel.intersect.to]: scalar(row[rel.to]) };
     for (const edge of edges)
       if (Object.keys(values).every((key) => scalar(edge[key]) === values[key]))
-        authorize(rel.intersect.entity, 'create', edge);
+        authorize(rel.intersect.entity, 'create', edge, { link: true });
   }
 }
 
@@ -227,11 +230,13 @@ function* associationSteps(
   awaitIo,
 ) {
   if (!uuid.test(id)) fail('SDK association requires a valid source ID.', 'LocalSdkRelationshipInput', 400);
-  let { mapping, rel } = associationBinding(store, entity, relationship, related, identity);
+  let mapping, rel;
+  ({ mapping, rel, related } = associationBinding(store, entity, relationship, related, identity));
   let navigation;
   const operation = associate ? 'associate' : 'disassociate';
-  const get = (table, key) => {
+  const get = (table, key, missing) => {
     const row = store.get(table, key, identity, { skipPluginRead: true });
+    if (!row && missing) throw missing(store.resolveMapping(table), key);
     if (!row) fail('SDK association row not found.', 'NotFound', 404);
     return row;
   };
@@ -291,10 +296,10 @@ function* associationSteps(
       if (stage === 40) handoffPluginResponse(store, operation, mapping.logicalName, frame, responseToken);
     }
   };
+  // Disassociate empties the lookup also when it names another row (recorded 2026-12-24, two runs, over SOAP).
+  const options = { bypassCustomPlugins, bypassCustomAsync, bypassStepIds, clearLookup: !associate };
   const change = (...args) =>
-    awaitIo
-      ? store.changeAssociationRecordAsync(...args, { bypassCustomPlugins, bypassCustomAsync, bypassStepIds })
-      : store.changeAssociationRecord(...args, { bypassCustomPlugins, bypassCustomAsync, bypassStepIds });
+    awaitIo ? store.changeAssociationRecordAsync(...args, options) : store.changeAssociationRecord(...args, options);
   try {
     yield* phase(10);
     yield* phase(20);

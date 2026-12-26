@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - 0.9.9
+      - 1.0.0
   schedule:
     - cron: 19 6 * * 1
   workflow_dispatch: null
@@ -50,7 +51,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # The JavaScript analysis takes up to an hour on a large change; a stopped scan would block the pull request.
+    timeout-minutes: 90
     permissions:
       contents: read
       security-events: write
@@ -63,12 +65,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
         with:
           category: /language:${{ matrix.language }}
           wait-for-processing: true

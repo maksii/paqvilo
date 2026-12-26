@@ -260,7 +260,12 @@ test('HTTP mapped local configuration serves validated observation until source 
   assert.deepEqual(await served.json(), {
     defaultSupportedProps: { height: 260 },
   });
+  await fetch(reopened.url + '/exported.js');
   const stale = await (await fetch(reopened.url + '/__sim/api/state?summary=1')).json();
   assert.equal(stale.status.richTextConfigurations[0].status, 'stale');
-  assert.ok(stale.diagnostics.some((diagnostic) => diagnostic.code === 'RICHTEXT_CONFIG_SOURCE_CHANGED'));
+  // Each request of the file meets the changed source: the finding is listed once.
+  assert.equal(
+    stale.diagnostics.filter((diagnostic) => diagnostic.code === 'RICHTEXT_CONFIG_SOURCE_CHANGED').length,
+    1,
+  );
 });

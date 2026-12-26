@@ -2,8 +2,8 @@
 // Dataverse TDS protocol server (dataverse-tds-protocol.mjs). The unit tests drive TDS 8 strict mode with a hand-built
 // client over TLS (no client library). The end-to-end tests use tedious and are skipped unless TDS_TEDIOUS_PATH names the
 // tedious entry file, for example:
-//   npm install --prefix <dir> tedious@20.3.8
-//   TDS_TEDIOUS_PATH=<dir>/node_modules/tedious/lib/tedious.js
+//   npm ci --prefix mirage/test-sdk/tds
+//   TDS_TEDIOUS_PATH=mirage/test-sdk/tds/node_modules/tedious/lib/tedious.js
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import net from 'node:net';

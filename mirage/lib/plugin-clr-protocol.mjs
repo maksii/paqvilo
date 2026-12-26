@@ -36,7 +36,9 @@ export function decodeClrMessage(line) {
   }
   if (!message || typeof message !== 'object' || Array.isArray(message))
     return { error: protocolFailure('CLR host returned an invalid protocol message.') };
-  if (!['ready', 'rpc', 'result', 'failure', 'trace', 'telemetry', 'debug-wait'].includes(message.kind))
+  if (
+    !['ready', 'rpc', 'result', 'failure', 'trace', 'telemetry', 'outbound-denied', 'debug-wait'].includes(message.kind)
+  )
     return { error: protocolFailure('Unknown CLR host message.') };
   return { message };
 }

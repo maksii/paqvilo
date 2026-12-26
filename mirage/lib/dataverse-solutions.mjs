@@ -14,7 +14,7 @@
 // A managed import records the managed layer of each table and column it brings (managedLayers, dataverse-solution-messages.mjs).
 // Each component the import introduces records its solution (componentOrigin), so uninstall and upgrade remove only what a removed
 // managed solution introduced. HoldingSolution imports stage an upgrade. Not modelled: ExportComponentsParams and the Export*Settings
-// flags (ignored), workflow activation (PublishWorkflows is accepted and ignored), and the ImportJobKey lookup beyond the
+// flags (ignored), workflow activation (PublishWorkflows decides the state of plug-in steps only), and the ImportJobKey lookup beyond the
 // importjob id. App/form/view/workflow definitions and opaque asset bytes
 // persist in bounded, per-solution transport layers; metadata rows share the record store and export retains current edits.
 // Error messages and statuses the platform does not document are guesses.
@@ -22,25 +22,45 @@ import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { whenJobSettled } from './dataverse-async.mjs';
-import { readSolutionZip, parseSchemaDocument } from './solution-schema.mjs';
+import { errorNumber, whenJobSettled } from './dataverse-async.mjs';
+import { readSolutionZip, parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
-import { createTable, replaceColumn, createKey, updateTable, activateKey } from './dataverse-metadata-tables.mjs';
+import {
+  IMPORTED_GLOBAL_SET,
+  createTable,
+  replaceColumn,
+  createKey,
+  updateTable,
+  activateKey,
+} from './dataverse-metadata-tables.mjs';
 import {
   readSolutionAssetEntries,
   appendSolutionAssetLayer,
   latestSolutionAssetEntries,
   solutionAssetLayers,
 } from './dataverse-solution-assets.mjs';
+import { dropCoveredAssetLayers } from './solution-asset-coverage.mjs';
 import {
   solutionDocumentComponents,
   applySolutionPayloads,
   mergeSolutionXml,
   mergeSolutionCustomizationEntries,
-  isDeletedSecurity,
 } from './dataverse-solution-components.mjs';
+import { deletedSecurityOf, isDeletedSecurity } from './solution-security-export.mjs';
+import { assemblyFullName, isDeletedRecord, isPublishedApp, writeJoinedRecords } from './solution-record-export.mjs';
+import {
+  archiveVariables,
+  componentParameters,
+  referenceComponents,
+  variableComponents,
+} from './solution-variable-import.mjs';
+import { archivePlugins, pluginComponents } from './solution-plugin-import.mjs';
+import { addStepMessages, registrationOrganization } from './dataverse-plugin-registration.mjs';
+import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { isPlatformColumn, rowOwners, tableBehaviors, takeoverRules } from './managed-takeover.mjs';
+import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
   installSolutionMessages,
@@ -58,13 +78,23 @@ import {
 import { markStagedUpgrades } from './state-migration.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { securityDefinitions, mergeInventory } from './solution-inventory.mjs';
-import { importSolutionSecurity, ownerColumns } from './dataverse-security.mjs';
+import {
+  hasSolutionSecurity,
+  importSolutionSecurity,
+  ownerColumns,
+  securityComponents,
+} from './dataverse-security.mjs';
 import { nextRowVersion } from './dataverse-changes.mjs';
+import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
+import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
+import { FORM_TYPE, RECORD_COMPONENT_TYPE, componentDefinitionRows } from './solution-component-types.mjs';
 import { OPTION_LIST, addStateColumns, editedChoices, isStateColumn, withEditedOptions } from './column-options.mjs';
 import { readSolutionSource } from './solution-source-archive.mjs';
+import { isDeletedProcess } from './kept-source-columns.mjs';
 import { zipOf } from './zip-writer.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { isSecuredField } from './dataverse-fls.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import {
   createOneToMany,
@@ -76,6 +106,10 @@ import {
   localOptions,
   requireMetadataPrivilege,
   addSolutionComponents,
+  joinSolution,
+  leaveSolutionsAsRow,
+  namedSolution,
+  solutionHeadersOf,
   assertUnpatched,
   componentObjectId,
   lastMetadataSeq,
@@ -156,6 +190,14 @@ const SEEDS = {
       ismetadata: BIT,
     },
   },
+  // The name and number of each component type (solution-component-types.mjs). Only these columns are recorded: the table has
+  // no reference page.
+  solutioncomponentdefinition: {
+    set: 'solutioncomponentdefinitions',
+    id: 'solutioncomponentdefinitionid',
+    name: 'name',
+    fields: { solutioncomponentdefinitionid: UUID, name: TEXT, solutioncomponenttype: INT },
+  },
   importjob: {
     set: 'importjobs',
     id: 'importjobid',
@@ -175,7 +217,7 @@ const SEEDS = {
   },
 };
 
-function seedMappings(store) {
+export function seedMappings(store) {
   for (const [logical, def] of Object.entries(SEEDS)) {
     const mapping = (store.state.mappings[logical] ??= {
       logicalName: logical,
@@ -187,9 +229,11 @@ function seedMappings(store) {
       fields: {},
       relationships: {},
     });
+    mapping.fields ??= {};
     for (const [name, type] of Object.entries(def.fields)) mapping.fields[name] ??= type;
     store.state.tables[logical] ??= [];
   }
+  store.state.tables.solutioncomponentdefinition = componentDefinitionRows();
 }
 
 // ---- XML writing
@@ -248,36 +292,104 @@ const SYSTEM_COLUMNS = new Set([
   'utcconversiontimezonecode',
 ]);
 
-function attributeXml(name, field, primary) {
+const MEDIA = new Set(['file', 'image']);
+const LOOKUPS = new Set(['lookup', 'customer']);
+// The lookups a solution carries as columns: the ones a relationship of the table made, not the platform's own.
+const isExportedLookup = (name, field) =>
+  LOOKUPS.has(field?.dataverseType) && !SYSTEM_COLUMNS.has(name) && field.columnMetadata?.isCustomField !== false;
+
+// DisplayMask: where the column shows, and whether it is the primary image or name. A column keeps the mask it was imported
+// with; the settings changed since win.
+function displayMaskOf(name, field, primary, shown) {
   const f = field.columnMetadata ?? {};
+  const tokens = new Set(
+    String(f.displayMask ?? '')
+      .split('|')
+      .filter(Boolean),
+  );
+  const set = (token, value) => {
+    if (value === true) tokens.add(token);
+    else if (value === false) tokens.delete(token);
+  };
+  if (field.dataverseType === 'image') set('PrimaryImage', f.isPrimaryImage);
+  set('ValidForAdvancedFind', f.isValidForAdvancedFind);
+  set('ValidForForm', shown?.IsValidForForm ?? (primary ? true : undefined));
+  set('ValidForGrid', shown?.IsValidForGrid);
+  if (primary) for (const token of ['ValidForRead', 'PrimaryName']) tokens.add(token);
+  return [...tokens].join('|');
+}
+
+/** The file of a calculated, rollup or formula column's definition in the archive: { name, data }, or null. */
+function formulaFile(logical, name, { formulaDefinition: text }) {
+  if (!text) return null;
+  const xaml = /^\s*(?:<\?xml|<)/.test(text);
+  return xaml
+    ? { name: `Formulas/${logical}-${name}.xaml`, data: Buffer.from(text, 'utf8') }
+    : { name: `Formulas/${logical}-${name}.yaml`, data: Buffer.from(`${name}: ${JSON.stringify(text)}\n`, 'utf8') };
+}
+
+// The choice of a column: the name of its global set, or the options of its own.
+function columnOptionsXml(field, type, schemaName) {
+  const set = field.columnMetadata?.optionSet;
+  const setName = field.globalOptionSet ?? (set?.isGlobal ? set.name : null);
+  if (setName) return el('OptionSetName', setName);
+  if (!set?.options?.length) return '';
+  return `<optionset Name="${esc(set.name ?? schemaName)}">${[
+    el('OptionSetType', set.type ?? (type === 'bit' ? 'bit' : 'picklist')),
+    labelRows('displaynames', set.displayLabels, 'displayname'),
+    labelRows('Descriptions', set.descriptionLabels, 'Description'),
+    `<options>${set.options.map(optionXmlOf).join('')}</options>`,
+  ].join('')}</optionset>`;
+}
+
+// The facts an export writes for a column: its column metadata, or what a created lookup keeps on the field itself.
+const exportedFacts = (field, name) => ({
+  schemaName: field.schemaName ?? name,
+  requiredLevel: field.requiredLevel,
+  labels: field.labels ?? (field.label ? { [DEFAULT_LCID]: field.label } : {}),
+  descriptionLabels: field.descriptionLabels,
+  autoNumberFormat: field.autoNumberFormat,
+  ...Object.fromEntries(Object.entries(field.columnMetadata ?? {}).filter(([, value]) => value != null)),
+});
+const limitsXml = (f, type) =>
+  MEDIA.has(type)
+    ? el('MaxValue', f.maxSizeInKB ?? f.maxValue) // the size limit of a file or image, in KB
+    : el('MinValue', f.minValue) + el('MaxValue', f.maxValue);
+
+function attributeXml(mapping, logical, name, { primary = false, formulas }) {
+  const field = mapping.fields[name];
+  const f = exportedFacts(field, name);
   const type = field.dataverseType;
-  const setName = field.globalOptionSet ?? (f.optionSet?.isGlobal ? f.optionSet.name : null);
-  const options = f.optionSet?.options ?? [];
-  const optionXml =
-    !setName && options.length
-      ? `<optionset Name="${esc(f.schemaName ?? name)}"><options>${options
-          .map((o) => '<option value="' + Number(o.value) + '">' + labelRows('labels', o.labels, 'label') + '</option>')
-          .join('')}</options></optionset>`
-      : '';
-  // Member order as a Dataverse export writes it: Type, Name, LogicalName, RequiredLevel, DisplayMask, IsCustomField, the labels,
-  // then Format, Behavior, MaxLength, MinValue, MaxValue and the option set. Accuracy stays (the reader takes it for precision).
-  return `<attribute PhysicalName="${esc(f.schemaName ?? name)}">${[
+  const formula = formulaFile(logical, name, f);
+  if (formula) formulas?.set(formula.name, formula);
+  // Member order as a Dataverse export writes it: Type, Name, LogicalName, RequiredLevel, DisplayMask, IsCustomField, the audit,
+  // security, filter and number settings, the labels, then Format, Behavior, MaxLength, MinValue, MaxValue, the default and the
+  // option set. Accuracy stays (the reader takes it for precision).
+  return `<attribute PhysicalName="${esc(f.schemaName)}">${[
     el('Type', type),
-    el('Name', f.schemaName ?? name),
+    el('Name', f.schemaName),
     el('LogicalName', name),
     el('RequiredLevel', f.requiredLevel),
-    primary ? el('DisplayMask', 'ValidForForm|ValidForRead|PrimaryName') : '',
-    el('IsCustomField', 1),
+    el('DisplayMask', displayMaskOf(name, field, primary, mapping.dataverseMetadata?.attributes?.[name])),
+    el('IsCustomField', isPlatformColumn(logical, name, f) ? 0 : 1),
+    optionalBooleanXml(f.isAuditEnabled, 'IsAuditEnabled'),
+    optionalBooleanXml(isSecuredField(field) || f.isSecured, 'IsSecured'),
+    formula ? el('SourceType', f.sourceType) : '',
+    optionalBooleanXml(f.isGlobalFilterEnabled, 'IsGlobalFilterEnabled'),
+    optionalBooleanXml(f.isSortableEnabled, 'IsSortableEnabled'),
+    el('AutoNumberFormat', f.autoNumberFormat),
+    formula ? el('FormulaDefinitionFileName', `/${formula.name}`) : '',
     labelRows('displaynames', f.labels, 'displayname'),
     labelRows('Descriptions', f.descriptionLabels, 'Description'),
     el('Format', f.format),
     field.dateTimeBehavior ? el('Behavior', BEHAVIOR_NUMBER[field.dateTimeBehavior] ?? 1) : '',
-    f.maxLength != null ? el('MaxLength', f.maxLength) : '',
-    f.precision != null ? el('Accuracy', f.precision) : '',
-    f.minValue != null ? el('MinValue', f.minValue) : '',
-    (f.maxValue ?? f.maxSizeInKB) != null ? el('MaxValue', f.maxValue ?? f.maxSizeInKB) : '', // file and image: MaxSizeInKB
-    setName ? el('OptionSetName', setName) : '',
-    optionXml,
+    el('MaxLength', f.maxLength),
+    el('Length', type === 'nvarchar' ? f.databaseLength : undefined), // Dataverse states it for text columns only
+    el('Accuracy', f.precision),
+    el('AccuracySource', f.precisionSource),
+    limitsXml(f, type),
+    el('AppDefaultValue', f.defaultFormValue ?? f.appDefaultValue),
+    columnOptionsXml(field, type, f.schemaName),
   ].join('')}</attribute>`;
 }
 
@@ -303,27 +415,31 @@ function stateColumnXml(name, field) {
   ].join('')}</attribute>`;
 }
 
-function entityXml(mapping, logical, names) {
-  const dm = mapping.dataverseMetadata ?? {};
-  const labels = dm.labels ?? {};
+function memberColumnsXml(mapping, logical, names, formulas) {
   const attributes = [];
   for (const name of names) {
     const field = mapping.fields?.[name];
     if (!field || name === mapping.idColumn) continue;
     const primary = name === mapping.nameColumn;
-    if (!primary && ATTRIBUTE_ODATA[field.dataverseType] === undefined) continue; // lookups travel as relationships
-    attributes.push(attributeXml(name, field, primary));
+    // A lookup is made by its relationship; its attribute brings the name, labels and settings.
+    if (!primary && ATTRIBUTE_ODATA[field.dataverseType] === undefined && !isExportedLookup(name, field)) continue;
+    attributes.push(attributeXml(mapping, logical, name, { primary, formulas }));
   }
+  return attributes;
+}
+
+function entityXml(state, mapping, logical, names, formulas) {
+  const dm = mapping.dataverseMetadata ?? {};
+  const labels = tableLabels(state, mapping, logical);
+  const attributes = memberColumnsXml(mapping, logical, names, formulas);
   for (const name of ['statecode', 'statuscode'])
     if (mapping.fields?.[name] && isStateColumn(mapping, name))
       attributes.push(stateColumnXml(name, withEditedOptions(mapping, name, mapping.fields[name])));
   // Member order as a Dataverse export writes it: Name (the display and logical names), then EntityInfo/entity with the labels,
   // the attributes and the flags. The primary id and name are not members: the reader takes them from the attributes.
-  const displayName = labels.DisplayName?.[DEFAULT_LCID] ?? logical;
+  const displayName = labels.DisplayName[DEFAULT_LCID] ?? logical;
   return `<Entity><Name LocalizedName="${esc(displayName)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}">${[
-    labelRows('LocalizedNames', labels.DisplayName, 'LocalizedName'),
-    labelRows('LocalizedCollectionNames', labels.DisplayCollectionName, 'LocalizedName'),
-    labelRows('Descriptions', {}, 'Description'),
+    tableLabelsXml(labels),
     `<attributes>${attributes.join('')}</attributes>`,
     `<EntityKeys>${(mapping.alternateKeys ?? [])
       .filter((key) => !key.builtIn)
@@ -390,7 +506,8 @@ function relationshipXml(state, schemaName, sides) {
   }
   const referencing = sides.find((side) => side.rel.many === false);
   const { logical, nav, rel } = referencing;
-  const lookupSchema = state.mappings[logical]?.fields?.[rel.from]?.columnMetadata?.schemaName ?? rel.from;
+  const lookup = state.mappings[logical]?.fields?.[rel.from];
+  const lookupSchema = lookup?.columnMetadata?.schemaName ?? lookup?.schemaName ?? rel.from;
   // Member order as a Dataverse export writes it. ReferencedAttributeName is kept although a Dataverse export omits it: the
   // reader and createOneToMany take the referenced column from it.
   return `<EntityRelationship Name="${esc(schemaName)}">${[
@@ -438,26 +555,28 @@ function menuXml(menu) {
   ].join('');
 }
 
+// One option of a choice, with its colour, description and the facts an import kept.
+function optionXmlOf(option) {
+  let external = '';
+  if (option.externalValue !== undefined) external = ' ExternalValue="' + esc(option.externalValue) + '"';
+  let hidden = '';
+  if (option.isHidden !== undefined) hidden = ' IsHidden="' + (option.isHidden ? 1 : 0) + '"';
+  if (option.color) hidden += ' Color="' + esc(option.color) + '"';
+  const described = Object.keys(option.descriptionLabels ?? {}).length > 0;
+  return (
+    '<option value="' +
+    Number(option.value) +
+    '"' +
+    external +
+    hidden +
+    '>' +
+    labelRows('labels', option.labels, 'label') +
+    (described ? labelRows('Descriptions', option.descriptionLabels, 'Description') : '') +
+    '</option>'
+  );
+}
+
 function optionSetXml(set) {
-  const renderOption = (option) => {
-    let external = '';
-    if (option.externalValue !== undefined) external = ' ExternalValue="' + esc(option.externalValue) + '"';
-    let hidden = '';
-    if (option.isHidden !== undefined) hidden = ' IsHidden="' + (option.isHidden ? 1 : 0) + '"';
-    if (option.color) hidden += ' Color="' + esc(option.color) + '"';
-    const described = Object.keys(option.descriptionLabels ?? {}).length > 0;
-    return (
-      '<option value="' +
-      Number(option.value) +
-      '"' +
-      external +
-      hidden +
-      '>' +
-      labelRows('labels', option.labels, 'label') +
-      (described ? labelRows('Descriptions', option.descriptionLabels, 'Description') : '') +
-      '</option>'
-    );
-  };
   return `<optionset Name="${esc(set.name)}">${[
     el('OptionSetType', 'picklist'),
     el('IsGlobal', 1),
@@ -465,7 +584,7 @@ function optionSetXml(set) {
     el('IntroducedVersion', set.introducedVersion),
     labelRows('displaynames', set.displayLabels, 'displayname'),
     labelRows('Descriptions', set.descriptionLabels, 'Description'),
-    `<options>${(set.options ?? []).map(renderOption).join('')}</options>`,
+    `<options>${(set.options ?? []).map(optionXmlOf).join('')}</options>`,
   ].join('')}</optionset>`;
 }
 
@@ -494,6 +613,17 @@ function currentChoices(root, state, deleted) {
     if (at >= 0) declared.children[at] = parseSolutionXml(optionSetXml(set));
   }
   return declared.children;
+}
+
+// Drops the processes that a person deleted, with their JSON or XAML files.
+function dropDeletedProcesses(root, files, state) {
+  const list = child(root, 'Workflows');
+  if (!list) return;
+  const isDeleted = (node) => isDeletedProcess(state, node.attrs.WorkflowId);
+  for (const node of list.children.filter(isDeleted))
+    for (const member of ['JsonFileName', 'XamlFileName'])
+      files.delete(lower(childText(node, member)).replace(/^\/+/, ''));
+  list.children = list.children.filter((node) => !isDeleted(node));
 }
 
 // What a Solution source brings to an export: root (its customizations.xml node, with the option lists edited since), files (web
@@ -531,11 +661,15 @@ async function readExportSource(api, row) {
       others.push(await readSolutionSource(layer));
     root = bringTables(root, files, others, schema, missing);
   }
+  dropDeletedProcesses(root, files, state);
   const tables = entityNodes(root);
   if (!own.length && !tables.size) return null;
   const listed = state.dataverse?.sourceSolutions?.[`tables/${lower(row.solutionid)}`] ?? [];
   dropTables(root, tables, new Set(own.length ? listed.filter((logical) => !members.has(logical)) : []));
-  for (const [logical, node] of tables) applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
+  for (const [logical, node] of tables) {
+    applyEditedOptions(node, state.dataverse?.editedOptions?.[logical]);
+    applyEditedLabels(node, editedLabelsOf(state, logical));
+  }
   const deleted = new Set(state.dataverse?.deletedChoices);
   const choices = currentChoices(root, state, deleted);
   return {
@@ -549,7 +683,8 @@ async function readExportSource(api, row) {
       .filter(
         (item) =>
           (item.type !== 1 || !listed.includes(lower(item.schemaName)) || members.has(lower(item.schemaName))) &&
-          (item.type !== 9 || !deleted.has(lower(item.schemaName))),
+          (item.type !== 9 || !deleted.has(lower(item.schemaName))) &&
+          (item.type !== 29 || !isDeletedProcess(state, item.id)),
       ),
   };
 }
@@ -643,6 +778,41 @@ const labelsNode = (labels) => ({
   })),
 });
 
+// The names, collection names and descriptions that a definition update gave a table of the platform or of a source.
+const editedLabelsOf = (state, logical) => state.dataverse?.tableFacts?.[logical]?.labels;
+const TABLE_LABEL_NODES = [
+  ['DisplayName', 'LocalizedNames', 'LocalizedName'],
+  ['DisplayCollectionName', 'LocalizedCollectionNames', 'LocalizedCollectionName'],
+  ['Description', 'Descriptions', 'Description'],
+];
+const tableLabelsXml = (labels) =>
+  TABLE_LABEL_NODES.map(([name, list, item]) => labelRows(list, labels[name], item)).join('');
+function tableLabels(state, mapping, logical) {
+  const [own, edited] = [mapping.dataverseMetadata?.labels, editedLabelsOf(state, logical)];
+  return Object.fromEntries(TABLE_LABEL_NODES.map(([name]) => [name, { ...own?.[name], ...edited?.[name] }]));
+}
+
+// Those labels in place of the ones the source states; a language that was not changed stays.
+function applyEditedLabels(entity, edited) {
+  if (!edited) return;
+  const header = headerOf(entity),
+    shown = child(entity, 'Name');
+  if (shown && edited.DisplayName?.[DEFAULT_LCID]) shown.attrs.LocalizedName = edited.DisplayName[DEFAULT_LCID];
+  const lists = TABLE_LABEL_NODES.map(([name, list, item]) => {
+    const node = child(header, list) ?? { name: list, attrs: {}, children: [], text: '' };
+    for (const [languagecode, description] of Object.entries(edited[name] ?? {})) {
+      const stated = node.children.find((label) => label.attrs.languagecode === languagecode);
+      if (stated) stated.attrs.description = description;
+      else node.children.push({ name: item, attrs: { description, languagecode }, children: [], text: '' });
+    }
+    return node;
+  });
+  header.children = [
+    ...lists.filter((node) => node.children.length || header.children.includes(node)),
+    ...header.children.filter((node) => !lists.includes(node)),
+  ];
+}
+
 // A column's option list as the option actions left it (column-options.mjs), in place of the one the source states.
 function applyEditedOptions(entity, edits) {
   for (const attribute of child(headerOf(entity), 'attributes')?.children ?? []) {
@@ -666,62 +836,120 @@ function applyEditedOptions(entity, edits) {
 }
 
 // The columns the metadata API added to a table that a source defines.
-function sourceTableChangesXml(state, mapping, logical, entity) {
+function sourceTableChangesXml(state, mapping, logical, entity, members, formulas) {
   const stated = new Set(
     (child(headerOf(entity), 'attributes')?.children ?? []).map((attribute) =>
       lower(childText(attribute, 'LogicalName') ?? attribute.attrs.PhysicalName),
     ),
   );
   const isFileName = (name) => mapping.fields[/^(.+)_name$/.exec(name)?.[1]]?.dataverseType === 'file'; // comes with its file
-  const added = Object.keys(state.dataverse?.customColumns?.[logical] ?? {}).filter(
-    (name) =>
-      !stated.has(name) && !isFileName(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
-  );
+  const added = [
+    ...Object.keys(state.dataverse?.customColumns?.[logical] ?? {}).filter(
+      (name) => !isFileName(name) && ATTRIBUTE_ODATA[mapping.fields?.[name]?.dataverseType] !== undefined,
+    ),
+    ...members.filter((name) => isExportedLookup(name, mapping.fields?.[name])),
+  ].filter((name) => !stated.has(name));
   return `<Entity><EntityInfo><entity Name="${esc(headerOf(entity)?.attrs.Name ?? logical)}"><attributes>${added
-    .map((name) => attributeXml(name, mapping.fields[name], false))
+    .map((name) => attributeXml(mapping, logical, name, { formulas }))
     .join('')}</attributes></entity></EntityInfo></Entity>`;
 }
 
-// The root components a source or an imported solution.xml states (with their behaviour), then the ones added since.
+// The member rows that have a root component in an export (recorded 2026-12-24, two runs; 29, 60, 91 and 92 from exports). A
+// view stands under its table, and an environment variable, a masking rule, a custom API and a connection reference in files
+// or nodes of their own: none of these has a line.
+const ROW_ROOT_TYPES = new Set([20, 29, 60, 61, 62, 70, 80, 91, 92]);
+const ROW_TYPES = new Set(Object.values(RECORD_COMPONENT_TYPE));
+const isRootType = (type) => ROW_ROOT_TYPES.has(type) || !ROW_TYPES.has(type);
+// The ones named by their schema name alone, with their table and its name. A plug-in assembly has its full name beside its
+// id, and every other row its id only.
+const NAMED_ROOTS = new Map([
+  [61, ['webresource', (row) => row.name]],
+  [62, ['sitemap', (row) => row.sitemapnameunique ?? row.appmoduleuniquename]],
+  [80, ['appmodule', (row) => row.uniquename]],
+]);
+const ASSEMBLY_TYPE = 91;
+const rootXml = ({ type, id, schemaName, behavior }) => {
+  const idXml = id && !(schemaName && NAMED_ROOTS.has(type)) ? ` id="${esc(id)}"` : '';
+  const nameXml = schemaName ? ` schemaName="${esc(schemaName)}"` : '';
+  // Dataverse writes a form without a behaviour.
+  const behaviorXml = type === FORM_TYPE && behavior == null ? '' : ` behavior="${behavior ?? 0}"`;
+  return `<RootComponent type="${type}"${idXml}${nameXml}${behaviorXml} />`;
+};
+// A root component is stated by its id, by its name or by both: either one tells that two are the same.
+const rootKeys = (item) =>
+  [item.schemaName, item.id].filter(Boolean).map((name) => `${item.type}|${lower(name).replace(/[{}]/g, '')}`);
+const rootsByKey = (roots) => new Map(roots.flatMap((root) => rootKeys(root).map((key) => [key, root])));
+const sameRoot = (byKey, item) =>
+  rootKeys(item)
+    .map((key) => byKey.get(key))
+    .find(Boolean);
+
+// The root components a source or an imported solution.xml states (with their behaviour), then the ones added since. A stated
+// one takes the id and the present name of the member it is.
 function withStatedRoots(stated, roots) {
-  const keysOf = (item) =>
-    [item.schemaName, item.id].filter(Boolean).map((name) => `${item.type}|${lower(name).replace(/[{}]/g, '')}`);
+  const members = rootsByKey(roots);
+  const present = stated.map((item) => {
+    const member = sameRoot(members, item);
+    if (!member) return item;
+    const renamed = member.schemaName && lower(member.schemaName) !== lower(item.schemaName);
+    const behavior = item.type === 1 ? member.behavior : item.behavior;
+    return { ...item, id: item.id ?? member.id, schemaName: renamed ? member.schemaName : item.schemaName, behavior };
+  });
   const seen = new Set();
   const first = (item) => {
-    const keys = keysOf(item);
+    const keys = rootKeys(item);
     const known = keys.some((key) => seen.has(key));
     for (const key of keys) seen.add(key);
     return !known;
   };
-  const statedXml = ({ type, id, schemaName, behavior }) => {
-    const idXml = id ? ` id="${esc(id)}"` : '';
-    const nameXml = schemaName ? ` schemaName="${esc(schemaName)}"` : '';
-    return `<RootComponent type="${type}"${idXml}${nameXml} behavior="${behavior ?? 0}" />`;
-  };
-  return [...stated.filter(first).map(statedXml), ...roots.filter((root) => first(parseSolutionXml(root).attrs))];
+  return [...present, ...roots].filter(first).map(rootXml);
 }
+
+const statedRoots = (data) =>
+  parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents ?? [];
+const isManifest = ({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name);
 
 // The root components of the imports a solution came with. The types a solution's membership has are listed from it; what an
 // import stated of them is used for the ones that are still members.
 function importedRoots(entries, roots) {
-  const members = roots.map((root) => parseSolutionXml(root).attrs);
-  const isMember = ({ type, schemaName, id }) =>
-    members.some(
-      (item) =>
-        Number(item.type) === type &&
-        (schemaName ? lower(item.schemaName) === lower(schemaName) : lower(item.id) === lower(id)),
-    );
+  const members = rootsByKey(roots);
   return entries
-    .filter(({ name }) => /^(?:Other\/)?solution\.xml$/i.test(name))
-    .flatMap(
-      ({ data }) => parseSchemaDocument(data.toString('utf8'), { name: 'solution.xml' }).solution?.rootComponents,
-    )
-    .filter((item) => item && (!MEMBER_ROOT_TYPES.has(item.type) || isMember(item)));
+    .filter(isManifest)
+    .flatMap(({ data }) => statedRoots(data))
+    .filter((item) => !MEMBER_ROOT_TYPES.has(item.type) || sameRoot(members, item));
 }
 
 const XML_HEAD = '<?xml version="1.0" encoding="utf-8"?>';
 
-function addArchiveTable(state, logical, intersect, attributes, { roots, entities, source }) {
+const imageConfigsXml = (mapping, logical, columns) =>
+  columns
+    .filter(
+      (name) => mapping.fields?.[name]?.dataverseType === 'image' && mapping.fields[name].canStoreFullImage === true,
+    )
+    .map(
+      (name) =>
+        `<AttributeImageConfig>${el('attributelogicalname', name)}${el('parententitylogicalname', logical)}${el('canstorefullimage', 1)}</AttributeImageConfig>`,
+    );
+
+// A column whose table is not in the solution: the table comes with this column only, and the root component says that its
+// other parts are left out (Learn "Solution Component", rootcomponentbehavior 1).
+function addColumnsOfOtherTables(state, attributes, tables, { roots, entities, source, formulas, imageConfigs }) {
+  for (const [logical, columns] of attributes) {
+    const mapping = state.mappings?.[logical];
+    if (!mapping || tables.has(logical) || source?.tables.has(logical)) continue;
+    const nodes = memberColumnsXml(mapping, logical, columns, formulas);
+    if (!nodes.length) continue;
+    const label = tableLabels(state, mapping, logical).DisplayName[DEFAULT_LCID] ?? logical;
+    entities.push(
+      `<Entity><Name LocalizedName="${esc(label)}" OriginalName="${esc(logical)}" /><EntityInfo><entity Name="${esc(logical)}"><attributes>${nodes.join('')}</attributes></entity></EntityInfo></Entity>`,
+    );
+    imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
+    roots.push({ type: 1, schemaName: logical, behavior: 1 });
+  }
+}
+
+function addArchiveTable(state, { logical, behavior }, intersect, attributes, parts) {
+  const { roots, entities, source, formulas, imageConfigs } = parts;
   const mapping = state.mappings?.[logical];
   if (!mapping || intersect.tables.has(logical)) return;
   const members = attributes.get(lower(logical)) ?? [];
@@ -729,9 +957,12 @@ function addArchiveTable(state, logical, intersect, attributes, { roots, entitie
   const primary = lower(mapping.nameColumn ?? '');
   const columns = primary && !members.includes(primary) ? [primary, ...members] : members;
   entities.push(
-    sourced ? sourceTableChangesXml(state, mapping, logical, sourced) : entityXml(mapping, logical, columns),
+    sourced
+      ? sourceTableChangesXml(state, mapping, logical, sourced, members, formulas)
+      : entityXml(state, mapping, logical, columns, formulas),
   );
-  roots.push(`<RootComponent type="1" schemaName="${esc(logical)}" behavior="0" />`);
+  imageConfigs.push(...imageConfigsXml(mapping, logical, columns));
+  roots.push({ type: 1, schemaName: logical, behavior });
 }
 
 function addSolutionArchiveComponent(state, entry, intersect, attributes, parts) {
@@ -739,27 +970,79 @@ function addSolutionArchiveComponent(state, entry, intersect, attributes, parts)
   const key = `${entry.kind}|${lower(entry.logical)}|${lower(entry.name ?? '')}`;
   if (intersect.seen.has(key)) return;
   intersect.seen.add(key);
-  if (entry.kind === 'entity') addArchiveTable(state, entry.logical, intersect, attributes, parts);
-  else if (entry.kind === 'relationship') {
+  if (entry.kind === 'entity') {
+    // Without its other parts the table has only its own members: its columns and views (addColumnsOfOtherTables, viewList).
+    if (entry.behavior === 1) roots.push({ type: 1, schemaName: entry.logical, behavior: 1 });
+    else addArchiveTable(state, entry, intersect, attributes, parts);
+  } else if (entry.kind === 'relationship') {
     const sides = relationshipSides(state, entry.name);
     if (!sides.length || source?.relationships.has(lower(entry.name))) return;
     relationships.push(relationshipXml(state, entry.name, sides));
-    roots.push(`<RootComponent type="10" schemaName="${esc(entry.name)}" behavior="0" />`);
+    roots.push({ type: 10, schemaName: entry.name });
   } else if (entry.kind === 'optionset') {
     const set = state.dataverse?.globalOptionSets?.[entry.logical] ?? declared.get(lower(entry.logical));
     if (!set) return;
     if (!source?.choices.has(lower(set.name))) optionSets.push(optionSetXml(set));
-    roots.push(`<RootComponent type="9" schemaName="${esc(set.name)}" behavior="0" />`);
+    roots.push({ type: 9, schemaName: set.name });
   }
 }
 
-const ROW_ROOT_TYPES = new Set([26, 29, 60, 61, 62, 80]);
-const MEMBER_ROOT_TYPES = new Set([1, 9, 10, ...ROW_ROOT_TYPES]);
-function addSolutionMemberRoots(state, solutionId, roots) {
+// The names in the root components of member rows, for the types that have one: (type, id) -> name.
+function rootNames(rowsOf) {
+  const names = new Map();
+  const namesOf = (table, nameOf) => new Map(rowsOf(table).map((row) => [lower(row[`${table}id`]), nameOf(row)]));
+  return (type, id) => {
+    if (type !== ASSEMBLY_TYPE && !NAMED_ROOTS.has(type)) return undefined;
+    if (!names.has(type)) {
+      names.set(type, namesOf(...(NAMED_ROOTS.get(type) ?? ['pluginassembly', assemblyFullName])));
+    }
+    return names.get(type).get(lower(id));
+  };
+}
+const MEMBER_ROOT_TYPES = new Set([1, 9, 10, 29, 60, 61, 62, 80]);
+function addSolutionMemberRoots(store, solutionId, roots) {
+  const { state } = store,
+    rowsOf = (table) => store.tableRows(table, { readOnly: true }),
+    nameOf = rootNames(rowsOf);
   for (const member of state.tables.solutioncomponent ?? []) {
     if (!sameGuid(member.solutionid, solutionId) || !ROW_ROOT_TYPES.has(member.componenttype)) continue;
-    roots.push(`<RootComponent type="${member.componenttype}" id="{${esc(member.objectid)}}" behavior="0" />`);
+    if (isDeletedSecurity(state, member.componenttype, member.objectid)) continue;
+    if (isSourceSecurity(state, solutionId, member.componenttype, member.objectid)) continue;
+    if (isDeletedRecord({ state, rowsOf }, member.componenttype, member.objectid)) continue;
+    if (member.componenttype === RECORD_COMPONENT_TYPE.appmodule && !isPublishedApp(state, member.objectid)) continue;
+    roots.push({
+      type: member.componenttype,
+      id: `{${member.objectid}}`,
+      schemaName: nameOf(member.componenttype, member.objectid),
+    });
   }
+}
+
+// The columns that a table in the solution with all its parts brings to the export although they are no members: the ones that a
+// request or an import added or changed, but not one that only a managed solution defines. A lookup needs its relationship,
+// which is a member of its own.
+function wholeTableColumns(api, logical, relationships) {
+  const { state } = api.store;
+  const mapping = state.mappings?.[logical];
+  if (!mapping) return [];
+  const noted = Object.values(state.dataverse?.solutionComponents ?? {})
+    .flat()
+    .filter((entry) => entry.kind === 'attribute' && lower(entry.logical) === logical)
+    .map((entry) => lower(entry.name));
+  const added = Object.entries(state.dataverse?.customColumns?.[logical] ?? {})
+    .filter(([, field]) => field.columnMetadata?.isCustomField !== false)
+    .map(([name]) => name);
+  const hasRelationship = (name) =>
+    Object.entries(mapping.relationships ?? {}).some(
+      ([nav, rel]) => !rel.many && rel.from === name && relationships.has(lower(rel.schemaName ?? `${logical}_${nav}`)),
+    );
+  return [...new Set([...added, ...noted])].filter((name) => {
+    const field = mapping.fields?.[name];
+    if (!field || mapping.fields[/^(.+)_name$/.exec(name)?.[1]]?.dataverseType === 'file') return false; // comes with its file
+    if (LOOKUPS.has(field.dataverseType) && !hasRelationship(name)) return false;
+    const layer = managedLayerOf(api, 'attribute', logical, name);
+    return !layerStack(layer).length || activeOnTop(api, layer);
+  });
 }
 
 // The archive for one solution: the components of the Solution source it was loaded from, and the ones recorded by the metadata
@@ -776,6 +1059,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const source = await readExportSource(api, row); // the state is read after it: the rest is one synchronous step
   const { state } = api.store;
   const publisher = rowsOf({ state }, 'publisher').find((p) => sameGuid(p.publisherid, row.publisherid));
+  const parent = rowsOf({ state }, 'solution').find((s) => sameGuid(s.solutionid, row.parentsolutionid));
   const entries = entriesOfSolution(state, row.solutionid); // the solution's own membership rows (a patch exports its own components)
   const intersect = new Set(
     Object.values(state.mappings ?? {}).flatMap((m) =>
@@ -788,23 +1072,32 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   for (const entry of entries)
     if (entry.kind === 'attribute')
       attributes.set(lower(entry.logical), [...(attributes.get(lower(entry.logical)) ?? []), lower(entry.name)]);
+  const tables = new Set(
+    entries.filter(({ kind, behavior }) => kind === 'entity' && behavior !== 1).map(({ logical }) => lower(logical)),
+  );
+  const relationshipNames = new Set(
+    entries.filter(({ kind }) => kind === 'relationship').map(({ name }) => lower(name)),
+  );
+  const wholeTables = new Set(
+    entries.filter(({ kind, behavior }) => kind === 'entity' && !behavior).map(({ logical }) => lower(logical)),
+  );
+  for (const logical of wholeTables) {
+    const columns = wholeTableColumns(api, logical, relationshipNames);
+    attributes.set(logical, [...new Set([...(attributes.get(logical) ?? []), ...columns])]);
+  }
   const roots = [],
     entities = [],
     relationships = [],
-    optionSets = [];
+    optionSets = [],
+    imageConfigs = [],
+    formulas = new Map();
   const declared = declaredSets(api);
   const seen = new Set();
   const uniqueEntries = { seen, tables: intersect };
-  for (const entry of entries)
-    addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, {
-      roots,
-      entities,
-      relationships,
-      optionSets,
-      source,
-      declared,
-    });
-  addSolutionMemberRoots(state, row.solutionid, roots);
+  const parts = { roots, entities, relationships, optionSets, source, declared, imageConfigs, formulas };
+  for (const entry of entries) addSolutionArchiveComponent(state, entry, uniqueEntries, attributes, parts);
+  addColumnsOfOtherTables(state, attributes, tables, parts);
+  addSolutionMemberRoots(api.store, row.solutionid, roots);
   latestSolutionAssetEntries(state, row.solutionid); // verify every persisted entry before exporting
   const retained = solutionAssetLayers(state, { solutionIds: [row.solutionid] }).flatMap((layer) =>
     layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
@@ -812,14 +1105,20 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
   const payload = retained.filter(
     (entry) => !/^(?:solution\.xml|\[Content_Types\]\.xml|Other\/Solution\.xml)$/i.test(entry.name),
   );
-  const imported = importedRoots(retained, roots).filter(({ type, id }) => !isDeletedSecurity(state, type, id));
-  const stated = [...(source?.roots ?? []), ...imported];
+  const imported = importedRoots(retained, roots).filter(
+    ({ type, id }) => !isDeletedSecurity(state, type, id, row.solutionid),
+  );
+  const isDeletedSource = deletedSecurityOf(source?.root, state, row.solutionid);
+  const stated = [...(source?.roots ?? []).filter((item) => !isDeletedSource(item)), ...imported].filter(({ type }) =>
+    isRootType(type),
+  );
   // The root attributes, the SolutionManifest members (Publisher members too) and MissingDependencies are as a Dataverse export
   // writes them. MissingDependencies stays empty: no dependency is computed at export (RetrieveMissingDependencies does that).
   const manifest = `${XML_HEAD}<ImportExportXml version="9.2.0.0" SolutionPackageVersion="9.2" languagecode="${DEFAULT_LCID}" generatedBy="Mirage" xmlns:xsi="${XSI}" OrganizationVersion="${ORG_VERSION}" OrganizationSchemaType="Standard" CRMServerServiceabilityVersion="${ORG_VERSION}"><SolutionManifest>${[
     el('UniqueName', row.uniquename),
     labelRows('LocalizedNames', { [DEFAULT_LCID]: row.friendlyname ?? row.uniquename }, 'LocalizedName'),
     labelRows('Descriptions', row.description ? { [DEFAULT_LCID]: row.description } : {}, 'Description'),
+    parent ? el('ParentUniqueName', parent.uniquename) : '', // of a patch (recorded 2026-12-24, two runs)
     el('Version', row.version ?? '1.0.0.0'), // NOSONAR: version string or loopback address, not a network target
     el('Managed', managed ? 1 : 0),
     `<Publisher>${[
@@ -852,13 +1151,26 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     `<optionsets>${optionSets.join('')}</optionsets>`,
     empty('CustomControls'),
     empty('EntityDataProviders'),
+    imageConfigs.length ? `<AttributeImageConfigs>${imageConfigs.join('')}</AttributeImageConfigs>` : '',
     `<Languages><Language>${DEFAULT_LCID}</Language></Languages>`,
   ].join('')}</ImportExportXml>`;
   const types = `${XML_HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml" /></Types>`;
-  const files = [
-    ...(source?.files ?? []).filter(({ name }) => !payload.some((entry) => lower(entry.name) === lower(name))),
-    ...mergeSolutionCustomizationEntries(payload, customizations, state, source?.root),
-  ];
+  const files = mergeSolutionCustomizationEntries(payload, customizations, state, {
+    sourceRoot: source?.root,
+    sourceFiles: source?.files,
+    solutionId: row.solutionid,
+    diagnostic: api.diagnostic,
+    writeRecords: (root, present) =>
+      writeJoinedRecords(root, present, {
+        state,
+        solution: row,
+        wholeTables,
+        rowsOf: (table) => api.store.tableRows(table, { readOnly: true }),
+        contentOf: (item) => contentOf(api, item),
+      }),
+  });
+  for (const formula of formulas.values())
+    if (!files.some(({ name }) => lower(name) === lower(formula.name))) files.push(formula);
   return zipOf([
     { name: '[Content_Types].xml', data: Buffer.from(types, 'utf8') },
     { name: 'solution.xml', data: Buffer.from(manifest, 'utf8') },
@@ -874,13 +1186,31 @@ const blockOf = (labels) => ({
   LocalizedLabels: Object.entries(labels ?? {}).map(([code, Label]) => ({ Label, LanguageCode: Number(code) })),
 });
 
-function readArchive(base64) {
+// `parameters`: the ComponentParameters of the request, which go with the archive through each kind of import.
+function readArchive(base64, parameters) {
   try {
-    return readArchiveParts(base64);
+    return { ...readArchiveParts(base64), given: componentParameters(parameters) };
   } catch (error) {
     // The XML reader refuses a damaged or DOCTYPE-carrying component file with a plain error.
     throw error instanceof DataError ? error : invalid(`The solution file is invalid: ${error.message}`);
   }
+}
+
+// Adds what other parts of the archive state about a column: the definition of a formula, calculated or rollup column, in a
+// file of its own, and whether an image column stores the full image (AttributeImageConfigs).
+function completeAttributes(documents) {
+  const withFormula = solutionFormulaResolver(documents, []);
+  const images = new Map(
+    documents
+      .flatMap((doc) => doc.facts.imageConfigs ?? [])
+      .map((config) => [`${config.entity}.${config.attribute}`, config.canStoreFullImage]),
+  );
+  for (const entity of documents.flatMap((doc) => doc.facts.entities ?? []))
+    entity.attributes = entity.attributes.map((attribute) => {
+      const complete = withFormula(entity.logicalName, attribute),
+        full = images.get(`${entity.logicalName}.${attribute.name}`);
+      return attribute.type === 'image' && full !== undefined ? { ...complete, canStoreFullImage: full } : complete;
+    });
 }
 
 function readArchiveParts(base64) {
@@ -918,11 +1248,10 @@ function readArchiveParts(base64) {
     )
       archive.payloadComponents.push(...solutionDocumentComponents(entry.data.toString('utf8'), entry));
   }
-  const documents = docs.map((doc) => ({ ...doc, file: doc.name, facts: parseSchemaDocument(doc.xml, doc) }));
-  // A formula, calculated or rollup column names the file that holds its definition.
-  const withFormula = solutionFormulaResolver(documents, []);
-  for (const entity of documents.flatMap((doc) => doc.facts.entities ?? []))
-    entity.attributes = entity.attributes.map((attribute) => withFormula(entity.logicalName, attribute));
+  const documents = docs.map((doc) => ({ ...doc, file: doc.name, ...parseZipDocument(doc.xml, doc) }));
+  completeAttributes(documents);
+  archive.documents = documents;
+  archive.variables = archiveVariables(documents);
   for (const doc of documents) {
     const { facts } = doc;
     if (facts.solution) archive.manifest = { solution: facts.solution, xml: doc.xml };
@@ -930,8 +1259,8 @@ function readArchiveParts(base64) {
     archive.relationships.push(...(facts.relationships ?? []));
     archive.optionSets.push(...(facts.optionSets ?? []));
     archive.inventory.push(
-      ...(facts.inventory ?? []).filter(
-        (record) => record.component === 'role' || record.component === 'fieldsecurityprofile',
+      ...(facts.inventory ?? []).filter((record) =>
+        ['role', 'fieldsecurityprofile', 'maskingrule', 'attributemaskingrule'].includes(record.component),
       ),
     );
   }
@@ -966,6 +1295,81 @@ function importableAttributes(entity) {
   );
 }
 
+// A file or image column: its size limit (0 on a file column is the default, as when the column is created), and what an
+// image column stores.
+const DEFAULT_FILE_KB = 32768;
+function mediaBody(a, body) {
+  if (a.maxSizeInKB) body.MaxSizeInKB = a.maxSizeInKB;
+  else if (a.maxSizeInKB === 0 && a.type === 'file') body.MaxSizeInKB = DEFAULT_FILE_KB;
+  if (a.type !== 'image') return;
+  if (a.canStoreFullImage !== undefined) body.CanStoreFullImage = a.canStoreFullImage;
+  if (/(?:^|\|)PrimaryImage(?:\||$)/i.test(a.displayMask ?? '')) body.IsPrimaryImage = true;
+}
+
+// The options a column's definition writes, with their colour and description.
+const optionBody = (option) => ({
+  Label: blockOf(option?.labels),
+  ...(option?.color ? { Color: option.color } : {}),
+  ...(option?.descriptionLabels ? { Description: blockOf(option.descriptionLabels) } : {}),
+});
+
+function choiceBody(a, body) {
+  if (a.optionSetName && !a.optionSet) body[IMPORTED_GLOBAL_SET] = a.optionSetName;
+  else
+    body.OptionSet = {
+      Options: (a.optionSet?.options ?? []).map((option) => ({ Value: option.value, ...optionBody(option) })),
+    };
+  const value = Number(a.appDefaultValue);
+  if (a.type === 'picklist' && a.appDefaultValue && Number.isInteger(value)) body.DefaultFormValue = value;
+}
+function booleanBody(a, body) {
+  const option = (value) => optionBody(a.optionSet?.options?.find((o) => o.value === value));
+  body.OptionSet = { TrueOption: option(1), FalseOption: option(0) };
+  if (['0', '1'].includes(a.appDefaultValue)) body.DefaultValue = a.appDefaultValue === '1';
+}
+function lengthBody(a, body) {
+  if (a.maxLength != null) body.MaxLength = a.maxLength;
+}
+function textBody(a, body) {
+  lengthBody(a, body);
+  body.FormatName = { Value: a.format ?? 'Text' };
+  if (a.autoNumberFormat) body.AutoNumberFormat = a.autoNumberFormat;
+}
+function rangeBody(a, body) {
+  if (a.minValue != null) body.MinValue = a.minValue;
+  if (a.maxValue != null) body.MaxValue = a.maxValue;
+}
+function precisionBody(a, body) {
+  rangeBody(a, body);
+  if (a.precision != null) body.Precision = a.precision;
+}
+function moneyBody(a, body) {
+  precisionBody(a, body);
+  if (a.precisionSource != null) body.PrecisionSource = a.precisionSource;
+}
+function dateBody(a, body) {
+  body.Format = a.format ?? 'DateAndTime';
+  body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
+}
+// An export states the storage size of an image as its MaxLength and the limit of a file or image as MaxValue, so each type
+// takes only the properties it defines.
+const TYPE_BODY = {
+  nvarchar: textBody,
+  memo: lengthBody,
+  ntext: lengthBody,
+  int: rangeBody,
+  bigint: rangeBody,
+  decimal: precisionBody,
+  float: precisionBody,
+  money: moneyBody,
+  datetime: dateBody,
+  picklist: choiceBody,
+  multiselectpicklist: choiceBody,
+  bit: booleanBody,
+  file: mediaBody,
+  image: mediaBody,
+};
+
 function attributeBody(a, primary) {
   const body = {
     '@odata.type': `#Microsoft.Dynamics.CRM.${ATTRIBUTE_ODATA[a.type]}AttributeMetadata`,
@@ -975,29 +1379,9 @@ function attributeBody(a, primary) {
     RequiredLevel: a.requiredLevel ?? 'none',
   };
   if (primary) body.IsPrimaryName = true;
-  if (a.maxLength != null) body.MaxLength = a.maxLength;
-  if (a.precision != null) body.Precision = a.precision;
-  if (a.minValue != null) body.MinValue = a.minValue;
-  if (a.maxValue != null) body.MaxValue = a.maxValue;
-  if (a.type === 'nvarchar') body.FormatName = { Value: a.format ?? 'Text' };
-  if (a.type === 'datetime') {
-    body.Format = a.format ?? 'DateAndTime';
-    body.DateTimeBehavior = { Value: a.dateTimeBehavior ?? BEHAVIOR_NAME[1] };
-  }
-  if (a.type === 'picklist' || a.type === 'multiselectpicklist') {
-    if (a.optionSetName && !a.optionSet)
-      body['GlobalOptionSet@odata.bind'] = `GlobalOptionSetDefinitions(Name='${a.optionSetName}')`;
-    else
-      body.OptionSet = {
-        Options: (a.optionSet?.options ?? []).map((o) => ({ Value: o.value, Label: blockOf(o.labels) })),
-      };
-  }
-  if (a.type === 'bit') {
-    const option = (value) => ({
-      Label: blockOf((a.optionSet?.options ?? []).find((o) => o.value === value)?.labels ?? {}),
-    });
-    body.OptionSet = { TrueOption: option(1), FalseOption: option(0) };
-  }
+  if (a.isSecured !== undefined) body.IsSecured = a.isSecured;
+  if (a.isAuditEnabled !== undefined) body.IsAuditEnabled = { Value: a.isAuditEnabled };
+  TYPE_BODY[a.type]?.(a, body);
   return body;
 }
 
@@ -1014,7 +1398,7 @@ function entityBody(entity, attributes) {
     SchemaName: entity.schemaName ?? entity.logicalName,
     DisplayName: blockOf(NS_NAME(entity.labels, entity.logicalName)),
     DisplayCollectionName: blockOf(NS_NAME(entity.collectionLabels ?? entity.labels, entity.logicalName)),
-    Description: blockOf({}),
+    Description: blockOf(entity.descriptionLabels ?? {}),
     OwnershipType: /user/i.test(entity.ownership ?? '') ? 'UserOwned' : 'OrganizationOwned',
     IsActivity: entity.isActivity === true,
     HasActivities: false,
@@ -1033,7 +1417,15 @@ function globalSetBody(set) {
   };
 }
 
-function relationshipBodies(rel) {
+// What a lookup's own attribute states about it: the lookup is created with them.
+const lookupBody = (attribute) => ({
+  ...(attribute?.schemaName ? { SchemaName: attribute.schemaName } : {}),
+  ...(attribute?.labels ? { DisplayName: blockOf(attribute.labels) } : {}),
+  ...(attribute?.descriptionLabels ? { Description: blockOf(attribute.descriptionLabels) } : {}),
+  ...(attribute?.requiredLevel ? { RequiredLevel: attribute.requiredLevel } : {}),
+});
+
+function relationshipBodies(rel, attribute) {
   if (rel.type === 'one-to-many') {
     return {
       kind: 'one-to-many',
@@ -1049,6 +1441,7 @@ function relationshipBodies(rel) {
         Lookup: {
           SchemaName: rel.referencingAttributeSchemaName ?? rel.referencingAttribute,
           LogicalName: rel.referencingAttribute,
+          ...lookupBody(attribute),
         },
       },
       entity: rel.referencingEntity,
@@ -1074,7 +1467,7 @@ function relationshipBodies(rel) {
 const entityLayerBody = (entity) => ({
   DisplayName: blockOf(NS_NAME(entity.labels, entity.logicalName)),
   DisplayCollectionName: blockOf(NS_NAME(entity.collectionLabels ?? entity.labels, entity.logicalName)),
-  Description: blockOf({}),
+  Description: blockOf(entity.descriptionLabels ?? {}),
   IsActivity: entity.isActivity === true,
   HasNotes: entity.relatedNotes === true,
 });
@@ -1097,7 +1490,8 @@ function copyOptionSetFacts(set, stored) {
 
 // An imported choice that exists takes the import's options (addImportedOptions). An unmanaged import changes a choice made
 // here only with OverwriteUnmanagedCustomizations.
-function applyOptionSets({ api, state, optionSets, log, members, layers, overwrite, becomesTop, unmanagedOnTop }) {
+function applyOptionSets({ api, state, optionSets, log, members, layers, overwrite, rules }) {
+  const { becomesTop, unmanagedOnTop, takes } = rules;
   for (const set of optionSets) {
     const declared = declaredSets(api).get(lower(set.name));
     const stored = Object.values(state.dataverse?.globalOptionSets ?? {}).find(
@@ -1109,7 +1503,10 @@ function applyOptionSets({ api, state, optionSets, log, members, layers, overwri
     if (existing && ((declared ?? stored).type ?? 'picklist') === 'picklist' && (layers || overwrite || declared)) {
       customized = Boolean(layers && stored) && unmanagedOnTop('optionset', set.name);
       const replace = !layers || (becomesTop('optionset', set.name) && (overwrite || !customized));
-      choice = addImportedOptions(api, { kind: 'optionset', logical: set.name }, set.options, { replace });
+      choice = addImportedOptions(api, { kind: 'optionset', logical: set.name }, set.options, {
+        replace,
+        last: takes('optionset', set.name),
+      });
       customized &&= !replace;
       log.push({ kind: 'optionset', name: set.name, action: 'overwritten' });
     } else if (existing) {
@@ -1135,7 +1532,26 @@ function applyOptionSets({ api, state, optionSets, log, members, layers, overwri
   }
 }
 
-function applyEntityTable({ c, state, entity, attributes, replaces, managed, log }) {
+// The names and descriptions that an unmanaged archive states for a table take the place of the table's own (Learn
+// "Import solutions": the existing customizations of a component are overwritten). A name or a language
+// that the archive leaves out stays. Answers whether one changed.
+function overwriteTableLabels(c, key, state, { logicalName: logical, ...entity }) {
+  const current = tableLabels(state, state.mappings[logical], logical);
+  const stated = {
+    DisplayName: entity.labels,
+    DisplayCollectionName: entity.collectionLabels,
+    Description: entity.descriptionLabels,
+  };
+  const changed = Object.entries(stated).filter(([name, labels]) =>
+    Object.entries(labels ?? {}).some(([language, text]) => current[name][language] !== text),
+  );
+  if (!changed.length) return false;
+  const body = Object.fromEntries(changed.map(([name, labels]) => [name, blockOf(labels)]));
+  updateTable({ ...c, headers: { ...c.headers, 'MSCRM.MergeLabels': 'true' } }, key, body);
+  return true;
+}
+
+function applyEntityTable({ c, state, entity, attributes, replaces, takes, managed, log }) {
   const logical = entity.logicalName;
   const key = `LogicalName='${logical}'`;
   const existed = state.mappings[logical] !== undefined;
@@ -1151,7 +1567,9 @@ function applyEntityTable({ c, state, entity, attributes, replaces, managed, log
     return { existed, outcome, tableReplaced, key };
   }
   if (tableReplaced) updateTable(c, key, entityLayerBody(entity));
-  log.push({ kind: 'entity', name: logical, action: tableReplaced ? 'overwritten' : 'kept' });
+  const renames = !managed || (takes('entity', logical) && !tableReplaced);
+  const relabeled = renames && overwriteTableLabels(c, key, state, entity);
+  log.push({ kind: 'entity', name: logical, action: tableReplaced || relabeled ? 'overwritten' : 'kept' });
   const mapping = state.mappings[logical];
   const previous = new Map(attributes.map((a) => [a.name, localOptions(c.api, logical, a.name)]));
   for (const a of attributes) {
@@ -1238,7 +1656,9 @@ function copyEntityAttributeMetadata(state, mapping, logical, attributes, outcom
   for (const source of attributes) {
     if (outcome.get(source.name) === 'kept') continue;
     const field = mapping.fields[source.name];
-    field.columnMetadata = { ...field.columnMetadata, ...structuredClone(source) };
+    // A size of 0 stands for the default, which the created column has.
+    const { maxSizeInKB, ...facts } = structuredClone(source);
+    field.columnMetadata = { ...field.columnMetadata, ...facts, ...(maxSizeInKB ? { maxSizeInKB } : {}) };
     state.dataverse ??= {};
     state.dataverse.customColumns ??= {};
     state.dataverse.customColumns[logical] ??= {};
@@ -1258,7 +1678,9 @@ function applyEntityMetadata(state, entity, attributes, outcome, existed, overwr
   copyEntityAttributeMetadata(state, mapping, logical, attributes, outcome);
 }
 
+// Answers the names of the keys it created.
 function applyEntityKeys(c, key, mapping, entity, logical, members) {
+  const created = new Set();
   for (const sourceKey of entity.keys ?? []) {
     const exists = (mapping.alternateKeys ?? []).some((item) => lower(item.name) === lower(sourceKey.name));
     if (!exists)
@@ -1267,26 +1689,31 @@ function applyEntityKeys(c, key, mapping, entity, logical, members) {
         KeyAttributes: sourceKey.attributes,
         DisplayName: blockOf(sourceKey.labels),
       });
+    if (!exists) created.add(sourceKey.name);
     members.push({ kind: 'key', logical, name: sourceKey.name, created: !exists });
   }
+  return created;
 }
 
-function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers }) {
-  const { outcome, existed, tableReplaced } = table;
+function applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, isOnlyNamed, layers }) {
+  const { outcome, existed, tableReplaced, createdKeys } = table;
   const primary = (attribute) => attribute.name === entity.primaryNameAttribute || attribute.isPrimaryName === true;
   const entityKept = existed && !tableReplaced && unmanagedOnTop('entity', logical);
-  layers.push({
-    kind: 'entity',
-    logical,
-    name: null,
-    body: entityLayerBody(entity),
-    customizable: entity.isCustomizable !== false,
-    applied: !existed || tableReplaced,
-    kept: entityKept,
-  });
+  // What the archive only names stays whose it is (recorded for a shell).
+  if (!(existed && isOnlyNamed('entity', logical)))
+    layers.push({
+      kind: 'entity',
+      logical,
+      name: null,
+      body: entityLayerBody(entity),
+      customizable: entity.isCustomizable !== false,
+      applied: !existed || tableReplaced,
+      kept: entityKept,
+    });
   // Every column of the table takes its layer, the primary name column included (its body keeps IsPrimaryName).
   for (const attribute of attributes) {
     const kept = outcome.get(attribute.name) === 'kept';
+    if (kept && isOnlyNamed('attribute', logical, attribute.name)) continue;
     const choice = choices.get(attribute.name);
     layers.push({
       kind: 'attribute',
@@ -1303,19 +1730,21 @@ function applyEntityLayers({ entity, logical, attributes, choices, table, unmana
   for (const [name, choice] of choices)
     if (choice.system)
       layers.push({ kind: 'attribute', logical, name, body: null, applied: !choice.kept, kept: choice.kept, choice });
-  for (const sourceKey of entity.keys ?? [])
-    layers.push({ kind: 'key', logical, name: lower(sourceKey.name), body: null, applied: true, kept: false });
+  for (const { name } of entity.keys ?? [])
+    if (createdKeys.has(name) || !isOnlyNamed('key', logical, name))
+      layers.push({ kind: 'key', logical, name: lower(name), body: null, applied: true, kept: false });
 }
 
-function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanagedOnTop, log, members, layers }) {
+function applyEntity({ c, state, entity, managed, overwrite, rules, log, members, layers }) {
+  const { replaces, takes, unmanagedOnTop, isOnlyNamed } = rules;
   const logical = entity.logicalName;
   const attributes = importableAttributes(entity);
-  const table = applyEntityTable({ c, state, entity, attributes, replaces, managed, log });
+  const table = applyEntityTable({ c, state, entity, attributes, replaces, takes, managed, log });
   members.push({ kind: 'entity', logical, name: null, created: !table.existed });
   const mapping = state.mappings[logical];
-  applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite);
+  applyEntityMetadata(state, entity, attributes, table.outcome, table.existed, overwrite || takes('entity', logical));
   const choices = applyColumnOptions({ api: c.api, entity, table, managed, replaces, unmanagedOnTop });
-  applyEntityKeys(c, table.key, mapping, entity, logical, members);
+  table.createdKeys = applyEntityKeys(c, table.key, mapping, entity, logical, members);
   for (const attribute of attributes)
     members.push({
       kind: 'attribute',
@@ -1323,22 +1752,10 @@ function applyEntity({ c, state, entity, managed, overwrite, replaces, unmanaged
       name: attribute.name,
       created: table.outcome.get(attribute.name) === 'created',
     });
-  if (managed) applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, layers });
+  if (managed) applyEntityLayers({ entity, logical, attributes, choices, table, unmanagedOnTop, isOnlyNamed, layers });
 }
 
-function applyEntities({
-  c,
-  state,
-  entities,
-  relationships,
-  managed,
-  overwrite,
-  replaces,
-  unmanagedOnTop,
-  log,
-  members,
-  layers,
-}) {
+function applyEntities({ c, state, entities, relationships, managed, overwrite, rules, log, members, layers }) {
   const intersects = new Set(
     relationships
       .filter((relationship) => relationship.type === 'many-to-many')
@@ -1346,7 +1763,7 @@ function applyEntities({
   );
   for (const entity of entities) {
     if (entity.isIntersect || intersects.has(entity.logicalName)) continue;
-    applyEntity({ c, state, entity, managed, overwrite, replaces, unmanagedOnTop, log, members, layers });
+    applyEntity({ c, state, entity, managed, overwrite, rules, log, members, layers });
   }
 }
 
@@ -1365,7 +1782,7 @@ function createRelationship(api, state, rel, { kind, body, entity }, attribute, 
   copyRelationshipFacts(relationshipSides(state, rel.schemaName), rel);
 }
 
-function applyRelationships(api, state, archive, managed, log, members, layers) {
+function applyRelationships({ api, state, archive, managed, isOnlyNamed, log, members, layers }) {
   const attributes = new Map(
     archive.entities.flatMap((entity) => entity.attributes.map((a) => [`${entity.logicalName}.${a.name}`, a])),
   );
@@ -1373,13 +1790,13 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
   for (const rel of archive.relationships) {
     const attribute = attributes.get(`${rel.referencingEntity}.${rel.referencingAttribute}`);
     if (isPlatformRelationship(rel, attribute)) continue;
-    const bodies = relationshipBodies(rel);
+    const bodies = relationshipBodies(rel, attribute);
     const { entity } = bodies;
     const existed = relationshipSides(state, rel.schemaName).length > 0;
     if (!existed) createRelationship(api, state, rel, bodies, attribute, created);
     log.push({ kind: 'relationship', name: rel.schemaName, action: existed ? 'kept' : 'created' });
     members.push({ kind: 'relationship', logical: entity, name: rel.schemaName, created: !existed });
-    if (managed)
+    if (managed && !(existed && isOnlyNamed('relationship', entity, rel.schemaName)))
       layers.push({
         kind: 'relationship',
         logical: entity,
@@ -1391,11 +1808,22 @@ function applyRelationships(api, state, archive, managed, log, members, layers) 
   }
 }
 
+// The facts a created lookup has by itself; a Dataverse export states more of it.
+const CREATED_LOOKUP_FACTS = new Set([
+  'name',
+  'schemaName',
+  'type',
+  'isCustomField',
+  'labels',
+  'descriptionLabels',
+  'requiredLevel',
+]);
 function applyLookupFacts(field, attribute) {
   field.dataverseType = attribute.type; // a customer column is one by its definition, not by its number of targets
   const label = pickLabel(attribute.labels, DEFAULT_LCID);
   if (label) field.label = label;
-  field.columnMetadata = structuredClone(attribute);
+  if (Object.keys(attribute).some((fact) => !CREATED_LOOKUP_FACTS.has(fact)))
+    field.columnMetadata = structuredClone(attribute);
 }
 
 function copyRelationshipFacts(sides, rel) {
@@ -1416,29 +1844,40 @@ function copyRelationshipFacts(sides, rel) {
       if (rel[key] !== undefined) side.rel[key] = structuredClone(rel[key]);
 }
 
+// An update deletes no option: the ones of the version before (`earlier`, its layer) are still this solution's.
+function optionsOfLayer(choice, earlier) {
+  const values = new Set(choice.options.map((option) => option.value));
+  return [...choice.options, ...(earlier?.options ?? []).filter((option) => !values.has(option.value))];
+}
+
+// Puts the layer of the solution `ownId` on the stack of a component, or in the place of its former one.
+function pushManagedLayer(record, ownId, version, seq, { body, customizable, applied, kept, choice, empties }) {
+  const stack = layerStack(record);
+  if (empties) record.empties = true;
+  const entry = { solutionid: ownId, version, body, customizable, seq };
+  const at = ownId ? stack.findIndex((item) => lower(item.solutionid) === lower(ownId)) : -1;
+  if (choice) {
+    if (!stack.length) Object.assign(record, { base: choice.base, pristine: choice.pristine });
+    entry.options = optionsOfLayer(choice, stack[at]);
+  }
+  if (at >= 0) stack[at] = entry;
+  else stack.push(entry);
+  if (applied) Object.assign(record, { activeOnTop: false, seq });
+  else if (kept) record.activeOnTop = true;
+  else record.seq = seq; // a lower layer: what it added is no customization
+}
+
 function applyManagedLayers(api, state, archive, ownId, layers) {
   state.dataverse ??= {};
   state.dataverse.managedLayers ??= {};
   const stacks = state.dataverse.managedLayers;
   const seq = lastMetadataSeq(api);
-  for (const { kind, logical, name, body, customizable, applied, kept, choice } of layers) {
+  const version = archive.solution.version ?? null;
+  for (const layer of layers) {
+    const { kind, logical, name } = layer;
     const id = managedLayerId(api, kind, logical, name);
     const record = (stacks[id] ??= { kind, logical, name, stack: [], activeOnTop: false, seq });
-    const stack = layerStack(record);
-    const entry = { solutionid: ownId, version: archive.solution.version ?? null, body, customizable, seq };
-    const at = ownId ? stack.findIndex((item) => lower(item.solutionid) === lower(ownId)) : -1;
-    if (choice) {
-      if (!stack.length) Object.assign(record, { base: choice.base, pristine: choice.pristine });
-      // An update deletes no option: the ones of the version before are still this solution's.
-      const values = new Set(choice.options.map((option) => option.value));
-      const earlier = (stack[at]?.options ?? []).filter((option) => !values.has(option.value));
-      entry.options = [...choice.options, ...earlier];
-    }
-    if (at >= 0) stack[at] = entry;
-    else stack.push(entry);
-    if (applied) Object.assign(record, { activeOnTop: false, seq });
-    else if (kept) record.activeOnTop = true;
-    else record.seq = seq; // a lower layer: what it added is no customization
+    pushManagedLayer(record, ownId, version, seq, layer);
   }
   projectManagedFlags(api);
 }
@@ -1452,17 +1891,22 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
   const ownId =
     (state.tables.solution ?? []).find((s) => lower(s.uniquename) === lower(archive.solution.uniqueName))?.solutionid ??
     null;
+  // A managed import takes over the parts that no managed solution has, also without `overwrite` (managed-takeover.mjs).
+  const { takes, isOnlyNamed, isMember } = takeoverRules(api, archive);
   const unmanagedOnTop = (kind, logical, name = null) => {
     const layer = managedLayerOf(api, kind, logical, name);
-    return layerStack(layer).length ? activeOnTop(api, layer) : true;
+    return layerStack(layer).length ? activeOnTop(api, layer) : !takes(kind, logical, name);
   };
   const becomesTop = (kind, logical, name = null) => {
     const stack = layerStack(managedLayerOf(api, kind, logical, name));
     const at = ownId ? stack.findIndex((entry) => lower(entry.solutionid) === lower(ownId)) : -1;
     return at === -1 || at === stack.length - 1;
   };
-  const replaces = (kind, logical, name = null) =>
-    managed ? becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name)) : overwrite;
+  const replaces = (kind, logical, name = null) => {
+    if (!managed) return overwrite;
+    if (isOnlyNamed(kind, logical, name)) return false;
+    return becomesTop(kind, logical, name) && (overwrite || !unmanagedOnTop(kind, logical, name));
+  };
   applyOptionSets({
     api,
     state,
@@ -1471,8 +1915,7 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
     members,
     layers: managed ? layers : null,
     overwrite,
-    becomesTop,
-    unmanagedOnTop,
+    rules: { becomesTop, unmanagedOnTop, takes },
   });
   applyEntities({
     c,
@@ -1481,15 +1924,23 @@ function apply(api, archive, { overwrite, origin, version, caller }, log) {
     relationships: archive.relationships,
     managed,
     overwrite,
-    replaces,
-    unmanagedOnTop,
+    rules: { replaces, takes, unmanagedOnTop, isOnlyNamed },
     log,
     members,
     layers,
   });
-  applyRelationships(api, state, archive, managed, log, members, layers);
+  applyRelationships({ api, state, archive, managed, isOnlyNamed, log, members, layers });
+  for (const member of members) member.taken = member.created ? '' : takes(member.kind, member.logical, member.name);
+  // The uninstall empties a column of a Solution source that is taken over on its own. A whole table of a source keeps its rows:
+  // what Dataverse would do is not recorded.
+  for (const layer of layers)
+    layer.empties =
+      layer.kind === 'attribute' &&
+      takes('attribute', layer.logical, layer.name) === 'source' &&
+      !takes('entity', layer.logical);
+  const own = members.filter((member) => isMember(member));
   if (managed) applyManagedLayers(api, state, archive, ownId, layers);
-  return members;
+  return own;
 }
 
 // The publisher row of an imported solution: found by unique name or created, then refreshed from the archive.
@@ -1498,8 +1949,9 @@ function upsertPublisher(store, info) {
   const publisherRows = store.state.tables.publisher;
   let publisher = publisherRows.find((p) => lower(p.uniquename) === lower(info.publisher.uniqueName));
   if (!publisher && info.publisher.uniqueName) {
-    publisher = { publisherid: randomUUID(), uniquename: info.publisher.uniqueName };
-    publisherRows.push(publisher);
+    publisherRows.push({ publisherid: randomUUID(), uniquename: info.publisher.uniqueName });
+    // The stored row, which the values below go to: a paged table keeps a copy of what it takes.
+    publisher = publisherRows.at(-1);
   }
   if (publisher) {
     Object.assign(publisher, {
@@ -1526,8 +1978,8 @@ function recordSolution(api, archive, members) {
   const solutions = store.state.tables.solution;
   let row = solutions.find((s) => lower(s.uniquename) === lower(info.uniqueName));
   if (!row) {
-    row = { solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) };
-    solutions.push(row);
+    solutions.push({ solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) });
+    row = solutions.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
     friendlyname: info.friendlyName ?? info.uniqueName,
@@ -1539,35 +1991,48 @@ function recordSolution(api, archive, members) {
     modifiedon: stamp(api),
     createdon: row.createdon ?? stamp(api),
   });
-  addSolutionComponents(api, info.uniqueName, members);
+  const behaviors = tableBehaviors(archive.manifest.solution.rootComponents);
+  addSolutionComponents(
+    api,
+    info.uniqueName,
+    members.map((member) =>
+      member.kind === 'entity' ? { ...member, behavior: behaviors.get(lower(member.logical)) } : member,
+    ),
+  );
   const keyIds = new Set(
     members
       .filter((member) => member.kind === 'key')
-      .map((member) => componentObjectId(member, api.settings.organizationId)),
+      .map((member) => componentObjectId(member, api.settings.organizationId, store.state.mappings)),
   );
   addMemberRows(
     store,
     row.solutionid,
     componentsOf(store.state, api.settings.organizationId).filter((component) => keyIds.has(component.id)),
   );
-  // A created component records the solution that introduced it (the base layer an uninstall or upgrade removes). The managed
+  // A component that is created or taken over records its solution (the base layer an uninstall or upgrade removes). The managed
   // layers this import recorded take the solution too.
   const dv = (store.state.dataverse ??= {});
   const origin = (dv.componentOrigin ??= {});
   for (const member of members)
-    if (member.created) origin[lower(componentObjectId(member, api.settings.organizationId))] = row.solutionid;
+    if (member.created || member.taken === 'unmanaged')
+      origin[lower(componentObjectId(member, api.settings.organizationId, store.state.mappings))] = row.solutionid;
   if (archive.holdingFor) recordHoldingBase(dv, solutions, archive.holdingFor, row.solutionid);
   for (const layer of Object.values(dv.managedLayers ?? {}))
     for (const entry of layerStack(layer)) if (entry.solutionid == null) entry.solutionid = row.solutionid;
   return row;
 }
 
-function importLogXml(solution, log, error) {
+// The root of a failed import's log carries the outcome attributes recorded on importjob.data; its elements are Mirage's own.
+const failureAttributes = (error, progress) =>
+  ` progress="${progress}" processed="true" errorcode="${errorNumber(error)}" succeeded="failure" status="${esc(error.message)}"`;
+
+function importLogXml(solution, log, error, progress) {
   const rows = log
     .map((item) => `<Item kind="${esc(item.kind)}" name="${esc(item.name)}" action="${esc(item.action)}" />`)
     .join('');
-  const errorXml = (value) => (value ? '<Error>' + esc(value) + '</Error>' : '');
-  return `${XML_HEAD}<ImportLog solution="${esc(solution)}"${error ? ' result="failed"' : ' result="succeeded"'}>${rows}${errorXml(error)}</ImportLog>`;
+  const outcome = error ? ' result="failed"' + failureAttributes(error, progress) : ' result="succeeded"';
+  const message = error ? '<Error>' + esc(error.message) + '</Error>' : '';
+  return `${XML_HEAD}<ImportLog solution="${esc(solution)}"${outcome}>${rows}${message}</ImportLog>`;
 }
 
 // The importjob row: created when the import starts (startedon, createdon), completed with its log and progress; every
@@ -1579,13 +2044,13 @@ function writeJob(api, { jobId, archive, log, error, progress }) {
   const now = stamp(api);
   let row = rows.find((r) => sameGuid(r.importjobid, jobId));
   if (!row) {
-    row = { importjobid: jobId, startedon: now, createdon: now };
-    rows.push(row);
+    rows.push({ importjobid: jobId, startedon: now, createdon: now });
+    row = rows.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
     modifiedon: now,
     name: `Import ${solutionName}`,
-    data: importLogXml(solutionName, log, error),
+    data: importLogXml(solutionName, log, error, progress),
     progress,
     solutionname: solutionName,
     solutionid: solution?.solutionid ?? null,
@@ -1614,9 +2079,34 @@ export function stampImportedRow(store, caller, row, mapping, { existing }) {
   return row;
 }
 
+// Refuses custom APIs whose plug-in type neither the organization nor this archive holds. An import of an earlier release added
+// no plugintype row, so a type without a record of its import is read from the kept files. Nothing is refused when the files do
+// not tell which types they bring (archivePluginTypeIds).
+function assertPluginTypes(api, archive) {
+  const entries = archive.assetEntries ?? [];
+  if (!archive.manifest || !entries.some((entry) => /^customapis\//i.test(entry.name))) return;
+  const imported = solutionAssetLayers(api.store.state).flatMap((layer) =>
+    layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
+  );
+  const earlier = archivePluginTypeIds(imported);
+  const brought = archivePluginTypeIds(entries);
+  if (!earlier || !brought) return;
+  const recorded = api.store.state.dataverse?.solutionPayloads ?? {};
+  assertImportedPluginTypes({
+    solution: archive.holdingFor ?? archive.solution.uniqueName,
+    manifest: parseSolutionXml(archive.manifest.xml, { recover: true }),
+    entries,
+    known: new Set([
+      ...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)),
+      ...brought,
+      ...earlier.filter((id) => !Object.hasOwn(recorded, id)),
+    ]),
+  });
+}
+
 // Runs one import in one isolated transaction. A throw discards the components and rewinds the change log; the import job
 // row records the failure in its own transaction, so the log of a failed run stays readable.
-async function importArchive(api, archive, { overwrite, jobId, origin, version, caller }) {
+async function importArchive(api, archive, { overwrite, publishWorkflows, jobId, origin, version, caller }) {
   // The option protects customizations from a managed solution; an unmanaged one always overwrites what is there.
   overwrite ||= archive.solution.managed !== true;
   const log = [];
@@ -1626,31 +2116,44 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
     await api.change(() =>
       api.store.transact(
         () => {
+          assertPluginTypes(api, archive);
           const members = apply(api, archive, { overwrite, origin, version, caller }, log);
           created = members.filter((member) => member.kind === 'key' && member.created);
           const solution = recordSolution(api, archive, members);
-          appendSolutionAssetLayer(api.store.state, solution.solutionid, archive.assetEntries ?? [], archive.solution);
-          // Security roles and field security profiles: the same import as the Solution source seed (dataverse-security.mjs).
+          const files = archive.assetEntries ?? [];
+          dropCoveredAssetLayers(api.store.state, solution.solutionid, files);
+          appendSolutionAssetLayer(api.store.state, solution.solutionid, files, archive.solution);
+          // Security roles, field security profiles and masking rules: the same import as the Solution source seed (dataverse-security.mjs).
           const name = archive.solution.uniqueName;
-          const security = securityDefinitions(
-            mergeInventory((archive.inventory ?? []).map((record) => ({ ...record, solution: name }))),
-            { managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set() },
-          );
-          if (security.securityRoles.length || security.fieldSecurityProfiles.length) {
+          const inventory = mergeInventory((archive.inventory ?? []).map((record) => ({ ...record, solution: name })));
+          const security = securityDefinitions(inventory, {
+            managed: archive.solution.managed === true ? new Set([lower(name)]) : new Set(),
+          });
+          if (hasSolutionSecurity(security)) {
+            addSolutionComponents(api, name, securityComponents(api.settings.organizationId, security));
             api.store.state.dataverse ??= {};
-            api.store.state.dataverse.securityDiagnostics = importSolutionSecurity(
-              api.store,
-              api.settings.organizationId,
-              security,
-              { solutionId: solution.solutionid },
-            );
+            api.store.state.dataverse.securityDiagnostics = [
+              ...importSolutionSecurity(api.store, api.settings.organizationId, security, {
+                solutionId: solution.solutionid,
+              }),
+              ...inventory.flatMap((record) => record.diagnostics ?? []),
+            ];
           }
-          applySolutionPayloads(api.store.state, solution.solutionid, archive.payloadComponents ?? [], {
+          const plugins = archivePlugins(archive.documents, archive.assetEntries, api.store.observed);
+          const components = [
+            ...(archive.payloadComponents ?? []),
+            ...variableComponents(api.store, archive.variables, archive.given, DEFAULT_LCID),
+            ...referenceComponents(api.store, archive.variables, archive.given),
+            ...pluginComponents(plugins, registrationOrganization(api), publishWorkflows),
+          ];
+          applySolutionPayloads(api.store.state, solution.solutionid, components, {
             overwrite,
             definitionOf: standardTableDef,
             entityId: (logical) => metadataIdOf(api, 'entity', logical),
+            takes: archive.solution.managed === true ? rowOwners(api) : undefined,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
           });
+          addStepMessages(api, plugins);
           writeJob(api, { jobId, archive, log, progress: 100 });
         },
         { isolated: true },
@@ -1659,9 +2162,7 @@ async function importArchive(api, archive, { overwrite, jobId, origin, version, 
   } catch (error) {
     await api.store.flushCommittedEvents?.();
     api.changes?.rewind(revision);
-    await api.change(() =>
-      api.store.transact(() => writeJob(api, { jobId, archive, log: [], error: error.message, progress: 0 })),
-    );
+    await api.change(() => api.store.transact(() => writeJob(api, { jobId, archive, log: [], error, progress: 0 })));
     throw error instanceof DataError ? error : invalid(`The solution import failed: ${error.message}`);
   }
   // The imported keys start Pending; each gets its index job once the import has committed.
@@ -1723,7 +2224,7 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
   const key = `tables/${solutionid}`;
   for (const logical of listed[key] ?? []) {
     if (tables.includes(logical)) continue;
-    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org);
+    const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
     const rows = rowsOf(store, 'solutioncomponent');
     const at = rows.findIndex((row) => lower(row.solutionid) === solutionid && lower(row.objectid) === objectid);
     if (at >= 0) rows.splice(at, 1);
@@ -1734,12 +2235,51 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
   listed[key] = tables;
 }
 
+// An earlier version stored behavior 0 for each imported table. The solution.xml that came with the import still states it: the
+// members take it from there once for a state, except the tables that a source states, so later changes stay.
+function restoreImportedBehaviors({ store, settings }) {
+  const dataverse = (store.state.dataverse ??= {});
+  const listed = (dataverse.sourceSolutions ??= {});
+  if (listed.importedBehaviors) return;
+  listed.importedBehaviors = true;
+  const org = settings.organizationId ?? organizationRecord(store)?.organizationid;
+  const layers = (dataverse.solutionAssets?.layers ?? []).toSorted((a, b) => a.sequence - b.sequence);
+  for (const { ownerSolutionId, entries } of layers) {
+    const solutionid = lower(ownerSolutionId);
+    for (const { content } of entries.filter(isManifest))
+      for (const [logical, behavior] of tableBehaviors(statedRoots(Buffer.from(content, 'base64')))) {
+        const row = tableMember(store, org, solutionid, logical);
+        if (row && listed[`behaviors/${solutionid}`]?.[logical] === undefined) row.rootcomponentbehavior = behavior;
+      }
+  }
+}
+
+function tableMember(store, org, solutionid, logical) {
+  const objectid = componentObjectId({ kind: 'entity', logical, name: null }, org, store.state.mappings);
+  return rowsOf(store, 'solutioncomponent').find(
+    (item) => lower(item.solutionid) === solutionid && lower(item.objectid) === objectid,
+  );
+}
+
+// The members have the behavior that the source states, unless a request changed it since.
+function followBehaviors(store, org, solutionid, behaviors) {
+  const listed = store.state.dataverse.sourceSolutions;
+  const key = `behaviors/${solutionid}`;
+  for (const [logical, behavior] of behaviors) {
+    if (listed[key]?.[logical] === behavior) continue;
+    const row = tableMember(store, org, solutionid, logical);
+    if (row) row.rootcomponentbehavior = behavior;
+  }
+  listed[key] = Object.fromEntries(behaviors);
+}
+
 // Each Solution source with a manifest is listed as its solution row, with its publisher and its root tables as
 // solutioncomponent rows, as an import of the same archive records them. The rows follow the source at each start; a solution
 // or publisher that an import or the API created is kept as it is. Solution and publisher ids derive from the organization and
 // the unique names, so a restart lists the same solutions; a component row gets a new solutioncomponentid each time it is
 // written (each dry-run start).
-// ponytail: only root tables (component type 1) become component rows; other root component types are not listed yet.
+// ponytail: only root tables (component type 1), roles and column security profiles (solution-security-members.mjs) become
+// component rows; other root component types are not listed yet.
 const sourceSolutionId = (org, name) => lower(uuidV5(org, `solution:${lower(name)}`));
 const rowNamed = (store, table, name) => rowsOf(store, table).find((row) => lower(row.uniquename) === lower(name));
 
@@ -1794,9 +2334,8 @@ function seedSourceSolutions(api) {
       .filter((item) => lower(item.solution) === lower(layer.solution))
       .flatMap((item) => item.rootComponents ?? [])
       .filter((component) => component.type === 1 && component.schemaName);
-    const tables = [...new Set(roots.map((component) => lower(component.schemaName)))].filter(
-      (logical) => store.state.mappings[logical],
-    );
+    const behaviors = tableBehaviors(roots);
+    const tables = [...behaviors.keys()].filter((logical) => store.state.mappings[logical]);
     // A root table listed before is in the solution, unless it was removed from it since.
     const members = known[`tables/${solutionid}`] ?? (existing ? tables : []);
     const added = tables.filter((logical) => !members.includes(logical));
@@ -1804,9 +2343,11 @@ function seedSourceSolutions(api) {
       addSolutionComponents(
         componentApi,
         layer.solution,
-        added.map((logical) => ({ kind: 'entity', logical, name: null })),
+        added.map((logical) => ({ kind: 'entity', logical, name: null, behavior: behaviors.get(logical) })),
       );
+    followBehaviors(store, org, solutionid, behaviors);
     dropSourceTables(store, org, solutionid, layer.solution, tables);
+    listSourceSecurity(componentApi, source, { solutionid, uniquename: layer.solution });
   }
 }
 
@@ -1820,6 +2361,7 @@ export function install(api) {
   markStagedUpgrades(api.store.state);
   seedSourceSolutions(api);
   showEarlierSolutions(api.store);
+  restoreImportedBehaviors(api);
   const { store } = api;
   // A solution row deleted through the record pipeline (a Web API delete or a bulk delete) takes the holding markers that name
   // it. Inside a transaction the drop waits for the commit, so a rolled-back delete keeps its markers.
@@ -1829,6 +2371,18 @@ export function install(api) {
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
   });
+  // A name of no Solution refuses the write of any row, before it is stored (recorded 2026-12-24, two runs).
+  api.recordHooks.add('beforeWrite', (c, _mapping, { operation }) => {
+    if (c && (operation === 'create' || operation === 'update')) namedSolution(api, solutionHeadersOf(c));
+  });
+  api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
+    if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
+  });
+  store.rowDeleted = (table, id) => {
+    leaveSolutionsAsRow(api, table, id);
+    forgetSourceSecurity(store.state, table, id);
+    dropUnpublished(store.state, table, id);
+  };
   installSolutionDelete(api);
   installSolutionMessages(api, {
     readArchive,
@@ -1850,9 +2404,7 @@ export function install(api) {
       requireMetadataPrivilege(api, ctx, 'prvExportCustomization', 'solution');
       const name = String(ctx.body?.SolutionName ?? '').trim();
       if (!name) throw invalid('SolutionName is required.');
-      const row = rowsOf(store, 'solution').find(
-        (s) => lower(s.uniquename) === lower(name) && s.parentsolutionid == null,
-      );
+      const row = rowNamed(store, 'solution', name);
       // A missing solution fails the export with the documented 0x80048037 and message; the 404 status is a guess.
       if (!row)
         throw new DataError(
@@ -1888,12 +2440,13 @@ export function install(api) {
     async handle(ctx) {
       requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
       const body = ctx.body ?? {};
-      const archive = readArchive(body.CustomizationFile);
+      const archive = readArchive(body.CustomizationFile, body.ComponentParameters);
       const target = stagedArchive(api, archive, body);
       const jobId = reserveImportJobId(store, body.ImportJobId);
       try {
         await importArchive(api, target, {
           overwrite: body.OverwriteUnmanagedCustomizations === true,
+          publishWorkflows: body.PublishWorkflows === true,
           jobId,
           origin: ctx.origin,
           version: ctx.version,
@@ -1925,7 +2478,7 @@ export function install(api) {
     async handle(ctx) {
       requireMetadataPrivilege(api, ctx, 'prvImportCustomization', 'solution');
       const body = ctx.body ?? {};
-      const archive = readArchive(body.CustomizationFile);
+      const archive = readArchive(body.CustomizationFile, body.ComponentParameters);
       const target = stagedArchive(api, archive, body);
       const jobId = reserveImportJobId(store, body.ImportJobId);
       const overwrite = body.OverwriteUnmanagedCustomizations === true;
@@ -1945,6 +2498,7 @@ export function install(api) {
           () =>
             importArchive(api, target, {
               overwrite,
+              publishWorkflows: body.PublishWorkflows === true,
               jobId,
               origin: ctx.origin,
               version: ctx.version,
@@ -1975,7 +2529,8 @@ export function install(api) {
       requireMetadataPrivilege(api, ctx, 'prvReadImportJob', 'importjob'); // privilege name assumed from the table privilege pattern
       const id = String(ctx.params?.ImportJobId ?? '');
       const row = rowsOf(store, 'importjob').find((r) => sameGuid(r.importjobid, id));
-      if (!row) throw new DataError(`importjob With Id = ${id} Does Not Exist`, 404, '0x80040217');
+      if (!row)
+        throw new DataError(`importjob With Id = ${id} Does Not Exist`, 404, 'NotFound', { innerCode: '0x80040217' });
       return {
         status: 200,
         body: {
@@ -2015,6 +2570,7 @@ export function reset(api) {
     seedMappings(api.store);
     markStagedUpgrades(api.store.state);
     seedSourceSolutions(api);
+    restoreImportedBehaviors(api);
   });
 }
 

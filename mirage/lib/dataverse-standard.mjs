@@ -1,16 +1,18 @@
 // Runtime view of the Microsoft Learn standard table reference (lib/dataverse-standard-tables.json, built by
 // scripts/dataverse-standard-tables.mjs). The file holds facts only: names, types, option labels, ownership and
 // relationships. The Dataverse layer reads it under Solution metadata, and seed() adds insert-only, dataverseOnly
-// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping.
+// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping. dataverse-standard-sitemap.json
+// holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
+import { HIERARCHICAL_STANDARD, standardReference } from './solution-standard.mjs';
 import { builtInKey } from './dataverse-elastic.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
+const SITE_MAP_FILE = new URL('./dataverse-standard-sitemap.json', import.meta.url);
 const SET_TYPE = { bit: 'boolean', picklist: 'picklist', state: 'state', status: 'status' };
-// Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical).
-const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
 // Standard tables whose definition reports IsCustomizable false; the platform reports true for the others.
 const NOT_CUSTOMIZABLE = new Set(
   `activityparty appmodule appmodulecomponent attributemaskingrule backgroundoperation botcomponent
@@ -30,9 +32,34 @@ const NOT_CUSTOMIZABLE = new Set(
   transformationparametermapping virtualentitymetadata webresource workflowlog`.split(/\s+/),
 );
 
+// The platform's tables whose definition reports IsOptimisticConcurrencyEnabled false (live list-bg-enhanced c-look entities,
+// 2026-12-25, two runs over 1119 tables); every other table of the reference reports true.
+const NO_OPTIMISTIC_CONCURRENCY = new Set(
+  `appmodulecomponent asyncoperation audit bulkdeletefailure bulkdeleteoperation certificatecredential columnmapping
+  duplicaterecord duplicaterule duplicaterulecondition entity import importentitymapping importfile importjob importlog
+  importmap languagelocale lookupmapping mailboxtrackingfolder managedidentity mobileofflineprofile
+  mobileofflineprofileitem mobileofflineprofileitemassociation ownermapping picklistmapping plugintracelog position post
+  postcomment postfollow postregarding processsession queuemembership sdkmessageprocessingstepsecureconfig
+  serviceendpoint sharepointdocument socialactivity socialprofile solutioncomponentdefinition teamtemplate theme
+  transformationmapping transformationparametermapping workflowlog`.split(/\s+/),
+);
+// Tables with the flag that are not in the reference file.
+const OPTIMISTIC_CONCURRENCY = new Set(
+  `sdkmessagepair sdkmessagerequest sdkmessagerequestfield sdkmessageresponse sdkmessageresponsefield systemuserprofiles
+  systemuserroles teammembership teamprofiles teamroles`.split(/\s+/),
+);
+
 let file = null;
 let schema = null;
 let fieldCache = null;
+const ACTIVITY_BASE = 'activitypointer';
+// Standard columns that are not OData properties of their table, even on input: the platform's internal duplicate check of an
+// email, and a task's regarding type (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.read: "Could not
+// find a property named 'regardingobjecttypecode' on type 'Microsoft.Dynamics.CRM.task'").
+const NOT_ODATA = new Map([
+  ['email', ['messageiddupcheck']],
+  ['task', ['regardingobjecttypecode']],
+]);
 let globalSets = null;
 
 const deepFreeze = (value) => {
@@ -43,12 +70,139 @@ const deepFreeze = (value) => {
   return value;
 };
 
+// Standard tables with a Web API entity set whose read message has no processor: the platform answers MessageProcessor.Empty
+// (live cov8-writes/1797664601445 writes.r8-chunked-upload-multi-chunk-206.attachment: Retrieve of a fileattachment).
+const NO_READ_PROCESSOR = new Map([
+  ['calendarrule', new Set(['Retrieve', 'RetrieveMultiple'])],
+  ['postregarding', new Set(['Retrieve', 'RetrieveMultiple'])],
+  ['fileattachment', new Set(['Retrieve'])],
+]);
+/** Whether a standard table has no processor for a read message (Retrieve or RetrieveMultiple). */
+export const lacksReadProcessor = (logical, message) => NO_READ_PROCESSOR.get(logical)?.has(message) === true;
+
+// Standard tables whose DELETE of a row that is no longer there answers 204 (live cov9-writes/1797673579065 cleanup.attachment0
+// to .attachment8, after the email delete took the attachments and their reads answered 404). A note is one too: live
+// cov12-writes/1797712228306 cleanup.note4 answers 204 for the note cleanup.freshNote had deleted (its .gone read 404), and
+// cov10-writes/1797692952815 cleanup.note0 for a note that never existed; no recorded note DELETE answers 404.
+const ABSENT_DELETE_SUCCEEDS = new Set(['activitymimeattachment', 'annotation']);
+/** Whether a DELETE of a row of this standard table that is not there succeeds. */
+export const deletesAbsentRow = (logical) => ABSENT_DELETE_SUCCEEDS.has(logical);
+// The scheduled window of a calendar activity (an appointment) is application-required: its service refuses a create without
+// it and records the actual minutes on close (see platform-settings stampActivityCreate and stampActivityClose).
+const WINDOW = ['scheduledstart', 'scheduledend'];
+const REQUIRED_LEVELS = new Set(['applicationrequired', 'systemrequired']);
+/** Whether a standard activity table requires its scheduled window (start and end). */
+export const requiresWindow = (logical) =>
+  WINDOW.every((name) => REQUIRED_LEVELS.has(standardTableDef(logical)?.attributes?.[name]?.requiredLevel));
+/**
+ * The table a DELETE of a row that is not there names: an activity's delete is the activity service's, which names
+ * ActivityPointer (live cov9-writes/1797673579065 cleanup.email0 and cleanup.task0); a calendar activity's is its own
+ * service's, which names the table (live cov13-writes/1797727726543 cleanup.appointments2: Entity 'appointment'); any
+ * other table names itself.
+ */
+export const deleteNotFoundName = (logical) =>
+  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true && !requiresWindow(logical)
+    ? 'ActivityPointer'
+    : logical;
+
+// The participation type each party-list column of an activity reads its parties from (the activityparty
+// participationtypemask options: 1 Sender, 2 To, 3 CC, 4 BCC, 5 Required attendee, 6 Optional attendee, 7 Organizer,
+// 10 Resource, 11 Customer, 13 Related).
+const PARTY_LIST_MASKS = new Map([
+  ['from', 1],
+  ['to', 2],
+  ['cc', 3],
+  ['bcc', 4],
+  ['requiredattendees', 5],
+  ['optionalattendees', 6],
+  ['organizer', 7],
+  ['resources', 10],
+  ['customers', 11],
+  ['related', 13],
+]);
+/**
+ * The participation types an activity's party-list columns hold, or null when one of them has no known type. An activity
+ * keeps a party of one of these types only (live cov13-writes/1797727726543: an appointment drops a To party,
+ * writes.r13-appointment-create-derived-columns.to-party.parties and .patch.to-party.parties; a phone call drops a Required
+ * attendee, writes.r13-phonecall-create-parties-and-defaults.attendee-party.parties).
+ */
+export function partyListMasks(columns) {
+  const masks = columns.map((name) => PARTY_LIST_MASKS.get(name));
+  return masks.includes(undefined) ? null : new Set(masks);
+}
+/** The party-list columns of a standard table. */
+export const standardPartyLists = (logical) =>
+  Object.entries(standardTableDef(logical)?.attributes ?? {})
+    .filter(([, attribute]) => attribute?.type === 'partylist')
+    .map(([name]) => name);
+
+// Columns a $select of a standard table's column brings along: a note read that names _objectid_value also answers
+// objecttypecode (live cov12-writes/1797712228306, every note read of writes.r12-note-blocks-update-existing and
+// writes.r12-note-attachment-removed-by-patch). An activity's _regardingobjectid_value brings no regardingobjecttypecode
+// (live cov10-writes/1797692952815 task reads), so this is a fact of the note table, not of a lookup's type column.
+// Selecting either appointment endpoint includes the all-day flag (cov14-window-select/1797787490008
+// appointments.scheduledstart, appointments.scheduledend and appointments.both). An email's description brings its safe copy
+// and whether it is unsafe (recorded 2026-12-22, two runs).
+const SELECTED_WITH = new Map([
+  ['annotation', new Map([['_objectid_value', ['objecttypecode']]])],
+  ['appointment', new Map(WINDOW.map((name) => [name, ['isalldayevent']]))],
+  ['email', new Map([['description', ['isunsafe', 'safedescription']]])],
+]);
+/** The columns a $select of this standard table's column also answers. */
+export const selectedWith = (logical, name) => SELECTED_WITH.get(logical)?.get(name) ?? [];
+
+// Lookups the platform answers without the referenced row's name: a note's or an attachment's regarding object (live
+// cov2-cross cross.std-annotation-row, cov2-odata-query r2.standard.annotationsByRegarding, cov9-writes/1797673579065
+// writes.r9-attachment-create-with-body.read: _objectid_value with its navigation and table, no FormattedValue).
+const UNNAMED_LOOKUPS = new Map([
+  ['annotation', ['objectid']],
+  ['activitymimeattachment', ['objectid']],
+]);
+// The platform's Owner party (participation 9) of an activity names its user by table alone (live
+// cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties and .patch.parties: the Owner party's
+// _partyid_value has no FormattedValue, the Sender party of the same user has one).
+const UNNAMED_PARTIES = new Set([9]);
+const participation = (row) => Number(row?.participationtypemask?.value ?? row?.participationtypemask);
+/** Whether a read answers this lookup of a standard table (of this stored row) without a FormattedValue. */
+export const unnamedLookup = (logical, attribute, row) =>
+  UNNAMED_LOOKUPS.get(logical)?.includes(attribute) === true ||
+  (logical === 'activityparty' && attribute === 'partyid' && UNNAMED_PARTIES.has(participation(row)));
+// Lookups the platform answers without their navigation when they reference a row of these tables: a party that is a
+// user (live cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties: the Sender and Owner parties of
+// the calling user carry only the lookup's table; the account and contact parties name partyid_account, partyid_contact).
+// The mapped user of a site visitor has no navigation either (live list-bj-usermapping, 2026-12-26, two runs).
+const UNNAVIGATED_TARGETS = new Map([
+  ['activityparty', new Map([['partyid', new Set(['systemuser'])]])],
+  ['powerpagesusermapping', new Map([['systemuser', new Set(['systemuser'])]])],
+]);
+/** Whether a read answers this lookup of a standard table, referencing a row of `target`, without its navigation. */
+export const unnavigatedLookup = (logical, attribute, target) =>
+  UNNAVIGATED_TARGETS.get(logical)?.get(attribute)?.has(target) === true;
+
+/**
+ * The navigation of a table's owner lookup: a standard activity table's is ownerid_<table> (its owner_<table>s relationship;
+ * live cov10-writes/1797692952815 writes.r10-task-closed-readback.read: "ownerid_task"), any other table's ownerid.
+ */
+export const ownerNavigation = (logical) =>
+  logical !== ACTIVITY_BASE && standardTableDef(logical)?.isActivity === true ? `ownerid_${logical}` : 'ownerid';
+
 /** The default IsCustomizable value of a table. */
 export const isCustomizableTable = (logical) => !NOT_CUSTOMIZABLE.has(logical);
+/** IsOptimisticConcurrencyEnabled of a platform table; null for one that was not recorded (a Dynamics 365 app's, for one). */
+export function optimisticConcurrencyOf(logical) {
+  if (NO_OPTIMISTIC_CONCURRENCY.has(logical)) return false;
+  return standardTableDef(logical) || OPTIMISTIC_CONCURRENCY.has(logical) ? true : null;
+}
+/** The standard tables with notes: the targets of a note's regarding column. A table has notes exactly when it is one. */
+export const standardNoteTables = () => standardSchema().targets['annotation/objectid'] ?? [];
 
 /** The parsed standard file (commit, licence, source, tables, relationships, optionSets), read once and frozen. */
 function loadStandard() {
-  file ??= deepFreeze(JSON.parse(fs.readFileSync(FILE, 'utf8')));
+  if (file) return file;
+  const [standard, siteMap] = [FILE, SITE_MAP_FILE].map((url) => JSON.parse(fs.readFileSync(url, 'utf8')));
+  Object.assign(standard.tables, siteMap.tables);
+  Object.assign(standard.relationships, siteMap.relationships);
+  file = deepFreeze(standard);
   return file;
 }
 
@@ -85,16 +239,59 @@ export function standardSchema() {
   return schema;
 }
 
+let relationshipIndex = null;
+/** A relationship of the platform's own tables by schema name, in any letter case; undefined when the reference has none. */
+export function standardRelationship(schemaName) {
+  relationshipIndex ??= new Map(
+    Object.values(standardSchema().relationships).map((rel) => [
+      rel.schemaName.toLowerCase(),
+      { ...rel, source: standardReference(rel.referencingEntity ?? rel.entity1) },
+    ]),
+  );
+  return relationshipIndex.get(String(schemaName ?? '').toLowerCase());
+}
+
 /** One standard table (logical name), with isActivity; null when the file does not list it. */
 export function standardTableDef(logical) {
   return standardSchema().tables[String(logical ?? '').toLowerCase()] ?? null;
+}
+
+// The catalog can preserve schema casing where the service names a lowercase logical collection.
+// Honor that spelling only for seeded sets whose names otherwise agree exactly.
+const usesLogicalCollection = (table) => table.entitySet.toLowerCase() === table.logicalCollectionName;
+export function standardEntitySet(mapping) {
+  if (!mapping?.standardTable) return mapping?.entitySet;
+  const table = standardTableDef(mapping.logicalName);
+  return table && mapping.entitySet === table.entitySet && usesLogicalCollection(table)
+    ? table.logicalCollectionName
+    : mapping.entitySet;
+}
+
+// Exact configured names always take priority over a standard collection's additional route.
+let collectionAliases;
+export function standardCollectionOwner(mappings, set) {
+  collectionAliases ??= new Map(
+    Object.values(standardSchema().tables)
+      .filter((table) => table.entitySet !== table.logicalCollectionName && usesLogicalCollection(table))
+      .map((table) => [table.logicalCollectionName, table.logicalName]),
+  );
+  const name = collectionAliases.get(set);
+  return name && mappings[name]?.standardTable && standardEntitySet(mappings[name]) === set ? name : undefined;
 }
 
 /** Field definitions of a standard table, as tableFields builds them for Solution tables. Cached per table; treat as read-only. */
 export function standardFields(logical) {
   fieldCache ??= new Map();
   const name = String(logical ?? '').toLowerCase();
-  if (!fieldCache.has(name)) fieldCache.set(name, Object.freeze(tableFields(standardSchema(), name)));
+  if (!fieldCache.has(name)) {
+    const fields = tableFields(standardSchema(), name);
+    for (const column of NOT_ODATA.get(name) ?? []) {
+      const field = fields[column];
+      if (field)
+        fields[column] = { ...field, columnMetadata: { ...field.columnMetadata, isValidODataAttribute: false } };
+    }
+    fieldCache.set(name, Object.freeze(fields));
+  }
   return fieldCache.get(name);
 }
 
@@ -208,6 +405,13 @@ function addManyToManyRelationships(out, rel, name, exists, pk) {
   }
 }
 
+/** The standard global choices and those of the state. Choices supplied with their definitions keep their order. */
+export function mergedGlobalOptionSets(state) {
+  const held = state.dataverse?.globalOptionSets ?? {};
+  const supplied = Object.values(held).some((set) => set?.definition);
+  return { ...(supplied ? held : {}), ...standardGlobalOptionSets(), ...held };
+}
+
 /** Global option sets of the standard file, keyed by Name, in the shape state.dataverse.globalOptionSets uses. Read-only. */
 export function standardGlobalOptionSets() {
   if (!globalSets) {
@@ -240,6 +444,10 @@ function standardDefaults(table) {
     const active = valid.find((s) => s.value === 0);
     if (active) Object.assign(recordDefaults, { statecode: 0, statuscode: active.defaultStatus });
   }
+  // An activity names its own table and is a regular one (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact
+  // and writes.r9-email-draft-with-activity-parties: activitytypecode task and email, isregularactivity true).
+  if (table.primaryIdAttribute === 'activityid' && table.logicalName !== ACTIVITY_BASE)
+    Object.assign(recordDefaults, { activitytypecode: table.logicalName, isregularactivity: true });
   return { recordDefaults, stateStatusDefaults };
 }
 
@@ -252,13 +460,14 @@ export const managedPropertyName = (column) =>
 
 /**
  * What a new solution component gets in the columns its create omits: published, not hidden, customizable and deletable
- * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). Empty for a table without these columns.
+ * (Web API reads of the unmanaged rows of 20 live tables, 2026-12-05). A new app is unpublished until it is published
+ * (recorded 2026-12-24, two runs). Empty for a table without these columns.
  */
 export function componentDefaults(logical, input = {}) {
   const defaults = {};
   for (const { name, type } of Object.values(standardTableDef(logical)?.attributes ?? {}))
     if (input[name] == null && (type === 'managedproperty' || name === 'componentstate'))
-      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : 0;
+      defaults[name] = type === 'managedproperty' ? name !== 'ishidden' : Number(logical === 'appmodule');
   return defaults;
 }
 
@@ -345,10 +554,289 @@ export function customerAddressColumns(logical) {
 }
 
 /** The navigation a standard table has under segment, when its other table exists in the store (read time; nothing is stored). */
-export function standardNavigation(store, logical, segment) {
-  const exists = (name) => Boolean(store.state.mappings?.[name]);
-  const navigations = standardRelationshipsFor(logical, exists);
+export function standardNavigation(store, logical, segment, relationships) {
+  if (relationships && Object.hasOwn(relationships, segment)) return relationships[segment];
+  const navigations = webApiRelationships(
+    logical,
+    relationshipsOf(store, logical, relationships),
+    store.state.mappings?.[logical],
+  );
   return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
+}
+
+/**
+ * The single-valued navigation of activitypointer an activity table has by inheritance (its entity type derives from
+ * activitypointer): live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.item-form binds
+ * regardingobjectid_<table> (the table's <Schema>_ActivityPointers relationship) on a task and answers 201. null otherwise.
+ */
+export function inheritedNavigation(store, logical, segment) {
+  if (logical === ACTIVITY_BASE || standardTableDef(logical)?.isActivity !== true) return null;
+  const base = store.state.mappings?.[ACTIVITY_BASE];
+  const rel = base ? standardNavigation(store, ACTIVITY_BASE, segment, base.relationships) : null;
+  return rel?.many === false && !rel.intersect ? rel : null;
+}
+
+// Solution and standard relationship definitions may give both self-N:N roles the same navigation.
+// Dataverse exposes the second role through a distinct URI, retaining the original relationship schema.
+const REFERENCED_SUFFIX = '_referenced';
+const referencedNavigation = (name) => name + REFERENCED_SUFFIX;
+
+// A distinct partner wins. With no partner, CSDL falls back to the relationship schema name.
+export function selfInverseName(name, partner, schemaName) {
+  if (!schemaName) return null;
+  const inverse = partner === name ? referencedNavigation(name) : (partner ?? schemaName);
+  if (typeof inverse !== 'string' || !/^[A-Za-z_]\w*$/.test(inverse) || inverse === name) return null;
+  return Object.hasOwn(Object.prototype, inverse) || inverse === 'prototype' ? null : inverse;
+}
+
+// Match both columns before inferring a missing role. Its name can differ from the schema
+// and the other role's partner, regardless of which entry was inserted first.
+export function mappedInverseName(logical, name, rel, relationships) {
+  if (!rel?.intersect || rel.entity !== logical) return null;
+  const reverse = Object.entries(relationships).find(
+    ([key, other]) =>
+      key !== name &&
+      other?.intersect &&
+      other.entity === logical &&
+      other.schemaName === rel.schemaName &&
+      other.intersect.entity === rel.intersect.entity &&
+      other.intersect.from === rel.intersect.to &&
+      other.intersect.to === rel.intersect.from,
+  );
+  return reverse?.[0] ?? selfInverseName(name, rel.partner, rel.schemaName);
+}
+
+// System metadata omitted by Solution exports, shared by the column and navigation projections.
+export const SYSTEM_COLUMNS = {
+  createdon: { dataverseType: 'datetime', label: 'Created On', schemaName: 'CreatedOn' },
+  modifiedon: { dataverseType: 'datetime', label: 'Modified On', schemaName: 'ModifiedOn' },
+  createdby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Created By', schemaName: 'CreatedBy' },
+  modifiedby: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Modified By', schemaName: 'ModifiedBy' },
+  statecode: {
+    dataverseType: 'state',
+    label: 'Status',
+    schemaName: 'StateCode',
+    options: [
+      { value: 0, label: 'Active' },
+      { value: 1, label: 'Inactive' },
+    ],
+  },
+  statuscode: {
+    dataverseType: 'status',
+    label: 'Status Reason',
+    schemaName: 'StatusCode',
+    statuses: [
+      { value: 1, label: 'Active', state: 0 },
+      { value: 2, label: 'Inactive', state: 1 },
+    ],
+  },
+  versionnumber: { dataverseType: 'bigint', label: 'Version Number', schemaName: 'VersionNumber' },
+};
+export const OWNER_COLUMNS = {
+  ownerid: { dataverseType: 'owner', targets: ['systemuser', 'team'], label: 'Owner', schemaName: 'OwnerId' },
+  owninguser: { dataverseType: 'lookup', targets: ['systemuser'], label: 'Owning User', schemaName: 'OwningUser' },
+  owningteam: { dataverseType: 'lookup', targets: ['team'], label: 'Owning Team', schemaName: 'OwningTeam' },
+  owningbusinessunit: {
+    dataverseType: 'lookup',
+    targets: ['businessunit'],
+    label: 'Owning Business Unit',
+    schemaName: 'OwningBusinessUnit',
+  },
+};
+
+export function ownershipKind(value) {
+  if (value === undefined || value === null) return undefined;
+  if (value === 1 || /^user/i.test(String(value))) return 'user';
+  if (value === 8 || /^organi[sz]ation/i.test(String(value))) return 'org';
+  return undefined;
+}
+
+export const readOnlyColumn = (dataverseType, extra = {}) => ({
+  dataverseType,
+  validForCreate: false,
+  validForUpdate: false,
+  validForRead: true,
+  ...extra,
+});
+
+export const customColumns = () => ({
+  createdonbehalfby: readOnlyColumn('lookup', { targets: ['systemuser'], schemaName: 'CreatedOnBehalfBy' }),
+  modifiedonbehalfby: readOnlyColumn('lookup', { targets: ['systemuser'], schemaName: 'ModifiedOnBehalfBy' }),
+  importsequencenumber: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: false,
+    schemaName: 'ImportSequenceNumber',
+  },
+  overriddencreatedon: {
+    dataverseType: 'datetime',
+    validForCreate: true,
+    validForUpdate: false,
+    schemaName: 'OverriddenCreatedOn',
+  },
+  timezoneruleversionnumber: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: true,
+    schemaName: 'TimeZoneRuleVersionNumber',
+  },
+  utcconversiontimezonecode: {
+    dataverseType: 'int',
+    validForCreate: true,
+    validForUpdate: true,
+    schemaName: 'UTCConversionTimeZoneCode',
+  },
+});
+const CUSTOM_COLUMN_NAMES = new Set(Object.keys(customColumns()));
+
+function defaultColumn(mapping, key) {
+  const source = mapping.m ?? mapping;
+  if (source.metadataAttributes === 'declared') return false;
+  const logical = mapping.logical ?? mapping.logicalName;
+  const def = standardTableDef(logical);
+  const type = mapping.s?.tableType ?? source.tableType ?? source.dataverseMetadata?.TableType ?? def?.tableType;
+  if (mapping.isVirtual ?? type === 'Virtual') return false;
+  if (def) return Object.hasOwn(def.attributes, key);
+  if (Object.hasOwn(SYSTEM_COLUMNS, key)) return true;
+  if (Object.hasOwn(OWNER_COLUMNS, key)) {
+    const ownership = ownershipKind(mapping.ownership);
+    return ownership === 'user' || (ownership === undefined && Object.hasOwn(mapping.fields ?? {}, 'ownerid'));
+  }
+  return (
+    type !== 'Elastic' &&
+    !mapping.s?.isIntersect &&
+    !source.intersect &&
+    /^[a-z0-9]+_/.test(logical) &&
+    CUSTOM_COLUMN_NAMES.has(key)
+  );
+}
+
+export const attributeKind = (field) => String(field?.columnMetadata?.type ?? field?.dataverseType ?? '').toLowerCase();
+export const disabledFile = (field) =>
+  field.validForRead === false && field.validForCreate === false && field.validForUpdate === false;
+
+export function supportsImplicitCompanions(mapping) {
+  const source = mapping.m ?? mapping;
+  const type =
+    mapping.s?.tableType ?? source.tableType ?? source.dataverseMetadata?.TableType ?? mapping.def?.tableType;
+  return (
+    !(mapping.isVirtual ?? type === 'Virtual') && type !== 'Elastic' && !mapping.s?.isIntersect && !source.intersect
+  );
+}
+
+function mappedField(mapping, name) {
+  const field = mapping?.fields?.[name];
+  if (!Object.hasOwn(mapping?.fieldMetadata ?? {}, name)) return field;
+  const metadata = mapping.fieldMetadata[name];
+  return field && typeof field === 'object' ? { ...metadata, ...field } : metadata;
+}
+
+export function mappedColumns(mapping) {
+  const columns = { ...mapping?.fields, ...mapping?.fieldMetadata };
+  for (const name of Object.keys(mapping?.fieldMetadata ?? {})) columns[name] = mappedField(mapping, name);
+  return columns;
+}
+
+// Only an inferred self-inverse can collide here. Check its candidate source column instead of materializing
+// every metadata companion during navigation resolution.
+function inverseShadowsCompanion(mapping, name) {
+  const suffix = /^(.+)(_base|_timestamp|_url|_name|_date|_state|id)$/.exec(name);
+  const currency = name === 'exchangerate' || name === '_transactioncurrencyid_value';
+  if (!suffix && !currency) return false;
+  const source = mapping.m ?? mapping;
+  if (source.metadataAttributes === 'declared') return false;
+  const column = suffix?.[1];
+  const field = column && mappedField(mapping, column);
+  // Rollup companions precede the exclusions for generated file, image and money columns.
+  if (suffix?.[2] === '_date' || suffix?.[2] === '_state') {
+    const facts = field?.columnMetadata;
+    const type = facts?.sourceType ?? field?.sourceType ?? facts?.SourceType ?? field?.SourceType;
+    return Number(type?.Value ?? type) === 2;
+  }
+  if (!supportsImplicitCompanions(mapping)) return false;
+  if (currency) return Object.values(mappedColumns(mapping)).some((entry) => attributeKind(entry) === 'money');
+  const kind = attributeKind(field);
+  if (suffix[2] === '_base') return kind === 'money' && !column.endsWith('_base');
+  if (suffix[2] === '_name') return kind === 'file' && !disabledFile(field);
+  return kind === 'image';
+}
+
+export function inverseShadowsColumn(mapping, name) {
+  const field = /^_(.+)_value$/.exec(name)?.[1];
+  const declared = (key) =>
+    key === mapping.idColumn ||
+    Object.hasOwn(mapping.fields ?? {}, key) ||
+    Object.hasOwn(mapping.fieldMetadata ?? {}, key) ||
+    defaultColumn(mapping, key);
+  return declared(name) || (field !== undefined && declared(field)) || inverseShadowsCompanion(mapping, name);
+}
+
+export function webApiRelationships(logical, relationships, mapping = {}) {
+  let projected = relationships;
+  const entries = Object.entries(relationships);
+  for (const [name, rel] of entries) {
+    const inverse = mappedInverseName(logical, name, rel, relationships);
+    if (!inverse || Object.hasOwn(relationships, inverse) || inverseShadowsColumn(mapping, inverse)) continue;
+    // Never choose a write direction by declaration order when two mappings claim one inverse.
+    if (
+      entries.some(([key, other]) => key !== name && mappedInverseName(logical, key, other, relationships) === inverse)
+    )
+      continue;
+    if (projected === relationships) projected = { ...relationships };
+    projected[inverse] = {
+      ...rel,
+      partner: name,
+      from: rel.to,
+      to: rel.from,
+      intersect: { ...rel.intersect, from: rel.intersect.to, to: rel.intersect.from },
+      sdkEntityRole: inverse === rel.schemaName || rel.sdkEntityRole === 'Referenced' ? 'Referencing' : 'Referenced',
+    };
+  }
+  return projected;
+}
+
+let activityTemplates = null;
+const templateKey = (t) => JSON.stringify(t);
+// The shape one standard regarding relationship gives a table with activities: its schema and navigation names without the
+// table's own names, and its cascade. null when the schema name does not start with the table's schema name.
+function activityShape(rel, tables) {
+  const schema = tables[rel.referencedEntity]?.schemaName;
+  const at = rel.referencingNavigation.indexOf(`_${rel.referencedEntity}`);
+  if (!schema || !rel.schemaName.startsWith(`${schema}_`) || rel.referencedNavigation !== rel.schemaName || at < 0)
+    return null;
+  return {
+    activity: rel.referencingEntity,
+    attribute: rel.referencingAttribute,
+    suffix: rel.schemaName.slice(schema.length + 1),
+    head: rel.referencingNavigation.slice(0, at + 1),
+    tail: rel.referencingNavigation.slice(at + 1 + rel.referencedEntity.length),
+    cascade: rel.cascade,
+  };
+}
+
+/**
+ * The relationships a table created with HasActivities gets, one per activity table: the shape most of the standard tables
+ * with activities share (Contact_Tasks, regardingobjectid_contact_task; Contact_ActivityPointers, regardingobjectid_contact).
+ * Live cov9-writes/1797673579065 setup.relationship.task and .pointer name <Schema>_Tasks, regardingobjectid_<table>_task,
+ * <Schema>_Emails and <Schema>_ActivityPointers for a table the Web API created.
+ */
+export function activityRelationshipTemplates() {
+  if (activityTemplates) return activityTemplates;
+  const { tables, relationships } = loadStandard();
+  const votes = new Map();
+  for (const rel of Object.values(relationships)) {
+    if (rel.type !== 'one-to-many' || tables[rel.referencingEntity]?.primaryIdAttribute !== 'activityid') continue;
+    const shape = rel.referencingAttribute === 'regardingobjectid' ? activityShape(rel, tables) : null;
+    if (!shape) continue;
+    const forActivity = votes.get(shape.activity) ?? new Map();
+    votes.set(shape.activity, forActivity);
+    const key = templateKey(shape);
+    forActivity.set(key, { shape, count: (forActivity.get(key)?.count ?? 0) + 1 });
+  }
+  activityTemplates = deepFreeze(
+    [...votes.values()].map((shapes) => [...shapes.values()].sort((a, b) => b.count - a.count)[0].shape),
+  );
+  return activityTemplates;
 }
 
 // Standard navigations per store mappings object and table, rebuilt when the number of mappings changes (tables are only added).
@@ -363,7 +851,7 @@ function standardNavsOf(store, name) {
   }
   const hit = byName.get(name);
   if (hit?.count === count) return hit.value;
-  const value = standardRelationshipsFor(name, (other) => Boolean(mappings[other]));
+  const value = standardRelationshipsFor(name, (other) => Boolean(untrackedMember(mappings, other)));
   byName.set(name, { count, value });
   return value;
 }
@@ -376,7 +864,7 @@ function standardNavsOf(store, name) {
 export function relationshipsOf(
   store,
   logical,
-  own = store.state.mappings?.[String(logical ?? '').toLowerCase()]?.relationships,
+  own = untrackedMember(store.state.mappings, String(logical ?? '').toLowerCase())?.relationships,
   dataverse = true,
 ) {
   const base = own ?? {};
@@ -421,7 +909,8 @@ export function install(api) {
 }
 
 export function reset(api) {
-  return api.store.transact(() => seed(api.store));
+  // A reseed runs all resets in its own transaction and reads no answer.
+  return api.store.transact(() => seed(api.store), { cloneResult: !api.store.inTransaction?.() });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

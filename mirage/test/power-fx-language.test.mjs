@@ -6,7 +6,7 @@
 // July 15, 2013 1:02 PM in Pacific Daylight Time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LAZY, functionNames, parse, powerFxEngine } from '../lib/power-fx.mjs';
+import { FxDataSource, LAZY, functionNames, parse, powerFxEngine } from '../lib/power-fx.mjs';
 
 const NOW = Date.UTC(2013, 6, 15, 20, 2);
 const hostOf = (extra = {}) => ({
@@ -151,6 +151,15 @@ const CASES = [
   ['First([1,2]).Value + Last([1,2]).Value + Index([5,6,7], 2).Value', 9],
   ['CountRows(FirstN([1,2,3], 2)) + CountRows(LastN([1,2,3], 1))', 3],
   ['CountIf([1, 2, 3], Value >= 2)', 2],
+  // Learn, "Count, CountA, CountIf, and CountRows functions". Empty text is counted by CountA.
+  ['Count([0, Blank(), -1, Decimal("2.5"), Float("1.25")])', 4],
+  ['Count(["2", true, Blank()])', 0],
+  ['CountA([{Name: ""}, {Name: "Test"}, {Name: Blank()}].Name)', 2],
+  ['CountA([0, false, Blank()])', 2],
+  ['Count([]) + CountA([])', 0],
+  ['IsError(Count([{a:1,b:2}]))', true],
+  ['IsError(CountA([{a:1},{b:2}]))', true],
+  ['IsError(Count([1,1/0]))', true],
   ['Concat(Distinct([1, 1, 2], Value), Value)', '12'],
   ['First(AddColumns([{a: 1}], b, a * 2)).b', 2],
   ['JSON(DropColumns([{a: 1, b: 2}], a))', '[{"b":2}]'],
@@ -236,6 +245,24 @@ const CASES = [
 for (const [formula, expected] of CASES) {
   test(`Power Fx ${formula}`, () => assert.deepEqual(run(formula), expected));
 }
+
+// @test-kind contract: single-column projections respect the host row limit and warn on truncation, independently of delegated counts
+test('Count and CountA on source columns use the bounded local projection', () => {
+  const rows = Array.from({ length: 503 }, (_, i) => ({ score: i, label: i ? 'item' : '' }));
+  const values = {
+    Items: new FxDataSource('Items', {
+      read: ({ top }) => rows.slice(0, top),
+      count: () => rows.length,
+    }),
+  };
+  for (const formula of ['Count(Items.score)', 'CountA(Items.label)']) {
+    const { value, diagnostics } = powerFxEngine.evaluateSync(formula, { values });
+    assert.equal(value, 500);
+    assert.ok(diagnostics.some((item) => item.code === 'POWERFX_DELEGATION' && item.truncated));
+    assert.equal(run(formula, hostOf({ dataRowLimit: 2 }), values), 2);
+  }
+  assert.equal(run('CountRows(Items)', hostOf(), values), 503);
+});
 
 // @test-kind contract: the toolkit function catalogue must retain a conformance case for each declared function.
 test('every function of the table has a conformance case', () => {

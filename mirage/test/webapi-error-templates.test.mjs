@@ -1,3 +1,4 @@
+// @test-kind contract+security: Template admission, evidence and method restrictions for trusted portal packs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -151,8 +152,8 @@ test('default, SDK errors, disabled innererror, unsupported descriptors and read
       false,
     );
 });
-test('explicit site mode retains evidence requirement', () => {
-  assert.throws(() => observedConfig({ webApiErrorStacks: 'response-template' }), /evidence/);
+test('explicit site mode needs a known value', () => {
+  assert.doesNotThrow(() => observedConfig({ webApiErrorStacks: 'response-template' }));
   assert.equal(
     observedConfig({ webApiErrorStacks: 'response-template', evidence: 'Invented capture' }).webApiErrorStacks,
     'response-template',
@@ -287,3 +288,37 @@ for (const options of [{ mode: 'diagnostic' }, { match: false }, { register: fal
     assert.equal(r.status, 400);
     assert.equal(JSON.stringify(r.body).includes('Invented.Reader'), false);
   });
+
+test('a GET count error template cannot label an unrelated reader failure or another method', () => {
+  const entry = { ...capability().templates[0], method: 'GET', descriptor: { kind: 'count-select' } };
+  const p = pack();
+  p.webApiErrorTemplates.templates.push(entry);
+  const templates = collectWebApiErrorTemplates([p]);
+  const query = attachODataReaderDetails(
+    new DataError('Scalar count.', 400, 'InvalidQuery', { innerCode: '0x80060888', phase: 'backend' }),
+    entry.descriptor,
+  );
+  const response = (error, method = 'GET', mode = 'response-template', detail = 'odata-wrapper') =>
+    webApiErrorResponse(error, {
+      innerError: true,
+      innerErrorScope: 'all-errors',
+      errorStacks: mode,
+      errorDetails: detail,
+      errorTemplates: templates,
+      errorMethod: method,
+    }).body.error.innererror;
+  assert.deepEqual(response(query), { code: '0x80060888', message: 'Scalar count.' + suffix });
+  for (const entry of [
+    response(query, 'POST'),
+    response(query, 'GET', 'diagnostic'),
+    response(query, 'GET', 'response-template', 'diagnostic'),
+    response(new DataError('Scalar count.', 400, 'InvalidQuery', { phase: 'backend' })),
+  ])
+    assert.equal(entry.message, 'Scalar count.');
+  for (const wrong of [
+    { ...entry, method: 'PATCH' },
+    { ...entry, descriptor },
+  ]) {
+    assert.throws(() => validateWebApiErrorTemplates({ ...capability(), templates: [wrong] }), /method/);
+  }
+});

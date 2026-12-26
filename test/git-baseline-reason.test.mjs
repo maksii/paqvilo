@@ -66,6 +66,26 @@ test('a repository created while Lense runs says it has no commits yet, not the 
   );
 });
 
+test('the baseline is read where require() cannot load an ES module, as in Node.js before 22.12', async (t) => {
+  const dir = outsideGit(t);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'committed');
+  const git = (...args) => {
+    const { status, stderr } = spawnSync('git', args, { cwd: dir, windowsHide: true });
+    assert.equal(status, 0, String(stderr));
+  };
+  git('init', '-q');
+  git('add', '.');
+  git('-c', 'user.name=Invented', '-c', 'user.email=invented@example.test', 'commit', '-q', '-m', 'invented');
+  const read = `
+    const { GitBaseline } = await import(${JSON.stringify(new URL('../lense/git.mjs', import.meta.url).href)});
+    const baseline = new GitBaseline(process.argv[1], 'HEAD');
+    const changed = await baseline.changedFilesAsync();
+    console.log(JSON.stringify([baseline.error, baseline.show('a.txt'), changed.size]));`;
+  const flags = ['--no-experimental-require-module', '--input-type=module', '-e', read, dir];
+  const { stdout, stderr } = spawnSync(process.execPath, flags, { cwd: dir, encoding: 'utf8', windowsHide: true });
+  assert.equal(stdout.trim(), JSON.stringify([null, 'committed', 0]), stderr);
+});
+
 test('a baseline ref that is not a commit tells which option chooses another one', () => {
   const note = baselineNote(
     { spec: 'release', error: 'Cannot read baseline release: Command failed: git rev-parse release' },

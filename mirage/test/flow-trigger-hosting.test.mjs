@@ -534,7 +534,7 @@ test('HTTP condition false answers a local skipped acknowledgement without creat
   assert.deepEqual(accepted, { status: 201, body: { echo: 'accepted' } });
   assert.equal(runs.list().length, 1);
   workflow.definition.properties.definition.triggers.request.conditions = [{ expression: "@'not a boolean'" }];
-  const invalid = await call('flow-triggers/' + HTTP_FLOW, {});
-  assert.equal(invalid.body.error.code, 'LocalFlowExpression');
+  // A text is no true condition (recorded on hosted flows, 2026-12-23, two runs).
+  assert.deepEqual(await call('flow-triggers/' + HTTP_FLOW, {}), skipped);
   assert.equal(runs.list().length, 1);
 });

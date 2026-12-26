@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
+import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 const portal = {
   templates: {},
@@ -55,19 +56,19 @@ test('text transform observations preserve the default and sanitizer contracts',
     liquidEscapeOnce: 'passthrough',
     liquidStripHtmlScriptText: 'preserve',
   })) {
-    assert.throws(() => observedConfig({ [key]: value }), /evidence/);
+    assert.doesNotThrow(() => observedConfig({ [key]: value }));
     assert.equal(observedConfig({ [key]: value, evidence: 'fixture' })[key], value);
     assert.throws(() => observedConfig({ [key]: 'invalid', evidence: 'fixture' }), new RegExp(key));
   }
   const source = '{{ s | escape_once }}|{{ html | strip_html }}|{{ html | html_safe_escape }}';
   const input = { s: '1 &lt; 2 & 3', html: '<p>Hello</p><script>x</script><img src=x onerror=alert(1)>' };
   assert.equal(
-    await createPortalRenderer(portal).renderString(source, input),
+    await createPortalRenderer({ ...portal, observed: REFERENCE_LIQUID }).renderString(source, input),
     '1 &lt; 2 &amp; 3|Hello|<p>Hello</p><img src="x" />',
   );
   const engine = createPortalRenderer({
     ...portal,
-    observed: { liquidEscapeOnce: 'passthrough', liquidStripHtmlScriptText: 'preserve' },
+    observed: { ...REFERENCE_LIQUID, liquidEscapeOnce: 'passthrough', liquidStripHtmlScriptText: 'preserve' },
   });
   assert.equal(await engine.renderString(source, input), '1 &lt; 2 & 3|Hellox|<p>Hello</p><img src="x" />');
 });

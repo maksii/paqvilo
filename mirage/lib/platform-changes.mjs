@@ -32,6 +32,11 @@
  *   /_api/mspp_webroles with the web roles of every site in the environment and with columns outside the
  *   Webapi/mspp_webrole/fields list (session F1, summary-F1.md AUTH-03c); the local runtime serves this export's roles and
  *   the listed columns only, so the live answer discloses more than the local one.
+ * - FORM_ACTION_CRITERION_NOT_ENFORCED (warning): basic forms whose Delete, Deactivate or Activate action has a
+ *   FilterCriteria. It hides a button only; the request runs for every row the table permissions allow (recorded
+ *   2026-12-24, two runs).
+ * - FORM_TIMELINE_KEY_WITHOUT_EFFECT (warning): timeline metadata of basic forms and multistep form steps with a key that a
+ *   live site does not read. Without a working accept key every file of a comment is refused (recorded 2026-12-24, two runs).
  * - CMS_CONTENT_EDITOR_REMOVED (info, contract): pages and web templates whose authored Liquid uses the front-side
  *   content editor's output: an {% editable %} tag or an `.editable` member check (a web link set's, say). Learn
  *   (important changes and deprecations, "Portal content editor"): deprecated from June 2022, "This feature will be
@@ -40,6 +45,8 @@
  *   captured, so the rendered output is unchanged. Built-in templates (page_copy, snippet, ...) are not counted.
  */
 import { gridItemActions } from './grid-item-actions.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
+import { TIMELINE_METADATA_TYPE, timelineKeysWithoutEffect } from './timeline-files.mjs';
 
 const field = (record, name, fallback = null) =>
   record?.[`adx_${name}`] ?? record?.[`mspp_${name}`] ?? record?.[name] ?? fallback;
@@ -56,19 +63,25 @@ const MODERN_LIST_ACTIONS = new Set([
   'CrmEntityFormView-CreateAction',
   'CrmEntityFormView-DeleteAction',
   'CrmEntityFormView-DownloadAction',
-  // A workflow action draws nothing on a hosted list either (hosted-f2 summary-F2 LIST-01d).
+  // Without WorkflowId it draws nothing on a hosted list either (hosted-f2 summary-F2 LIST-01d). The page reports a
+  // workflow action that Mirage leaves out (platform.mjs renderModernList).
   'CrmEntityFormView-WorkflowAction',
   'WorkflowAction',
 ]);
+/** The settings of a list or form as an object, or null when they are absent or damaged. */
+const settingsOf = (component) => settingsObject(field(component?.metadata, 'settings', null));
+function settingsObject(settings) {
+  if (typeof settings !== 'string') return settings;
+  try {
+    return JSON.parse(settings);
+  } catch {
+    return null;
+  }
+}
+
 /** The configured list action types the local modern list does not serve (associate, workflow, activate, ...). */
 export function modernListUnservedActions(list) {
-  let settings = field(list?.metadata, 'settings', null);
-  if (typeof settings === 'string')
-    try {
-      settings = JSON.parse(settings);
-    } catch {
-      settings = null;
-    }
+  const settings = settingsOf(list);
   return [
     ...new Set(
       [...(settings?.ViewActions ?? []), ...gridItemActions(settings)]
@@ -191,6 +204,54 @@ function webRoleExposureDiagnostic(settings) {
   };
 }
 
+// The actions of isServiceAction (native-form-actions.mjs).
+const UNPROTECTED_ACTIONS = new Set(['DeleteAction', 'DeactivateAction', 'ActivateAction']);
+function actionCriterionDiagnostic(forms) {
+  const items = forms.flatMap((form) => {
+    const actions = settingsOf(form)?.Actions;
+    return (Array.isArray(actions) ? actions : [])
+      .filter((action) => action?.FilterCriteria && UNPROTECTED_ACTIONS.has(action.Type))
+      .map((action) => `basic form ${form.name}: ${action.Type}`);
+  });
+  if (!items.length) return null;
+  return {
+    code: 'FORM_ACTION_CRITERION_NOT_ENFORCED',
+    severity: 'warning',
+    count: items.length,
+    items: listed(items),
+    message: `${items.length} Delete, Deactivate or Activate action(s) of basic forms have a FilterCriteria. It only hides the button: a visitor who holds the table right can send the action for any row in its reach all the same, on a live site as here. Protect the rows with table permissions.`,
+  };
+}
+
+/** The form or step that a form metadata record belongs to, as a finding names it. */
+function metadataOwner(record, forms, records) {
+  const formId = canonical(field(record, 'entityform'));
+  const stepId = canonical(field(record, 'webformstep'));
+  if (formId) return `basic form ${forms.find((form) => canonical(form.id) === formId)?.name ?? formId}`;
+  const step = records.find((row) => row.kind === 'advancedformstep' && canonical(row.id) === stepId);
+  return `multistep form step ${field(step, 'name', stepId)}`;
+}
+
+/** FORM_TIMELINE_KEY_WITHOUT_EFFECT for the timeline metadata that uses other names than a live site reads, or null. */
+function timelineKeyDiagnostic(forms, records) {
+  const items = records.flatMap((record) => {
+    if (!['basicformmetadata', 'advancedformmetadata'].includes(record.kind) || !formMetadataApplies(record)) return [];
+    if (Number(field(record, 'type')) !== TIMELINE_METADATA_TYPE) return [];
+    const { keys, refusesFiles } = timelineKeysWithoutEffect(settingsObject(field(record, 'timeline_settings')) ?? {});
+    if (!keys.length) return [];
+    const names = keys.map(([key, use]) => `${key} (use ${use})`).join(', ');
+    return [`${metadataOwner(record, forms, records)}: ${names}${refusesFiles ? '; every file is refused' : ''}`];
+  });
+  if (!items.length) return null;
+  return {
+    code: 'FORM_TIMELINE_KEY_WITHOUT_EFFECT',
+    severity: 'warning',
+    count: items.length,
+    items: listed(items),
+    message: `${items.length} timeline(s) have settings under names that a live site does not read, so they have no effect: ${listed(items).join('. ')}. A timeline without AttachFileAccept and AttachFileAcceptExtensions refuses every file of a comment, on a live site as here.`,
+  };
+}
+
 /** Diagnostics for the platform changes a portal export shows (see the header comment). */
 /**
  * Calls `visit(owner, include, list)` for every entity_list include with isModern 'true' in the page copies, their
@@ -218,15 +279,6 @@ function forEachModernInclude({ lists = [], pages = [], templates = {} }, visit)
   // The template map holds each template under its id and its name.
   for (const template of new Set(Object.values(templates ?? {})))
     if (template && typeof template === 'object') scan(`web template ${template.name}`, template.source);
-}
-
-/** The ids (lower case, no braces) of the lists the sources include as modern lists. */
-export function modernListIds(sources) {
-  const ids = new Set();
-  forEachModernInclude(sources, (_owner, _include, list) => {
-    if (list) ids.add(canonical(list.id));
-  });
-  return ids;
 }
 
 export function platformChangeDiagnostics({
@@ -267,6 +319,10 @@ export function platformChangeDiagnostics({
       items: listed(unsecured),
       message: `${unsecured.length} list(s) and form(s) turn Enable Table Permissions off. Power Pages enforces table permissions on every form and list regardless of that setting from June 2026 (Learn, important changes and deprecations), and so does the local runtime: these components need table permissions for their users.`,
     });
+  const criteria = actionCriterionDiagnostic(forms);
+  if (criteria) diagnostics.push(criteria);
+  const timelines = timelineKeyDiagnostic(forms, records);
+  if (timelines) diagnostics.push(timelines);
   const found = new Set(),
     unserved = new Map();
   forEachModernInclude({ lists, pages, templates }, (owner, include, list) => {

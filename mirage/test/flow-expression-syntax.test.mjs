@@ -34,7 +34,7 @@ test('a malformed Compose expression fails instead of returning a successful pla
         Rejected: {
           type: 'Response',
           runAfter: { Compose: ['Failed'] },
-          inputs: { statusCode: 422, body: "@outputs('Compose')?['error']?['message']" },
+          inputs: { statusCode: 422, body: "@actions('Compose')?['error']?['message']" },
         },
       },
     },
@@ -66,7 +66,7 @@ test('property chains and mixed expressions respect actual AST depth before eval
         Rejected: {
           type: 'Response',
           runAfter: { Compose: ['Failed'] },
-          inputs: { statusCode: 422, body: "@outputs('Compose')?['error']?['code']" },
+          inputs: { statusCode: 422, body: "@actions('Compose')?['error']?['code']" },
         },
       },
     },

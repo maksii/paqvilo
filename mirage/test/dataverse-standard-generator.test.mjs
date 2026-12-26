@@ -4,6 +4,7 @@
 // loader gets a fake fetch and a temporary cache.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   loadPages,
   main,
   parseEntityPage,
+  sameFile,
 } from '../../scripts/dataverse-standard-tables.mjs';
 import { makeTemporaryDirectorySync } from '../testing/owned-fixture.mjs';
 
@@ -126,6 +128,18 @@ test('buildStandardFile merges both sides and keeps only relationships inside th
   assert.equal(stats.relationships, 1);
 });
 
+test('a choice that Learn lists as global but an organization has as local stays local', () => {
+  const page = fixture.replaceAll('fx_sharedcategory', 'team_type');
+  assert.equal(parseEntityPage(page, 'fx_widget').optionSets.team_type.isGlobal, false);
+});
+
+test('a check compares the data of the checked-in file and not its layout', () => {
+  const { file } = buildStandardFile({ fx_widget: fixture }, { commit: COMMIT });
+  assert.equal(sameFile(JSON.stringify(file, null, 2), file), true);
+  assert.equal(sameFile(JSON.stringify({ ...file, commit: 'other' }), file), false);
+  assert.equal(sameFile('', file), false);
+});
+
 test('unmapped Learn types are reported as problems, not guessed', () => {
   const broken = fixture.replace('|Type|Boolean|', '|Type|Geometry|');
   const { problems } = buildStandardFile({ fx_widget: broken }, { commit: COMMIT });
@@ -135,25 +149,53 @@ test('unmapped Learn types are reported as problems, not guessed', () => {
   );
 });
 
+// The Software Heritage archive: the page list of the commit with the hash of each page, and a page by its hash.
+const ARCHIVE = 'https://archive.softwareheritage.org/api/1/';
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const archive = async (url, { page = fixture, names = ['fx_widget', 'fx_part'] } = {}) =>
+  url.includes('/directory/')
+    ? Response.json({ content: names.map((name) => ({ name: `${name}.md`, checksums: { sha256: sha256(fixture) } })) })
+    : new Response(page);
+
 test('loadPages fetches a missing page once and reads the cache afterwards', async () => {
   const dir = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'standard-tables-'));
   const urls = [];
   const fetchFn = async (url, options) => {
     assert.equal(options.redirect, 'error', 'Pinned reference downloads cannot redirect to another origin.');
     urls.push(url);
-    return { ok: true, text: async () => fixture };
+    return archive(url);
   };
   try {
     const tables = ['fx_widget', 'fx_part'];
     const pages = await loadPages(COMMIT, { cacheRoot: dir, fetchFn, tables });
-    assert.deepEqual(Object.keys(pages), tables);
-    assert.equal(urls.length, 2);
-    assert.equal(
-      urls[0],
-      `https://raw.githubusercontent.com/MicrosoftDocs/powerapps-docs/${COMMIT}/powerapps-docs/developer/data-platform/reference/entities/fx_widget.md`,
-    );
+    assert.deepEqual(pages, { fx_widget: fixture, fx_part: fixture });
+    assert.deepEqual(urls, [
+      `${ARCHIVE}revision/${COMMIT}/directory/powerapps-docs/developer/data-platform/reference/entities/`,
+      ...tables.map(() => `${ARCHIVE}content/sha256:${sha256(fixture)}/raw/`),
+    ]);
     await loadPages(COMMIT, { cacheRoot: dir, fetchFn, tables });
-    assert.equal(urls.length, 2, 'the second load reads the cache');
+    assert.equal(urls.length, 3, 'the second load reads the cache');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('loadPages takes only the page the commit has, and goes on from the cache after the request limit', async () => {
+  const dir = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'standard-tables-'));
+  const load = (fetchFn, tables = ['fx_widget', 'fx_part']) => loadPages(COMMIT, { cacheRoot: dir, fetchFn, tables });
+  try {
+    await assert.rejects(
+      load((url) => archive(url, { page: `${fixture}changed` })),
+      /fx_widget is not the one the commit has/,
+    );
+    await assert.rejects(load(archive, ['fx_other']), /no page for fx_other/);
+    assert.deepEqual(fs.readdirSync(path.join(dir, COMMIT)), []);
+    const limited = () => new Response('', { status: 429, headers: { 'x-ratelimit-reset': '1800000000' } });
+    let pages = 0;
+    const once = (url) => (url.includes('/raw/') && ++pages > 1 ? limited() : archive(url));
+    await assert.rejects(load(once), /limit is reached at fx_part\. Run the command again after 2027-01-15T08:00:00/);
+    pages = 0;
+    assert.deepEqual(await load(once), { fx_widget: fixture, fx_part: fixture });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

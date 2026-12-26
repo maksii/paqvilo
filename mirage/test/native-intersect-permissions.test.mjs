@@ -129,6 +129,7 @@ async function fixture(t, { append = true, appendTo = true, manual = false, self
 test('imported intersect associations use endpoint grants, idempotent native HTTP writes and exact readbacks', async (t) => {
   const f = await fixture(t);
   assert.equal(f.sim.store.state.mappings.widget_label.intersect, true);
+  assert.equal(f.sim.store.state.mappings.widget_label.entitySet, 'widget_labelset');
   assert.equal(f.sim.store.state.mappings.widget.relationships.widget_labels.schemaName, 'widget_labels');
   assert.equal(f.sim.store.state.mappings.widget.relationships.widget_labels.type, 'many-to-many');
   for (let i = 0; i < 2; i++) {
@@ -142,7 +143,7 @@ test('imported intersect associations use endpoint grants, idempotent native HTT
     (await read.json()).widget_labels.map((r) => r.labelid),
     [G(3)],
   );
-  const direct = await f.call('/_api/widget_labels(' + f.edge()[0].widget_labelid + ')', { method: 'DELETE' });
+  const direct = await f.call('/_api/widget_labelset(' + f.edge()[0].widget_labelid + ')', { method: 'DELETE' });
   assert.equal(direct.status, 403);
   assert.equal(f.edge().length, 1);
   for (let i = 0; i < 2; i++) {
@@ -150,7 +151,10 @@ test('imported intersect associations use endpoint grants, idempotent native HTT
     assert.equal(r.status, 204, await r.text());
     assert.equal(f.edge().length, 0);
   }
-  const directCreate = await f.call('/_api/widget_labels', { method: 'POST', body: { widgetid: G(2), labelid: G(3) } });
+  const directCreate = await f.call('/_api/widget_labelset', {
+    method: 'POST',
+    body: { widgetid: G(2), labelid: G(3) },
+  });
   assert.equal(directCreate.status, 403);
   assert.equal(f.edge().length, 0);
 });
@@ -257,12 +261,9 @@ test('a self N:N navigation retains its source-qualified direction after a pre-o
   }
 });
 
-// @test-kind contract: Paqvilo observed setting requires evidence and explicit unique relationship schemas
-test('self N:N denial observations require evidence and explicit unique relationship schemas', () => {
-  assert.throws(
-    () => observedConfig({ webApiSelfNnPermissionErrors: { widget_labels: 'native-classic' } }),
-    /evidence/,
-  );
+// @test-kind contract: Paqvilo observed setting requires explicit unique relationship schemas
+test('self N:N denial observations require explicit unique relationship schemas', () => {
+  assert.doesNotThrow(() => observedConfig({ webApiSelfNnPermissionErrors: { widget_labels: 'native-classic' } }));
   for (const value of [
     'native-classic',
     {},

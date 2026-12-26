@@ -4,13 +4,13 @@
 :root {
   --ui-accent: #4254dc;
   --ui-line: #e4e8f1;
-  --ui-muted: #67758a;
+  --ui-muted: #5b6a80;
   --ui-danger: #a92a38;
   --ui-ok: #1f7a4d;
-  --ui-warn: #b26b00;
+  --ui-warn: #8b5300;
   --ui-bad: #a92a38;
   --ui-info: #2f5fd0;
-  --ui-neutral: #60708d;
+  --ui-neutral: #52617c;
   --ui-surface: #ffffff;
   --ui-ink: #213047;
   --ui-ok-bg: #eaf7f0;
@@ -18,7 +18,7 @@
   --ui-bad-bg: #fff0f2;
   --ui-info-bg: #eef2ff;
   --ui-neutral-bg: #eef1f8;
-  --ui-focus: #8ca3ff;
+  --ui-focus: #4254dc;
   --ui-radius: 10px;
   --ui-mono: Consolas, 'Courier New', monospace;
 }
@@ -129,8 +129,8 @@
 .ui-info-button {
   display: inline-grid;
   place-items: center;
-  width: 17px;
-  height: 17px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--ui-l-b6c1d6, #b6c1d6);
   border-radius: 50%;

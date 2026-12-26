@@ -17,8 +17,9 @@
  *
  * Errors: TdsSqlError { number, message, line, pos, unsupported }
  *   102 "Incorrect syntax near '...'"; 105 unclosed string; 113 unclosed block comment;
- *   153 zero-length delimited identifier; 2715 unknown data type.
- *   unsupported: true marks constructs the Dataverse endpoint rejects (OVER clauses, subqueries without a hook).
+ *   153 zero-length delimited identifier; 2715 unknown data type; 40000 a construct the Dataverse endpoint refuses
+ *   (unsupported: true). `endpoint` is the endpoint's own text (dataverse-tds-refusals.mjs) and `placed` says that the
+ *   line and position belong after it.
  *
  * Expression parser: parseExpression(input, { parseSubquery })
  *   input: a token array (must be consumed completely), or a stream { tokens, pos }
@@ -49,20 +50,61 @@
  *   Case           { operand: Expr | null, whens: [{ when, then }], elseExpr: Expr | null }
  *   Cast           { operand, targetType, tryCast }
  *   Convert        { targetType, operand, style: Expr | null, tryConvert }
- *   FunctionCall   { name, distinct, star, args: Expr[], withinGroup }   COUNT(*) and COUNT_BIG(*) set star;
+ *   FunctionCall   { name, distinct, star, args: Expr[], withinGroup }   COUNT(*), COUNT_BIG(*) and CHECKSUM(*) set star;
  *                  withinGroup: [{ expr, direction }] | undefined, from STRING_AGG(...) WITHIN GROUP (ORDER BY ...)
+ *                  over: { partitionBy: Expr[], orderBy: [{ expr, direction }], frame } | undefined, from OVER (...)
+ *                  frame: { unit: "ROWS" | "RANGE", start, end } | undefined; the bounds count rows from the current one:
+ *                  -1 is 1 PRECEDING, 0 CURRENT ROW, an infinity UNBOUNDED
+ *                  schema: string | undefined, from dbo.name(...); CURRENT_USER is a call without arguments
  *   targetType     { name, length: number | "MAX" | null, scale: number | null }
  */
 
+import { isDatepart } from './dataverse-tds-sql-functions.mjs';
+
 export class TdsSqlError extends Error {
-  constructor(number, message, { pos = null, line = null, unsupported = false } = {}) {
+  constructor(number, message, { pos = null, line = null, unsupported = false, endpoint, placed = true } = {}) {
     super(message);
     this.name = 'TdsSqlError';
     this.number = number;
     this.pos = pos;
     this.line = line;
     this.unsupported = unsupported;
+    if (endpoint !== undefined) Object.assign(this, { endpoint, placed });
   }
+}
+
+// "Incorrect syntax near" a token, or the end of the statement when there is none. The endpoint words both its own way.
+export function syntaxError(tok) {
+  if (!tok)
+    return new TdsSqlError(102, 'Incorrect syntax near the end of the statement.', {
+      endpoint: 'Unexpected end of file occurred.',
+    });
+  return new TdsSqlError(102, `Incorrect syntax near '${tok.raw}'.`, {
+    pos: tok.pos,
+    line: tok.line,
+    endpoint: `Incorrect syntax near ${tok.raw}.`,
+  });
+}
+
+/**
+ * A statement or construct the endpoint refuses (error 40000). placed: the text ends with the token's line and position,
+ * which parseBatch adds.
+ */
+export const refusal = (tok, text, { placed = true } = {}) =>
+  new TdsSqlError(40000, text, {
+    pos: tok?.pos ?? null,
+    line: tok?.line ?? null,
+    unsupported: true,
+    endpoint: text,
+    placed,
+  });
+
+// Where a node starts, for a refusal that is only known after parsing: { line, position }, both counted from 1. It is no
+// part of the AST shape. A stream's `line` is the line its batch starts at.
+export const SQL_PLACE = Symbol('sqlPlace');
+export function withPlace(node, s, tok) {
+  Object.defineProperty(node, SQL_PLACE, { value: { line: (s.line ?? 1) + tok.line - 1, position: tok.col } });
+  return node;
 }
 
 const WHITESPACE = /[ \t\r\n\f\v]/;
@@ -140,7 +182,10 @@ const PUNCTUATION = new Set('(),.;');
 
 // Keywords that are also built-in functions and so may start a call.
 const FUNCTION_KEYWORDS = new Set(['LEFT', 'RIGHT']);
+// The functions that take DISTINCT, and those that take a star. CHECKSUM_AGG and the two checksums only over TDS.
 const AGGREGATES = new Set(['COUNT', 'COUNT_BIG', 'SUM', 'AVG', 'MIN', 'MAX', 'STDEV', 'STDEVP', 'VAR', 'VARP']);
+const STAR_FUNCTIONS = new Set(['COUNT', 'COUNT_BIG', 'CHECKSUM', 'BINARY_CHECKSUM']);
+const PERCENTILES = new Set(['PERCENTILE_CONT', 'PERCENTILE_DISC']);
 const TYPE_NAMES = new Set([
   'BIGINT',
   'BINARY',
@@ -199,13 +244,13 @@ const OPERATOR_BP = new Map([
 ]);
 const PREDICATE_KEYWORDS = new Set(['IN', 'LIKE', 'BETWEEN']);
 
-/** Tokenize SQL text. Throws TdsSqlError on lexical errors. */
-export function tokenize(sql) {
+/** Tokenize SQL text. Throws TdsSqlError on lexical errors. temporaryNames: `#name` is an identifier. */
+export function tokenize(sql, { temporaryNames = false } = {}) {
   if (typeof sql !== 'string') throw new TypeError('tokenize expects a SQL string.');
   const starts = lineStarts(sql);
   let tokens;
   try {
-    tokens = scan(sql);
+    tokens = scan(sql, temporaryNames);
   } catch (err) {
     if (err instanceof TdsSqlError && err.line === null) err.line = locate(starts, err.pos).line;
     throw err;
@@ -222,17 +267,17 @@ export function tokenize(sql) {
  * Split SQL into batches at GO separators. Each batch is { sql, repeat, line }; repeat is the
  * count given to the GO that ends it. Batches with no tokens are dropped.
  */
-export function splitBatches(sql) {
+export function splitBatches(sql, options) {
   const starts = lineStarts(sql);
   const batches = [];
   let start = 0;
-  for (const tok of tokenize(sql)) {
+  for (const tok of tokenize(sql, options)) {
     if (tok.type !== 'batchSeparator') continue;
     batches.push({ sql: sql.slice(start, tok.pos), repeat: tok.count, line: locate(starts, start).line });
     start = tok.end;
   }
   batches.push({ sql: sql.slice(start), repeat: 1, line: locate(starts, start).line });
-  return batches.filter((batch) => tokenize(batch.sql).length > 0);
+  return batches.filter((batch) => tokenize(batch.sql, options).length > 0);
 }
 
 /**
@@ -250,7 +295,7 @@ export function parseExpression(input, { parseSubquery = null } = {}) {
 
 // ---- lexer
 
-function scan(sql) {
+function scan(sql, temporaryNames) {
   const n = sql.length;
   const at = (k) => (k < n ? sql[k] : '');
   const tokens = [];
@@ -259,6 +304,10 @@ function scan(sql) {
     const skipped = skipScanTrivia(sql, i, n, at);
     if (skipped !== null) {
       i = skipped;
+      continue;
+    }
+    if (temporaryNames && sql[i] === '#' && IDENT_PART.test(at(i + 1))) {
+      i = scanWordToken(sql, i, n, tokens);
       continue;
     }
     const valueEnd = scanValueToken(sql, i, n, at, tokens);
@@ -394,8 +443,10 @@ function readString(sql, open) {
   let value = '';
   for (;;) {
     if (j >= sql.length) {
-      throw new TdsSqlError(105, `Unclosed quotation mark after the character string '${sql.slice(open + 1)}'.`, {
+      const rest = sql.slice(open + 1);
+      throw new TdsSqlError(105, `Unclosed quotation mark after the character string '${rest}'.`, {
         pos: open,
+        endpoint: `Expected but did not find a closing quotation mark after the character string '${rest}.`,
       });
     }
     const c = sql[j];
@@ -516,11 +567,6 @@ const isPunct = (tok, value) => tok?.type === 'punct' && tok.value === value;
 const isOperator = (tok, value) => tok?.type === 'operator' && tok.value === value;
 const isWord = (tok, value) =>
   tok?.type === 'identifier' && tok.quoting === 'none' && tok.value.toUpperCase() === value;
-
-function syntaxError(tok) {
-  if (!tok) return new TdsSqlError(102, 'Incorrect syntax near the end of the statement.');
-  return new TdsSqlError(102, `Incorrect syntax near '${tok.raw}'.`, { pos: tok.pos, line: tok.line });
-}
 
 function expectPunct(s, value) {
   if (!isPunct(peek(s), value)) throw syntaxError(peek(s));
@@ -662,6 +708,7 @@ function parsePrimary(s, ctx) {
       {
         const inner = parseBinding(s, 0, ctx);
         expectPunct(s, ')');
+        if (inner.type === 'Binary') inner.bracketed = true;
         return inner;
       }
     case 'keyword':
@@ -686,7 +733,7 @@ function parseKeywordExpression(s, ctx, tok) {
   }
   if (FUNCTION_KEYWORDS.has(tok.value) && isPunct(peek(s, 1), '(')) {
     advance(s);
-    return parseCall(s, ctx, tok.value);
+    return withPlace(parseCall(s, ctx, tok.value), s, tok);
   }
   throw syntaxError(tok);
 }
@@ -695,11 +742,7 @@ function parseSubqueryHere(s, ctx) {
   const tok = peek(s);
   if (!isKeyword(tok, 'SELECT')) throw syntaxError(tok);
   if (typeof ctx.parseSubquery !== 'function') {
-    throw new TdsSqlError(102, 'Subqueries are not supported in this expression.', {
-      pos: tok.pos,
-      line: tok.line,
-      unsupported: true,
-    });
+    throw refusal(tok, 'Subqueries are not supported in this expression.', { placed: false });
   }
   return ctx.parseSubquery(s);
 }
@@ -710,12 +753,19 @@ function parseIdentifierExpression(s, ctx) {
     const upper = first.value.toUpperCase();
     if (upper === 'CAST' || upper === 'TRY_CAST') return parseCast(s, ctx, upper === 'TRY_CAST');
     if (upper === 'CONVERT' || upper === 'TRY_CONVERT') return parseConvert(s, ctx, upper === 'TRY_CONVERT');
-    return parseCall(s, ctx, first.value);
+    return withPlace(parseCall(s, ctx, first.value), s, first);
   }
+  // A session function written without parentheses. The Web API's sql option reads every bare name as a column.
+  if (first.quoting === 'none' && first.value.toUpperCase() === 'CURRENT_USER' && !s.unnamedColumns)
+    return withPlace({ type: 'FunctionCall', name: first.value, distinct: false, star: false, args: [] }, s, first);
   const parts = [first.value];
   while (parts.length < 4 && isPunct(peek(s), '.') && peek(s, 1)?.type === 'identifier') {
     advance(s);
     parts.push(advance(s).value);
+  }
+  if (parts.length > 1 && isPunct(peek(s), '(') && !s.unnamedColumns) {
+    const call = parseCall(s, ctx, parts.at(-1));
+    return withPlace(Object.assign(call, { schema: parts.at(-2) }), s, first);
   }
   return { type: 'ColumnRef', parts };
 }
@@ -804,58 +854,139 @@ function intLiteral(tok) {
   return Number(tok.value);
 }
 
-// Name already consumed; the next token is "(".
-function parseCall(s, ctx, name) {
-  expectPunct(s, '(');
-  const upper = name.toUpperCase();
-  if (isOperator(peek(s), '*')) {
-    if (upper !== 'COUNT' && upper !== 'COUNT_BIG') throw syntaxError(peek(s));
-    advance(s);
-    expectPunct(s, ')');
-    return finishCall(s, ctx, { type: 'FunctionCall', name, distinct: false, star: true, args: [] });
-  }
-  let distinct = false;
-  if (isKeyword(peek(s), 'DISTINCT')) {
-    if (!AGGREGATES.has(upper)) throw syntaxError(peek(s));
-    advance(s);
-    distinct = true;
-  }
+// The functions whose first argument is a datepart name: DATEADD(day, 1, createdon).
+const DATEPART_FUNCTIONS = new Set(['DATEADD', 'DATEDIFF', 'DATEPART', 'DATENAME']);
+
+// A bare name before the comma is the datepart, never a column. It becomes the text the functions read. The Web API's sql
+// option reads it as a column.
+function parseDatepart(s) {
+  const tok = peek(s);
+  if (tok?.type !== 'identifier' || tok.quoting !== 'none' || !isPunct(peek(s, 1), ',')) return null;
+  if (!isDatepart(tok.value))
+    throw new TdsSqlError(155, `'${tok.value}' is not a recognized datepart option.`, { pos: tok.pos, line: tok.line });
+  advance(s);
+  advance(s);
+  return { type: 'Literal', kind: 'string', value: tok.value, national: false };
+}
+
+// The arguments of a call and its ")".
+function parseArguments(s, ctx, upper) {
   const args = [];
   if (!isPunct(peek(s), ')')) {
+    const part = DATEPART_FUNCTIONS.has(upper) && !s.unnamedColumns ? parseDatepart(s) : null;
+    if (part) args.push(part);
     do {
       args.push(parseBinding(s, 0, ctx));
     } while (eatPunct(s, ','));
   }
   expectPunct(s, ')');
-  return finishCall(s, ctx, { type: 'FunctionCall', name, distinct, star: false, args });
+  return args;
 }
 
-// Window functions are not supported on the Dataverse endpoint (no OVER clause).
-// The only ordered-set form supported is STRING_AGG(expr, sep) WITHIN GROUP (ORDER BY ...).
+// Name already consumed; the next token is "(".
+function parseCall(s, ctx, name) {
+  expectPunct(s, '(');
+  const upper = name.toUpperCase();
+  if (isOperator(peek(s), '*')) {
+    // The Web API's sql option reads the star of any function and refuses it when it names the columns.
+    if (!STAR_FUNCTIONS.has(upper) && !s.unnamedColumns) throw syntaxError(peek(s));
+    advance(s);
+    expectPunct(s, ')');
+    return finishCall(s, ctx, { type: 'FunctionCall', name, distinct: false, star: true, args: [] });
+  }
+  let distinct = null;
+  if (isKeyword(peek(s), 'DISTINCT')) {
+    if (!AGGREGATES.has(upper) && (upper !== 'CHECKSUM_AGG' || s.unnamedColumns)) throw syntaxError(peek(s));
+    distinct = advance(s);
+  }
+  const args = parseArguments(s, ctx, upper);
+  const call = finishCall(s, ctx, { type: 'FunctionCall', name, distinct: distinct !== null, star: false, args });
+  if (call.over && distinct) throw refusal(distinct, 'DISTINCT is not allowed for windowed aggregate functions.');
+  return call;
+}
+
+// What may follow a call: OVER (...) of a window function, or STRING_AGG(expr, sep) WITHIN GROUP (ORDER BY ...).
 function finishCall(s, ctx, node) {
   const tok = peek(s);
-  if (isKeyword(tok, 'OVER')) {
-    throw new TdsSqlError(102, 'The OVER clause is not supported by the Dataverse SQL endpoint.', {
-      pos: tok.pos,
-      line: tok.line,
-      unsupported: true,
-    });
-  }
-  if (isWord(tok, 'WITHIN') && isKeyword(peek(s, 1), 'GROUP')) {
-    if (node.name.toUpperCase() !== 'STRING_AGG') throw syntaxError(tok);
+  if (isKeyword(tok, 'OVER')) return parseOver(s, ctx, node);
+  if (!isWord(tok, 'WITHIN') || !isKeyword(peek(s, 1), 'GROUP')) return node;
+  const percentile = PERCENTILES.has(node.name.toUpperCase()) && !s.unnamedColumns;
+  if (node.name.toUpperCase() !== 'STRING_AGG' && !percentile) throw syntaxError(tok);
+  advance(s);
+  advance(s);
+  expectPunct(s, '(');
+  node.withinGroup = parseOrderTerms(s, ctx);
+  expectPunct(s, ')');
+  if (!isKeyword(peek(s), 'OVER')) return node;
+  if (!percentile) throw syntaxError(peek(s));
+  return parseOver(s, ctx, node, { ordered: false });
+}
+
+// ORDER BY and its terms: [{ expr, direction }].
+function parseOrderTerms(s, ctx) {
+  expectKeyword(s, 'ORDER');
+  expectKeyword(s, 'BY');
+  const terms = [];
+  do {
+    const expr = parseBinding(s, 0, ctx);
+    const direction = isKeyword(peek(s), 'ASC') || isKeyword(peek(s), 'DESC') ? advance(s).value : null;
+    terms.push({ expr, direction });
+  } while (eatPunct(s, ','));
+  return terms;
+}
+
+// OVER ([PARTITION BY ...] [ORDER BY ... [ROWS | RANGE ...]]). ordered: whether ORDER BY may stand in it. A named window
+// is refused at OVER. The Web API's sql option reads no OVER.
+function parseOver(s, ctx, node, { ordered = true } = {}) {
+  if (s.unnamedColumns || !isPunct(peek(s, 1), '(')) throw syntaxError(peek(s));
+  advance(s);
+  advance(s);
+  if (isFrame(peek(s))) throw refusal(peek(s), `Expected PARTITION but encountered ${peek(s).raw} instead.`);
+  const partitionBy = [];
+  if (isWord(peek(s), 'PARTITION')) {
     advance(s);
-    advance(s);
-    expectPunct(s, '(');
-    expectKeyword(s, 'ORDER');
     expectKeyword(s, 'BY');
-    const withinGroup = [];
     do {
-      const expr = parseBinding(s, 0, ctx);
-      const direction = isKeyword(peek(s), 'ASC') || isKeyword(peek(s), 'DESC') ? advance(s).value : null;
-      withinGroup.push({ expr, direction });
+      partitionBy.push(parseBinding(s, 0, ctx));
     } while (eatPunct(s, ','));
-    expectPunct(s, ')');
-    node.withinGroup = withinGroup;
   }
+  const orderBy = ordered && isKeyword(peek(s), 'ORDER') ? parseOrderTerms(s, ctx) : [];
+  const frame = isFrame(peek(s)) ? parseFrame(s) : null;
+  expectPunct(s, ')');
+  node.over = { partitionBy, orderBy, ...(frame && { frame }) };
   return node;
+}
+
+const isFrame = (tok) => isWord(tok, 'ROWS') || isWord(tok, 'RANGE');
+
+// ROWS | RANGE bound, or BETWEEN bound AND bound. A frame of one bound ends at the current row.
+function parseFrame(s) {
+  const tok = advance(s);
+  const unit = tok.value.toUpperCase();
+  const between = isKeyword(peek(s), 'BETWEEN');
+  if (between) advance(s);
+  const start = parseBound(s);
+  if (between) expectKeyword(s, 'AND');
+  const end = between ? parseBound(s) : { side: 0, rows: 0 };
+  if (unit === 'RANGE' && [start, end].some(({ side, rows }) => side !== 0 && rows !== Number.POSITIVE_INFINITY))
+    throw refusal(tok, 'RANGE in OVER clause is only supported with UNBOUNDED and CURRENT ROW frame delimiters.');
+  // `|| 0` for the current row, which is no -0.
+  const [first, last] = [start, end].map(({ side, rows }) => (side === 0 ? 0 : side * rows || 0));
+  const reversed = start.side > end.side || (!between && start.side > 0);
+  if (reversed || first === Number.POSITIVE_INFINITY || last === Number.NEGATIVE_INFINITY) throw syntaxError(tok);
+  return { unit, start: first, end: last };
+}
+
+// CURRENT ROW, UNBOUNDED PRECEDING | FOLLOWING or n PRECEDING | FOLLOWING: the side of the current row and the distance.
+function parseBound(s) {
+  const tok = advance(s);
+  if (isWord(tok, 'CURRENT') && isWord(peek(s), 'ROW')) {
+    advance(s);
+    return { side: 0, rows: 0 };
+  }
+  const rows = isWord(tok, 'UNBOUNDED') ? Number.POSITIVE_INFINITY : intLiteral(tok);
+  const side = advance(s);
+  if (isWord(side, 'PRECEDING')) return { side: -1, rows };
+  if (isWord(side, 'FOLLOWING')) return { side: 1, rows };
+  throw syntaxError(side);
 }

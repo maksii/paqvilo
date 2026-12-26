@@ -747,6 +747,9 @@ test('an SDK Assign Update/20 Target names the assignee through ownerid and owne
 // @test-kind unproven: a local check only; no native capture of a Web API ownerid bind's Update Target is reproduced here, so the absence of owneridyominame on that path is not established.
 test('a Web API ownerid bind does not add owneridyominame to its Update Target', async () => {
   const { store, callerId, assigneeId } = await ownedWidgetStore();
+  // The new owner has to read the table.
+  const { administrators } = await import('./support/parent-child-tables.mjs');
+  await store.transact(() => administrators(store, [assigneeId]));
   const targets = [];
   store.setPluginPipeline(
     (context) => {

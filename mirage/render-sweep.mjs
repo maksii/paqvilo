@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { isEntryPoint } from '../lense/entry-point.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
+import { startedAsProgram, reportCliError } from './cli-output.mjs';
 /**
  * Render sweep: request every exported page of a portal from an isolated, local-only Mirage
  * simulator and report Liquid diagnostics.
@@ -8,21 +8,26 @@ import { reportCliError } from './cli-output.mjs';
  *   node mirage/render-sweep.mjs (--site NAME [--env NAME] | --source DIR [--portal ID]
  *        [--solution-root DIR]... | --project FILE [--portal ID])
  *        [--persona anonymous|authenticated|all-roles|configured|both|all] [--preset NAME] [--state FILE]
- *        [--json] [--ci] [--out DIR] [--path PREFIX] [--limit N] [--strict] [--repo DIR]
+ *        [--json] [--ci] [--out DIR] [--path PREFIX] [--limit N] [--published-only] [--cases FILE]
+ *        [--expectations FILE] [--strict] [--repo DIR]
  *
  * The portal comes from paqvilo.config.yml (--site, as for `mirage dev`), from an export
  * directory (--source, Solution roots discovered next to it unless --solution-root is given) or
  * from a Mirage project (--project, --portal selects the project portal). The selected state
  * file (default for --site: .paqvilo/simulator/<site>/state.json; for --project: the project
- * state) is copied into a temporary directory together with its Solution cache, so the sweep
- * never changes the developer's state. --preset is applied to that copy only. The simulator runs
- * with watch:false and never connects to a live environment.
+ * state) is copied into a temporary directory together with its record pages, files and caches, so the
+ * sweep never changes the developer's state and may run beside the Mirage that holds it. --preset is applied
+ * to that copy only. The simulator runs with watch:false and never connects to a live environment.
  *
  * Personas change identity only, never the state's rows: `anonymous` sends Fetch Metadata without
  * a paqvilo-mirage-auth session; `configured` signs in as the state's or preset's configured contact;
  * `authenticated` signs in a synthetic contact with the exported Authenticated Users role;
  * `all-roles` (coverage) holds every active exported role except Anonymous Users. `both` runs
  * anonymous and authenticated, `all` the three, each on a separate copy of the state.
+ *
+ * --cases adds declared requests ({ route, query, role, expect }) in a run of their own; --expectations is a baseline
+ * of known failures (lib/render-sweep-outcomes.mjs). --published-only leaves out the pages visitors cannot read
+ * because of their publishing state.
  *
  * Each page is requested as-is; pages hosting an edit or read-only basic/advanced form whose
  * record comes from the query string are also requested with the first local record of the
@@ -38,17 +43,34 @@ import { reportCliError } from './cli-output.mjs';
  * Optional retained body samples omit simulator-owned runtime scripts before the 20,000-character
  * limit; bodyTruncated and bodyOmittedRuntimeScripts describe that sample. Classification uses the full response.
  */
-import { assertToolPaths, parseToolArgs, toolOptionsHelp } from './tool-options.mjs';
+import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
+import { requiredArgument } from './lib/required-argument.mjs';
+import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from './server.mjs';
+import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.mjs';
+import { copyLiveState } from './lib/state-copy.mjs';
 import { portalField } from './lib/importer.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
+import {
+  baselineLines,
+  compareBaseline,
+  liquidErrorTexts,
+  loadSweepCases,
+  loadSweepExpectations,
+  resultOutcomes,
+  unmetExpectations,
+} from './lib/render-sweep-outcomes.mjs';
+import { isPublishedPage } from './lib/page-access.mjs';
+import { unknownPortal } from './lib/close-matches.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
 import { assertReportOutput } from './lib/report-output.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
+import { printableText } from '../lense/printable.mjs';
 
 /** Diagnostics that mean Power Pages would also print an error into the page. */
 const LIQUID_ERROR_CODES = new Set(['liquid-syntax-error', 'liquid-error', 'liquid-runtime-error']);
@@ -60,7 +82,30 @@ const INJECTION_MARKERS = [
   { name: 'sim-runtime', pattern: /data-paqvilo-mirage-runtime/ },
   { name: 'sim-trace', pattern: /<meta name="sim-trace-id"/ },
 ];
-const INLINE_ERROR = /Liquid (?:syntax )?error: [^<\r\n]{0,200}/g;
+// An ArgumentException prints its parameter on a second line, which belongs to the message (hosted capture,
+// 2026-12-05: "Value cannot be null.\r\nParameter name: key").
+const INLINE_ERROR = /Liquid (?:syntax )?error: [^<\r\n]{0,200}(?:\r?\nParameter name: [^<\r\n]{0,100})?/g;
+const JSON_TYPE = /^\s*(?:application|text)\/(?:[\w.-]+\+)?json\b/i;
+
+/** Why a successful response sent as JSON does not parse; null when it does, and for any other response. */
+function jsonProblem(status, contentType, body) {
+  if (status < 200 || status >= 300 || status === 204 || !JSON_TYPE.test(contentType ?? '')) return null;
+  try {
+    JSON.parse(body);
+    return null;
+  } catch (error) {
+    return error.message.replace(/\s+/g, ' ').slice(0, 300);
+  }
+}
+
+function checkSweepSelection(options) {
+  const sources = [options.site, options.source, options.project].filter(Boolean).length;
+  if (sources > 1) throw new Error('Use one of --site, --source or --project.');
+  if (options.source && options['source-profile']) throw new Error('--source-profile requires catalogue sources.');
+  if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
+  if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
+    throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
+}
 
 function parseArgs(argv) {
   const args = parseToolArgs('render-sweep', argv);
@@ -72,11 +117,7 @@ function parseArgs(argv) {
   };
   if (args.limit != null && (!/^\d+$/.test(args.limit) || !Number.isSafeInteger(options.limit) || options.limit < 1))
     throw new Error('--limit must be a positive integer');
-  const sources = [options.site, options.source, options.project].filter(Boolean).length;
-  if (sources > 1) throw new Error('Use one of --site, --source or --project.');
-  if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
-  if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
-    throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
+  checkSweepSelection(options);
   assertToolPaths('render-sweep', args);
   return options;
 }
@@ -90,17 +131,19 @@ async function exists(file) {
   }
 }
 
-/** Copy the selected state (and its Solution cache) into a private temporary directory. */
+/** Copy the selected state and what belongs to it into a private temporary directory. */
 async function isolatedState(stateFile) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-render-sweep-'));
   const target = path.join(directory, 'state.json');
   const source = stateFile ? path.resolve(stateFile) : null;
-  if (source && (await exists(source))) {
-    await fs.copyFile(source, target);
-    const cache = path.join(path.dirname(source), 'cache');
-    if (await exists(cache)) await fs.cp(cache, path.join(directory, 'cache'), { recursive: true });
+  const copied = Boolean(source && (await exists(source)));
+  try {
+    if (copied) await copyLiveState(source, target);
+  } catch (error) {
+    await fs.rm(directory, { recursive: true, force: true });
+    throw error;
   }
-  return { directory, stateFile: target, copied: Boolean(source && (await exists(target))) };
+  return { directory, stateFile: target, copied };
 }
 
 /** The query-string record a form page needs, or null. */
@@ -229,13 +272,18 @@ export function classifyResponse({ status, contentType, body, diagnostics }) {
     ? []
     : INJECTION_MARKERS.filter((marker) => marker.pattern.test(html)).map((marker) => marker.name);
   const liquid = diagnostics.filter((diagnostic) => String(diagnostic.code ?? '').startsWith('liquid-'));
+  const invalidJson = jsonProblem(status, contentType, html);
   return {
+    ...(invalidJson ? { invalidJson } : {}),
     status,
     contentType,
     bytes: Buffer.byteLength(html),
     document,
     injected,
-    inlineErrors: [...new Set(html.match(INLINE_ERROR) ?? [])].slice(0, 10),
+    inlineErrors: [...new Set((html.match(INLINE_ERROR) ?? []).map((error) => error.replace(/\r?\n/, ' ')))].slice(
+      0,
+      10,
+    ),
     liquidErrors: liquid.filter((diagnostic) => LIQUID_ERROR_CODES.has(diagnostic.code)),
     liquidNotices: liquid.filter((diagnostic) => !LIQUID_ERROR_CODES.has(diagnostic.code)),
     otherDiagnostics: diagnostics
@@ -262,8 +310,7 @@ export async function resolveTarget(options) {
       await import('./lib/project-config.mjs');
     const project = await loadProjectConfig(options.project);
     const portal = project.portals.find((candidate) => candidate.id === (options.portal ?? project.defaultPortal));
-    if (!portal)
-      throw new Error(`Portal '${options.portal ?? project.defaultPortal}' is not configured in ${project.configFile}`);
+    if (!portal) throw unknownPortal(project, options.portal ?? project.defaultPortal);
     return {
       id: portal.id,
       env: null,
@@ -310,26 +357,31 @@ export async function resolveTarget(options) {
   const cfg = await loadConfig({
     site: options.site,
     env: options.env,
+    'source-profile': options['source-profile'],
     ...(options.repo ? { repo: options.repo } : {}),
     ...(options.config ? { config: options.config } : {}),
   });
   const configuredRoots = cfg.mirageConfig?.solutionRoots ?? [];
+  const solutionRoots = configuredRoots.length
+    ? configuredRoots
+    : await (await import('./lib/solution-roots.mjs')).discoverSolutionRoots(cfg.sourceDir);
   return {
     id: cfg.siteName,
     env: cfg.envName,
     sourceDir: cfg.sourceDir,
-    solutionRoots: configuredRoots.length
-      ? configuredRoots
-      : await (await import('./lib/solution-roots.mjs')).discoverSolutionRoots(cfg.sourceDir),
+    solutionRoots,
     // A live origin only for an HTTPS environment, as mirage serve does: a local sweep needs none, and a loopback
     // environment URL (a local-only site) is the runtime itself, not a live portal.
     origin: /^https:\/\//i.test(cfg.origin ?? '') ? cfg.origin : null,
-    stateFile: options.state ?? path.join(cfg.stateDir, 'simulator', cfg.siteName, 'state.json'),
+    stateFile: options.state ?? catalogueStateFile(path.join(cfg.stateDir, 'simulator'), cfg, solutionRoots),
     preset: options.preset ?? cfg.mirageConfig?.preset ?? null,
     // The site's preset follows its presetMode as mirage dev does: bootstrap keeps an existing state; --preset always applies.
     presetMode: options.preset ? 'always' : (cfg.mirageConfig?.presetMode ?? 'always'),
     // Observed platform behaviour from the site's mirage settings (paqvilo.config.yml).
     simulatorOptions: {
+      ...(cfg.sourceSelection
+        ? { solutionOrder: cfg.mirageConfig.solutionOrder, ...selectedPluginSettings(cfg.mirageConfig) }
+        : {}),
       platform: cfg.mirageConfig?.platform,
       render: cfg.mirageConfig?.render,
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
@@ -409,10 +461,10 @@ function personaSession(simulator, persona) {
   };
 }
 
-async function sweepPersona(target, persona, options) {
+/** Run `sweep` against a simulator over a private copy of the state, then remove the copy. */
+async function withSimulator(target, sweep) {
   const isolated = await isolatedState(target.stateFile);
   let simulator;
-  const started = Date.now();
   try {
     simulator = await createSimulator({
       sourceDir: target.sourceDir,
@@ -428,88 +480,198 @@ async function sweepPersona(target, persona, options) {
     // bootstrap and the state already exists) asks for it.
     const preset = target.presetMode === 'bootstrap' && isolated.copied ? null : (target.preset ?? null);
     if (preset) await simulator.applyPreset(preset);
-    const session = await personaSession(simulator, persona); // NOSONAR: await kept: the value may be a thenable and timing matters
-    const requestHeaders = session.headers;
-    const identity = session.identity;
-    const personaNote = session.note;
-    const portal = simulator.portal;
-    const pages = portal.pages
-      .filter(
-        (page) =>
-          page.url && (!options.pathPrefix || page.url.toLowerCase().startsWith(options.pathPrefix.toLowerCase())),
+    const state = { source: target.stateFile ? path.resolve(target.stateFile) : null, copied: isolated.copied, preset };
+    return await sweep(simulator, state);
+  } finally {
+    await simulator?.close();
+    await fs.rm(isolated.directory, { recursive: true, force: true });
+  }
+}
+
+/** Request one target and classify the response with the diagnostics recorded for its path. */
+async function requestTarget(simulator, url, headers) {
+  const requestStarted = new Date().toISOString();
+  let status = 0;
+  let contentType = null;
+  let body = '';
+  let failure = null;
+  try {
+    const response = await fetch(simulator.url + url, {
+      redirect: 'manual',
+      headers,
+      signal: AbortSignal.timeout(180_000),
+    });
+    status = response.status;
+    contentType = response.headers.get('content-type');
+    body = await response.text();
+  } catch (error) {
+    failure = error.message;
+  }
+  const pathname = new URL(url, 'http://local.invalid').pathname; // NOSONAR: reserved or loopback placeholder host, not a real transport
+  const recorded = await (await fetch(`${simulator.url}/__sim/api/diagnostics`)).json();
+  const diagnostics = (recorded.diagnostics ?? []).filter(
+    (diagnostic) => diagnostic.path === pathname && (diagnostic.lastTime ?? diagnostic.time) >= requestStarted,
+  );
+  const classified = classifyResponse({ status, contentType, body, diagnostics });
+  return {
+    body,
+    result: {
+      ...(failure ? { failure } : {}),
+      ...classified,
+      liquidErrors: classified.liquidErrors.map(compactDiagnostic),
+      liquidNotices: classified.liquidNotices.map(compactDiagnostic),
+    },
+  };
+}
+
+/** The summary of one run over its results, shared by the page runs and the case run. */
+function runReport(results, { persona, started, ...run }) {
+  const { byStatus, codeCounts } = resultCounts(results);
+  const failing = (outcome) => results.filter((result) => resultOutcomes(result).includes(outcome));
+  return {
+    persona,
+    ...run,
+    durationMs: Date.now() - started,
+    requests: results.length,
+    byStatus,
+    liquidDiagnosticCounts: codeCounts,
+    permissionQueries: results.flatMap((result) =>
+      (result.permissionQueries ?? []).map((diagnostic) => ({ ...diagnostic, path: result.url })),
+    ),
+    liquidErrorPages: failing('liquid-error').map((result) => result.url),
+    injectedNonDocuments: failing('injected').map((result) => ({ url: result.url, markers: result.injected })),
+    invalidJsonResponses: failing('invalid-json').map((result) => ({ url: result.url, error: result.invalidJson })),
+    failures: results
+      .filter((result) =>
+        resultOutcomes(result).some((outcome) => ['request-failed', 'server-error'].includes(outcome)),
       )
-      .sort((a, b) => a.url.localeCompare(b.url));
+      .map((result) => ({ url: result.url, status: result.status, failure: result.failure ?? null })),
+    results,
+  };
+}
+
+/** The pages a run sweeps, and those --published-only leaves out. */
+function selectedPages(portal, options) {
+  const matching = portal.pages
+    .filter(
+      (page) =>
+        page.url && (!options.pathPrefix || page.url.toLowerCase().startsWith(options.pathPrefix.toLowerCase())),
+    )
+    .sort((a, b) => a.url.localeCompare(b.url));
+  if (!options['published-only']) return { pages: matching, skipped: null };
+  return {
+    pages: matching.filter((page) => isPublishedPage(portal, page)),
+    skipped: matching.filter((page) => !isPublishedPage(portal, page)).map((page) => page.url),
+  };
+}
+
+const identitySummary = (identity) =>
+  identity ? { authenticated: Boolean(identity.id || identity.contactId), roles: identity.roles ?? [] } : null;
+
+async function sweepPersona(target, persona, options) {
+  const started = Date.now();
+  return withSimulator(target, async (simulator, state) => {
+    const session = await personaSession(simulator, persona); // NOSONAR: await kept: the value may be a thenable and timing matters
+    const portal = simulator.portal;
+    const { pages, skipped } = selectedPages(portal, options);
     const targets = targetsForPages(portal, simulator.store, pages);
     const limited = Number.isInteger(options.limit) && options.limit > 0 ? targets.slice(0, options.limit) : targets;
     const results = [];
     for (const request of limited) {
-      const requestStarted = new Date().toISOString();
-      let status = 0;
-      let contentType = null;
-      let body = '';
-      let failure = null;
-      try {
-        const response = await fetch(simulator.url + request.url, {
-          redirect: 'manual',
-          headers: requestHeaders,
-          signal: AbortSignal.timeout(180_000),
-        });
-        status = response.status;
-        contentType = response.headers.get('content-type');
-        body = await response.text();
-      } catch (error) {
-        failure = error.message;
-      }
-      const pathname = new URL(request.url, 'http://local.invalid').pathname; // NOSONAR: reserved or loopback placeholder host, not a real transport
-      const recorded = await (await fetch(`${simulator.url}/__sim/api/diagnostics`)).json();
-      const diagnostics = (recorded.diagnostics ?? []).filter(
-        (diagnostic) => diagnostic.path === pathname && diagnostic.time >= requestStarted,
-      );
-      const classified = classifyResponse({ status, contentType, body, diagnostics });
+      const { body, result } = await requestTarget(simulator, request.url, session.headers);
       results.push({
         url: request.url,
         page: request.page.name,
         pageId: request.page.id,
         derivedRecord: request.derived,
-        ...(failure ? { failure } : {}),
-        ...(options.keepBodies ? retainedResponseBody(body, contentType) : {}),
-        ...classified,
-        liquidErrors: classified.liquidErrors.map(compactDiagnostic),
-        liquidNotices: classified.liquidNotices.map(compactDiagnostic),
+        ...(options.keepBodies ? retainedResponseBody(body, result.contentType) : {}),
+        ...result,
       });
     }
-    const { byStatus, codeCounts } = resultCounts(results);
-    return {
+    return runReport(results, {
       persona,
-      personaNote,
-      state: { source: target.stateFile ? path.resolve(target.stateFile) : null, copied: isolated.copied, preset },
-      identity: identity
-        ? { authenticated: Boolean(identity.id || identity.contactId), roles: identity.roles ?? [] }
-        : null,
-      durationMs: Date.now() - started,
+      started,
+      personaNote: session.note,
+      state,
+      identity: identitySummary(session.identity),
       pages: pages.length,
-      requests: results.length,
-      byStatus,
-      liquidDiagnosticCounts: codeCounts,
-      permissionQueries: results.flatMap((result) =>
-        (result.permissionQueries ?? []).map((diagnostic) => ({ ...diagnostic, path: result.url })),
-      ),
-      liquidErrorPages: results
-        .filter((result) => result.liquidErrors.length || result.inlineErrors.length)
-        .map((result) => result.url),
-      injectedNonDocuments: results
-        .filter((result) => result.injected.length)
-        .map((result) => ({ url: result.url, markers: result.injected })),
-      failures: results
-        .filter((result) => result.failure || result.status >= 500)
-        .map((result) => ({ url: result.url, status: result.status, failure: result.failure ?? null })),
+      ...(skipped ? { skippedUnpublished: skipped } : {}),
       inventory: persona === personasToRun(options)[0] ? await inventoryPortal(portal) : null,
-      results,
+    });
+  });
+}
+
+/** The web-role names of a case in their exported spelling; an unknown name is refused with the exported ones. */
+function caseRoleNames(portal, roles) {
+  const exported = [
+    ...new Set(
+      (portal.records ?? [])
+        .filter((record) => record.kind === 'webrole' && Number(record.statecode ?? 0) === 0)
+        .map((record) => String(record.name ?? '')),
+    ),
+  ];
+  return roles.map((role) => {
+    const found = exported.find((name) => name.trim().toLowerCase() === role.trim().toLowerCase());
+    if (!found)
+      throw new Error(
+        `Case role "${role}" is not an exported web role (${exported.join(', ') || 'none exported'}) or a persona ` +
+          `(${[...PERSONAS, COVERAGE_PERSONA, 'configured'].join(', ')}).`,
+      );
+    return found;
+  });
+}
+
+/** The session and label a case's `role` signs in with: a persona, or a contact holding the named web roles. */
+async function caseSession(simulator, roles) {
+  const [first] = roles.map((role) => role.toLowerCase());
+  const persona = first === 'anonymous users' ? 'anonymous' : first;
+  if (roles.length === 1 && [...PERSONAS, COVERAGE_PERSONA, 'configured'].includes(persona))
+    return { ...personaSession(simulator, persona), label: persona };
+  const names = caseRoleNames(simulator.portal, roles);
+  const session = simulator.signIn(SYNTHETIC_CONTACT_ID, { roles: names });
+  return { headers: { cookie: session.cookieHeader }, label: names.join(', ') };
+}
+
+/** The declared cases, each requested with its query and identity, on their own copy of the state. */
+async function sweepCases(target, cases, options) {
+  const started = Date.now();
+  return withSimulator(target, async (simulator, state) => {
+    const sessions = new Map();
+    const results = [];
+    for (const [index, entry] of cases.entries()) {
+      const key = JSON.stringify(entry.roles);
+      if (!sessions.has(key)) sessions.set(key, await caseSession(simulator, entry.roles));
+      const session = sessions.get(key);
+      const url = entry.query ? `${entry.route}?${entry.query}` : entry.route;
+      const page = simulator.portal.pages.find((item) => item.url?.toLowerCase() === entry.route.toLowerCase());
+      const { body, result } = await requestTarget(simulator, url, session.headers);
+      results.push({
+        url,
+        page: page?.name ?? null,
+        pageId: page?.id ?? null,
+        derivedRecord: null,
+        case: index,
+        role: session.label,
+        expect: entry.expect,
+        expectation: unmetExpectations(entry.expect, { status: result.status, body }),
+        ...(options.keepBodies ? retainedResponseBody(body, result.contentType) : {}),
+        ...result,
+      });
+    }
+    return {
+      ...runReport(results, {
+        persona: 'cases',
+        started,
+        personaNote: null,
+        state,
+        identity: null,
+        pages: new Set(cases.map((entry) => entry.route.toLowerCase())).size,
+      }),
+      unmetExpectations: results
+        .filter((result) => result.expectation.length)
+        .map((result) => ({ url: result.url, role: result.role, problems: result.expectation })),
     };
-  } finally {
-    await simulator?.close();
-    await fs.rm(isolated.directory, { recursive: true, force: true });
-  }
+  });
 }
 
 const personasToRun = (options) => {
@@ -525,8 +687,8 @@ async function assertSweepOutput(options, target) {
   await Promise.all(
     SWEEP_REPORT_FILES.map((file) =>
       assertReportOutput(path.join(options.out, file), {
-        sourceRoots: [target.sourceDir, ...target.solutionRoots],
-        inputFiles: [options.config, options.project],
+        sourceRoots: [target.sourceDir, ...target.solutionRoots, target.simulatorOptions?.selectedPluginRoot],
+        inputFiles: [options.config, options.project, options.cases, options.expectations],
       }),
     ),
   );
@@ -536,9 +698,14 @@ async function assertSweepOutput(options, target) {
 export async function renderSweep(options) {
   const target = await resolveTarget(options);
   if (options.out) await assertSweepOutput(options, target);
+  const cases = options.cases ? await loadSweepCases(options.cases) : null;
+  const expectations = options.expectations ? await loadSweepExpectations(options.expectations) : null;
+  // The cases run first: a case naming an unknown web role stops the sweep before the pages are requested.
+  const caseRun = cases ? await sweepCases(target, cases, options) : null;
   const personas = personasToRun(options);
   const runs = [];
   for (const persona of personas) runs.push(await sweepPersona(target, persona, options));
+  if (caseRun) runs.push(caseRun);
   const inventory = runs.find((run) => run.inventory)?.inventory ?? null;
   for (const run of runs) delete run.inventory;
   const report = {
@@ -557,7 +724,22 @@ export async function renderSweep(options) {
     runs,
   };
   report.summary = runs.map((run) => ciSummary(report, run));
+  if (expectations) report.baseline = sweepBaseline(report, expectations, options);
   return report;
+}
+
+/** The comparison of a finished sweep with its --expectations file. */
+function sweepBaseline(report, expectations, options) {
+  return {
+    file: path.resolve(options.expectations),
+    ...compareBaseline(expectations, {
+      runs: report.runs,
+      ran: report.runs.flatMap((run) => [run.persona, ...run.results.map((result) => result.role ?? run.persona)]),
+      narrowed: Boolean(options.pathPrefix || options.limit),
+      skipped: [...new Set(report.runs.flatMap((run) => run.skippedUnpublished ?? []))],
+      unsupported: [...new Set((report.inventory?.unsupported ?? []).map((construct) => construct.name))],
+    }),
+  };
 }
 
 /** One CI line per persona: request and status counts, Liquid errors and unsupported constructs. */
@@ -579,7 +761,9 @@ export function ciSummary(report, run) {
     authoredSyntaxErrors: report.inventory?.syntaxErrors.length ?? null,
     permissionRowMultiplication: run.permissionQueries ?? [],
     injectedNonDocuments: run.injectedNonDocuments.length,
+    ...(run.invalidJsonResponses?.length ? { invalidJsonResponses: run.invalidJsonResponses.length } : {}),
     failures: run.failures.length,
+    ...(run.unmetExpectations ? { unmetExpectations: run.unmetExpectations.length } : {}),
   };
 }
 
@@ -592,7 +776,14 @@ function summarize(report) {
       `Inventory: ${report.inventory.sources.total} Liquid sources, unsupported ${report.inventory.unsupported.length}, unknown filters ${report.inventory.unknownFilters.join(', ') || 'none'}, missing includes ${report.inventory.missingIncludes.length}, authored syntax errors ${report.inventory.syntaxErrors.length}`,
     );
   for (const run of report.runs) appendRunSummary(lines, run);
+  if (report.baseline) lines.push(...baselineLines(report.baseline));
   return lines.join('\n');
+}
+
+function runIdentity(run) {
+  if (run.unmetExpectations) return 'per case role';
+  if (!run.identity?.authenticated) return 'anonymous';
+  return `contact with roles ${run.identity.roles.join(', ') || 'from memberships'}`;
 }
 
 function appendRunSummary(lines, run) {
@@ -600,9 +791,7 @@ function appendRunSummary(lines, run) {
   lines.push(`-- persona ${run.persona}${personaNote}`);
   const stateSource = run.state.copied ? `copy of ${run.state.source}` : 'fresh';
   const presetText = run.state.preset ? `, preset ${run.state.preset}` : '';
-  const identityText = run.identity?.authenticated
-    ? `contact with roles ${run.identity.roles.join(', ') || 'from memberships'}`
-    : 'anonymous';
+  const identityText = runIdentity(run);
   lines.push(
     `State: ${stateSource}${presetText}; identity ${identityText}`,
     `Pages: ${run.pages}, requests: ${run.requests}, ${(run.durationMs / 1000).toFixed(1)} s`,
@@ -618,11 +807,18 @@ function appendRunSummary(lines, run) {
   );
   for (const url of run.liquidErrorPages.slice(0, 40)) {
     const result = run.results.find((entry) => entry.url === url);
-    const messages = [...result.liquidErrors.map((diagnostic) => diagnostic.message), ...result.inlineErrors];
-    lines.push(`  ${url}: ${[...new Set(messages)].slice(0, 3).join(' | ')}`);
+    lines.push(`  ${url}: ${[...new Set(liquidErrorTexts(result))].slice(0, 3).join(' | ')}`);
+  }
+  if (run.skippedUnpublished) lines.push(`Unpublished pages skipped: ${run.skippedUnpublished.length}`);
+  if (run.unmetExpectations) {
+    lines.push(`Cases with unmet expectations: ${run.unmetExpectations.length}`);
+    for (const entry of run.unmetExpectations.slice(0, 40))
+      lines.push(`  ${entry.url} (${entry.role}): ${entry.problems.join('; ')}`);
   }
   lines.push(`Non-document responses with local injection: ${run.injectedNonDocuments.length}`);
   for (const entry of run.injectedNonDocuments) lines.push(`  ${entry.url}: ${entry.markers.join(', ')}`);
+  lines.push(`JSON responses that do not parse: ${run.invalidJsonResponses.length}`);
+  for (const entry of run.invalidJsonResponses.slice(0, 40)) lines.push(`  ${entry.url}: ${entry.error}`);
   lines.push(`Failures (5xx or request errors): ${run.failures.length}`);
   for (const entry of run.failures.slice(0, 40)) {
     const failureText = entry.failure ?? `HTTP ${entry.status}`;
@@ -632,34 +828,113 @@ function appendRunSummary(lines, run) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
-  const usage = `Usage: paqvilo mirage render-sweep ${toolOptionsHelp('render-sweep')}`;
   if (options.help) {
-    console.log(usage);
+    console.log(mirageToolHelp('render-sweep').trimEnd());
     return 0;
   }
-  if (!options.site && !options.source && !options.project) throw new Error(usage);
+  if (!options.site && !options.source && !options.project) throw new Error(mirageToolUsage('render-sweep'));
   const report = await renderSweep(options);
   const summary = summarize(report);
   if (options.out) {
     await fs.mkdir(options.out, { recursive: true });
     await fs.writeFile(path.join(options.out, 'render-sweep.json'), JSON.stringify(report, null, 2));
     await fs.writeFile(path.join(options.out, 'render-sweep.txt'), `${summary}\n`);
-    await fs.writeFile(path.join(options.out, 'summary.json'), JSON.stringify(report.summary, null, 2));
+    await fs.writeFile(path.join(options.out, 'summary.json'), JSON.stringify(ciLines(report), null, 2));
   }
-  if (options.json) console.log(JSON.stringify(report, null, 2));
-  else if (options.ci) for (const line of report.summary) console.log(JSON.stringify(line));
-  else console.log(summary);
-  if (options.strict && report.runs.reduce((sum, run) => sum + run.pages, 0) === 0) {
+  const exitCode = sweepExitCode(report, options);
+  if (options.json) console.log(JSON.stringify(reportResult(report, exitCode === 0), null, 2));
+  else if (options.ci) for (const line of ciLines(report)) console.log(JSON.stringify(line));
+  else console.log(printableText(summary));
+  if (exitCode === 2)
     console.error('render-sweep --strict selected no page: check --path, --limit and the site or source.');
-    return 2;
-  }
-  const failed =
-    report.runs.some((run) => run.liquidErrorPages.length || run.injectedNonDocuments.length || run.failures.length) ||
-    report.inventory?.unsupported.length;
-  return options.strict && failed ? 1 : 0;
+  return exitCode;
 }
 
-if (isEntryPoint(import.meta.url))
+const SOURCE_SELECTION = 'an options object with one of site, source or project';
+const PROGRAM_OPTIONS = [
+  'site',
+  'env',
+  'config',
+  'repo',
+  'sourceProfile',
+  'source',
+  'solutionRoots',
+  'project',
+  'portal',
+  'persona',
+  'preset',
+  'state',
+  'path',
+  'limit',
+  'publishedOnly',
+  'cases',
+  'expectations',
+  'strict',
+  'keepBodies',
+];
+
+/**
+ * `renderSweep` of paqvilo/mirage/acceptance: the report of the command with `ok`, which says whether the command
+ * would exit with 0. The options are those of the command in camel case; no report file is written.
+ */
+export async function sweepForProgram(options = requiredArgument('renderSweep(options)', SOURCE_SELECTION)) {
+  assertKnownOptions('renderSweep(options)', options, PROGRAM_OPTIONS);
+  const { path: pathPrefix, sourceProfile, publishedOnly, solutionRoots = [], ...rest } = options;
+  const selected = {
+    ...rest,
+    solutionRoots,
+    pathPrefix,
+    'source-profile': sourceProfile,
+    'published-only': publishedOnly,
+  };
+  if (!Array.isArray(solutionRoots))
+    throw new TypeError('renderSweep(options): solutionRoots must be a list of paths.');
+  checkSweepSelection(selected);
+  if (!selected.site && !selected.source && !selected.project)
+    requiredArgument('renderSweep(options)', SOURCE_SELECTION);
+  if (selected.limit !== undefined && !(Number.isSafeInteger(selected.limit) && selected.limit > 0))
+    throw new Error('limit must be a positive integer.');
+  assertToolPaths('render-sweep', { ...selected, 'solution-root': solutionRoots });
+  const report = await renderSweep(selected);
+  return { ...report, ok: sweepExitCode(report, selected) === 0 };
+}
+
+/** 2 when --strict selected no page, 1 when the sweep failed, else 0. */
+function sweepExitCode(report, options) {
+  const pageRuns = report.runs.filter((run) => !run.unmetExpectations);
+  if (options.strict && pageRuns.reduce((sum, run) => sum + run.pages, 0) === 0) return 2;
+  return sweepFailed(report, options) ? 1 : 0;
+}
+
+/** The --ci lines: one per run, and with --expectations one for the baseline comparison. */
+function ciLines(report) {
+  if (!report.baseline) return report.summary;
+  const { file, known, unexpected, stale, notChecked } = report.baseline;
+  const counts = { known: known.length, unexpected, stale, notChecked: notChecked.length };
+  return [...report.summary, { portal: report.portal, baseline: file, ...counts }];
+}
+
+/**
+ * A baseline is strict both ways: a failure it does not list and a listed failure that is gone both fail. Without one,
+ * an unmet case expectation always fails, and the other findings fail with --strict.
+ */
+function sweepFailed(report, options) {
+  if (report.baseline) return Boolean(report.baseline.unexpected.length || report.baseline.stale.length);
+  if (report.runs.some((run) => run.unmetExpectations?.length)) return true;
+  return Boolean(
+    options.strict &&
+    (report.runs.some(
+      (run) =>
+        run.liquidErrorPages.length ||
+        run.injectedNonDocuments.length ||
+        run.invalidJsonResponses.length ||
+        run.failures.length,
+    ) ||
+      report.inventory?.unsupported.length),
+  );
+}
+
+if (startedAsProgram(import.meta.url))
   /* NOSONAR: module-level promise chain must not block evaluation */ main().then(
     (code) => {
       process.exitCode = code;

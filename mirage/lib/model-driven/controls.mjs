@@ -8,7 +8,7 @@ import { renderDate } from './date-control.mjs';
 import { renderDuration } from './duration-control.mjs';
 import { icon } from './icons.mjs';
 const registry = new Map();
-export const registerControl = (type, render) => registry.set(type, render);
+const registerControl = (type, render) => registry.set(type, render);
 export const hasControl = (field) => registry.has(controlDescriptor(field).type);
 const input = (type, field, value) => {
   const control = document.createElement('input');

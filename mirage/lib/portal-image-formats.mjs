@@ -6,26 +6,19 @@
 // 0x0Exx pixels per meter (the low byte did not survive the capture; 3779, the PNG thumbnail's 96 dpi, is used).
 
 import { decodeBmpImage, decodeGifImage } from './portal-image-decoders.mjs';
+import { drawSquare } from './portal-png.mjs';
 
 const THUMBNAIL_EDGE = 144;
 
 /**
- * Center-crops decoded RGBA pixels to edge x edge with the nearest-sample rule of pngThumbnail (portal-png.mjs) and
- * jpegThumbnail (portal-jpeg.mjs), so every format picks the same source pixels.
+ * Center-crops decoded RGBA pixels to edge x edge with the sampler of pngThumbnail (portal-png.mjs), so GIF, BMP and
+ * PNG thumbnails of the same pixels agree.
  */
 function cropRgba(rgba, width, height, edge) {
   const side = Math.min(width, height);
-  const picks = (length) =>
-    Array.from({ length: edge }, (_, i) => Math.floor((length - side) / 2 + ((i + 0.5) * side) / edge));
-  const columns = picks(width);
-  const out = new Uint8Array(edge * edge * 4);
-  let at = 0;
-  for (const row of picks(height))
-    for (const column of columns) {
-      out.set(rgba.subarray((row * width + column) * 4, (row * width + column) * 4 + 4), at);
-      at += 4;
-    }
-  return out;
+  const target = { data: new Uint8Array(edge * edge * 4) };
+  drawSquare({ width, data: rgba }, target, { side, edge, insetX: (width - side) >> 1, insetY: (height - side) >> 1 });
+  return target.data;
 }
 
 // The halftone table levels: six for red and blue, seven for green; index = red * 42 + green * 6 + blue.

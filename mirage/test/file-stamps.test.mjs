@@ -8,10 +8,12 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { Worker, MessageChannel } from 'node:worker_threads';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { statFiles } from '../lib/file-stamps.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { permissionOption } from './support/permission-option.mjs';
 
 async function fixture(t, body) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'metadata-owned-worker-'));
@@ -178,4 +180,25 @@ test('empty walks create no worker and synchronous worker setup failures keep th
   assert.equal(started, 0);
   await assert.rejects(statFiles(['owned'], { workerFactory }), (failure) => failure === error);
   assert.equal(started, 1);
+});
+
+// @test-kind security: a process under the Node.js permission model reads no file properties outside its grants
+test('the metadata worker keeps the permission model of the process', async (t) => {
+  const { root } = await fixture(t);
+  const folder = await fs.realpath(root),
+    program = path.join(folder, 'program.mjs');
+  await fs.writeFile(
+    program,
+    `import {statFiles} from ${JSON.stringify(new URL('../lib/file-stamps.mjs', import.meta.url).href)};
+const read=(file)=>statFiles([file]).then(()=>'read',(error)=>error.code);
+console.log(await read(${JSON.stringify(program)}),await read(process.execPath));`,
+  );
+  const readable = [folder, fileURLToPath(new URL('../lib', import.meta.url))];
+  const options = [permissionOption, '--allow-worker', ...readable.map((name) => `--allow-fs-read=${name}`)];
+  const result = spawnSync(process.execPath, [...options, program], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 60_000,
+  });
+  assert.equal(result.stdout.trim(), 'read ERR_ACCESS_DENIED', result.stderr || result.error?.message);
 });

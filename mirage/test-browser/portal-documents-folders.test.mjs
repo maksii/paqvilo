@@ -327,7 +327,10 @@ test('F7: a multistep step shows the same grid and needs its primary key column'
   const missing = await site(t, { observed: OFF, stepKey: null });
   const response = await missing.page.goto(`${missing.app.url}/steps/?id=${CASE}`);
   assert.equal(response.status(), 500);
-  assert.ok((await response.text()).includes('names no primary key column (adx_primarykeyattributelogicalname)'));
+  // The visitor sees the general error page; its header names the reason, which the finding explains.
+  assert.equal(response.headers()['x-sim-error-code'], 'FORM_DOCUMENTS_PRIMARY_KEY_MISSING');
+  const findings = await (await fetch(`${missing.app.url}/_sim/api/diagnostics`)).text();
+  assert.match(findings, /names no primary key column \(adx_primarykeyattributelogicalname\)/);
 });
 
 // @test-kind contract: with SharePoint storage, deleting the only item of the last page steps back to the last page that has items instead of showing the empty panel

@@ -51,7 +51,12 @@ test('the change-scope script of CI runs when started through a linked checkout 
   const { physical, linked } = linkedFolder(t);
   const event = path.join(physical, 'event.json');
   fs.writeFileSync(event, '{');
-  for (const file of ['.github/scripts/change-scope.mjs', 'lense/entry-point.mjs']) {
+  for (const file of [
+    '.github/scripts/change-scope.mjs',
+    'lense/entry-point.mjs',
+    'scripts/release-version.mjs',
+    'scripts/script-help.mjs',
+  ]) {
     fs.mkdirSync(path.dirname(path.join(physical, file)), { recursive: true });
     fs.copyFileSync(checkoutFile(file), path.join(physical, file));
   }

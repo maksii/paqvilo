@@ -1,6 +1,6 @@
 // Rendering admission is narrower than the headless control catalogue. A logic-hosted
 // Image or modern control must not make preflight claim that the HTML player renders it.
-import { controlKind } from './canvas-controls.mjs';
+import { NESTED_GALLERY, controlKind, nestedGalleries } from './canvas-controls.mjs';
 import { prepareCanvasSource } from './canvas-components.mjs';
 
 const KINDS = new Set([
@@ -63,11 +63,14 @@ export function canvasRenderingGaps(source) {
   const gaps = [];
   for (const screen of expanded.tree?.screens ?? expanded.screens ?? []) {
     const controls = screen.controls ?? [];
+    const nested = new Set(nestedGalleries(controls, format));
     for (const control of controls) {
       const kind = controlKind(control.control, format);
       const modern = format !== 'fx.yaml' && MODERN.test(control.control ?? '');
       const pcf = kind === 'codecomponent';
-      const reason = renderingGapReason(expanded, control, kind, modern, pcf);
+      const reason = nested.has(control.name)
+        ? NESTED_GALLERY
+        : renderingGapReason(expanded, control, kind, modern, pcf);
       if (reason)
         gaps.push({
           screen: screen.name,

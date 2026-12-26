@@ -337,7 +337,6 @@ test('the safe-HTML rule also refuses script URLs, entities inside a tag and emb
     '<object data="x"></object>',
     '<embed src="x">',
     '<a href="data:text/html,<p>x</p>">x</a>',
-    'javascript:alert(1)',
   ]) {
     const refused = await post({ remarks });
     assert.equal(panel(refused.html)?.text, REQUEST_VALIDATION, remarks);
@@ -345,6 +344,13 @@ test('the safe-HTML rule also refuses script URLs, entities inside a tag and emb
   }
   assert.equal((await post({ remarks: 'a < b and 3 <4' })).status, 200);
   assert.equal(stored().remarks, 'a < b and 3 <4');
+});
+
+// @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: with the setting false a script address as plain text is saved
+test('the safe-HTML rule saves a script address that is only text', async (t) => {
+  const { post, stored } = await fixture(t, { settings: [['Site/DisableFormDataSafeHtmlValidation', 'false']] });
+  assert.equal((await post({ remarks: 'javascript:alert(1)' })).status, 200);
+  assert.equal(stored().remarks, 'javascript:alert(1)');
 });
 
 // @test-kind compatibility: Microsoft Learn basic forms, Request validation: DisableValidationWebTemplate true turns request validation off; not captured on the hosted site

@@ -7,7 +7,7 @@ import { answerHelp } from './script-help.mjs';
 
 const core = '(?:0|[1-9][0-9]*)';
 const versionPattern = new RegExp(String.raw`^${core}\.${core}\.${core}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`);
-function baseVersion(version) {
+export function baseVersion(version) {
   if (
     typeof version !== 'string' ||
     version.trim() !== version ||

@@ -2,9 +2,57 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { isEntryPoint } from '../../lense/entry-point.mjs';
+import { baseVersion } from '../../scripts/release-version.mjs';
 
 const toolkitRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const releaseMetadataFiles = ['package.json', 'package-lock.json', 'paqvilo-lock.json'];
+const sdkFixture =
+  /^mirage\/test-sdk\/(?:azure-clients|cert-auth|dynamics-web-api|functions-worker|python-dataverse|serviceclient|tds|webapi-samples)\//;
+const dependencyFile =
+  /(?:^|\/)(?:package(?:-lock)?\.json|(?:npm-shrinkwrap|paqvilo-lock)\.json|packages\.lock\.json|requirements\.lock\.txt|[^/]+\.(?:cs|fs|vb|pcf|cds)proj)$/;
+const documentationPaths = /^(?:docs\/|mirage\/docs\/|examples\/)/;
+const topLevelDocumentation = new Set([
+  'README.md',
+  'AGENTS.md',
+  'CONTRIBUTING.md',
+  'SECURITY.md',
+  'CODE_OF_CONDUCT.md',
+  'mirage/README.md',
+  'LICENSE',
+  'NOTICE',
+]);
+export const validationPolicyTests = [
+  'test/ci-receipts.test.mjs',
+  'test/ci-release-branch.test.mjs',
+  'test/contribution-gates.test.mjs',
+  'test/docker-workflow.test.mjs',
+  'test/entry-point.test.mjs',
+  'test/init-release.test.mjs',
+  'test/local-validation-parity.test.mjs',
+  'test/preview-release.test.mjs',
+  'test/public-api.test.mjs',
+  'test/release.test.mjs',
+  'test/script-help.test.mjs',
+  'test/verify-sonar-branch.test.mjs',
+  'test/verify-sonar-sharding.test.mjs',
+  'test/workflow-npm-bootstrap.test.mjs',
+];
+const validationPolicyFiles = new Set([
+  '.github/scripts/change-scope.mjs',
+  '.github/workflows/ci.yml',
+  '.github/workflows/docker.yml',
+  '.github/workflows/release.yml',
+  '.github/workflows/sonarqube.yml',
+  'scripts/ci.mjs',
+  'scripts/git-hooks.mjs',
+  'scripts/release-check.mjs',
+  'scripts/release-gates.mjs',
+  'scripts/release-version.mjs',
+  'test/fixtures/public-api.json',
+  ...validationPolicyTests,
+]);
 const sourceRoots = [
   'bin',
   'lense',
@@ -13,6 +61,7 @@ const sourceRoots = [
   'test-browser',
   'examples/project',
   'examples/company-operations',
+  'examples/implicit-grant',
 ];
 const secondary =
   /^(?:docs\/|site\/|mirage\/(?:README\.md$|docs\/)|examples\/(?:project|company-operations)\/(?:[^/]+\/)*README\.md$|(?:README\.md|AGENTS\.md|CONTRIBUTING\.md|SECURITY\.md|CODE_OF_CONDUCT\.md|LICENSE|NOTICE)$|\.github\/(?:ISSUE_TEMPLATE\/|DISCUSSION_TEMPLATE\/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|release\.yml$|workflows\/pages\.yml$))/; // NOSONAR: regex kept: a rewrite would change matches or captures
@@ -74,7 +123,9 @@ export function dependencyConsumers(root = toolkitRoot) {
   function resolveSelf(specifier) {
     if (!specifier.startsWith(`${pkg.name}/`)) return null;
     const key = `.${specifier.slice(pkg.name.length)}`;
-    const exact = pkg.exports?.[key];
+    // A conditional entry names the module as its default beside the type declarations.
+    const entry = pkg.exports?.[key];
+    const exact = entry?.default ?? entry;
     if (typeof exact === 'string') return path.resolve(root, exact);
     for (const [pattern, target] of Object.entries(pkg.exports ?? {})) {
       if (!pattern.endsWith('/*') || typeof target !== 'string' || !key.startsWith(pattern.slice(0, -1))) continue;
@@ -112,6 +163,11 @@ function initialScope() {
     site: false,
     full: false,
     sdk: false,
+    versionOnly: false,
+    localCodeql: false,
+    sonar: false,
+    policyOnly: false,
+    guides: false,
     // Required code-scanning comparisons need the same configurations as main,
     // including PRs that change only documentation or one source language.
     codeql: true,
@@ -129,22 +185,21 @@ function expandChange(file, scope, reverse) {
     if (/^(?:lense|test|test-browser)\//.test(current)) scope.lense = true;
     if (current.startsWith('mirage/')) scope.mirage = true;
     if (current.startsWith('examples/')) scope.examples = true;
+    // Mirage and both example browser scripts load this bootstrap via npm commands outside the import graph.
+    if (current === 'test/browser-bootstrap.mjs') scope.mirage = scope.examples = true;
     for (const consumer of reverse.get(current) ?? []) pending.push(consumer);
   }
 }
 
 function setInitialChangeFlags(files, scope) {
+  scope.guides = files.some((file) => file.endsWith('.md'));
   scope.package = files.some((file) => !/^(?:site\/|\.github\/|SECURITY\.md$|CODE_OF_CONDUCT\.md$)/.test(file));
-  scope.dependencies = files.some((file) =>
-    /(?:^|\/)(?:package(?:-lock)?\.json|(?:npm-shrinkwrap|paqvilo-lock)\.json|packages\.lock\.json|[^/]+\.(?:cs|fs|vb|pcf|cds)proj)$/.test(
-      file,
-    ),
-  );
+  scope.dependencies = files.some((file) => dependencyFile.test(file));
   scope.site = files.some((file) =>
     /^(?:site\/|docs\/assets\/|scripts\/build-site\.mjs$|\.github\/workflows\/pages\.yml$)/.test(file),
   );
   scope.smoke = files.some((file) =>
-    /^(?:bin\/|lense\/(?:api|cli|project-scaffold|project-editor)\.mjs$|mirage\/(?:api|cli|acceptance-api|testing|fixtures|packs)\.mjs$)/.test(
+    /^(?:bin\/|test\/public-api-contract\.mjs$|lense\/(?:api|cli|project-scaffold|project-editor)\.mjs$|mirage\/(?:api|cli|acceptance-api|testing|fixtures|packs)\.mjs$)/.test(
       file,
     ),
   );
@@ -163,27 +218,85 @@ function classifyOneChange(file, scope, getReverse) {
     scope.lense = true;
     return;
   }
+  if (sdkFixture.test(file)) {
+    expandChange(file, scope, getReverse());
+    return;
+  }
   if (/^(?:lense|test|test-browser|mirage)\//.test(file) && !/(?:^|\/)package(?:-lock)?\.json$/.test(file)) {
     expandChange(file, scope, getReverse());
     // These browser modules are also served through URL mappings, not only filesystem imports.
     if (/^(?:lense\/setup\/|mirage\/admin\/)/.test(file)) scope.lense = scope.mirage = true;
+    // The Lense suite compares every public declaration with its module. It finds them through package.json exports,
+    // so no import names them.
+    if (/\.d\.[cm]?ts$/.test(file)) scope.lense = true;
   } else {
     // Dependencies, templates, build/workflow changes and new paths remain shared until classified.
     scope.lense = scope.mirage = scope.examples = scope.smoke = true;
   }
 }
 
-export function classifyChanges(files, { root = toolkitRoot, full = false } = {}) {
+function affectsSonar(file) {
+  if (topLevelDocumentation.has(file) || /^(?:docs\/assets|site\/media)\//.test(file)) return false;
+  return !(file.endsWith('.md') && documentationPaths.test(file));
+}
+
+function releaseMetadata(root, revision) {
+  const run = (args) =>
+    /* NOSONAR */ spawnSync('git', ['--no-optional-locks', ...args], {
+      cwd: root,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  const tree = run(['ls-tree', revision, '--', ...releaseMetadataFiles]);
+  if (
+    tree.status !== 0 ||
+    tree.stdout
+      .trim()
+      .split('\n')
+      .filter((line) => line.startsWith('100644 blob ')).length !== 3
+  )
+    return null;
+  const metadata = releaseMetadataFiles.map((file) => {
+    const result = run(['show', `${revision}:${file}`]);
+    return result.status === 0 ? JSON.parse(result.stdout) : null;
+  });
+  const version = metadata[0]?.version;
+  baseVersion(version);
+  if (
+    !metadata.every((document) => document?.name === 'paqvilo' && document.version === version) ||
+    !metadata.slice(1).every((lock) => lock.packages?.['']?.version === version)
+  )
+    return null;
+  for (const document of metadata) delete document.version;
+  for (const lock of metadata.slice(1)) delete lock.packages[''].version;
+  return { version, metadata };
+}
+
+function changedReleaseMetadataOnly(files, { root, base, head }) {
+  if (!base || !head || !releaseMetadataFiles.every((file) => files.includes(file))) return false;
+  try {
+    const before = releaseMetadata(root, base);
+    const after = releaseMetadata(root, head);
+    return Boolean(
+      before && after && before.version !== after.version && isDeepStrictEqual(before.metadata, after.metadata),
+    );
+  } catch {
+    // Missing or malformed evidence keeps the normal dependency and runtime checks.
+    return false;
+  }
+}
+
+// The commit hook only needs path flags and version evidence. Suite consumers cannot change its script list.
+function changeInputs(files, { root = toolkitRoot, revisionRoot = root, full = false, base, head } = {}) {
   const scope = initialScope();
-  scope.quality = files.length > 0;
   setInitialChangeFlags(files, scope);
-  let reverse;
-  const getReverse = () => {
-    reverse ??= dependencyConsumers(root);
-    return reverse;
-  };
-  for (const file of files) classifyOneChange(file, scope, getReverse);
-  if (scope.dependencies) scope.lense = scope.mirage = scope.examples = scope.smoke = scope.runtime = true;
+  if (!full && changedReleaseMetadataOnly(files, { root: revisionRoot, base, head })) {
+    files = files.filter((file) => !releaseMetadataFiles.includes(file));
+    scope.versionOnly = files.length === 0;
+    setInitialChangeFlags(files, scope);
+    scope.package = true;
+  }
+  scope.quality = files.length > 0;
   if (full) {
     for (const name of [
       'runtime',
@@ -199,7 +312,33 @@ export function classifyChanges(files, { root = toolkitRoot, full = false } = {}
     ])
       scope[name] = true;
   }
+  return { files, scope };
+}
+
+// Reuse the index only for a batch of questions about one fixed checkout. Each classification gets fresh flags.
+export function createChangeClassifier({ ...options } = {}) {
+  let reverse;
+  const getReverse = () => (reverse ??= dependencyConsumers(options.root));
+  return (files) => classifyInputs(changeInputs(files, options), getReverse);
+}
+
+export function classifyChanges(files, options) {
+  return createChangeClassifier(options)(files);
+}
+
+function classifyInputs({ files, scope }, getReverse) {
+  for (const file of files) classifyOneChange(file, scope, getReverse);
+  if (files.some((file) => dependencyFile.test(file) && !sdkFixture.test(file)))
+    scope.lense = scope.mirage = scope.examples = scope.smoke = scope.runtime = true;
   scope.sdk = scope.full || scope.mirage;
+  scope.localCodeql = scope.runtime;
+  scope.sonar = scope.runtime || files.some(affectsSonar);
+  scope.policyOnly =
+    !scope.full &&
+    files.some((file) => validationPolicyFiles.has(file)) &&
+    files.every(
+      (file) => validationPolicyFiles.has(file) || file === 'CONTRIBUTING.md' || file === 'docs/repository-admin.md',
+    );
   return scope;
 }
 
@@ -227,9 +366,8 @@ export function browserLanes(suites) {
   ]);
 }
 
-export function preCommitScripts(files) {
-  // Commits give fast deterministic feedback; full validation remains explicit and runs for main/releases.
-  const scope = classifyChanges(files);
+export function preCommitScripts(files, options) {
+  const { scope } = changeInputs(files, options);
   return [
     ...(scope.quality ? ['quality'] : []),
     ...(scope.package ? ['release:check'] : []),
@@ -237,12 +375,18 @@ export function preCommitScripts(files) {
   ];
 }
 
+export function classificationBase(root, base, head) {
+  const mergeBase = /* NOSONAR */ spawnSync('git', ['--no-optional-locks', 'merge-base', '--', base, head], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return mergeBase.status === 0 ? mergeBase.stdout.trim() : undefined;
+}
+
 export function githubScope(event, eventName, env = process.env, root = toolkitRoot) {
-  const full =
-    env.VALIDATE_ALL === 'true' ||
-    eventName === 'workflow_dispatch' ||
-    eventName === 'schedule' ||
-    (eventName === 'push' && env.GITHUB_REF === 'refs/heads/main');
+  if (env.VALIDATE_PACKAGE_ONLY === 'true') return { ...initialScope(), package: true, smoke: true };
+  const full = env.VALIDATE_ALL === 'true' || eventName === 'workflow_dispatch' || eventName === 'schedule';
   if (full) return classifyChanges([], { root, full: true });
   const base = event.pull_request?.base.sha ?? event.before;
   const head = event.pull_request?.head.sha ?? env.GITHUB_SHA;
@@ -258,7 +402,8 @@ export function githubScope(event, eventName, env = process.env, root = toolkitR
     },
   );
   if (diff.status !== 0) throw new Error('Cannot determine changed files; refusing to skip validation.');
-  return classifyChanges(diff.stdout.split('\0').filter(Boolean), { root });
+  const comparisonBase = event.pull_request ? classificationBase(root, base, head) : base;
+  return classifyChanges(diff.stdout.split('\0').filter(Boolean), { root, base: comparisonBase, head });
 }
 
 if (isEntryPoint(import.meta.url)) {

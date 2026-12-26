@@ -28,14 +28,16 @@
 // The SharePoint* error codes and their wording are local guesses; native ones are not documented.
 // ponytail: one head() per listed file to recover the original name and content type; store the name in the key when
 //   folders hold thousands of files.
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sameToken } from './admin-origin.mjs';
 import { DataError } from './data-error.mjs';
 import { assertAttachmentSize } from './platform-settings.mjs';
-import { guardProvider } from './storage-provider.mjs';
+import { guardProvider, MAX_KEY_LENGTH } from './storage-provider.mjs';
 import { clockFunction, storeScheduler, systemClock } from './runtime-clock.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
+import { grantsOfEvery, parentGrant } from './permissions.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const ROUTE = 'sharepointDocuments';
 const SITE = 'sharepointsite';
@@ -83,12 +85,32 @@ function seed(store) {
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const sameId = (a, b) => lower(a) === lower(b);
+// The rights and the table permission scopes of the document service recordings with the integration off.
+const EVERY_RIGHT = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
+const RECORDED_SCOPES = new Set(['global', 'contact', 'account']);
 const refId = (ref) => (ref && typeof ref === 'object' ? ref.id : ref) ?? null;
 
 // Storage keys accept [a-z0-9-_./]: every other character (and "_") becomes _<hex>_, so the mapping is unique and
 // case-insensitive like SharePoint names.
 const encodeSegment = (text) =>
   [...lower(text)].map((ch) => (/[a-z0-9.-]/.test(ch) ? ch : `_${ch.codePointAt(0).toString(16)}_`)).join('');
+
+// The key of the file or folder `name` in the folder at `parent`. A name outside a-z takes several key characters each, so
+// a long one can pass the length a storage key may have: its segment is then the digest of the name (the metadata keeps
+// the name itself). encodeSegment never gives that form: "x" is no hexadecimal digit. A key that fits stays as it is.
+const KEY_ROOM = MAX_KEY_LENGTH - `/${FOLDER_MARKER}`.length;
+function childKey(parent, name) {
+  const key = `${parent}/${encodeSegment(name)}`;
+  if (key.length <= KEY_ROOM) return key;
+  const short = `${parent}/_x${createHash('sha256').update(lower(name)).digest('hex')}_`;
+  if (short.length <= KEY_ROOM) return short;
+  throw new DataError('The document name or folder path is too long.', 400, 'SharePointInvalidName');
+}
+// The name as its object's metadata. A blob metadata value is printable ASCII, so another name is stored percent-encoded.
+const nameMetadata = (name) => (/^[\x20-\x7e]*$/.test(name) ? { name } : { encodedname: encodeURIComponent(name) });
+const storedName = (metadata) =>
+  metadata?.encodedname === undefined ? metadata?.name : decodeURIComponent(metadata.encodedname);
+const siteFolderKey = (siteId, segments) => segments.reduce(childKey, `sharepoint/${encodeSegment(siteId)}`);
 
 function assertName(name) {
   if (
@@ -97,6 +119,7 @@ function assertName(name) {
     name === '.' ||
     name === '..' ||
     /[\\/\0]/.test(name) ||
+    !name.isWellFormed() ||
     name.length > 400
   )
     throw new DataError('The document name is not valid.', 400, 'SharePointInvalidName');
@@ -219,6 +242,7 @@ async function claimName(storage, key, kind, { now = Date.now } = {}) {
 // third of STALE_CLAIM_MS, so another runtime never takes over a claim whose write is still in progress. A renewal is
 // conditional on the claim's ETag; one that finds the claim gone or replaced stops. Answers stop().
 const RENEW_CLAIM_MS = STALE_CLAIM_MS / 3;
+const CLAIM = { name: 'sharepoint-name-claim', label: () => 'an upload to SharePoint' };
 function keepClaim(api, storage, key, kind) {
   const scheduler = storeScheduler(api.store);
   let handle = null,
@@ -237,9 +261,9 @@ function keepClaim(api, storage, key, kind) {
     } catch (error) {
       if (['Conflict', 'PreconditionFailed'].includes(error?.code)) return;
     }
-    if (!stopped) handle = scheduler.schedule(renew, RENEW_CLAIM_MS, { name: 'sharepoint-name-claim' });
+    if (!stopped) handle = scheduler.schedule(renew, RENEW_CLAIM_MS, CLAIM);
   };
-  handle = scheduler.schedule(renew, RENEW_CLAIM_MS, { name: 'sharepoint-name-claim' });
+  handle = scheduler.schedule(renew, RENEW_CLAIM_MS, CLAIM);
   return () => {
     stopped = true;
     if (handle !== null) scheduler.cancel(handle);
@@ -307,7 +331,7 @@ function pathOf(store, location) {
 
 const folderKey = (store, location) => {
   const { siteId, segments } = pathOf(store, location);
-  return ['sharepoint', encodeSegment(siteId), ...segments.map(encodeSegment)].join('/');
+  return siteFolderKey(siteId, segments);
 };
 
 function locationContext(api, locationId, identity, operation) {
@@ -417,12 +441,7 @@ function createApi(api) {
         statuscode: 1,
       };
       // Bytes before the row commit: an orphaned empty folder marker is harmless, a row without its folder is not.
-      const key = [
-        'sharepoint',
-        encodeSegment(lower(site.sharepointsiteid)),
-        encodeSegment(target.logical),
-        ...String(folder).split('/').filter(Boolean).map(encodeSegment),
-      ].join('/');
+      const key = siteFolderKey(site.sharepointsiteid, [target.logical, ...String(folder).split('/').filter(Boolean)]);
       await storage.put(`${key}/${FOLDER_MARKER}`, Buffer.alloc(0), { contentType: 'application/x-folder' });
       const c = pipelineContext(store, identity);
       if (!library) await createThroughPipeline(api, c, LOCATION, libraryRow);
@@ -441,7 +460,7 @@ function createApi(api) {
     const { folder } = locationContext(api, locationId, identity, operation);
     if (!Array.isArray(path) || path.length > MAX_FOLDER_DEPTH)
       throw new DataError('The folder path is not valid.', 400, 'SharePointInvalidName');
-    const key = [folder, ...path.map((segment) => encodeSegment(assertFolderName(segment)))].join('/');
+    const key = path.reduce((parent, segment) => childKey(parent, assertFolderName(segment)), folder);
     if (path.length && !(await storageOf(api).head(`${key}/${FOLDER_MARKER}`)))
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     return key;
@@ -466,7 +485,7 @@ function createApi(api) {
         const head = await storage.head(item.key);
         if (head)
           documents.push({
-            name: head.metadata?.name ?? rest,
+            name: storedName(head.metadata) ?? rest,
             size: head.size,
             etag: head.etag,
             contentType: head.contentType,
@@ -479,7 +498,7 @@ function createApi(api) {
     for (const segment of folders) {
       const marker = await storage.head(`${folder}/${segment}/${FOLDER_MARKER}`);
       if (marker)
-        named.push({ name: marker.metadata?.name ?? segment, folder: true, lastModified: marker.lastModified });
+        named.push({ name: storedName(marker.metadata) ?? segment, folder: true, lastModified: marker.lastModified });
     }
     const byName = (a, b) => a.name.localeCompare(b.name);
     return [...named.sort(byName), ...documents.sort(byName)];
@@ -491,7 +510,7 @@ function createApi(api) {
       throw new DataError(`Folders nest at most ${MAX_FOLDER_DEPTH} levels.`, 400, 'SharePointInvalidName');
     const parent = await folderOf(locationId, identity, 'write', path);
     assertNewName(name);
-    const key = `${parent}/${encodeSegment(name)}`;
+    const key = childKey(parent, name);
     const storage = storageOf(api);
     return withDocumentName(storage, key, 'folder', async () => {
       const marker = `${key}/${FOLDER_MARKER}`;
@@ -508,7 +527,7 @@ function createApi(api) {
       try {
         const stored = await storage.put(marker, Buffer.alloc(0), {
           contentType: 'application/x-folder',
-          metadata: { name },
+          metadata: nameMetadata(name),
           ifNoneMatch: '*',
         });
         return { name, folder: true, lastModified: stored.lastModified };
@@ -559,7 +578,7 @@ function createApi(api) {
         413,
         'SharePointFileTooLarge',
       );
-    const key = `${folder}/${encodeSegment(name)}`;
+    const key = childKey(folder, name);
     const storage = storageOf(api);
     return withDocumentName(storage, key, 'file', async () => {
       const claim = await claimName(storage, key, 'file', { now: apiNow(api) });
@@ -574,7 +593,7 @@ function createApi(api) {
       try {
         stored = await storage.put(key, body, {
           contentType: contentType ?? 'application/octet-stream',
-          metadata: { name },
+          metadata: nameMetadata(name),
           ...(ifMatch !== undefined ? { ifMatch } : {}),
         });
       } catch (error) {
@@ -597,7 +616,7 @@ function createApi(api) {
     const folder = await folderOf(locationId, identity, 'write', path);
     assertName(name);
     const storage = storageOf(api);
-    const key = `${folder}/${encodeSegment(name)}`;
+    const key = childKey(folder, name);
     const existed = await storage.delete(key, ifMatch !== undefined ? { ifMatch } : {});
     if (!existed) throw new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
     await releaseName(storage, key);
@@ -608,9 +627,10 @@ function createApi(api) {
     const folder = await folderOf(locationId, identity, 'read', path);
     assertName(name);
     const missing = () => new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
+    const key = childKey(folder, name);
     let found;
     try {
-      found = await storageOf(api).get(`${folder}/${encodeSegment(name)}`);
+      found = await storageOf(api).get(key);
     } catch (error) {
       if (error?.code === 'NotFound' || error?.status === 404) throw missing();
       throw error;
@@ -622,7 +642,7 @@ function createApi(api) {
       for await (const chunk of found.body) chunks.push(Buffer.from(chunk));
     else if (found.body) chunks.push(Buffer.from(found.body));
     return {
-      name: found.metadata?.name ?? name,
+      name: storedName(found.metadata) ?? name,
       bytes: Buffer.concat(chunks),
       contentType: found.contentType ?? 'application/octet-stream',
     };
@@ -825,6 +845,8 @@ const message = (res, status, text, code = 'SharePointDocuments') => {
 const NOT_ENABLED = 'SharePoint integration is not enabled. Please contact your system administrator for more details.';
 const WRITE_DENIED = 'Permission denied. You do not have the appropriate table permissions to write SharePoint files.';
 const DELETE_DENIED = 'Permission denied. You do not have the appropriate table permissions to delete this record.';
+const NO_ELEMENTS = 'Sequence contains no elements';
+const NO_PRIMARY_ID = 'PrimaryIdAttribute can not be null.';
 const NO_LOGICAL_NAME = 'LogicalName is required when entity id is not specified';
 // F7 recorded only this page's title: a write without its anti-forgery token, or Add files without a file.
 const ERROR_PAGE_TITLE = "We're sorry, but something went wrong (500)";
@@ -848,7 +870,7 @@ function challenge(req, res, url, origin) {
 async function readBody(req, limit) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > limit) throw new DataError('The request is too large.', 413, 'SharePointFileTooLarge');
     chunks.push(chunk);
@@ -944,14 +966,20 @@ function assertUploadable(files, limits, blocked) {
  * Services (POST; any other method answers 404 empty), in the order hosted session F7 recorded:
  *   sharepoint-data.json  { regarding, sortExpression, page, pageSize, folderPath } -> { SharePointItems, PageSize,
  *     PageNumber, PagingInfo, TotalCount, AccessDenied, ConfigError }: admission (X-Requested-With and the token header,
- *     else the sign-in challenge), regarding (500 without one), the record and its Read permission (else AccessDenied),
- *     the integration (500), then Mirage's child Read rule (AccessDenied) and the folder listing.
+ *     else the sign-in challenge), regarding (500 without one), the record and its Read permission (else AccessDenied;
+ *     a missing record can answer 500, see below), the integration (500), then Mirage's child Read rule (AccessDenied)
+ *     and the folder listing.
  *   sharepoint-addfolder  { regarding, name, folderPath }, sharepoint-deleteitem { regarding, id, folderPath },
  *   sharepoint-addfiles   multipart regardingEntityLogicalName, regardingEntityId, files (one per file), overwrite,
  *     __RequestVerificationToken [, folderPath (local)]:
- *     the token (header or field, else the 500 page), Add files' file (else the 500 page), the record (500 "Sequence
- *     contains no elements"), the write or delete permission (400), New folder's empty name (204), the integration (500),
- *     then the operation (204; failures as { Message } with the module's status).
+ *     the token (header or field, else the 500 page), Add files' file (else the 500 page), the record (500), the write or
+ *     delete permission (400), New folder's empty name (204), the integration (500), then the operation (204; failures as
+ *     { Message } with the module's status).
+ * Recorded with the integration off, alike for a Contact, Account, Parent and Global scope permission (two runs): a
+ * missing record answers 500 on each service, also on the list, and a delete for an existing record that the visitor
+ * cannot read answers "not enabled". The visitor had all rights on the table and on document locations. For any other
+ * visitor, and with the integration on, neither is recorded: the answer stays the refusal, before anything is read or
+ * stored, and does not tell a missing record from an unreadable one.
  * Local route: GET PORTAL_DOCUMENTS_ROUTE<table>/<id>/<name>[?folder=a/b] answers a listed file's bytes; any other member
  * of it answers 501 PortalDocumentMemberUnsupported.
  */
@@ -967,6 +995,28 @@ function assertUploadable(files, limits, blocked) {
   // The environment's SharePoint integration: on with the storage route, unless observed off (sharePointIntegration).
   const integrationOn = () =>
     store.observed?.sharePointIntegration !== 'off' && sharepoint.describe().level === 'behaviour';
+  // Instrument actual document calls after admission. Neither file contents, paths nor provider errors are span payloads.
+  async function call(operation, ...args) {
+    const traces = store.traces;
+    if (!traces?.enabled || !traces.current()) return sharepoint[operation](...args);
+    const child = traces.start({
+      kind: 'native-service',
+      module: 'sharepoint',
+      operation,
+      name: 'SharePoint ' + operation,
+    });
+    try {
+      const result = await traces.run(child, () => sharepoint[operation](...args));
+      child.end();
+      return result;
+    } catch (error) {
+      child.fail({
+        code: error instanceof DataError ? error.code : 'SharePointError',
+        message: 'Document operation failed.',
+      });
+      throw error;
+    }
+  }
   const locationOf = (logical, id) =>
     activeLocations(
       store,
@@ -992,6 +1042,48 @@ function assertUploadable(files, limits, blocked) {
       return false;
     }
     return Boolean(store.allowed?.(mapping.logicalName, 'read', { [mapping.idColumn]: null }, identity));
+  };
+  // Whether the answers recorded with the integration off apply. The recorded visitor: a signed-in contact with every right
+  // on the table, in Global, Contact or Account scope or in Parent scope below a Contact scope permission, and every right
+  // on document locations below that permission.
+  const recordedScope = (grant) => {
+    const scope = grant.scope ?? 'global';
+    return scope === 'parent' ? parentGrant(store, grant)?.scope === 'contact' : RECORDED_SCOPES.has(scope);
+  };
+  const offAsRecorded = (logicalName, identity) => {
+    if (integrationOn()) return false;
+    let logical;
+    try {
+      logical = store.resolveMapping(lower(logicalName)).logicalName;
+    } catch {
+      return false;
+    }
+    const parents = new Set(
+      grantsOfEvery(store, LOCATION, EVERY_RIGHT, identity)
+        .filter((grant) => grant.scope === 'parent')
+        .map((grant) => parentGrant(store, grant)),
+    );
+    return grantsOfEvery(store, logical, EVERY_RIGHT, identity).some(
+      (grant) => parents.has(grant) && recordedScope(grant),
+    );
+  };
+  // Another visitor recorded with the integration off, on a site without any permission on document locations or
+  // documents: a signed-in contact with one permission on the table, in Contact scope, with every right. The missing right
+  // on document locations decides first, so "not enabled" never comes. A visitor with Read only is not recorded.
+  const offWithoutDocuments = (logicalName, identity) => {
+    if (integrationOn() || !identity.contactId || tableReadable(logicalName, identity)) return false;
+    let logical;
+    try {
+      logical = store.resolveMapping(lower(logicalName)).logicalName;
+    } catch {
+      return false;
+    }
+    const documents = new Set([LOCATION, 'sharepointdocument', '*']);
+    const permissions = store.portalPermissions ?? store.state.permissions;
+    if (permissions.some((item) => item.enabled !== false && documents.has(lower(item.entity)))) return false;
+    const [read, ...others] = EVERY_RIGHT.map((right) => store.rules(logical, right, identity));
+    if (read.length !== 1 || read[0].scope !== 'contact') return false;
+    return others.every((grants) => grants.length === 1 && grants[0] === read[0]);
   };
   const span = (target, facts) => {
     const current = store.traces?.enabled ? store.traces.current() : null;
@@ -1022,7 +1114,13 @@ function assertUploadable(files, limits, blocked) {
     });
     const target = recordOf(regarding.LogicalName, regarding.Id);
     span(target, { transfer: 'list' });
-    if (!target || !store.allowed(target.logical, 'read', target.row, identity))
+    // Recorded: with all rights on both a missing record answers this 500, without one on document locations AccessDenied.
+    if (!target && offAsRecorded(regarding.LogicalName, identity)) return message(res, 500, NO_ELEMENTS, 'NotFound');
+    if (
+      !target ||
+      !store.allowed(target.logical, 'read', target.row, identity) ||
+      offWithoutDocuments(target.logical, identity)
+    )
       return send(res, 200, envelope([], 0, true));
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
     const path = folderPathOf(body.folderPath);
@@ -1032,7 +1130,7 @@ function assertUploadable(files, limits, blocked) {
     if (!location && path.length)
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     const entries = location
-      ? await sharepoint.listDocuments(location.sharepointdocumentlocationid, system, { path })
+      ? await call('listDocuments', location.sharepointdocumentlocationid, system, { path })
       : [];
     // Local: folders first, each group in the requested order (FileLeafRef: the name; Modified: the change time).
     const [field, direction] = String(body.sortExpression ?? 'FileLeafRef ASC').split(/\s+/);
@@ -1073,12 +1171,11 @@ function assertUploadable(files, limits, blocked) {
     span(target, { transfer: { addfiles: 'upload', addfolder: 'create-folder', deleteitem: 'delete' }[action] });
     const deleting = action === 'deleteitem';
     const denied = () => message(res, 400, deleting ? DELETE_DENIED : WRITE_DENIED, 'PermissionDenied');
-    // F7 recorded the missing record's 500 for a visitor who reads the whole table. Inferred (an existing record the
-    // visitor cannot read was not recorded): any other visitor gets the permission answer for a missing record too, so
-    // the answer never tells whether a record exists.
-    if (!target) return missingRecord(res, regarding.LogicalName, identity, denied);
+    if (!target) return missingRecord(res, action, { fields, logicalName: regarding.LogicalName, identity, denied });
     let location = locationOf(target.logical, target.id);
     const allowed = access(store, { entity: target.logical, row: target.row, location }, identity);
+    if (deleting && !allowed.delete && deleteReachesIntegration(target, identity))
+      return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
     if (!(deleting ? allowed.delete : allowed.upload)) return denied();
     if (action === 'addfolder' && !String(fields.name ?? '')) return send(res, 204, null);
     if (!integrationOn()) return message(res, 500, NOT_ENABLED, 'SharePointIntegrationDisabled');
@@ -1086,21 +1183,34 @@ function assertUploadable(files, limits, blocked) {
     if (!location && path.length)
       throw new DataError(`The folder '${path.join('/')}' does not exist in this location.`, 404, 'NotFound');
     const ensure = async () =>
-      (location ??= await sharepoint.ensureLocation({ logicalName: target.logical, id: target.id }, {}, system));
+      (location ??= await call('ensureLocation', { logicalName: target.logical, id: target.id }, {}, system));
     if (action === 'addfolder') return addFolder(res, fields, path, ensure);
     if (deleting) return deleteItem(res, fields, { target, location, path });
     return addFiles(res, files, fields, { target, path, ensure, limits });
   }
 
-  const missingRecord = (res, logicalName, identity, denied) =>
-    tableReadable(logicalName, identity) ? message(res, 500, 'Sequence contains no elements', 'NotFound') : denied();
+  // A write for a missing record: the recorded answers for the recorded visitor. Any other gets the permission answer, which
+  // does not tell whether a record exists, or the 500 when it reads the whole table and so knows that already.
+  function missingRecord(res, action, { fields, logicalName, identity, denied }) {
+    const recorded = offAsRecorded(logicalName, identity);
+    const emptyName = action === 'addfolder' && !String(fields.name ?? '');
+    if (!recorded && !tableReadable(logicalName, identity)) return denied();
+    if (recorded && action === 'addfiles') return message(res, 500, NO_PRIMARY_ID, 'NotFound');
+    if (recorded && emptyName) return errorPage(res, 'NotFound');
+    return message(res, 500, NO_ELEMENTS, 'NotFound');
+  }
+
+  // Recorded with the integration off: a delete for a record that the visitor cannot read answers "not enabled" and not
+  // the refusal, for the recorded visitor.
+  const deleteReachesIntegration = (target, identity) =>
+    !store.allowed(target.logical, 'read', target.row, identity) && offAsRecorded(target.logical, identity);
 
   // New folder: the name and the depth limit, then the folder under the record location (created on first use).
   async function addFolder(res, fields, path, ensure) {
     assertNewName(fields.name);
     if (path.length >= MAX_FOLDER_DEPTH)
       throw new DataError(`Folders nest at most ${MAX_FOLDER_DEPTH} levels.`, 400, 'SharePointInvalidName');
-    await sharepoint.createFolder((await ensure()).sharepointdocumentlocationid, { path, name: fields.name }, system);
+    await call('createFolder', (await ensure()).sharepointdocumentlocationid, { path, name: fields.name }, system);
     return send(res, 204, null);
   }
 
@@ -1109,12 +1219,12 @@ function assertUploadable(files, limits, blocked) {
     const name = String(fields.id ?? '');
     assertName(name);
     if (!location) throw new DataError('The record has no documents.', 404, 'NotFound');
-    const entry = (await sharepoint.listDocuments(location.sharepointdocumentlocationid, system, { path })).find(
+    const entry = (await call('listDocuments', location.sharepointdocumentlocationid, system, { path })).find(
       (item) => lower(item.name) === lower(name),
     );
     if (!entry) throw new DataError(`The document '${name}' does not exist in this location.`, 404, 'NotFound');
-    if (entry.folder) await sharepoint.deleteFolder(location.sharepointdocumentlocationid, [...path, name], system);
-    else await sharepoint.delete(location.sharepointdocumentlocationid, name, { path }, system);
+    if (entry.folder) await call('deleteFolder', location.sharepointdocumentlocationid, [...path, name], system);
+    else await call('delete', location.sharepointdocumentlocationid, name, { path }, system);
     span(target, { fileName: name });
     return send(res, 204, null);
   }
@@ -1125,13 +1235,12 @@ function assertUploadable(files, limits, blocked) {
     assertUploadable(files, limits, blockedExtensions());
     const folder = (await ensure()).sharepointdocumentlocationid;
     if (fields.overwrite !== 'true') {
-      const existing = new Set(
-        (await sharepoint.listDocuments(folder, system, { path })).map((item) => lower(item.name)),
-      );
+      const existing = new Set((await call('listDocuments', folder, system, { path })).map((item) => lower(item.name)));
       if (files.some((file) => existing.has(lower(file.name)))) throw sameNameExists();
     }
     for (const file of files) {
-      const stored = await sharepoint.upload(
+      const stored = await call(
+        'upload',
         folder,
         {
           name: file.name,
@@ -1180,7 +1289,7 @@ function assertUploadable(files, limits, blocked) {
     if (!integrationOn())
       throw new DataError('SharePoint integration is not enabled.', 500, 'SharePointIntegrationDisabled');
     if (!location) throw missing();
-    const file = await sharepoint.download(location.sharepointdocumentlocationid, name, system, { path });
+    const file = await call('download', location.sharepointdocumentlocationid, name, system, { path });
     span(target, { fileName: file.name, fileSize: file.bytes?.length ?? null, mimetype: file.contentType ?? null });
     res.writeHead(200, {
       'content-type': file.contentType,

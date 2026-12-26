@@ -604,7 +604,9 @@ function prepareLazyCatalogue({
     cached = new Map(),
     recent = new Map();
   const compilationContext = {
-    clientExtensions,
+    // Table provenance can name a PCF control. App navigation and web resources belong to the
+    // root catalogue, so do not transfer them to the worker or re-index them for every table.
+    clientExtensions: { pcf: clientExtensions?.pcf },
     settings: {
       timeZoneOffsetMinutes: settings.timeZoneOffsetMinutes,
       formattedValueTimeZone: settings.formattedValueTimeZone,
@@ -678,10 +680,11 @@ function catalogueProvenanceRefs(include, provenanceIndex, clientExtensions, app
     : [];
 }
 
+// The zone of the staff user's dates as the project configured it: a fixed offset, or `zoneRules` when formatted values follow
+// recorded zone rules that the browser does not have. Without either, the form uses the browser's zone.
 function catalogueFormatting(settings) {
-  return Number.isInteger(settings.timeZoneOffsetMinutes) &&
-    Math.abs(settings.timeZoneOffsetMinutes) <= 1440 &&
-    !settings.formattedValueTimeZone
+  if (settings.formattedValueTimeZone) return { formatting: { zoneRules: true } };
+  return Number.isInteger(settings.timeZoneOffsetMinutes) && Math.abs(settings.timeZoneOffsetMinutes) <= 1440
     ? { formatting: { timeZoneOffsetMinutes: settings.timeZoneOffsetMinutes } }
     : {};
 }

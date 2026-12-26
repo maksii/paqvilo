@@ -1,12 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { loadCatalogue, mirageOnlySite, resolveMirageConfig, loadConfig } from './config.mjs';
+import {
+  catalogueFolders,
+  loadCatalogue,
+  mirageOnlySite,
+  resolveMirageConfig,
+  resolveConfig,
+  resolveSiteSources,
+} from './config.mjs';
+import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
 import YAML from 'yaml';
-import { readLocalFileSync } from './local-file.mjs';
+import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
-import { discoverSolutionTrees } from '../mirage/lib/solution-schema.mjs';
-import { developmentScriptDrift } from './project-workflows.mjs';
+import { hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
+import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
+import {
+  cataloguePortalSites,
+  developmentScriptDrift,
+  catalogueStartupProfiles,
+  sharedProjectBrowsers,
+} from './project-workflows.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitMissing } from './git.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 
@@ -92,7 +106,7 @@ export function scaffoldMarkers(directory) {
 
 export function scaffoldWarning(directory, cwd = process.cwd()) {
   try {
-    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'package.json'), 'utf8'));
+    const manifest = readPackageManifest(directory);
     if (manifest.paqvilo?.scaffold && scaffoldMarkers(directory).length) {
       const here = path.relative(cwd, directory) === '';
       const check = paqviloCommand(['init', '--check'], {
@@ -114,13 +128,43 @@ function checkCatalogueSite(name, site, catalogue, folder, origin, add) {
     add('selection', `sites.${name}: configure at least one environment`, `sites.${name}.environments`);
   if (site.defaultEnv && !Object.hasOwn(site.environments, site.defaultEnv))
     add('selection', `sites.${name}.defaultEnv does not name a configured environment`, `sites.${name}.defaultEnv`);
-  if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
-  else if (!mirageOnly)
-    add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
   for (const [env, settings] of Object.entries(site.environments))
     origin(settings.url, `sites.${name}.environments.${env}`);
-  const mirage = resolveMirageConfig(site.mirage, { ...catalogue, sourceDir: site.sourceDir });
-  for (const root of mirage.solutionRoots) folder(root, `sites.${name}.mirage.solutionRoots`);
+  for (const env of reportEnvironments(site)) {
+    try {
+      const effective = resolveSiteSources(catalogue, name, env, { site: name });
+      checkCatalogueSources(name, effective.site, { ...catalogue, sourceRoot: effective.sourceRoot }, folder, add);
+    } catch (error) {
+      const field = env ? `sites.${name}.environments.${env}` : `sites.${name}`;
+      add('source-selection', `${field}: ${error.message}`, field);
+    }
+  }
+}
+
+function checkCatalogueSolutionRoots(roots, field, folder, add) {
+  for (const root of roots) {
+    const kind = solutionRootKind(root);
+    if (kind === 'missing') folder(root, field);
+    else if (kind === 'unsupported')
+      add('missing-source', `${field}: not ${SOLUTION_ROOT_KINDS}: ${root}`, field, 'warning');
+  }
+}
+
+function checkCatalogueSources(name, site, catalogue, folder, add) {
+  if (site.sourceDir) folder(site.sourceDir, `sites.${name}.source`);
+  else if (!mirageOnlySite(site))
+    add('missing-source', `sites.${name}.source: select a portal export folder`, `sites.${name}.source`, 'warning');
+  const mirage = resolveMirageConfig(site.mirage, { ...catalogueFolders(catalogue), sourceDir: site.sourceDir });
+  checkCatalogueSolutionRoots(mirage.solutionRoots, `sites.${name}.mirage.solutionRoots`, folder, add);
+  if (mirage.selectedPluginRoot) folder(mirage.pluginAssemblyBuilds, `sites.${name}.mirage.pluginAssemblyBuilds`);
+  for (const { file } of mirage.localResources ?? [])
+    if (file && !fs.existsSync(file))
+      add(
+        'missing-local-resource',
+        `sites.${name}.mirage.localResources: file does not exist: ${file}`,
+        `sites.${name}.mirage.localResources`,
+        'warning',
+      );
   for (const pack of mirage.dataPacks) {
     try {
       if (fs.statSync(pack.module).isFile()) continue;
@@ -200,8 +244,9 @@ export function checkProject(directory, { config, processEnv = process.env } = {
     add(
       'schema',
       error.message,
-      error.message.match(/(?:Unknown setting )?(?<![\w.-])([\w.-]+)(?: must| is|$)/)?.[1]?.replace(/^config\./, '') ??
-        '',
+      error.message
+        .match(/(?:Unknown setting )?(?<![\w.-])([\w.-]+)(?: must| is|;|$)/)?.[1]
+        ?.replace(/^config\./, '') ?? '',
     );
   }
   if (catalogue) {
@@ -250,13 +295,17 @@ function checkDevelopmentScripts(target, config, processEnv, manifest, diagnosti
     for (const change of developmentScriptDrift({
       scripts: manifest.scripts,
       sites: Object.keys(catalogue.sites),
+      portalSites: cataloguePortalSites(catalogue),
       config: slash(config.startsWith('.') || path.isAbsolute(config) ? config : './' + config),
+      startupProfiles: catalogueStartupProfiles(catalogue),
+      projectBrowsers: sharedProjectBrowsers(catalogue),
+      defaultSite: catalogue.root.defaultSite,
     }))
       diagnostics.push({
         code: 'DEVELOPMENT_SCRIPT_DRIFT',
         file: 'package.json',
         script: change.name,
-        severity: change.custom ? 'warning' : 'error',
+        severity: change.custom ? 'warning' : (change.severity ?? 'error'),
         action: `${change.action === 'remove' ? 'Remove the obsolete shortcut' : 'Review the proposed shortcut'} ${change.name}. ${change.reason}`,
         ...(change.proposed ? { proposed: change.proposed } : {}),
         requiresReview: change.requiresReview,
@@ -380,7 +429,7 @@ export function inspectProjectAdoption(directory, { config = 'paqvilo.config.yml
   const add = (code, file, action) => diagnostics.push({ code, file, action });
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(path.join(target, 'package.json'), 'utf8'));
+    manifest = readPackageManifest(target);
     if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest))
       throw new Error('Invalid package manifest');
   } catch {
@@ -410,7 +459,48 @@ const pathExists = (file, kind) => {
   }
 };
 
-async function configuredProject(name, configured, add) {
+/** Whether Git would track one of these files; false outside a repository and when Git does not answer. */
+function trackable(files) {
+  let folder = path.dirname(files[0]);
+  // The state folder may not exist before the first start.
+  while (!fs.existsSync(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
+  return files.some(
+    (file) =>
+      runGit(['--no-optional-locks', '-C', folder, 'check-ignore', '-q', '--', path.relative(folder, file)]).status ===
+      1,
+  );
+}
+
+/** The folders a project file chooses for its state: the default one lies in `.paqvilo/`. */
+function chosenStateFolders(project, projectStateFile) {
+  if (!project.stateFile && !project.stateDirectory) return [];
+  const portals = project.runtime.kind === 'power-pages' ? project.portals.map(({ id }) => id) : ['organization'];
+  return portals.map((id) => path.dirname(projectStateFile(project, id)));
+}
+
+/** The personal file beside a project file and its state must stay out of Git. */
+function checkProjectIgnored(name, project, projectStateFile, add) {
+  // The state file and what a runtime keeps beside it: a rule such as *.json covers only part of them.
+  const kept = ['state.json', 'mirage-vault.key', 'blobs/index.json'];
+  if (project.runtime.kind === 'power-pages') kept.push('implicit-grant/site.pem');
+  for (const folder of chosenStateFolders(project, projectStateFile))
+    if (trackable(kept.map((file) => path.join(folder, file))))
+      add(
+        name,
+        'PROJECT_STATE_FOLDER_NOT_IGNORED',
+        folder,
+        'Add this state folder to .gitignore: it holds local data, file bytes and keys. Or give the state a folder under .paqvilo/.',
+      );
+  if (project.localFile && trackable([project.localFile]))
+    add(
+      name,
+      'PROJECT_LOCAL_FILE_NOT_IGNORED',
+      project.localFile,
+      'Add the personal project file to .gitignore, and untrack it if Git already tracks it.',
+    );
+}
+
+async function configuredProject(name, configured, add, checked) {
   if (!configured.project) return undefined;
   if (!pathExists(configured.project, 'isFile')) {
     add(
@@ -422,27 +512,55 @@ async function configuredProject(name, configured, add) {
     return undefined;
   }
   try {
-    const { resolveProjectConfig } = await import('../mirage/lib/project-config.mjs');
-    const source = fs.readFileSync(configured.project, 'utf8');
-    return await resolveProjectConfig(
-      /\.json$/i.test(configured.project) ? JSON.parse(source) : YAML.parse(source),
-      configured.project,
-      { checkSources: false },
-    );
+    const { loadProjectConfig, projectStateFile } = await import('../mirage/lib/project-config.mjs');
+    checked.add(path.resolve(configured.project));
+    const project = await loadProjectConfig(configured.project, { checkSources: false });
+    checkProjectIgnored(name, project, projectStateFile, add);
+    return project;
   } catch {
-    add(name, 'PROJECT_FILE_INVALID', configured.project, 'Repair the configured Mirage project structure.');
+    add(
+      name,
+      'PROJECT_FILE_INVALID',
+      configured.project,
+      'Repair the configured Mirage project file or the .local file beside it.',
+    );
     return undefined;
   }
 }
 
+/** The ignore rules of the project files that no site links, as `mirage start --project` runs them. */
+async function checkUnlinkedProjects(target, checked, add) {
+  const { loadProjectConfig, projectStateFile } = await import('../mirage/lib/project-config.mjs');
+  let names = [];
+  try {
+    names = projectFiles(target).filter((name) => /\.(?:ya?ml|json)$/i.test(name));
+  } catch {
+    /* scaffoldMarkers reports that Git did not answer */
+  }
+  for (const name of names) {
+    const file = path.join(target, name);
+    if (checked.has(file)) continue;
+    try {
+      const text = readLocalFileSync(file, { root: target, maxBytes: 1024 * 1024, encoding: 'utf8' });
+      // Only version 2 has these settings. Most files here are portal exports, which are not parsed.
+      if (!/^[ \t{]*["']?version["']?[ \t]*:[ \t]*2\b/m.test(text)) continue;
+      const project = await loadProjectConfig(file, { checkSources: false });
+      checkProjectIgnored(undefined, project, projectStateFile, add);
+    } catch {
+      /* another kind of file, or a project file that the command using it reports */
+    }
+  }
+}
+
 async function checkSolutionRoots(name, roots, add) {
+  // The rule of setup: a root with no unpacked tree may hold loose metadata files. A partial scan is inconclusive (null).
   for (const root of roots)
-    if (!(await discoverSolutionTrees(root)).length)
+    if ((await hasSolutionMetadata(root)) === false)
       add(
         name,
         'SOLUTION_LAYOUT_MISSING',
         root,
-        'Select an unpacked Solution root containing Other/Solution.xml, directly or one directory below.',
+        'Select a Solution ZIP, an unpacked Solution root (Other/Solution.xml, directly or one directory below) or a folder of Solution metadata files.',
       );
 }
 
@@ -495,38 +613,59 @@ function checkProfileFiles(name, profileGroups, diagnostics) {
         checkMappedFiles(name, profile, section, files, seen, diagnostics);
 }
 
-async function inspectSitePaths(name, configFile, catalogue, processEnv, sites, diagnostics, add) {
-  try {
-    const cfg = await loadConfig(
-      {
-        config: configFile,
-        site: name,
-        env: catalogue.sites[name].defaultEnv ?? Object.keys(catalogue.sites[name].environments)[0],
-      },
-      processEnv,
-      { checkSource: false },
+function checkPortalPath(cfg, name, sites, add) {
+  const layout = detectSourceDialect(cfg.sourceDir);
+  sites.push({
+    site: name,
+    source: cfg.sourceDir,
+    dialect: layout.dialect,
+    imported: layout.imported,
+    ...(cfg.sourceSelection && { environment: cfg.envName, sourceSelection: cfg.sourceSelection }),
+  });
+  if (!pathExists(cfg.sourceDir, 'isDirectory'))
+    add(
+      name,
+      'PORTAL_SOURCE_MISSING',
+      cfg.sourceDir,
+      `The portal source folder does not exist: create or clone the portal export there, or point sites.${name}.source (or sourceRoot) at an existing export.`,
     );
-    const layout = detectSourceDialect(cfg.sourceDir);
-    sites.push({ site: name, source: cfg.sourceDir, dialect: layout.dialect, imported: layout.imported });
-    if (!pathExists(cfg.sourceDir, 'isDirectory'))
-      add(
-        name,
-        'PORTAL_SOURCE_MISSING',
-        cfg.sourceDir,
-        `The portal source folder does not exist: create or clone the portal export there, or point sites.${name}.source (or sourceRoot) at an existing export.`,
-      );
-    else if (!layout.imported)
-      add(
-        name,
-        'PORTAL_LAYOUT_UNSUPPORTED',
-        cfg.sourceDir,
-        'Select a supported portal export containing pages; an existing empty directory is insufficient.',
-      );
+  else if (!layout.imported)
+    add(
+      name,
+      'PORTAL_LAYOUT_UNSUPPORTED',
+      cfg.sourceDir,
+      'Select a supported portal export containing pages; an existing empty directory is insufficient.',
+    );
+}
+
+async function inspectSitePaths(name, env, catalogue, sites, diagnostics, add, checked) {
+  const { configFile } = catalogue;
+  try {
+    const site = catalogue.sites[name];
+    const standalone = mirageOnlySite(site);
+    const cfg = standalone
+      ? (await import('./standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name)
+      : resolveConfig(catalogue, { site: name, env }, { checkSource: false });
+    if (standalone)
+      sites.push({
+        site: name,
+        runtime: cfg.runtime.kind,
+        solutionRoots: cfg.mirageConfig.solutionRoots,
+        sourceSelection: cfg.sourceSelection,
+      });
+    else checkPortalPath(cfg, name, sites, add);
     const configured = cfg.mirageConfig;
-    const project = await configuredProject(name, configured, add);
+    const project = await configuredProject(name, configured, add, checked);
     await checkSolutionRoots(name, project?.solutionRoots ?? configured.solutionRoots, add);
     checkProjectPortals(name, project, diagnostics);
     checkPackModules(name, [...configured.dataPacks, ...(project?.dataPacks ?? [])], add);
+    if (configured.selectedPluginRoot && !pathExists(configured.pluginAssemblyBuilds, 'isDirectory'))
+      add(
+        name,
+        'PLUGIN_BUILD_MISSING',
+        configured.pluginAssemblyBuilds,
+        'Select a checkout with the configured plug-in build folder.',
+      );
     const profileGroups = [
       configured.deploymentProfiles,
       ...(project?.portals.map((portal) => portal.deploymentProfiles) ?? []),
@@ -553,23 +692,51 @@ export async function inspectProjectPaths(directory, { config, processEnv = proc
   try {
     catalogue = loadCatalogue({ config: configFile }, processEnv);
   } catch {
-    return {
-      ok: false,
-      sites,
-      diagnostics: [
-        {
-          code: 'CATALOGUE_INVALID',
-          file: configFile,
-          action: 'Repair the catalogue using init --check or the local configuration workspace.',
-        },
-      ],
-    };
+    diagnostics.push({
+      code: 'CATALOGUE_INVALID',
+      file: configFile,
+      action: 'Repair the catalogue using init --check or the local configuration workspace.',
+    });
+    // Project files run without a catalogue, so what Git would take is reported for them all the same.
+    await checkUnlinkedProjects(target, new Set(), add);
+    return { ok: false, sites, diagnostics };
   }
+  const checked = new Set();
   for (const name of Object.keys(catalogue.sites)) {
-    await inspectSitePaths(name, configFile, catalogue, processEnv, sites, diagnostics, add);
+    const site = catalogue.sites[name];
+    const profiled = hasSourceProfiles(site);
+    for (const env of reportEnvironments(site)) {
+      const before = diagnostics.length;
+      await inspectSitePaths(name, env, catalogue, sites, diagnostics, add, checked);
+      if (profiled && env) for (const item of diagnostics.slice(before)) item.environment = env;
+    }
   }
+  await checkUnlinkedProjects(target, checked, add);
   return { ok: sites.length > 0 && diagnostics.length === 0, sites, diagnostics };
 }
+
+const IGNORE_FINDINGS = new Set(['PROJECT_STATE_FOLDER_NOT_IGNORED', 'PROJECT_LOCAL_FILE_NOT_IGNORED']);
+
+/** `init --check`: what the scaffold still lacks, and the personal files that Git would take. */
+export async function completionReport(directory, options = {}) {
+  const report = checkProject(directory, options);
+  const { diagnostics } = await inspectProjectPaths(directory, options);
+  const found = new Map();
+  for (const { code, file, action } of diagnostics)
+    if (IGNORE_FINDINGS.has(code))
+      found.set(`${code} ${file}`, {
+        file: slash(path.relative(report.directory, file)) || '.',
+        kind: code,
+        severity: 'error',
+        text: action,
+      });
+  report.todo.push(...found.values());
+  report.ok = report.todo.length === 0;
+  return report;
+}
+
+// Only standalone Mirage reports have a runtime kind instead of portal counts.
+const hasRequiredPages = (item) => Boolean(item.runtime) || (item.counts?.pages ?? 0) > 0;
 
 /** Offline configured-project gate. Adoption/path inspection never imports registered packs.
  * Doctor may create its normal ignored state/cache probes, but launches no browser or portal request.
@@ -597,21 +764,25 @@ export async function readyProject(directory, { config, processEnv = process.env
   const paths = await inspectProjectPaths(target, { config, processEnv });
   let doctor;
   try {
-    const { collectDoctor } = await import('./commands/doctor.mjs');
+    const { baselineError, collectDoctor } = await import('./commands/doctor.mjs');
     const { report } = await collectDoctor({ config: configFile, all: true, mirage: true }, { processEnv });
     doctor = {
       ok: report.ready,
       sites: report.reports.map((item) => ({
         site: item.site,
-        ready: item.ready && (item.counts?.pages ?? 0) > 0,
+        ...(item.sourceSelection && { environment: item.environment }),
+        ready: item.ready && hasRequiredPages(item),
         lenseReady: item.lenseReady ?? false,
-        sourcesReady: (item.sourcesReady ?? false) && (item.counts?.pages ?? 0) > 0,
+        sourcesReady: (item.sourcesReady ?? false) && hasRequiredPages(item),
         mirageReady: item.mirage?.ready ?? false,
         source: item.source,
         diagnostics: [
-          ...(item.errors ?? []).map((error) => ({
-            code: typeof error === 'object' ? error.code : 'LENSE_CHECK_FAILED',
-          })),
+          ...(item.errors ?? []).map((error) => {
+            const baseline = item.baseline?.unavailable && baselineError(item.baseline);
+            if (baseline && error === baseline.message)
+              return { code: 'BASELINE_UNAVAILABLE', reason: item.baseline.unavailable, action: baseline.action };
+            return { code: typeof error === 'object' ? error.code : 'LENSE_CHECK_FAILED' };
+          }),
           ...(item.mirage?.errors ?? []).map(() => ({ code: 'MIRAGE_CHECK_FAILED' })),
           ...(item.counts?.pages === 0 ? [{ code: 'PORTAL_PAGES_MISSING' }] : []),
         ],

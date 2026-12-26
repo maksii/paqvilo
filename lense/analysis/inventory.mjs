@@ -3,17 +3,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { createHash } from 'node:crypto';
-import { readLocalFileSync, realLocalPath } from '../local-file.mjs';
+import { readLocalFileSync, realLocalPath, stripByteOrderMark } from '../local-file.mjs';
 import { componentPayload, componentContentSpan, componentIdentity, componentEnvelope } from '../portal-model.mjs';
 import { COMPONENT_KINDS } from '../../mirage/lib/portal-component-types.mjs';
-import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from '../../mirage/lib/dataverse-solution-assets.mjs';
+import {
+  readSolutionAssetEntries,
+  SolutionArchiveError,
+  SOLUTION_ASSET_LIMITS,
+} from '../../mirage/lib/dataverse-solution-assets.mjs';
 
 import { ANALYSIS_LIMITS, parseAnalysisLimits } from './limits.mjs';
+import { webFileKind } from './web-file-kind.mjs';
 
 export { ANALYSIS_LIMITS };
 // A caller may lower a ceiling or raise it up to its maximum (limits.mjs ANALYSIS_LIMIT_MAXIMUMS).
 function analysisLimits(overrides = {}) {
-  return { ...ANALYSIS_LIMITS, ...parseAnalysisLimits(overrides ?? {}) };
+  const limits = parseAnalysisLimits(overrides ?? {});
+  return { ...ANALYSIS_LIMITS, archiveBytes: limits.fileBytes ?? ANALYSIS_LIMITS.archiveBytes, ...limits };
 }
 const privateNames = new Set(['node_modules', '.git', '.paqvilo', '.portalconfig', 'deployment-profiles']);
 // Build outputs: bundlers and test tools (dist, build, out, coverage, ...) and .NET project builds (bin, obj).
@@ -102,7 +108,7 @@ function parseComponent(state, text, file) {
     skip(state, file, 'record-count-limit');
     return;
   }
-  const payload = componentPayload(text);
+  const payload = componentPayload(text, file);
   const fields = payload.value;
   const span = componentContentSpan(text);
   const envelope = componentEnvelope(text);
@@ -110,6 +116,10 @@ function parseComponent(state, text, file) {
   if (!envelope) {
     state.syntax.push({ file, line: 1, column: 1 });
     state.complete = false;
+    return;
+  }
+  if (payload.status === 'placeholder') {
+    state.stats.emptyComponents = (state.stats.emptyComponents ?? 0) + 1;
     return;
   }
   if (!kind) {
@@ -186,16 +196,18 @@ function classify(file, platform = false) {
   return null;
 }
 
+/** The type of a web file by its metadata; text without any type is reported, because it may be a script. */
+function webFileType(state, root, absolute, file) {
+  const kind = webFileKind(root, absolute, state.webFiles);
+  if (kind === 'unknown') skip(state, file, 'unknown-web-file-type');
+  return kind && kind !== 'unknown' ? { kind, declared: true } : null;
+}
+
 function skip(state, file, reason) {
   state.complete = false;
   state.gaps++;
   // The file budget also bounds diagnostic output, even for a huge ignored/unreadable tree.
   if (state.skipped.length < state.limits.files) state.skipped.push({ file, reason });
-}
-
-/** Editors write a UTF-8 byte order mark; it is not content, so analysis reads the text after it. */
-export function stripByteOrderMark(text) {
-  return text.startsWith(String.fromCodePoint(0xfeff)) ? text.slice(1) : text;
 }
 
 function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDepth = 0, rootId = state.rootId) {
@@ -218,6 +230,7 @@ function addSourceBytes(state, bytes, file, type, relativeFile = file, archiveDe
   const text = stripByteOrderMark(bytes.toString('utf8'));
   const input = { file, relativeFile, rootId, text, line: 1, column: 1, exactLocation: true };
   if (archiveDepth === 0) input.rootName = state.rootName;
+  if (type.declared) input.kind = type.kind;
   state.inputs.push(input);
   const first = state.records.length;
   try {
@@ -241,10 +254,16 @@ function readArchive(state, bytes, file, depth, rootId, container) {
     budget.totalBytes = Math.min(available, SOLUTION_ASSET_LIMITS.totalBytes);
     budget.entries = Math.min(remainingEntries, SOLUTION_ASSET_LIMITS.entries);
     const entries = readSolutionAssetEntries(bytes, {
-      archiveBytes: state.limits.fileBytes,
-      entryBytes: state.limits.fileBytes,
+      archiveBytes: state.limits.archiveBytes,
       totalBytes: budget.totalBytes,
       entries: budget.entries,
+      validateEntrySize: (name, size) => {
+        // Nested archives have their own ceiling. Check every declared size before any member inflates.
+        const archive = classify(name, true)?.archive;
+        const limit = archive ? 'archiveBytes' : 'fileBytes';
+        if (size > state.limits[limit])
+          throw new SolutionArchiveError('Archive member exceeds the analysis limit.', 'ArchiveLimit', limit);
+      },
       onEntry: (name) => {
         state.stats.entries++;
         if (name === 'manifest.json') container.nativeManifestPresent = true;
@@ -271,7 +290,8 @@ function readArchive(state, bytes, file, depth, rootId, container) {
 // Malformed, encrypted or unsupported packages stay unreadable.
 function archiveSkipReason(error, budget) {
   if (error?.code !== 'ArchiveLimit') return 'unreadable-or-unsupported-archive';
-  if (error.limit === 'entryBytes' || error.limit === 'archiveBytes') return 'file-size-limit';
+  if (error.limit === 'archiveBytes') return 'archive-size-limit';
+  if (error.limit === 'entryBytes' || error.limit === 'fileBytes') return 'file-size-limit';
   if (error.limit !== 'entries' && error.limit !== 'totalBytes') return 'unreadable-or-unsupported-archive';
   if (budget[error.limit] === SOLUTION_ASSET_LIMITS[error.limit]) return 'archive-reader-limit';
   return error.limit === 'entries' ? 'entry-count-limit' : 'total-size-limit';
@@ -281,11 +301,12 @@ function readSource(state, root, absolute, file, type, relativeFile) {
   try {
     if (state.seenFiles.has(absolute)) return;
     const size = fs.lstatSync(absolute).size;
-    if (size > state.limits.fileBytes) return skip(state, file, 'file-size-limit');
+    const maxBytes = type.archive ? state.limits.archiveBytes : state.limits.fileBytes;
+    if (size > maxBytes) return skip(state, file, type.archive ? 'archive-size-limit' : 'file-size-limit');
     if (state.stats.bytes + size > state.limits.totalBytes) return skip(state, file, 'total-size-limit');
     const bytes = readLocalFileSync(absolute, {
       root,
-      maxBytes: state.limits.fileBytes,
+      maxBytes,
       expectedRealPath: absolute,
     });
     if (state.stats.bytes + bytes.length > state.limits.totalBytes) return skip(state, file, 'total-size-limit');
@@ -359,7 +380,7 @@ function inspectEntry(state, root, directory, pending, entry) {
   }
   if (!entry.isFile()) return true;
   if (state.seenFiles.has(absolute)) return true;
-  const type = classify(file, state.platform);
+  const type = classify(file, state.platform) ?? webFileType(state, root, absolute, file);
   if (!type) return true;
   if (++state.stats.candidates > state.limits.files) {
     skip(state, file, 'file-count-limit');
@@ -433,6 +454,7 @@ export function collectAnalysisInputs(roots, overrides, { platform = true } = {}
     platform,
     roots: [],
     seenFiles: new Set(),
+    webFiles: new Map(),
     digest: createHash('sha256'),
   };
   if (!Array.isArray(roots)) throw new Error('Static analysis roots must be an array');
@@ -453,6 +475,7 @@ export function collectAnalysisInputs(roots, overrides, { platform = true } = {}
   state.sourceDigest = state.digest.digest('hex');
   delete state.digest;
   delete state.seenFiles;
+  delete state.webFiles;
   delete state.rootId;
   delete state.prefix;
   delete state.rootPaths;

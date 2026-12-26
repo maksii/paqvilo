@@ -9,7 +9,7 @@ import path from 'node:path';
 import { importSolutionData } from '../lib/solution-data.mjs';
 import { EXTENSION } from '../lib/dataverse-cascade.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
-import { systemUserMapping } from './support/parent-child-tables.mjs';
+import { administrators, systemUserMapping } from './support/parent-child-tables.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const CASE = '57575757-0000-4000-8000-000000000001';
@@ -96,6 +96,7 @@ async function documentManagedOrganization(t) {
       extension: EXTENSION,
     },
   );
+  administrators(fixture.store, [USER_TWO]);
   return { ...fixture, relationship: mappings.x_case.relationships.x_case_SharePointDocumentLocations };
 }
 const remaining = (store) =>

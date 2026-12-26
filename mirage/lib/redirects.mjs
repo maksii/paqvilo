@@ -1,4 +1,6 @@
+import { withoutEvidence } from './merge-settings.mjs';
 import { normalizePortalPath } from './importer.mjs';
+import { observedRedundancies, observedValue } from './observed-settings.mjs';
 
 /**
  * Request routing for paths that no exported page or web file resolves, and for
@@ -70,48 +72,50 @@ const sitePath = (value) => /^\/(?!\/)[^?#\s]*$/.test(value);
 /**
  * The sign-in path and where it comes from: the exported
  * Authentication/ApplicationCookie/LoginPath setting; else the site's observed sign-in
- * path (applyObserved) with its evidence; else /signin, the documented default (Learn,
- * "Cookie authentication site settings"). Sites without the setting answer /signin or
- * /SignIn online, so that casing is an observation (mirage/docs/bootstrap-and-sources.md).
+ * path (applyObserved); else /SignIn, which every recorded site without
+ * the setting writes. Learn ("Cookie authentication site settings") documents /signin; the
+ * routes compare without case, so both open the page (auth-session.mjs authRoute).
  */
 export function signInPath(portal) {
   const configured = String(siteSetting(portal, LOGIN_PATH_SETTING) ?? '').trim();
   if (sitePath(configured)) return { path: configured, source: 'site-setting' };
   const observed = portal.observed?.loginPath;
-  if (observed && sitePath(observed))
-    return { path: observed, source: 'observed', evidence: portal.observed.evidence ?? null };
-  return { path: '/signin', source: 'default' };
+  if (observed && sitePath(observed)) return { path: observed, source: 'observed' };
+  return { path: '/SignIn', source: 'default' };
 }
 
 export const loginPath = (portal) => signInPath(portal).path;
 
+/** An exported LoginPath setting wins over the observed sign-in path, and a differing observation is reported. */
+function loginPathFinding(portal, observed) {
+  const { loginPath } = observed;
+  if (!loginPath) return null;
+  const configured = String(siteSetting(portal, LOGIN_PATH_SETTING) ?? '').trim();
+  if (!sitePath(configured))
+    return {
+      code: 'LOGIN_PATH_OBSERVED',
+      loginPath,
+      message: `The export sets no ${LOGIN_PATH_SETTING}; the observed sign-in path ${loginPath} is used.`,
+    };
+  if (configured === loginPath) return null;
+  return {
+    code: 'LOGIN_PATH_OBSERVED_IGNORED',
+    loginPath,
+    configured,
+    message: `The export sets ${LOGIN_PATH_SETTING} to ${configured}; the observed sign-in path ${loginPath} is not used.`,
+  };
+}
+
 /**
  * Attach a site's observed configuration (lib/project-config.mjs observedConfig) to an
- * imported portal without annotating the cached export shared by other runtimes.
- * For loginPath an exported LoginPath setting wins and a differing observation is reported.
+ * imported portal without annotating the cached export shared by other runtimes, with the
+ * findings about the values that are ignored or change nothing.
  */
 export function applyObserved(portal, observed) {
-  if (!observed || !Object.keys(observed).some((key) => key !== 'evidence')) return portal;
-  const applied = { ...portal, observed: { ...observed } };
-  if (!observed.loginPath) return applied;
-  const configured = String(siteSetting(portal, LOGIN_PATH_SETTING) ?? '').trim();
-  let diagnostic = null;
-  if (!sitePath(configured))
-    diagnostic = {
-      code: 'LOGIN_PATH_OBSERVED',
-      loginPath: observed.loginPath,
-      evidence: observed.evidence,
-      message: `The export sets no ${LOGIN_PATH_SETTING}; the observed sign-in path ${observed.loginPath} is used (evidence: ${observed.evidence}).`,
-    };
-  else if (configured !== observed.loginPath)
-    diagnostic = {
-      code: 'LOGIN_PATH_OBSERVED_IGNORED',
-      loginPath: observed.loginPath,
-      configured,
-      evidence: observed.evidence,
-      message: `The export sets ${LOGIN_PATH_SETTING} to ${configured}; the observed sign-in path ${observed.loginPath} (evidence: ${observed.evidence}) is not used.`,
-    };
-  if (diagnostic) applied.diagnostics = [...(portal.diagnostics ?? []), diagnostic];
+  if (!Object.keys(withoutEvidence(observed) ?? {}).length) return portal;
+  const applied = { ...portal, observed: { ...withoutEvidence(observed) } };
+  const findings = [loginPathFinding(portal, observed), ...observedRedundancies(observed)].filter(Boolean);
+  if (findings.length) applied.diagnostics = [...(portal.diagnostics ?? []), ...findings];
   return applied;
 }
 
@@ -200,12 +204,18 @@ function resolveRedirect(portal, redirect, requested) {
   const { inbound } = pathMatch;
   if (redirect.redirectUrl && redirect.redirectUrl === inbound) return { matched: true, result: null };
   const configuredStatus = redirect.statusCode ?? 302;
-  const status = configuredStatus === 301 && portal.observed?.redirect301 === 'temporary' ? 302 : configuredStatus;
+  const status =
+    configuredStatus === 301 && observedValue(portal.observed, 'redirect301') === 'temporary' ? 302 : configuredStatus;
+  const page = redirect.webPageId ? (portal.pages ?? []).find((item) => item.id === redirect.webPageId) : null;
+  const marker = redirect.siteMarkerId
+    ? (portal.siteMarkers ?? []).find((item) => item.id === redirect.siteMarkerId)
+    : null;
+  const markerPage = marker ? (portal.pages ?? []).find((item) => item.id === marker.pageId) : null;
   if (
     redirect.siteMarkerId &&
     !redirect.redirectUrl &&
     !redirect.webPageId &&
-    portal.observed?.siteMarkerRedirect === 'null-reference'
+    observedValue(portal.observed, 'siteMarkerRedirect') === 'null-reference'
   )
     return {
       matched: true,
@@ -216,13 +226,9 @@ function resolveRedirect(portal, redirect, requested) {
         message: 'Object reference not set to an instance of an object.',
         source: 'redirect',
         redirectId: redirect.id,
+        finding: siteMarkerFinding(redirect, marker, markerPage),
       },
     };
-  const page = redirect.webPageId ? (portal.pages ?? []).find((item) => item.id === redirect.webPageId) : null;
-  const marker = redirect.siteMarkerId
-    ? (portal.siteMarkers ?? []).find((item) => item.id === redirect.siteMarkerId)
-    : null;
-  const markerPage = marker ? (portal.pages ?? []).find((item) => item.id === marker.pageId) : null;
   const location = redirect.redirectUrl || page?.url || markerPage?.url;
   if (!location) return { matched: false };
   return {
@@ -235,6 +241,16 @@ function resolveRedirect(portal, redirect, requested) {
       id: redirect.id,
       ...(redirect.active === false ? { inactive: true } : {}),
     },
+  };
+}
+
+/** Why the site answers 500 for a redirect that names a site marker only, and where Mirage would have sent the visitor. */
+function siteMarkerFinding(redirect, marker, page) {
+  const target = page ? `the page ${page.url}` : 'no page';
+  return {
+    code: 'REDIRECT_SITE_MARKER_NULL_REFERENCE',
+    severity: 'error',
+    message: `The redirect ${redirect.inboundUrl} names only the site marker ${marker?.name ?? redirect.siteMarkerId} (${target}). The recorded site answers 500 for such a redirect. Give it a web page or a URL.`,
   };
 }
 
@@ -362,6 +378,12 @@ export function resolveUnmatchedRoute(portal, url, { readable, urlHistory = fals
       };
 }
 
+/** The site's sign-in address with its language code, and the address the visitor came from as the return URL. */
+export function signInAddress(portal, url, { origin = '', languageCode, returnUrl } = {}) {
+  const code = languageCode ?? portal.language?.code ?? urlLanguages(portal)[0]?.code;
+  return `${origin}${code ? '/' + code : ''}${loginPath(portal)}?ReturnUrl=${escapeDataString(returnUrl ?? url.pathname + url.search)}`;
+}
+
 /**
  * Outcome for a page or web file the persona may not read: anonymous visitors are
  * redirected (302) to the absolute <origin>/<language code>/signin?ReturnUrl=<path
@@ -378,11 +400,10 @@ export function deniedPageRoute(portal, url, identity, access = {}, { origin = '
   const authenticated = Boolean(identity?.contactId ?? identity?.id);
   const { accessDenied, notFound } = servicePages(portal);
   if (!authenticated) {
-    const code = languageCode ?? portal.language?.code ?? urlLanguages(portal)[0]?.code;
     return {
       kind: 'redirect',
       status: 302,
-      location: `${origin}${code ? '/' + code : ''}${loginPath(portal)}?ReturnUrl=${escapeDataString(returnUrl ?? url.pathname + url.search)}`,
+      location: signInAddress(portal, url, { origin, languageCode, returnUrl }),
       source: 'sign-in',
       code: access.code,
       ...(accessDenied ? { page: accessDenied } : {}),

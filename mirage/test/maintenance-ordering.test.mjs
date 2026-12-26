@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFlowRoutes } from '../lib/sim-flow-routes.mjs';
 import { AssetCache } from '../lib/asset-cache.mjs';
+import { HOLDS_ON_WINDOWS, holdFile } from './support/held-file.mjs';
 import { mergeChanges } from '../lib/plugin-platform-messages.mjs';
 import { appCatalogue } from '../lib/model-driven/catalogue.mjs';
 import { DataStore } from '../lib/data.mjs';
@@ -183,6 +184,40 @@ test('asset transaction starts manifest publication in the staged enumeration co
     fs.readdir = original;
   }
 });
+
+// @test-kind contract: an asset cache is published, and taken back when its publication fails, while another program has the manifest open for a moment
+test(
+  'asset publication and its rollback wait for a program that has the manifest open',
+  HOLDS_ON_WINDOWS,
+  async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-held-manifest-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const cache = await new AssetCache({ directory }).init(),
+      manifest = path.join(directory, 'manifest.json');
+    await cache.save();
+    const before = await fs.readFile(manifest, 'utf8');
+    const publishing = holdFile(t, manifest);
+    let withdrawing;
+    await assert.rejects(
+      cache.transaction(
+        async (staged) => {
+          staged.entries.invented = { path: '/invented.css' };
+        },
+        {
+          publish: async () => {
+            assert.match(await fs.readFile(manifest, 'utf8'), /invented\.css/);
+            withdrawing = holdFile(t, manifest);
+            throw new Error('Invented publication failure');
+          },
+        },
+      ),
+      /Invented publication failure/,
+    );
+    assert.deepEqual([publishing.refusals, withdrawing.refusals], [2, 2]);
+    assert.equal(await fs.readFile(manifest, 'utf8'), before);
+    assert.deepEqual(await fs.readdir(directory), ['manifest.json']);
+  },
+);
 
 // @test-kind contract: a maintenance extraction must retain null-excluding merge relationship matching.
 test('merge does not move orphan children when a relationship source key is null', () => {

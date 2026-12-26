@@ -1,12 +1,18 @@
 import fs from 'node:fs/promises';
+import { unknownNameError } from '../cli-contract.mjs';
 import { MODEL_DRIVEN_INSPECT_OPTIONS } from '../cli-options.mjs';
+import { assertPathOptions } from '../../mirage/tool-options.mjs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import chokidar from 'chokidar';
-import { watchOptions } from '../watch-options.mjs';
-import { loadProjectConfig } from '../../mirage/lib/project-config.mjs';
+import { watchRoots } from '../../mirage/lib/source-watcher.mjs';
+import { watchFiles } from '../watch-files.mjs';
+import { isAbsent } from '../watch-links.mjs';
+import { createSourceRetry, heldFileError, heldFiles } from '../source-retry.mjs';
+import { localStorageRoots } from '../../mirage/lib/storage-settings.mjs';
+import { loadProjectConfig, projectStateFile } from '../../mirage/lib/project-config.mjs';
 import { solutionWatchFilter } from '../../mirage/lib/solution-roots.mjs';
+import { stateOutputFilter } from '../../mirage/lib/state-output.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
 import { startAgentServer } from '../agent-server.mjs';
 import { openBrowser, refreshDocument } from '../browser.mjs';
@@ -19,7 +25,7 @@ import { createModelDrivenOverlay, importModelDrivenProject } from '../model-dri
 import { modelDrivenTargets, readTargetMappings, modelDrivenTargetSessions } from '../model-driven-targets.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 import { startupDeadline } from '../startup-deadline.mjs';
-import { guardShutdownSignals } from '../signal-forwarding.mjs';
+import { guardShutdownSignals, onShutdownSignals } from '../signal-forwarding.mjs';
 import { createModelDrivenMetadataIndex } from '../model-driven-metadata.mjs';
 
 const cleanError = (error) =>
@@ -80,7 +86,7 @@ export function savedContentGate() {
         .update(await handle.readFile())
         .digest('hex');
     } catch (error) {
-      return error.code === 'ENOENT' ? 'absent' : null;
+      return isAbsent(error) ? 'absent' : null;
     } finally {
       await handle?.close();
     }
@@ -124,6 +130,29 @@ export function gatedReload({ saved, gate, reload }) {
     } catch (error) {
       for (const file of files) saved.add(file);
       throw error;
+    }
+  };
+}
+
+/**
+ * `reload()` once the saved files can be read, asked for again by `retry` (createSourceRetry) after a failure: letting go
+ * of a locked file raises no file event. A file that stays locked is left out in the end, and read when it is released.
+ */
+export function retriedReload({ saved, retry, reload, onError, isStopping = () => false }) {
+  return async () => {
+    if (isStopping()) return;
+    retry.started();
+    let held = [];
+    try {
+      held = await heldFiles([...saved]);
+      if (held.length && retry.waits) throw heldFileError(held);
+      await reload();
+      for (const { file } of held) saved.add(file);
+      if (held.length) void retry.failed(held);
+      else retry.succeeded();
+    } catch (error) {
+      if (retry.isNews(error)) onError(error);
+      if (!isStopping()) void retry.failed(held);
     }
   };
 }
@@ -181,7 +210,11 @@ function validateRunTimeout(args) {
 
 export function validateModelDrivenArguments(args, action = 'dev') {
   if (!['inspect', 'dev'].includes(action))
-    throw new Error(`Unknown model-driven action "${action}"; use inspect or dev.`);
+    throw unknownNameError(`Unknown model-driven action "${action}"; use inspect or dev.`, {
+      kind: 'action',
+      name: action,
+      names: ['inspect', 'dev'],
+    });
   if (action === 'inspect') validateInspectOptions(args);
   // The CLI runs dev when no action is named, so the message names the action it checked and the valid ones.
   if (!args.project)
@@ -279,6 +312,7 @@ export async function closeStartup(deadline, progress) {
 
 export default async function run(_cfg, args, [action = 'dev'] = [], { open = openBrowser } = {}) {
   validateModelDrivenArguments(args, action);
+  assertPathOptions(args, { project: 'file', 'resource-map': 'file' }, 'invalid_argument');
   const originalProgress = action === 'dev' ? (args.startup ?? startupProgress()) : null;
   const deadline = action === 'dev' ? startupDeadline(args['startup-timeout'], { clock: args.startupClock }) : null;
   const progress = originalProgress && {
@@ -359,6 +393,29 @@ export async function closeModelDrivenResources(steps, onError) {
   return failures;
 }
 
+/** What a Mirage runtime of the same project writes itself, when its state file lies among the sources. */
+export function modelDrivenOutput(project) {
+  const local = path.join(path.dirname(project.configFile), '.paqvilo', 'simulator', 'projects');
+  const stateFile = projectStateFile(project, 'organization', local);
+  const stateDir = path.dirname(stateFile);
+  return stateOutputFilter({
+    stateFile,
+    storageRoots: localStorageRoots(project.providers, stateDir),
+    stateDir,
+    services: project.companionServices,
+  });
+}
+
+/** What the watcher of a session leaves out: files that no import reads, and the output of a Mirage runtime. */
+export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOutput(project)) {
+  const clientSources = project.modelDriven?.clientSources ?? [];
+  return solutionWatchFilter({
+    roots: [...project.solutionRoots, ...clientSources],
+    layers: [...layers, ...clientSources.map((dir) => ({ type: 'directory', dir }))],
+    exclude: [isOutput],
+  });
+}
+
 /* NOSONAR */ async function runModelDriven(args, action, progress, deadline, open) {
   const startupWait = (work, disposeLate) => (deadline ? deadline.wait(work, disposeLate) : work);
   // Start-up progress and its deadline both begin in the configuration phase; announcing it again printed it twice.
@@ -373,6 +430,7 @@ export async function closeModelDrivenResources(steps, onError) {
     selected.envName = 'Local simulation';
   }
   progress?.phase('source discovery and Solution resources');
+  const sourcesReadAt = Date.now();
   let imported = await startupWait(importModelDrivenProject(project));
   progress?.phase('resource mappings');
   const mappings = await startupWait(readTargetMappings(targets, imported));
@@ -434,6 +492,7 @@ export async function closeModelDrivenResources(steps, onError) {
     watcher,
     timer,
     reloadTimer,
+    retry,
     reloads,
     stopping = false,
     stop,
@@ -468,8 +527,7 @@ export async function closeModelDrivenResources(steps, onError) {
   };
   context.once('close', stop);
   browser?.once('disconnected', stop);
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  const releaseSignals = onShutdownSignals(stop);
   try {
     const openPage = () => startupWait(context.newPage(), (late) => late.close());
     // An attached session with a selected profile already holds its tab in that profile.
@@ -589,18 +647,15 @@ export async function closeModelDrivenResources(steps, onError) {
       const mapFiles = targets.flatMap((target) => (target.mapFile ? [target.mapFile] : []));
       const clientSources = project.modelDriven?.clientSources ?? [],
         sourceRoots = [...project.solutionRoots, ...clientSources];
-      const watchFilter = () =>
-        solutionWatchFilter({
-          roots: sourceRoots,
-          layers: [...imported.layers, ...clientSources.map((dir) => ({ type: 'directory', dir }))],
-        });
+      const isOutput = modelDrivenOutput(project);
+      const watchFilter = () => modelDrivenWatchFilter(project, imported.layers, isOutput);
       let ignoredSource = watchFilter();
       let watchedLayers = new Set(
         imported.layers.filter((layer) => layer.type === 'directory').map((layer) => layer.dir),
       );
-      watcher = chokidar.watch(
+      watcher = watchFiles(
         [...sourceRoots, ...mapFiles],
-        watchOptions([...sourceRoots, ...mapFiles], {
+        {
           ignoreInitial: true,
           ignored: (candidate, stats) => {
             const resolved = path.resolve(candidate);
@@ -608,16 +663,21 @@ export async function closeModelDrivenResources(steps, onError) {
               ? false
               : ignoredSource(candidate, stats);
           },
-        }),
+        },
+        { since: sourcesReadAt, create: watchRoots },
       );
       watcher.on('error', onError);
       await startupWait(waitForWatcherReady(watcher));
       const saved = new Set(),
         gate = savedContentGate();
-      reloads = modelDrivenReloadQueue(async () => {
-        if (stopping) return;
-        try {
-          await gatedReload({
+      retry = createSourceRetry({ run: () => reloads.request().catch(onError), files: () => [...saved] });
+      reloads = modelDrivenReloadQueue(
+        retriedReload({
+          saved,
+          retry,
+          onError,
+          isStopping: () => stopping,
+          reload: gatedReload({
             saved,
             gate,
             reload: async () => {
@@ -645,12 +705,11 @@ export async function closeModelDrivenResources(steps, onError) {
               if (refreshed) console.log('Reloaded model-driven app with local Solution resources.');
               return refreshed === true;
             },
-          })();
-        } catch (error) {
-          onError(error);
-        }
-      });
-      watcher.on('all', (_event, f) => {
+          }),
+        }),
+      );
+      watcher.on('all', (event, f) => {
+        if (isOutput.parentFolder(event, f)) return;
         const file = path.resolve(f);
         saved.add(file);
         gate.touch(file);
@@ -715,8 +774,8 @@ export async function closeModelDrivenResources(steps, onError) {
     reloadStopped.abort();
     clearTimeout(timer);
     clearTimeout(reloadTimer);
-    process.off('SIGINT', stop);
-    process.off('SIGTERM', stop);
+    retry?.close();
+    releaseSignals();
     context.off('close', stop);
     browser?.off('disconnected', stop);
     page?.off('close', stop);

@@ -1,3 +1,4 @@
+// @test-kind contract: relationship cardinality read from Solution metadata, at import and for an existing state
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -60,6 +61,7 @@ async function metadata(t) {
   await fs.writeFile(path.join(root, 'customizations.xml'), xml);
   return { root, relationships: (await importSolutionData([root])).relationships };
 }
+// @test-kind observation: recorded live 2026-10-16: a scoped read forces DISTINCT over an authored "false", and an aggregate keeps the join multiplicity
 test('Solution-resolved cardinality survives native scoped DISTINCT and raw aggregate execution', async (t) => {
   const { relationships } = await metadata(t),
     { portal, state } = fixture();
@@ -82,8 +84,9 @@ test('Solution-resolved cardinality survives native scoped DISTINCT and raw aggr
     [{ total: 3 }],
   );
   store.setObserved(null);
+  // The default pipeline forces DISTINCT too (recorded live 2026-10-16 and 2026-12-22).
   const result = store.fetchXml(source, identity, { portalRequest: true });
-  assert.equal(result.entities.length, 3);
+  assert.deepEqual(result.entities, native.entities);
   assert.equal(
     store.previewPermissionFetchXml('<fetch><entity name="organization"/></fetch>', {
       contactId: 'visitor',
@@ -91,9 +94,6 @@ test('Solution-resolved cardinality survives native scoped DISTINCT and raw aggr
     }).multiplicativePaths.length,
     1,
   );
-  const diagnostic = result.permissionQuery.diagnostics.find((d) => d.code === 'PERMISSION_QUERY_ROW_MULTIPLICATION');
-  assert.equal(diagnostic.returnedRows, 3);
-  assert.equal(diagnostic.uniqueRootRows, 2);
   const reverse = resolveScopedRelationship(
     relationships.assignment_organization,
     { entity: 'assignment' },

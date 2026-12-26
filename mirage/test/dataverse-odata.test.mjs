@@ -30,8 +30,9 @@ const G1 = '00000000-0000-0000-0000-000000000001';
 const G2 = '00000000-0000-0000-0000-000000000002';
 const route = (path) => parseDataverseRoute(`/api/data/v9.2/${path}`);
 
+// @test-kind observation: live cov2-cross version-v82 (run 1797632289585) serves v8.2; Microsoft Learn lists v8.0 to v9.2
 test('versions and service, metadata, batch, collection and count routes', () => {
-  assert.deepEqual(VERSIONS, ['v9.0', 'v9.1', 'v9.2']);
+  assert.deepEqual(VERSIONS, ['v8.0', 'v8.1', 'v8.2', 'v9.0', 'v9.1', 'v9.2']);
   assert.deepEqual(parseDataverseRoute('/api/data/v9.2/'), { version: 'v9.2', kind: 'service' });
   assert.deepEqual(parseDataverseRoute('/api/data/v9.2'), { version: 'v9.2', kind: 'service' });
   assert.deepEqual(route('$metadata'), { version: 'v9.2', kind: 'metadata' });
@@ -171,9 +172,19 @@ test('guid literals, parameter aliases in keys and unknown shapes are rejected',
   assert.equal(route('accounts/name/$batch').kind, 'unknown');
 });
 
+// @test-kind observation: live cov2-cross version-unknown-v93, version-v82 and version-uppercase-v (run 1797632289585)
 test('other versions, non-Dataverse paths, SOAP and discovery', () => {
   assert.equal(parseDataverseRoute('/api/data/v9.3/accounts'), null);
-  assert.equal(parseDataverseRoute('/api/data/v8.2/accounts'), null);
+  assert.deepEqual(parseDataverseRoute('/api/data/v8.2/accounts'), {
+    version: 'v8.2',
+    kind: 'collection',
+    set: 'accounts',
+  });
+  assert.deepEqual(parseDataverseRoute('/API/Data/V9.2/accounts'), {
+    version: 'V9.2',
+    kind: 'collection',
+    set: 'accounts',
+  });
   assert.equal(parseDataverseRoute('/_api/accounts'), null);
   assert.deepEqual(parseDataverseRoute('/XRMServices/2011/Organization.svc/web'), { kind: 'soap' });
   assert.deepEqual(parseDataverseRoute('/api/discovery/v2.0/Instances'), { kind: 'discovery', key: null });
@@ -369,14 +380,21 @@ test('parsePrefer flags a backslash outside a quoted-string and unterminated quo
     detail: 'the quoted-string is not terminated',
     raw: 'odata.maxpagesize=2, odata.include-annotations="*',
   });
-  assert.match(
-    preferMalformedResponse(unterminated.malformed).body.Message,
-    /because the quoted-string is not terminated\.'\.$/,
-  );
 
   assert.equal('malformed' in parsePrefer('odata.include-annotations="*"'), false);
   assert.equal('malformed' in parsePrefer('odata.include-annotations="a\\b"'), false);
   assert.deepEqual(parsePrefer('odata.include-annotations="a\\b"').annotations, ['a\\b']);
+});
+
+// @test-kind observation: live cov2-odata-query/1797632002507 prefer.malformedQuote and prefer.malformedBackslash answer an empty 500 text/html page without OData-Version or REQ_ID
+test('an unterminated quoted-string or a bare backslash in Prefer answers the empty 500 page', () => {
+  for (const raw of ['odata.include-annotations="*', 'odata.maxpagesize=1,odata.include-annotations=a\\b']) {
+    const response = preferMalformedResponse(parsePrefer(raw).malformed);
+    assert.equal(response.status, 500, raw);
+    assert.equal(response.body, '', raw);
+    assert.equal(response.headers['Content-Type'], 'text/html; charset=utf-8', raw);
+    assert.equal(response.headers['OData-Version'], null, raw);
+  }
 });
 
 // @test-kind compatibility: Microsoft Learn, Dataverse Web API: Prefer header values (learn.microsoft.com/power-apps/developer/data-platform/webapi/compose-http-requests-handle-errors#http-headers) and RFC 7240 Preference-Applied
@@ -460,7 +478,7 @@ test('elastic bulk fault details are exposed only through the requested annotati
   const annotation = '@Microsoft.PowerApps.CDS.ErrorDetails.Plugin.BulkApiErrorDetails';
   assert.equal(dataverseError(error).body.error[annotation], undefined);
   const requested = dataverseError(error, {
-    prefer: parsePrefer('odata.include-annotations="Microsoft.PowerApps.CDS.ErrorDetails*"'),
+    prefer: parsePrefer('odata.include-annotations="Microsoft.PowerApps.CDS.ErrorDetails.*"'),
   }).body.error;
   assert.deepEqual(JSON.parse(requested[annotation]), entries);
 });
@@ -567,7 +585,7 @@ test('CDS error annotations come only on request, follow the error origin, match
         prefer: parsePrefer(`odata.include-annotations="${pattern}"`),
       }).body.error,
     ).filter((key) => key.startsWith('@'));
-  assert.deepEqual(names('Microsoft.PowerApps.CDS.ErrorDetails*'), api);
+  assert.deepEqual(names('Microsoft.PowerApps.CDS.ErrorDetails.*'), api);
   assert.deepEqual(names('Microsoft.PowerApps.CDS.HelpLink'), ['@Microsoft.PowerApps.CDS.HelpLink']);
   assert.deepEqual(names('Microsoft.PowerApps.CDS.InnerError.Message'), [
     '@Microsoft.PowerApps.CDS.InnerError.Message',
@@ -665,22 +683,25 @@ test('baseHeaders carries no x-ms-ratelimit headers, and a limiter message passe
   );
 });
 
+// @test-kind observation: live cov2-cross auth-* (run 1797632289585): every bearer refusal is the front end's text/html 401 with one unquoted challenge
 test('dataverseError: 401 has no body and a WWW-Authenticate challenge; 429 adds Retry-After', () => {
   const options = { requestId: 'req-1', origin: 'https://org.example', tenantId: 't1' };
+  const challenge =
+    'Bearer authorization_uri=https://org.example/t1/oauth2/authorize, resource_id=https://org.example/';
   const unauthorized = dataverseError(new DataError('Missing token', 401, 'Unauthorized'), options);
   assert.equal(unauthorized.status, 401);
   assert.equal(unauthorized.body, null);
-  assert.equal(
-    unauthorized.headers['WWW-Authenticate'],
-    'Bearer authorization_uri="https://org.example/t1/oauth2/authorize", resource_id="https://org.example/"',
-  );
+  assert.equal(unauthorized.headers['WWW-Authenticate'], challenge);
   assert.equal(unauthorized.headers['Content-Type'], undefined);
 
-  const invalid = dataverseError(new DataError('Expired', 401, 'Unauthorized', { reason: 'invalid_token' }), options);
-  assert.match(
-    invalid.headers['WWW-Authenticate'],
-    /^Bearer error="invalid_token", error_description="Error during token validation!", authorization_uri=/,
+  const invalid = dataverseError(
+    new DataError('Expired', 401, 'Unauthorized', { reason: 'invalid_token', errorReason: 'IDX10223: expired' }),
+    options,
   );
+  assert.equal(invalid.headers['WWW-Authenticate'], challenge);
+  assert.equal(invalid.headers['401_Error_Reason'], 'IDX10223: expired');
+  assert.equal(invalid.headers['Content-Type'], 'text/html; charset=utf-8');
+  assert.equal(invalid.headers['OData-Version'], null);
 
   const throttled = dataverseError(new DataError('slow down', 429, 'ServiceProtection'), options);
   assert.equal(throttled.status, 429);
@@ -697,12 +718,10 @@ test('orderAnnotations: annotations precede their values, context first, nextLin
     '@odata.count': 5,
     '@Microsoft.Dynamics.CRM.totalrecordcount': 3,
     '@odata.context': 'ctx',
-    '@odata.etag': 'W/"1"',
   });
   assert.deepEqual(Object.keys(ordered), [
     '@odata.context',
     '@odata.count',
-    '@odata.etag',
     '@Microsoft.Dynamics.CRM.totalrecordcount',
     'value',
     'b@odata.type',
@@ -710,6 +729,12 @@ test('orderAnnotations: annotations precede their values, context first, nextLin
     '@odata.nextLink',
   ]);
   assert.deepEqual(Object.keys(ordered.value[0]), ['name@x', 'name']);
+});
+
+// @test-kind observation: Dataverse Web API v9.2 collection expansion next link positions captured 2026-12-15
+test('a navigation next link follows its array before the next property', () => {
+  const row = { 'parts@odata.nextLink': 'more', parts: [], name: 'first' };
+  assert.equal(JSON.stringify(orderAnnotations(row)), '{"parts":[],"parts@odata.nextLink":"more","name":"first"}');
 });
 
 test('one-segment operation candidates: bare name, name(...) and name()', () => {
@@ -796,7 +821,8 @@ test('OptionSet and GlobalOptionSet sub-paths on an entity attribute', () => {
     route(`EntityDefinitions(${G1})/Attributes/Microsoft.Dynamics.CRM.PicklistAttributeMetadata/OptionSet`).kind,
     'unknown',
   );
-  assert.equal(route(`EntityDefinitions(${G1})/Keys(${G2})/OptionSet`).kind, 'unknown');
+  // The metadata reader refuses a path it knows.
+  assert.equal(route(`EntityDefinitions(${G1})/Keys(${G2})/OptionSet`).kind, 'metadataEntity');
 });
 
 test('entity keys route without a method (parser is method-agnostic)', () => {

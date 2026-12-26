@@ -92,7 +92,16 @@ export function clientDateControlsRuntime() {
         const changed=event=>{
           if(syncing)return;syncing=true;
           try{
-            if(event.date){let date=event.date.clone();if(!/[sS]/.test(format))date.seconds(0);if(dateOnly)date.hours(0).minutes(0).seconds(0);input.value=(userLocal?date.utc():date).format('YYYY-MM-DDTHH:mm:ss[.0000000]'+(userLocal?'[Z]':''));}
+            input.__simTypedDay=null;
+            if(event.date){
+              const date=event.date.clone();
+              if(!/[sS]/.test(picker.format?.()||format))date.seconds(0);
+              if(dateOnly)date.hours(0).minutes(0).seconds(0);
+              // A typed DateOnly is a calendar date. Preserve the existing precision of
+              // the native chooser, programmatic writes and time-bearing columns.
+              if(dateOnly&&event.typed&&input.dataset.behavior==='DateOnly')input.__simTypedDay=date.format('YYYY-MM-DD');
+              input.value=input.__simTypedDay??(userLocal?date.utc():date).format('YYYY-MM-DDTHH:mm:ss[.0000000]'+(userLocal?'[Z]':''));
+            }
             else input.value='';
             jq(input).trigger('change');
           }

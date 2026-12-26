@@ -1,5 +1,7 @@
 import { portalField as field, normalizePortalPath } from './importer.mjs';
 import { localizedPortalPage } from './portal-languages.mjs';
+import { storedInstant } from './liquid-dotnet.mjs';
+import { portalPagesById, portalRecordsOfKind } from './portal-records.mjs';
 const normalize = (value) =>
   String(typeof value === 'object' ? (value?.id ?? value?.adx_webroleid ?? value?.mspp_webroleid ?? '') : (value ?? ''))
     .replace(/[{}]/g, '')
@@ -12,26 +14,26 @@ const list = (value) => {
 };
 const SERVICE_MARKERS = new Set(['Access Denied', 'Page Not Found']);
 
-function appendPageRule(
-  record,
-  { asset, scopePages, ancestors, roles, anonymousRoles, matchesRoles, diagnostics, rules },
-) {
-  const root = normalize(field(record, 'webpageid'));
-  if (!scopePages.includes(root)) {
-    if (asset && ancestors.includes(root) && Number(field(record, 'right')) === 2)
-      diagnostics.push({
-        code: 'PAGE_FILE_ANCESTOR_RULE_IGNORED',
-        ruleId: record.id,
-        pageId: root,
-        message:
-          "Web files use only their direct parent page's rules; this ancestor restriction does not apply to the file.",
-      });
-    return;
+const active = (record) => Number(field(record, 'statecode', 0)) !== 1;
+
+/** The active page access rules by the page they belong to, each with its place in the export. */
+function pageRulesByRoot(portal) {
+  const byRoot = new Map();
+  for (const [order, record] of portalRecordsOfKind(portal, 'webpageaccesscontrolrule').entries()) {
+    if (!active(record)) continue;
+    const root = normalize(field(record, 'webpageid'));
+    if (!byRoot.has(root)) byRoot.set(root, []);
+    byRoot.get(root).push({ record, root, order });
   }
+  return byRoot;
+}
+
+/** A rule as this visitor meets it, and what it reports wherever it applies. */
+function readPageRule({ record, root }, { roles, anonymousRoles, matchesRoles }) {
+  const diagnostics = [];
   // Power Pages uses 1 for All content (the default) and 2 to exclude
   // directly related child web files from security validation.
   const scope = Number(field(record, 'scope', 1));
-  if (asset && scope === 2) return;
   const right = Number(field(record, 'right'));
   const associated = field(
     record,
@@ -64,24 +66,42 @@ function appendPageRule(
       pageId: root,
       message: 'The Anonymous Users role respects only table permissions; it grants no page access.',
     });
-  rules.push({
+  return {
     id: record.id,
     root,
+    scope,
     right,
     unresolved,
     publishingStates: list(field(record, 'accesscontrolrule_publishingstate', []))
       .map(normalize)
       .filter(Boolean),
     matches: matchesRoles(knownRoleIds),
-  });
+    diagnostics,
+  };
 }
 
-function collectPageRules(portal, { asset, scopePages, ancestors, roles, anonymousRoles, matchesRoles, diagnostics }) {
+/** The rules that decide access to a page or web file, in export order; what they report goes to `diagnostics`. */
+function collectPageRules(visitor, { asset, scopePages, ancestors, diagnostics }) {
   const rules = [];
-  for (const record of (portal.records ?? []).filter(
-    (r) => r.kind === 'webpageaccesscontrolrule' && Number(field(r, 'statecode', 0)) !== 1,
-  ))
-    appendPageRule(record, { asset, scopePages, ancestors, roles, anonymousRoles, matchesRoles, diagnostics, rules });
+  const candidates = ancestors.flatMap((pageId) => visitor.rulesByRoot.get(pageId) ?? []);
+  for (const entry of candidates.sort((a, b) => a.order - b.order)) {
+    entry.rule ??= readPageRule(entry, visitor);
+    const { rule } = entry;
+    if (!scopePages.includes(rule.root)) {
+      if (asset && rule.right === 2)
+        diagnostics.push({
+          code: 'PAGE_FILE_ANCESTOR_RULE_IGNORED',
+          ruleId: rule.id,
+          pageId: rule.root,
+          message:
+            "Web files use only their direct parent page's rules; this ancestor restriction does not apply to the file.",
+        });
+      continue;
+    }
+    if (asset && rule.scope === 2) continue;
+    diagnostics.push(...rule.diagnostics);
+    rules.push(rule);
+  }
   return rules;
 }
 
@@ -111,12 +131,13 @@ function pageRuleDecision(rules, scopePages, stateId, diagnostics) {
   return null;
 }
 
-function resolvePageTarget(portal, target) {
+function resolvePageTarget(portal, target, pages) {
   const page =
     typeof target === 'string'
       ? portal.pages.find((item) => item.id === target || normalizePortalPath(item.url) === normalizePortalPath(target))
       : target;
-  const asset = target?.file ? target : null;
+  // A blob-backed web file may have only metadata. It still inherits the direct parent's rules and release window.
+  const asset = target?.file || target?.metadata?.kind === 'webfile' ? target : null;
   const pageId = asset ? normalize(field(asset.metadata, 'parentpageid')) : page?.id;
   if (!pageId && !asset)
     return {
@@ -132,12 +153,12 @@ function resolvePageTarget(portal, target) {
       },
     };
   const ancestors = [];
-  let current = pageId ? portal.pages.find((item) => item.id === pageId) : null;
+  let current = pageId ? pages.get(pageId) : null;
   const seen = new Set();
   while (current && !seen.has(current.id)) {
     seen.add(current.id);
     ancestors.push(current.id);
-    current = portal.pages.find((item) => item.id === current.parentId);
+    current = pages.get(current.parentId);
   }
   const denial =
     pageId && (current || !ancestors.length)
@@ -152,9 +173,7 @@ function resolvePageTarget(portal, target) {
 }
 
 function pageRoleContext(portal, identity) {
-  const roleRecords = (portal.records ?? []).filter(
-    (r) => r.kind === 'webrole' && Number(field(r, 'statecode', 0)) !== 1,
-  );
+  const roleRecords = portalRecordsOfKind(portal, 'webrole').filter(active);
   const roles = new Map(roleRecords.map((r) => [normalize(r.id), r.name]));
   const authenticated = Boolean(identity?.id ?? identity?.contactId ?? identity?.authenticated);
   const memberships = identity.roleSource === 'memberships';
@@ -208,16 +227,36 @@ export function canPreviewUnpublished(portal, identity, previewCookie) {
 
 function outsideWebFileWindow(asset, now) {
   if (!asset) return false;
-  const release = Date.parse(field(asset.metadata, 'releasedate') ?? '');
-  const expiration = Date.parse(field(asset.metadata, 'expirationdate') ?? '');
+  const release = storedInstant(field(asset.metadata, 'releasedate'));
+  const expiration = storedInstant(field(asset.metadata, 'expirationdate'));
   return now < release || now > expiration;
 }
 
-function contentAvailability(portal, asset, page, canPreview, now, diagnostics) {
-  const subject = asset ?? page;
+/** The publishing state of a page or web file; a state that is not exported counts as visible. */
+function publishingStateOf(portal, subject) {
   const stateId = normalize(field(subject.metadata ?? subject, 'publishingstateid'));
   const state = stateId ? (portal.publishingStates ?? []).find((item) => item.id === stateId) : null;
-  const unpublished = Boolean(state && !state.isVisible);
+  return { stateId, state, unpublished: Boolean(state && !state.isVisible) };
+}
+
+/** The Access Denied and Page Not Found pages, which every visitor reads whatever their state. */
+const servicePageIdsOf = (portal) =>
+  new Set(
+    (portal.siteMarkers ?? []).filter((marker) => SERVICE_MARKERS.has(marker.name)).map((marker) => marker.pageId),
+  );
+
+/**
+ * Whether a page is published for visitors without the preview right, in the default website language: the rule
+ * behind pageAccess's LANGUAGE_UNPUBLISHED and PAGE_UNPUBLISHED answers.
+ */
+export function isPublishedPage(portal, page) {
+  if (servicePageIdsOf(portal).has(page.id)) return true;
+  if (portal.language?.published === false) return false;
+  return !publishingStateOf(portal, localizedPortalPage(page, portal.language?.id)).unpublished;
+}
+
+function contentAvailability(portal, asset, page, canPreview, now, diagnostics) {
+  const { stateId, state, unpublished } = publishingStateOf(portal, asset ?? page);
   if (stateId && !state && portal.publishingStates)
     diagnostics.push({
       code: 'PUBLISHING_STATE_UNRESOLVED',
@@ -272,22 +311,47 @@ function contentAvailability(portal, asset, page, canPreview, now, diagnostics) 
  * `options.previewCookie === false` disables preview for a permitted persona.
  * The classic portal defaults to preview when the cookie is absent and the visitor holds the website right.
  */
-export function pageAccess(portal, target, identity = {}, { previewCookie, languageId, now = Date.now() } = {}) {
-  identity ??= {};
-  const { page, asset, pageId, ancestors, denial: identityDenial } = resolvePageTarget(portal, target);
+export function pageAccess(portal, target, identity = {}, options = {}) {
+  return visitorAccess(portal, identity, options).target(target);
+}
+
+/**
+ * The access of one visitor to many pages: { target(page), shortcut(shortcut) } answer what pageAccess and shortcutAccess
+ * answer, reading the visitor's roles and the site's rules once and deciding each target once. It holds for one render or
+ * one answer: a visitor whose roles change, or a reloaded portal, needs a new one.
+ */
+export function visitorAccess(portal, identity = {}, { previewCookie, languageId, now = Date.now() } = {}) {
+  const roleContext = pageRoleContext(portal, identity ?? {});
+  const matchesRoles = roleMatcher(roleContext);
+  const visitor = {
+    ...roleContext,
+    matchesRoles,
+    pages: portalPagesById(portal),
+    rulesByRoot: pageRulesByRoot(portal),
+    servicePageIds: servicePageIdsOf(portal),
+    // Preview Unpublished Entities website access (role-based; anonymous has no roles).
+    canPreview: canPreviewContent(portal, previewCookie, matchesRoles),
+    language: portal.websiteLanguages?.find((item) => item.id === languageId) ?? portal.language,
+    languageId,
+    now,
+  };
+  const decisions = new Map();
+  const access = (target) => {
+    if (!decisions.has(target)) decisions.set(target, decideAccess(portal, target, visitor));
+    return decisions.get(target);
+  };
+  return { target: access, shortcut: (shortcut) => decideShortcut(portal, shortcut, visitor.pages, access) };
+}
+
+function decideAccess(portal, target, visitor) {
+  const { page, asset, pageId, ancestors, denial: identityDenial } = resolvePageTarget(portal, target, visitor.pages);
   // A web file without a parent page is served at its own partial URL and has no page
   // rules; its own publishing state and release dates still apply.
   if (identityDenial) return identityDenial;
-  const { roles, hasRole, anonymousRoles } = pageRoleContext(portal, identity);
-  const matchesRoles = roleMatcher({ roles, hasRole });
+  const { canPreview, language } = visitor;
   const diagnostics = [];
-  const servicePageIds = new Set(
-    (portal.siteMarkers ?? []).filter((marker) => SERVICE_MARKERS.has(marker.name)).map((marker) => marker.pageId),
-  );
-  if (!asset && servicePageIds.has(page.id)) return { allowed: true, status: 200, reason: 'service-page', diagnostics };
-  // Preview Unpublished Entities website access (role-based; anonymous has no roles).
-  const canPreview = canPreviewContent(portal, previewCookie, matchesRoles);
-  const language = portal.websiteLanguages?.find((item) => item.id === languageId) ?? portal.language;
+  if (!asset && visitor.servicePageIds.has(page.id))
+    return { allowed: true, status: 200, reason: 'service-page', diagnostics };
   if (language?.published === false && !canPreview)
     return {
       allowed: false,
@@ -301,12 +365,12 @@ export function pageAccess(portal, target, identity = {}, { previewCookie, langu
         },
       ],
     };
-  const localized = localizedPortalPage(page, languageId);
+  const localized = localizedPortalPage(page, visitor.languageId);
   const {
     stateId,
     denial: contentDenial,
     previewOnly,
-  } = contentAvailability(portal, asset, localized, canPreview, now, diagnostics);
+  } = contentAvailability(portal, asset, localized, canPreview, visitor.now, diagnostics);
   if (contentDenial) return contentDenial;
   // Release/expiration dates apply to web files only.
   let scopePages;
@@ -319,15 +383,7 @@ export function pageAccess(portal, target, identity = {}, { previewCookie, langu
       code: 'PAGE_FILE_WITHOUT_PARENT',
       message: 'The web file has no parent page; no page access rules apply to it.',
     });
-  const rules = collectPageRules(portal, {
-    asset,
-    scopePages,
-    ancestors,
-    roles,
-    anonymousRoles,
-    matchesRoles,
-    diagnostics,
-  });
+  const rules = collectPageRules(visitor, { asset, scopePages, ancestors, diagnostics });
   // Grant Change rules tied to the content's publishing state take precedence.
   const decision = pageRuleDecision(rules, scopePages, stateId, diagnostics) ?? {
     allowed: true,
@@ -344,16 +400,20 @@ export function pageAccess(portal, target, identity = {}, { previewCookie, langu
  * with "Disable Target Validation" the parent page decides, otherwise the target page
  * or web file; an external URL target is readable when target validation applies.
  */
-export function shortcutAccess(portal, shortcut, identity = {}, options) {
-  const parent = portal.pages.find((page) => page.id === shortcut.parentId);
+export function shortcutAccess(portal, shortcut, identity = {}, options = {}) {
+  return visitorAccess(portal, identity, options).shortcut(shortcut);
+}
+
+function decideShortcut(portal, shortcut, pages, access) {
+  const parent = pages.get(shortcut.parentId);
   if (flag(shortcut.disableTargetValidation))
     return parent
-      ? pageAccess(portal, parent, identity, options)
+      ? access(parent)
       : { allowed: false, status: 403, code: 'SHORTCUT_PARENT_UNRESOLVED', diagnostics: [] };
-  const page = shortcut.targetPageId && portal.pages.find((item) => item.id === shortcut.targetPageId);
-  if (page) return pageAccess(portal, page, identity, options);
+  const page = shortcut.targetPageId && pages.get(shortcut.targetPageId);
+  if (page) return access(page);
   const file = shortcut.targetFileId && (portal.webFiles ?? []).find((item) => item.id === shortcut.targetFileId);
-  if (file) return pageAccess(portal, file, identity, options);
+  if (file) return access(file);
   if (shortcut.url && !shortcut.targetPageId && !shortcut.targetFileId)
     return { allowed: true, status: 200, reason: 'external-url', diagnostics: [] };
   return { allowed: false, status: 403, code: 'SHORTCUT_TARGET_UNRESOLVED', diagnostics: [] };

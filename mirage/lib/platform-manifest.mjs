@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { parse } from 'parse5';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { antiXssHtmlEncode } from './liquid-dotnet.mjs';
 
@@ -49,8 +50,10 @@ export const PLATFORM_RESOURCES = Object.freeze([
     id: 'bootstrap-style',
     phase: 'head',
     kinds: ALL,
-    native: "the Head/Bootstrap snippet, the site's bootstrap.min.css content style or /css/bootstrap.min.css",
-    local: 'the same choice (lib/liquid.mjs contentStylesheets); /css/bootstrap.min.css needs a capture',
+    native:
+      "the Head/Bootstrap snippet, the site's bootstrap.min.css content style or /css[/BootstrapV5]/bootstrap.min.css",
+    local:
+      'the same choice (lib/liquid.mjs contentStylesheets); Bootstrap 5.2.2 is included, /css/bootstrap.min.css needs a capture',
     provides: ['Bootstrap styles'],
   },
   {
@@ -83,8 +86,8 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-header',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/client-telemetry{,-wrapper}.bundle-<hash>.js',
-    local: 'the same paths, empty placeholders (telemetry is not simulated)',
-    provides: ['ClientLogWrapper'],
+    local: 'the same paths, preserving the client global used by authored inline handlers',
+    provides: ['window.e'],
   },
   {
     id: 'preform',
@@ -191,7 +194,8 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-footer',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/app[.BootstrapV5].bundle-<hash>.js',
-    local: 'the same path: platform-app-compat.js, entity-grid-compat.js, footer-spacing-compat.js',
+    local:
+      'the same path: platform-app-compat.js, entity-grid-compat.js, footer-overlap-check.js or footer-spacing-compat.js',
     provides: [
       'entity grid, subgrid, lookup and notes runtime',
       'heading announcer',
@@ -648,11 +652,9 @@ export function siteMapPathMarkup(ancestors, title, variant) {
 // Locally each bundle is linked at the same path on the local origin. The asset cache serves
 // captured bytes; otherwise lib/native-services.mjs serves the local equivalent named by
 // `local`. An empty `local` means the bundle has no local equivalent: an empty file is
-// served and a diagnostic is recorded. Bundles marked `capture: false` always use the local
-// equivalent, even when the cache holds captured bytes (the shell capture's policy). Telemetry,
-// the component framework and the controls host would reach hosted services that the local
-// runtime does not simulate. The app bundle's local equivalent carries the grid runtime that
-// lib/native-services.mjs is tested against.
+// served and a diagnostic is recorded. Bundles marked `capture: false` use the local
+// equivalent. A qualified managed editor loads its exact cached PCF framework in sequence
+// outside the platform shell. The app bundle's local equivalent carries the tested grid runtime.
 
 /** The Bootstrap build of the platform bundles: Site/BootstrapV5Enabled = true selects BootstrapV5. */
 export function bootstrapVariant(settings = {}) {
@@ -666,8 +668,12 @@ export function bootstrapVariant(settings = {}) {
 }
 
 const PLATFORM_BUNDLE_ROOT = '/resource/powerappsportal/';
-/** The platform's default Bootstrap stylesheet, linked when the site has no Head/Bootstrap snippet or bootstrap.min.css content style. */
-export const PLATFORM_BOOTSTRAP_STYLESHEET = '<link rel="stylesheet" href="/css/bootstrap.min.css">';
+/**
+ * The path of the platform's own Bootstrap stylesheet, linked when the site has no Head/Bootstrap snippet or active
+ * bootstrap.min.css content style. The Bootstrap 5 path is recorded (2026-12-24, two runs, the web file made inactive).
+ */
+export const platformBootstrapPath = (variant) =>
+  variant === 'BootstrapV5' ? '/css/BootstrapV5/bootstrap.min.css' : '/css/bootstrap.min.css';
 const both = (name) => ({ BootstrapV3: name, BootstrapV5: name });
 const PCF_REASON =
   "The hosted PCF bundle is not included locally. Mirage's standard-control adapter uses exported manifests and declared resources; React and platform-library dependencies require live verification.";
@@ -744,8 +750,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'body-start',
       names: both('dist/client-telemetry.bundle-d490766e4f.js'),
       family: /^dist\/client-telemetry\.bundle-[0-9a-f]+\.js$/i,
-      local: [],
-      reason: TELEMETRY_REASON,
+      local: ['client-telemetry-compat.js'],
     },
     {
       id: 'client-telemetry-wrapper',
@@ -856,7 +861,13 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'after-footer',
       names: { BootstrapV3: 'dist/app.bundle-1e948af604.js', BootstrapV5: 'dist/app.BootstrapV5.bundle-4299f393fc.js' },
       family: /^dist\/app(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.js$/i,
-      local: ['platform-app-compat.js', 'entity-grid-compat.js', 'footer-spacing-compat.js', 'multiselect-compat.js'],
+      local: [
+        'platform-app-compat.js',
+        'entity-grid-compat.js',
+        'footer-overlap-check.js',
+        'footer-spacing-compat.js',
+        'multiselect-compat.js',
+      ],
     },
     {
       id: 'moment-locale',
@@ -888,6 +899,56 @@ export function platformBundleFor(pathname) {
   if (rest === null) return null;
   return PLATFORM_BUNDLES.find((bundle) => bundle.family.test(rest)) ?? null;
 }
+
+const PLATFORM_CDN = 'https://content.powerapps.com';
+const CDN_BUNDLE_PREFIX = PLATFORM_CDN + PLATFORM_BUNDLE_ROOT + 'dist/';
+
+function platformAssetOffset(node, html) {
+  if (node.tagName !== 'script' && node.tagName !== 'link') return null;
+  const key = node.tagName === 'script' ? 'src' : 'href';
+  const location = node.sourceCodeLocation?.startTag?.attrs?.[key];
+  if (!location) return null;
+  const attr = (name) => node.attrs.find((attribute) => attribute.name === name)?.value.trim();
+  const value = attr(key);
+  if (!value?.toLowerCase().startsWith(CDN_BUNDLE_PREFIX)) return null;
+  const bundle = platformBundleFor(value.slice(PLATFORM_CDN.length));
+  if (!bundle || (key === 'src' && bundle.kind !== 'script')) return null;
+  if (key === 'href' && !/(?:^|\s)(?:stylesheet|preload|modulepreload)(?:\s|$)/i.test(attr('rel'))) return null;
+  // Match the literal prefix at the value boundary before dropping bytes from the authored source.
+  const raw = html.slice(location.startOffset, location.endOffset);
+  const unquoted = raw
+    .slice(raw.indexOf('=') + 1)
+    .trimStart()
+    .replace(/^["']/, '')
+    .trimStart();
+  if (!unquoted.toLowerCase().startsWith(CDN_BUNDLE_PREFIX)) return null;
+  return location.endOffset - unquoted.length;
+}
+
+/** Route only asset tags for recognized platform builds through the local bundle dispatcher.
+ * Remove just the origin in the original source so query escaping, script text and CSP hashes survive. */
+export function localizePlatformBundles(html) {
+  if (!html.toLowerCase().includes(CDN_BUNDLE_PREFIX)) return html;
+  const pending = [parse(html, { sourceCodeLocationInfo: true })],
+    offsets = [];
+  while (pending.length) {
+    const node = pending.pop();
+    for (const child of node.childNodes ?? []) pending.push(child);
+    if (node.content) pending.push(node.content);
+    const offset = platformAssetOffset(node, html);
+    if (offset !== null) offsets.push(offset);
+  }
+  const parts = [];
+  let start = 0;
+  for (const offset of offsets.toSorted((a, b) => a - b)) {
+    parts.push(html.slice(start, offset));
+    start = offset + PLATFORM_CDN.length;
+  }
+  return parts.join('') + html.slice(start);
+}
+
+const managedFrameworkIds = new Set(['pcf-dependency', 'pcf', 'pcf-extended']);
+export const isManagedFrameworkBundle = (bundle) => managedFrameworkIds.has(bundle?.id);
 
 const entryPath = (entry) => (typeof entry === 'string' ? entry : (entry?.src ?? entry?.href ?? ''));
 const RESOURCE_MANAGER_PATH = /^\/_portal\/[^/]+\/Resources\/ResourceManager(?:[/?#]|$)/i;
@@ -932,10 +993,24 @@ function platformBundleTag(bundle, path) {
     : `<script${fallback(path, 'script')} src="${escapeAttribute(path)}" type="text/javascript"></script>`;
 }
 
-function platformSlotMarkup(name, pathOf) {
-  return PLATFORM_BUNDLES.filter((bundle) => bundle.slot === name)
+function platformSlotMarkup(name, pathOf, bundleList) {
+  return bundleList
+    .filter((bundle) => bundle.slot === name)
     .map((bundle) => platformBundleTag(bundle, pathOf(bundle)))
     .join('');
+}
+
+function managedFrameworkSlots(profile, captured) {
+  if (profile?.richTextReadiness?.nativeReady !== true || !profile.richTextReadiness.origin) return new Set();
+  const omit = new Set();
+  for (const control of Object.values(profile.managedControls ?? {})) {
+    for (const path of Array.isArray(control?.scripts) ? control.scripts : []) {
+      const bundle = platformBundleFor(path);
+      if (isManagedFrameworkBundle(bundle) && (!captured.has(bundle.id) || captured.get(bundle.id) === path))
+        omit.add(bundle.id);
+    }
+  }
+  return omit;
 }
 
 /**
@@ -963,7 +1038,9 @@ export function platformShell({
   const bootstrapMarkup = capturedBootstrapMarkup(profile, remaining, bootstrap, renderStyles);
   const pathOf = (bundle) =>
     captured.get(bundle.id) ?? `${PLATFORM_BUNDLE_ROOT}${bundle.names[variant] ?? bundle.names.BootstrapV3}`;
-  const slot = (name) => platformSlotMarkup(name, pathOf);
+  const managed = managedFrameworkSlots(profile, captured);
+  const bundles = PLATFORM_BUNDLES.filter((bundle) => !managed.has(bundle.id));
+  const slot = (name) => platformSlotMarkup(name, pathOf, bundles);
   const site = String(websiteId ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
@@ -972,7 +1049,7 @@ export function platformShell({
     : '';
   return {
     variant,
-    bundles: PLATFORM_BUNDLES.map((bundle) => ({
+    bundles: bundles.map((bundle) => ({
       id: bundle.id,
       kind: bundle.kind,
       slot: bundle.slot,

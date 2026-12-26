@@ -8,7 +8,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
-import { createFixture, tempDirSync } from './fixture.mjs';
+import { createFixture, loopbackServer, tempDirSync } from './fixture.mjs';
 import { AGENT_ACTIONS } from '../lense/commands/agent.mjs';
 import { boundedCommand, COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { operationBudget, countOperations } from './helpers/operation-budget.mjs';
@@ -22,7 +22,7 @@ after(() => fs.rmSync(cwd, { recursive: true, force: true }));
 const run = (t, ...args) => boundedCommand(t, process.execPath, [cli, ...args], { cwd, env, maxBuffer: 64 << 20 });
 // Each executing command has its own hang guard. A finite batch may wait for
 // process slots longer than a single command without losing any cases.
-const COMMAND_COUNTS = { offline: 11, codes: 7, selectors: 12, failures: 11 };
+const COMMAND_COUNTS = { offline: 14, codes: 7, selectors: 12, failures: 11 };
 const commandBatch = (commands) => ({ timeout: operationBudget(commands, COMMAND_HANG_GUARD_MS) });
 
 test('every bounded agent action has a documented reference section', () => {
@@ -31,7 +31,7 @@ test('every bounded agent action has a documented reference section', () => {
 });
 
 test(
-  'offline JSON envelopes disclose map writes, support no-write, and diagnose all lost settings in doctor',
+  'CLI reports map writes, lost settings and successful loopback status in the expected streams',
   commandBatch(COMMAND_COUNTS.offline),
   async (t) => {
     const invoke = countOperations(t, COMMAND_COUNTS.offline, (...args) => run(t, ...args));
@@ -40,11 +40,15 @@ test(
     const work = tempDirSync('paqvilo-offline-envelopes-');
     ownedFixture(t).remove(() => fs.rmSync(work, { recursive: true, force: true }));
     const config = path.join(work, 'catalogue.yml');
+    const origin = await loopbackServer(t, async (req, res) => {
+      if (req.url === '/scripts/app.js') res.end(await fs.promises.readFile(fx.file('web-files/app.js')));
+      else res.writeHead(404).end();
+    });
     fs.writeFileSync(
       config,
       YAML.stringify({
         sourceRoot: fx.dir,
-        sites: { sample: { source: '.', environments: { local: 'http://127.0.0.1:8787' } } },
+        sites: { sample: { source: '.', environments: { local: origin } } },
       }),
     );
     fx.write(
@@ -66,7 +70,13 @@ test(
       ...limits.map((value) => invoke('lense', 'resources', '--config', config, '--json', '--limit', value)),
     ]);
     for (const [index, [command]] of commands.entries()) {
+      assert.equal(results[index].status, 0, command + ' ' + results[index].stderr);
+      assert.equal(results[index].stderr, '', command);
       const report = JSON.parse(results[index].stdout);
+      assert.equal(report.schemaVersion, 1, command);
+      assert.equal(report.command, command);
+      assert.equal(report.ok, true, command);
+      assert.equal(report.offline, command !== 'status', command);
       for (const key of ['schemaVersion', 'command', 'ok', 'offline', 'writesFiles', 'errors'])
         assert.ok(Object.hasOwn(report, key), command + ' ' + key);
       assert.ok(
@@ -74,8 +84,16 @@ test(
         command,
       );
       if (command === 'map') {
+        assert.ok(report.webFiles.some((file) => file.url === '/scripts/app.js' && file.overridden));
         assert.deepEqual(report.writesFiles, []);
         assert.ok(!fs.existsSync(path.join(work, '.paqvilo', 'mapping-sample-local.json')));
+      }
+      if (command === 'status') {
+        assert.deepEqual(report.errors, []);
+        assert.deepEqual(Object.fromEntries(report.results.map((row) => [row.url, row.state])), {
+          '/scripts/app.js': 'same',
+          '/Logo.svg': 'not online (local only)',
+        });
       }
       if (command === 'doctor') {
         assert.equal(report.reports[0].sourceDiagnostics.length, 2);
@@ -88,7 +106,24 @@ test(
     const messages = results.slice(commands.length + 1).map((result) => JSON.parse(result.stdout).error.message);
     assert.equal(new Set(messages).size, 1);
     assert.match(messages[0], /integer from 1 to 500/);
-    const written = JSON.parse((await invoke('lense', 'map', '--config', config, '--json')).stdout);
+    const [mapped, compared, resources] = await Promise.all([
+      invoke('lense', 'map', '--config', config, '--no-write'),
+      invoke('lense', 'status', '--config', config),
+      invoke('lense', 'resources', '--config', config, '--kind', 'page-js'),
+    ]);
+    for (const result of [mapped, compared, resources]) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+    }
+    assert.match(mapped.stdout, /\/scripts\/app\.js\s+web-files\/app\.js/);
+    assert.match(compared.stdout, /NOT ONLINE \(LOCAL ONLY\) \(1\)\s+\/Logo\.svg/);
+    assert.match(resources.stdout, /^sample @ local: 2 matching resources \(offline\)$/m);
+    assert.ok(!fs.existsSync(path.join(work, '.paqvilo', 'mapping-sample-local.json')));
+    const saved = await invoke('lense', 'map', '--config', config, '--json');
+    assert.equal(saved.status, 0, saved.stderr);
+    assert.equal(saved.stderr, '');
+    const written = JSON.parse(saved.stdout);
+    assert.equal(written.ok, true);
     assert.equal(written.writesFiles.length, 2);
     assert.ok(written.writesFiles.every((file) => fs.existsSync(file)));
   },

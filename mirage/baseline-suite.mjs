@@ -1,11 +1,14 @@
-import { isEntryPoint } from '../lense/entry-point.mjs';
+import { printableText } from '../lense/printable.mjs';
+import { reportResult, unknownNameError } from '../lense/cli-contract.mjs';
+import { startedAsProgram } from './cli-output.mjs';
 import {
   validateScenarioId,
   validateCaptureLabel,
   boundedScenarioDirectory,
   ensureCaptureDestination,
 } from './baseline-paths.mjs';
-import { assertToolOptions, mirageToolHelp, toolArguments } from './tool-registry.mjs';
+import { assertToolOptions, mirageToolUsage, toolArguments } from './tool-registry.mjs';
+import { nameChoices } from './lib/close-matches.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
 /**
  * Baseline suite: capture every scenario of a matrix on one side into deterministic evidence
@@ -27,8 +30,9 @@ import fs from 'node:fs/promises';
 import { loopbackFetch } from './lib/dataverse-webhooks.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { selectedPluginSettings } from './lib/source-state.mjs';
 import http from 'node:http';
-import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
+import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -85,7 +89,9 @@ function validateScenarioDefinition(scenario, personas, ids) {
   ids.add(scenario.id);
   if (!Array.isArray(scenario.steps) || !scenario.steps.length) throw new Error(`Scenario ${scenario.id} needs steps.`);
   if (scenario.persona && !personas?.[scenario.persona])
-    throw new Error(`Scenario ${scenario.id} uses unknown persona ${scenario.persona}.`);
+    throw new Error(
+      `Scenario ${scenario.id} uses unknown persona ${scenario.persona}. ${nameChoices(scenario.persona, Object.keys(personas ?? {}), 'personas')}`,
+    );
   if (scenario.compareScreenshot !== undefined && typeof scenario.compareScreenshot !== 'boolean')
     throw new Error(`Scenario ${scenario.id} compareScreenshot must be a Boolean.`);
 }
@@ -561,7 +567,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
   let catalogue = null;
   if (site) {
     const { loadConfig } = await import('../lense/config.mjs');
-    catalogue = await loadConfig({ site, env, config });
+    catalogue = await loadConfig({ site, env, config, source });
   }
   const sourceDir = path.resolve(source ?? catalogue?.sourceDir);
   const siteMirage = catalogue?.mirageConfig ?? null;
@@ -580,6 +586,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     dataPacks: siteMirage?.dataPacks ?? [],
     baselineState: state ? path.resolve(state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
+    ...selectedPluginSettings(siteMirage),
     ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
     preset,
     origin: matrix.origin ?? 'https://baseline.invalid',
@@ -649,7 +656,10 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     url: owned.url,
     async persona(name) {
       const persona = matrix.personas?.[name];
-      if (!persona) throw new Error(`Unknown persona ${name}`);
+      if (!persona)
+        throw new Error(
+          `Unknown persona ${name}. ${nameChoices(name, Object.keys(matrix.personas ?? {}), 'personas')}`,
+        );
       if (persona.anonymous) {
         await identity.restore();
         return;
@@ -878,7 +888,7 @@ function uncertainMutatingHook(error) {
 /** A capture names its side. The live side also names its scenarios: an explicit --only selection or --all-scenarios. */
 function assertCaptureSelection(values) {
   if (!['live', 'mirage'].includes(values.side))
-    throw new Error(`--side must be live or mirage.\n${mirageToolHelp('baseline-suite')}`.trimEnd());
+    throw new Error(`--side must be live or mirage.\n${mirageToolUsage('baseline-suite')}`);
   if (values.side === 'live' && !values.only && !values['all-scenarios'])
     throw new Error(
       'A live capture needs --only IDS|@FILE to name its scenarios, or --all-scenarios to capture every scenario of the matrix.',
@@ -897,11 +907,14 @@ async function main() {
     allowPositionals: true,
   });
   const action = positionals[0];
-  if (action !== undefined && !['capture', 'compare'].includes(action))
-    throw new Error(
-      `Unknown baseline-suite action "${action}"; use capture or compare. Run paqvilo mirage baseline-suite --help for options.`,
-    );
-  if (positionals.length !== 1) throw new Error(mirageToolHelp('baseline-suite').trimEnd());
+  if (action !== undefined && !TOOL_ACTIONS['baseline-suite'].includes(action))
+    throw unknownNameError(`Unknown baseline-suite action "${action}"; use capture or compare.`, {
+      kind: 'action',
+      name: action,
+      names: TOOL_ACTIONS['baseline-suite'],
+      next: ' Run paqvilo mirage baseline-suite --help for options.',
+    });
+  if (positionals.length !== 1) throw new Error(mirageToolUsage('baseline-suite'));
   assertToolOptions('baseline-suite', values, [], { paths: false });
   if (action === 'capture') assertCaptureSelection(values);
   assertToolPaths('baseline-suite', values);
@@ -936,7 +949,7 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
   });
   if (values.side === 'mirage' && !values.source && !values.site)
     throw new Error(
-      `A mirage capture needs the portal source: --source DIR or --config FILE --site ID.\n${mirageToolHelp('baseline-suite')}`.trimEnd(),
+      `A mirage capture needs the portal source: --source DIR or --config FILE --site ID.\n${mirageToolUsage('baseline-suite')}`,
     );
   let side;
   if (values.side === 'live') {
@@ -994,9 +1007,13 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
     path.join(outDir, `run-${label}-${startedAt.replaceAll(':', '')}.json`),
     JSON.stringify(run, null, 2),
   );
-  console.log(JSON.stringify({ run: path.join(outDir, `run-${label}.json`), totals: run.totals }));
   if (run.totals.error) process.exitCode = 2;
   else process.exitCode = run.totals.failed || run.totals.blockedWrites ? 1 : 0;
+  console.log(
+    JSON.stringify(
+      reportResult({ run: path.join(outDir, `run-${label}.json`), totals: run.totals }, process.exitCode === 0),
+    ),
+  );
 }
 
 async function runCompareAction({ action, values, matrix, outDir, only }) {
@@ -1052,19 +1069,18 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
   await ensureCaptureDestination(outDir, outDir, { files: ['report.json', 'summary.md'] });
   await fs.writeFile(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
   await fs.writeFile(path.join(outDir, 'summary.md'), summaryMarkdown(report));
-  console.log(
-    JSON.stringify({
-      report: path.join(outDir, 'report.json'),
-      totals: report.totals,
-      topSignatures: report.bySignature.slice(0, 10),
-    }),
-  );
   process.exitCode = report.totals.fail || report.totals.error ? 1 : 0;
+  const written = {
+    report: path.join(outDir, 'report.json'),
+    totals: report.totals,
+    topSignatures: report.bySignature.slice(0, 10),
+  };
+  console.log(JSON.stringify(reportResult(written, process.exitCode === 0)));
 }
 
-if (isEntryPoint(import.meta.url)) {
+if (startedAsProgram(import.meta.url)) {
   /* NOSONAR: module-level promise chain must not block evaluation */ main().catch((error) => {
-    console.error(error.message);
+    console.error(printableText(error.message));
     process.exitCode = 1;
   });
 }

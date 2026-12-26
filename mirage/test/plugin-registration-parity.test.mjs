@@ -218,7 +218,7 @@ test('the platform message catalogue carries the native ids, flags and none filt
   assert.equal(f.message('AddMembers').isprivate, false);
 });
 
-// @test-kind observation: native and native-r2 _steps.json carry global Recorder steps on AddMembers (accepted); the team-filtered acceptance follows the native-filters-2.json team AddMembers filter (allowed); the local sdkmessage id of AddMembers is not recorded
+// @test-kind observation: native and native-r2 _steps.json carry global Recorder steps on AddMembers (accepted); the team-filtered acceptance follows the native-filters-2.json team AddMembers filter (allowed); the recorded sdkmessage id of AddMembers is asserted in sdk-message-rows.test.mjs
 test('global and team-filtered AddMembers steps register; an unknown message refuses', async (t) => {
   const f = await fixture(t, { team: { logicalName: 'team', entitySet: 'teams', idColumn: 'teamid', fields: {} } });
   assert.equal((await f.register('AddMembers')).status, 201);

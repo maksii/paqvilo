@@ -29,7 +29,15 @@ for (const command of MIRAGE_CORE_COMMANDS)
     assert.equal(help.code, 0, help.stderr);
     assert.match(help.stdout, new RegExp(`^paqvilo mirage ${command}: `));
     assert.doesNotMatch(help.stdout, /Power Pages local mirage/, 'not the generic help');
-    assert.deepEqual(optionsIn(help.stdout), [...MIRAGE_COMMAND_OPTIONS[command], 'help'].sort());
+    // --json beside --help is accepted everywhere; a command without a JSON result lists it for its help only.
+    assert.deepEqual(optionsIn(help.stdout), [...new Set([...MIRAGE_COMMAND_OPTIONS[command], 'help', 'json'])].sort());
+    const json = await mirage([command, '--help', '--json']);
+    assert.deepEqual(JSON.parse(json.stdout), {
+      schemaVersion: 1,
+      command: 'help',
+      ok: true,
+      usage: help.stdout.replace(/\n$/, ''),
+    });
     // Every listed option is accepted: an unlisted one is refused by the same parser.
     const refused = await mirage([command, '--invented-option']);
     assert.notEqual(refused.code, 0);
@@ -65,10 +73,15 @@ test('mirage data --help says what each data option does in generate and scaffol
     );
     assert.doesNotMatch(help.stdout, /Report file/);
     assert.match(help.stdout, /^ {2}--state FILE {2}Runtime state file \(data generate and scaffold read it/m);
-    for (const option of ['pack', 'count', 'materialize-persona-memberships'])
-      assert.match(help.stdout, new RegExp(`^  --${option}\\b.*\\(generate only`, 'm'), option);
-    assert.match(help.stdout, /^ {2}--rows N {2}.*\(scaffold only\)/m);
+    // Each action leaves out the options it refuses; mirage data --help marks them.
+    for (const option of ['pack', 'pack-module', 'count', 'materialize-persona-memberships'])
+      assert.equal(optionsIn(help.stdout).includes(option), action === 'generate', option);
+    assert.equal(optionsIn(help.stdout).includes('rows'), action === 'scaffold');
   }
+  const both = await mirage(['data', '--help']);
+  for (const option of ['pack', 'count', 'materialize-persona-memberships'])
+    assert.match(both.stdout, new RegExp(`^  --${option}\\b.*\\(generate only`, 'm'), option);
+  assert.match(both.stdout, /^ {2}--rows N {2}.*\(scaffold only\)/m);
 });
 
 test('mirage data --help marks --profile optional: both actions have a default profile', async () => {
@@ -80,7 +93,13 @@ test('mirage data --help marks --profile optional: both actions have a default p
 test('baseline-suite help names --live and --mirage values as capture labels, not directories', async () => {
   const { mirageToolHelp } = await import('../tool-registry.mjs');
   const help = mirageToolHelp('baseline-suite');
-  assert.match(help, /\[--live LABEL\] \[--mirage LABEL\]/);
   assert.doesNotMatch(help, /--(?:live|mirage) DIR/);
-  assert.match(help, /LABEL: the label a capture was saved under; compare reads live and mirage by default/);
+  for (const side of ['live', 'mirage'])
+    assert.match(
+      help,
+      new RegExp(
+        `^  --${side} LABEL  compare: the label a ${side} capture was saved under \\(default: ${side}\\)`,
+        'm',
+      ),
+    );
 });

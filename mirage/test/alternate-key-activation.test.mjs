@@ -1,9 +1,19 @@
+// @test-kind unproven: local model of alternate key index jobs (activation, failure, reactivation); tests that cite a live recording override this per test
 // Alternate key index jobs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { startAdminApi } from './support/web-api.mjs';
 import { failDuplicateSeededKeys } from '../lib/dataverse-metadata-tables.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 const label = (text) => ({ LocalizedLabels: [{ Label: text, LanguageCode: 1033 }] });
 const column = (schema, extra = {}) => ({
@@ -72,6 +82,7 @@ const status = async (host) =>
   (await host.request('GET', "/EntityDefinitions(LogicalName='fx_dupe')/Keys?$select=LogicalName,EntityKeyIndexStatus"))
     .json.value[0].EntityKeyIndexStatus;
 
+// @test-kind observation: live cov6-operations 1797653526063 r6-key-index-job-read.failed: the job is named after the table display name and carries the service's failure texts and code
 test('creating a key over duplicate values ends Failed with a failed index job that names the duplicates', async (t) => {
   const host = await server(t);
   // Collation equality: 'a' and 'A ' are not duplicates of each other, 'A' and 'a' are.
@@ -80,8 +91,12 @@ test('creating a key over duplicate values ends Failed with a failed index job t
   const { job } = await settled(host);
   assert.equal(await status(host), 'Failed');
   assert.equal(job.statuscode, 31);
-  assert.equal(job.name, 'Create index for fx_CodeKey for table fx_dupe');
-  assert.match(job.message, /fx_code: \(A\)/);
+  assert.equal(job.name, 'Create index for fx_CodeKey for entity Dupe');
+  assert.equal(
+    job.friendlymessage,
+    "Index creation failed for Entity Key 'fx_CodeKey' on Entity 'fx_dupe' due to duplicate key records found in the database for the selected columns: 'fx_code'.",
+  );
+  assert.equal(job.errorcode, -2147204784);
 });
 
 test('a Failed key neither resolves a key segment nor enforces uniqueness', async (t) => {
@@ -201,9 +216,15 @@ test('an imported key over existing duplicate rows is Failed', async (t) => {
   await createKey(src, H);
   const second = await exportOf();
   const dst = await server(t);
-  assert.equal((await dst.request('POST', '/ImportSolution', { CustomizationFile: first })).status, 204);
+  assert.equal(
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: first })).status,
+    204,
+  );
   for (const code of ['A', 'A']) await dst.request('POST', '/fx_dupes', { fx_name: code, fx_code: code });
-  assert.equal((await dst.request('POST', '/ImportSolution', { CustomizationFile: second })).status, 204);
+  assert.equal(
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: second })).status,
+    204,
+  );
   await settled(dst);
   assert.equal(await status(dst), 'Failed');
 });

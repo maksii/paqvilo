@@ -72,10 +72,14 @@ test('only findings the working tree adds are reported, NOSONAR lines excepted, 
       '',
     ].join('\n'),
   );
-  write('lib/fresh.mjs', 'export const fresh = isNaN(5);\nPromise.resolve(6);\n');
+  write(
+    'lib/fresh.mjs',
+    'export const fresh = isNaN(5);\nPromise.resolve(6);\nexport const code = text => text.charCodeAt(0);\nexport const point = text => text.codePointAt(0);\n',
+  );
   const untracked = [
     'lib/fresh.mjs:1 unicorn/prefer-number-properties',
     'lib/fresh.mjs:2 @typescript-eslint/no-floating-promises',
+    'lib/fresh.mjs:3 unicorn/prefer-code-point',
   ];
 
   // Both scans only read the fixture repository, so they run concurrently.
@@ -159,7 +163,7 @@ test('a test that asserts only through an arrow-function helper is reported, as 
   assert.deepEqual(await reported('HEAD', 1), ['test/helper.test.mjs:4 sonarjs/assertions-in-tests']);
 });
 
-test('sources are checked by the sonarjs rules that need type information and by the parameter limit', async (t) => {
+test('sources are checked by the sonarjs rules that need type information by the parameter limit and by the rule against an if alone in an else', async (t) => {
   const { write, commit, reported } = gitFixture(t);
   write('README.md', 'Fixture\n');
   commit('base');
@@ -169,6 +173,13 @@ test('sources are checked by the sonarjs rules that need type information and by
       'export const total = [1, 2].reduce((sum, value) => sum + value);',
       'export const seven = (a, b, c, d, e, f, g) => [a, b, c, d, e, f, g];',
       'export const eight = (a, b, c, d, e, f, g, h) => [a, b, c, d, e, f, g, h];',
+      'export function sign(value) {',
+      '  if (value > 0) return 1;',
+      '  else {',
+      '    if (value < 0) return -1;',
+      '  }',
+      '  return 0;',
+      '}',
       '',
     ].join('\n'),
   );
@@ -176,6 +187,7 @@ test('sources are checked by the sonarjs rules that need type information and by
   assert.deepEqual(await reported('HEAD', 1), [
     'lib/typed.mjs:1 sonarjs/reduce-initial-value',
     'lib/typed.mjs:3 max-params',
+    'lib/typed.mjs:7 no-lonely-if',
   ]);
 });
 
@@ -205,4 +217,50 @@ test('a bare typeof of window, self or global in a source is reported; globalThi
   );
 
   assert.deepEqual(await reported('HEAD', 2), ['lib/page.mjs:1 no-restricted-syntax']);
+});
+
+// @test-kind tooling: the S7721, S7737, S7754 and S6557 counterparts report sources as the hosted server reported them
+test('a nested declaration that needs nothing of its scope, an object default, find as a test and a prefix regex are reported in sources', async (t) => {
+  const { write, commit, reported } = gitFixture(t);
+  write('README.md', 'Fixture\n');
+  commit('base');
+  const source = [
+    'export function outer(items, text) {',
+    '  function alone(value) {',
+    '    return value + 1;',
+    '  }',
+    '  const arrow = (value) => value * 2;',
+    '  function uses() {',
+    '    return items.length;',
+    '  }',
+    '  return [alone(1), arrow(2), uses()];',
+    '}',
+    'export function options(details = { nosniff: false }, empty = {}) {',
+    '  return [details, empty];',
+    '}',
+    'export const has = (items) => (items.find((item) => item > 1) ? 1 : 0);',
+    'export const prefixed = (text) => /^mscrm\\./.test(String(text));',
+    'export const thenable = (value) => ({ then: value });',
+    '',
+  ].join('\n');
+  write('lib/scopes.mjs', source);
+  // The same lines in a test file are left to the test-scope rules.
+  write(
+    'test/scopes.test.mjs',
+    [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      source,
+      "test('scopes', () => assert.equal(outer([], '').length, 3));",
+      '',
+    ].join('\n'),
+  );
+
+  assert.deepEqual(await reported('HEAD', 2), [
+    'lib/scopes.mjs:2 unicorn/consistent-function-scoping',
+    'lib/scopes.mjs:11 unicorn/no-object-as-default-parameter',
+    'lib/scopes.mjs:14 unicorn/prefer-array-some',
+    'lib/scopes.mjs:15 @typescript-eslint/prefer-string-starts-ends-with',
+    'lib/scopes.mjs:16 unicorn/no-thenable',
+  ]);
 });

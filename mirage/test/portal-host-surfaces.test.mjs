@@ -135,6 +135,8 @@ const LOGIC = `async function get(){ const out = {};
   out.bound = JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_items(${ITEM})/Microsoft.Dynamics.CRM.x_Bound', ''));
   out.cloud = JSON.parse(await Server.Connector.HttpClient.GetAsync('https://api.example.test/x', {}));
   return JSON.stringify(out); }`;
+// A hosted site also asks for a create grant before a bound POST (sl-dec21), so a test of the read grant holds this one.
+const CREATE_ONLY = [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['create'] }];
 async function serverLogicHost(
   t,
   {
@@ -160,7 +162,7 @@ async function serverLogicHost(
     initial: {
       permissions: [
         ...(itemRead
-          ? [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['read'] }]
+          ? [{ id: 'item', entity: 'x_item', scope: 'global', roles: ['Member'], operations: ['read', 'create'] }]
           : []),
         ...permissions,
       ],
@@ -199,21 +201,25 @@ test('ServerLogic/Enabled false refuses server logic by name with SERVER_LOGIC_D
     expectedStatus: 403,
   });
   assert.equal(status, 403);
-  assert.equal(body.error.code, 'ServerLogicDisabled');
+  assert.equal(body.error, 'Server logic is disabled for this site (ServerLogic/Enabled).');
   assert.ok(codes.includes('SERVER_LOGIC_DISABLED'));
 });
 
 test('ServerLogic/AllowedDomains applies to the original HttpClient host before any rewrite', async (t) => {
   const { data, codes } = await serverLogicHost(t, {
-    settings: [['ServerLogic/AllowedDomains', 'allowed.example.test']],
+    settings: [
+      ['ServerLogic/AllowedDomains', 'allowed.example.test'],
+      ['ServerLogic/AllowNetworkingToAllDomains', 'false'],
+    ],
   });
-  assert.equal(data.cloud.StatusCode, 403);
+  assert.equal(data.cloud.StatusCode, 0);
+  assert.match(data.cloud.ServerErrorMessage, /'https:\/\/api\.example\.test\/x' is not allowed$/);
   assert.ok(codes.includes('SERVER_LOGIC_HTTP_DOMAIN_BLOCKED'));
   assert.equal(codes.includes('SERVER_LOGIC_HTTP_REFUSED'), false);
 });
 
 test("InvokeCustomApi runs as the portal application user and needs the caller's table-permission read on the bound row", async (t) => {
-  const denied = await serverLogicHost(t);
+  const denied = await serverLogicHost(t, { permissions: CREATE_ONLY });
   assert.equal(denied.data.bound.StatusCode, 403);
   const allowed = await serverLogicHost(t, { itemRead: true });
   assert.equal(allowed.data.bound.StatusCode, 204, JSON.stringify(allowed.data.bound));
@@ -237,7 +243,7 @@ test("InvokeCustomApi runs as the portal application user and needs the caller's
 test('the site application user is provisioned before exported server logic runs', async (t) => {
   const { data } = await serverLogicHost(t, {
     logic:
-      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '?$select=fullname'); }",
+      "function get(){ return Server.Connector.Dataverse.RetrieveMultipleRecords('systemusers', '$select=fullname'); }",
     permissions: [{ id: 'users', entity: 'systemuser', scope: 'global', roles: ['Member'], operations: ['read'] }],
   });
   assert.equal(data.StatusCode, 200, JSON.stringify(data));
@@ -270,7 +276,11 @@ test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported co
   const { status, body } = await serverLogicHost(t, {
     settings: [['ServerLogic/TimeoutInSeconds', '1']],
     logic: 'function get(){ for(;;){} }',
-    options: { serverLogicTimeoutMs: 10_000 },
+    options: {
+      serverLogicTimeoutMs: 10_000,
+      // Only the local response mode names the bound it applied.
+      observed: { serverLogicResponse: 'local' },
+    },
     expectedStatus: null,
   });
   assert.equal(status, 500, JSON.stringify(body));
@@ -279,6 +289,32 @@ test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported co
     message:
       'Server logic exceeded its time limit of 1000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).',
   });
+});
+
+// @test-kind contract: observed hosted timeouts may shorten the site deadline, never raise it or change local mode.
+test('the hosted deadline follows a recorded cap and validates its optional flow boundary', async (t) => {
+  const { observedConfig } = await import('../lib/project-config.mjs');
+  const observed = { serverLogicResponse: 'hosted', evidence: 'Invented site with an observed cap' };
+  for (const serverLogicTimeout of [
+    null,
+    {},
+    { seconds: 0 },
+    { seconds: 241 },
+    { seconds: 1.5 },
+    { seconds: 2, flowPayloadBytes: -1 },
+    { seconds: 10, extra: true },
+  ]) {
+    assert.throws(() => observedConfig({ ...observed, serverLogicTimeout }), /serverLogicTimeout/);
+  }
+  const result = await serverLogicHost(t, {
+    settings: [['ServerLogic/TimeoutInSeconds', '240']],
+    logic: "function get(){ return '{}'; }",
+    options: { serverLogicTimeoutMs: 5000, observed: { ...observed, serverLogicTimeout: { seconds: 120 } } },
+  });
+  assert.match(
+    result.sim.state().diagnostics.find((entry) => entry.code === 'SERVER_LOGIC_TIMEOUT_LOCAL').message,
+    /120 s/,
+  );
 });
 
 // @test-kind contract: createSimulator refuses a serverLogicTimeoutMs that is not a finite number greater than 0
@@ -305,7 +341,8 @@ test('under enhanced authorization InvokeCustomApi runs as the mapped site user 
   };
   const logic = `function get(){ return JSON.stringify({ gated: JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_Gated', '{}')), bound: JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post', 'x_items(${ITEM})/Microsoft.Dynamics.CRM.x_Bound', '')) }); }`;
   const run = async (authorization, itemRead) => {
-    const { data } = await serverLogicHost(t, { authorization, itemRead, files, logic });
+    const permissions = itemRead ? [] : CREATE_ONLY;
+    const { data } = await serverLogicHost(t, { authorization, itemRead, files, logic, permissions });
     return [data.gated.StatusCode, data.bound.StatusCode];
   };
   const [standardGated] = await run(0, true);
@@ -335,4 +372,48 @@ test('a modern list with actions the local list does not serve is a blocking mod
   );
   assert.deepEqual(unserved.requirement, { id: 'portal:modern-list/Items', status: 'unsupported', level: 'contract' });
   assert.deepEqual(unserved.items, ['CrmEntityFormView-AssociateAction']);
+});
+
+// @test-kind observation: demo sl-dec21 repeated Custom API calls, 2026-12-21. Existing target with no table grant, absent target, unknown API and collection action.
+test('hosted Server Logic returns the portal connector errors for bound and unknown actions', async (t) => {
+  const { data } = await serverLogicHost(t, {
+    options: {
+      observed: {
+        serverLogicResponse: 'hosted',
+        serverLogicCollectionActionErrors: ['x_Group'],
+        evidence: 'Synthetic example reproducing sl-dec21 actions',
+      },
+    },
+    files: {
+      'solution/customapis/x_Group/customapi.xml':
+        '<customapi uniquename="x_Group"><bindingtype>2</bindingtype><boundentitylogicalname>x_item</boundentitylogicalname><isfunction>0</isfunction><name>x_Group</name></customapi>',
+      'solution/customapis/x_Other/customapi.xml':
+        '<customapi uniquename="x_Other"><bindingtype>2</bindingtype><boundentitylogicalname>x_item</boundentitylogicalname><isfunction>0</isfunction><name>x_Other</name></customapi>',
+    },
+    logic: `function get(){
+ const action=path=>JSON.parse(Server.Connector.Dataverse.InvokeCustomApi('post',path,'{}'));
+ return JSON.stringify({
+   denied:action('x_items(${ITEM})/Microsoft.Dynamics.CRM.x_Bound'),
+   absent:action('x_items(00000000-0000-4000-8000-000000000055)/Microsoft.Dynamics.CRM.x_Bound'),
+   missing:action('x_Missing'),
+   group:action('x_items/Microsoft.Dynamics.CRM.x_Group'),
+   other:action('x_items/Microsoft.Dynamics.CRM.x_Other')
+ });
+ }`,
+  });
+  for (const [item, status, code] of [
+    [data.denied, 403, '90040103'],
+    [data.absent, 404, '9004010D'],
+    [data.missing, 400, '9004010A'],
+  ]) {
+    assert.equal(item.StatusCode, status);
+    assert.equal(item.ServerError, true);
+    assert.equal(item.Body, null);
+    assert.equal(JSON.parse(item.ReasonPhrase).error.code, code);
+  }
+  assert.equal(JSON.parse(data.denied.ReasonPhrase).error.innererror.type, 'EntityPermissionCreateIsMissing');
+  assert.equal(data.group.StatusCode, 500);
+  assert.equal(data.group.ReasonPhrase, 'Internal Server Error');
+  assert.equal(data.group.IsSuccessStatusCode, false);
+  assert.equal(data.other.StatusCode, 204);
 });

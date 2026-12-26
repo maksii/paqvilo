@@ -1,17 +1,18 @@
 import { decodeClrMessage, hostExitFailure, hostStartFailure, hostStderr } from './plugin-clr-protocol.mjs';
 import { SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
+import { reportHostProcessExit, reportWorkerFailure, send } from './plugin-clr-worker-monitor.mjs';
 // The long-lived host of one prepared runtime. Several invocations may be in flight (a nested Execute enters while its
 // caller waits in an SDK call); every line carries its invocation id. A failing host fails every in-flight invocation.
 import { workerData } from 'node:worker_threads';
 import { spawn } from 'node:child_process';
 import readline from 'node:readline';
 import { clrHostCommand, clrHostEnvironment, clrToolchain, removeClrHostLeftovers } from './clr-toolchain.mjs';
-const { port, signal, executable, launcher, parentProcessId, label } = workerData,
-  flags = new Int32Array(signal);
+const { port, executable, launcher, parentProcessId, label } = workerData;
 // The timer of each invocation in flight, by id; before the host is ready, the function that starts it.
 const active = new Map();
 let closed = false,
   ready = false,
+  answered = false,
   child,
   hostLauncher;
 try {
@@ -30,14 +31,9 @@ try {
   });
 } catch (error) {
   // A start the system refuses outright throws here: no process exists, and the pool learns at once that it is gone.
-  send({ kind: 'host-exited', hostExitCode: null });
+  reportWorkerFailure(error);
   reportHostProcessExit(null);
   throw error;
-}
-function send(message) {
-  port.postMessage(message);
-  Atomics.store(flags, 0, 1);
-  Atomics.notify(flags, 0);
 }
 const crash = {
   kind: 'failure',
@@ -51,17 +47,18 @@ function stop(message, owner = null) {
   for (const timer of active.values()) if (typeof timer !== 'function') clearTimeout(timer);
   child.kill();
   if (message) for (const id of active.keys()) send({ ...(owner && id !== owner ? crash : message), invocationId: id });
-  // Session-level: the host is gone for the pool even when no invocation was in flight.
-  send({ kind: 'host-exited', hostExitCode: child.exitCode });
-}
-// The child's own exit is the host's real exit: the port closes only after it is reported, and then the worker ends.
-function reportHostProcessExit(code) {
-  send({ kind: 'host-process-exited', hostExitCode: code });
-  port.close();
+  // Session-level: the host is gone for the pool even when no invocation was in flight. An invocation that arrives after a host
+  // that never got ready, and never answered, learns from it why.
+  send({
+    kind: 'host-exited',
+    hostExitCode: child.exitCode,
+    ...(message && !ready && !answered ? { startFailure: message } : {}),
+  });
 }
 child.on('spawn', () => send({ kind: 'owned-child', pid: child.pid }));
-child.on('error', () => {
-  stop({ kind: 'failure', code: 'LocalPluginHostUnavailable', message: 'Owned pooled CLR host could not start.' });
+child.on('error', (error) => {
+  reportWorkerFailure(error);
+  stop();
   // A child that never started emits no exit event.
   if (child.pid === undefined) reportHostProcessExit(null);
 });
@@ -96,18 +93,19 @@ readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line'
   // A late line of a completed invocation (a thread it left running) has no receiver.
   if (!active.has(message.invocationId)) return;
   if (['result', 'failure'].includes(message.kind)) {
+    answered = true;
     clearTimeout(active.get(message.invocationId));
     active.delete(message.invocationId);
   }
   send(message);
 });
-const isInvocation = ({ invocationId, timeout, input }) =>
+const isInvocation = ({ invocationId, timeout, input, debuggedHost }) =>
   typeof invocationId === 'string' &&
   invocationId !== '' &&
   !active.has(invocationId) &&
   Number.isInteger(timeout) &&
   timeout >= 100 &&
-  timeout <= (input?.debug === true ? 30 * 60_000 : 120_000);
+  timeout <= (input?.debug === true || debuggedHost === true ? 30 * 60_000 : 120_000);
 port.on('message', (message) => {
   if (closed) return;
   if (message.kind === 'cancel') return stop();

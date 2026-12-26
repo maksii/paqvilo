@@ -24,6 +24,16 @@ test('Mirage session paths compare by filesystem identity and the platform path 
   fs.symlinkSync(source, linked, 'junction');
   assert.equal(samePath(linked, source), true);
   assert.equal(samePath(linked, path.join(dir, 'other')), false);
+  // Two names of one file that no link explains: the file system keeps them under one number.
+  const file = path.join(source, 'state.json'),
+    second = path.join(dir, 'second.json');
+  fs.writeFileSync(file, '{}');
+  fs.linkSync(file, second);
+  assert.equal(samePath(file, second), true);
+  fs.rmSync(second);
+  assert.equal(samePath(file, second), false, 'a missing file is no other file');
+  fs.writeFileSync(second, '{}');
+  assert.equal(samePath(file, second), false);
 });
 
 test('catalogue Mirage settings fill only the options the command line leaves open', (t) => {

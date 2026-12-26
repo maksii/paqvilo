@@ -9,8 +9,11 @@
 // before the generic runtime admin router. createTraceChannel serves the `trace` channel of each host's /_sim/events
 // stream.
 import { createHash } from 'node:crypto';
+import { appInsightsTables } from './app-insights.mjs';
 import { sseClients } from './trace-hosts.mjs';
-import { TRACE_EVENTS, TRACE_EXPORT_MAX as EXPORT_MAX } from './trace-store.mjs';
+import { TRACE_EVENTS, TRACE_EXPORT_MAX as EXPORT_MAX, checkTraceFilters } from './trace-store.mjs';
+import { sameToken } from './admin-origin.mjs';
+import { requestChunks } from './http-body.mjs';
 
 const MAX_BODY = 64 * 1024;
 const PREFIX = /^\/(?:_sim|__sim)\/api(?=\/|$)/;
@@ -25,8 +28,7 @@ const failure = (status, code, message, parameter) =>
 const settingsRequest = (named, method) => named === 'settings' && (method === 'GET' || method === 'PUT');
 
 function requireTraceCsrf(req, csrf) {
-  const token = csrf();
-  if (!token || req.headers['x-sim-csrf'] !== token) throw failure(403, 'Forbidden', 'Missing simulator CSRF token.');
+  if (!sameToken(req.headers['x-sim-csrf'], csrf())) throw failure(403, 'Forbidden', 'Missing simulator CSRF token.');
 }
 
 function writeTraceError(res, error, json) {
@@ -48,7 +50,7 @@ function send(res, status, value, headers = {}) {
 async function body(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
     if (size > MAX_BODY) throw failure(413, 'PayloadTooLarge', 'The request body is too large.');
@@ -231,6 +233,7 @@ export function exportedTraceIds(t, filters) {
   if (limitText && !(/^\d+$/.test(limitText) && Number(limitText) >= 1 && Number(limitText) <= EXPORT_MAX))
     throw failure(400, 'InvalidTraceFilter', `limit must be an integer from 1 to ${EXPORT_MAX}.`, 'limit');
   const limit = limitText ? Number(limitText) : EXPORT_LIMIT;
+  checkTraceFilters(filters); // also a page or pageSize the list would refuse, though an export has no pages
   const query = new URLSearchParams(filters);
   for (const key of ['format', 'traces', 'limit', 'page', 'pageSize']) query.delete(key);
   query.set('pageSize', String(QUERY_PAGE));
@@ -374,7 +377,7 @@ export function createTraceRoutes({ traces, csrf, json = send }) {
             if (!record) throw failure(404, 'SpanNotFound', 'No retained span has this id.');
             json(res, 200, record);
           } else if (!canonicalId && !shortId) json(res, 200, t.query(filters));
-          else sendTraceTree(t, res, canonicalId, shortId, json);
+          else sendTraceTree(t, res, canonicalId, shortId, json, filters.get('format'));
       }
       return true;
     } catch (error) {
@@ -384,7 +387,7 @@ export function createTraceRoutes({ traces, csrf, json = send }) {
   };
 }
 
-function sendTraceTree(traces, res, canonicalId, shortId, json) {
+function sendTraceTree(traces, res, canonicalId, shortId, json, format) {
   const id = segment(canonicalId ?? shortId);
   // /trace/<id> answers UUID-shaped ids only, so a trace id never competes with a named route.
   const tree = canonicalId || UUID.test(id) ? traces.tree(id) : null;
@@ -394,5 +397,5 @@ function sendTraceTree(traces, res, canonicalId, shortId, json) {
       'TraceNotFound',
       "No retained trace has this id. Traces live in the runtime's memory: a restart or a clear drops them all, and the least recently active are dropped beyond the traces limit. Read a trace at /trace/id/<traceId>.",
     );
-  json(res, 200, tree);
+  json(res, 200, format === 'appinsights' ? appInsightsTables(tree.spans, hex) : tree);
 }

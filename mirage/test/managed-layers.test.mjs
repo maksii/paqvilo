@@ -2,11 +2,20 @@
 // Managed layer stacks and the overwrite customizations option.
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { stringColumn as column, tableBody, startAdminApi } from './support/web-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { readSolutionZip } from '../lib/solution-schema.mjs';
 import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 async function server(owner) {
   const store = await new DataStore({ state: emptyState() }).init();
@@ -103,6 +112,7 @@ before(async () => {
 
 const importZip = (dst, zip, overwrite = false) =>
   dst.request('POST', '/ImportSolution', {
+    ...importFlags(),
     CustomizationFile: zip.toString('base64'),
     OverwriteUnmanagedCustomizations: overwrite,
   });
@@ -230,9 +240,14 @@ test('uninstalling the upper managed layer of a Solution role restores the lower
       .sort();
   assert.equal((await importZip(dst, withRole('fx_base', ['prvReadfx_widget']))).status, 204);
   assert.equal((await importZip(dst, withRole('fx_ext', ['prvReadfx_widget', 'prvWritefx_widget']))).status, 204);
-  assert.deepEqual(await privileges(), ['prvReadfx_widget', 'prvWritefx_widget']);
+  // Each import puts the four privileges for SharePoint into the role (recorded 2026-12-24, two runs).
+  const four = [
+    ...['prvCreateSharePointData', 'prvReadSharePointData', 'prvWriteSharePointData'],
+    'prvReadSharePointDocument',
+  ];
+  assert.deepEqual(await privileges(), [...four, 'prvReadfx_widget', 'prvWritefx_widget'].sort());
   await uninstall(dst, 'fx_ext');
-  assert.deepEqual(await privileges(), ['prvReadfx_widget']);
+  assert.deepEqual(await privileges(), [...four, 'prvReadfx_widget'].sort());
   await uninstall(dst, 'fx_base');
   assert.equal(
     dst.store.state.tables.role.some((row) => row.roleid === ROLE),
@@ -332,6 +347,8 @@ test('uninstalling Solution field security profile and role layers restores the 
 // the table, its columns (the primary name column and its system columns included) and its global choice report IsManaged;
 // the columns and the choice the archive brings carry the solution layer; a column created on top stays unmanaged
 test('every component of an imported managed table reports IsManaged and has its solution layer', async (t) => {
+  // A column PUT names its @odata.type: an untyped body is read as AttributeMetadata and a type-specific property in it is
+  // refused (live cov10-operations 1797693612364 r10-column-put-full-retrieved-definition.*.echo).
   const dst = await server(t);
   assert.equal((await importZip(dst, base)).status, 204);
   const table = (await dst.request('GET', "/EntityDefinitions(LogicalName='fx_widget')?$select=IsManaged")).json;
@@ -373,6 +390,7 @@ test('every component of an imported managed table reports IsManaged and has its
   assert.equal(
     (
       await dst.request('PUT', `/EntityDefinitions(LogicalName='fx_widget')/Attributes(${nameId})`, {
+        '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
         MaxLength: 90,
       })
     ).status,

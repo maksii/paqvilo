@@ -31,7 +31,7 @@ test('a missing include with a plain name renders the platform text', async () =
 // @test-kind security: a missing include name is inserted as encoded literal text, never evaluated as Liquid or emitted as markup.
 test('a missing include whose name holds Liquid and markup inserts the name as encoded text', async () => {
   const render = plainRender();
-  const html = await render("{% assign t = '{{ 7 | times: 6 }}<b>x</b>' %}{% include t %}");
+  const html = await render("{% assign name = '{{ 7 | times: 6 }}<b>x</b>' %}{% include name %}");
   assert.equal(html, 'Template "&#123;&#123; 7 | times: 6 }}&lt;b&gt;x&lt;/b&gt;" not found.');
   assert.doesNotMatch(html, /42/);
   assert.doesNotMatch(html, /<b>/);

@@ -260,7 +260,7 @@ test('error cases carry SQL Server numbers', () => {
 
 test('unknown and unsupported functions are rejected with the documented shape', () => {
   assert.throws(() => call('NOPE', []), fails(195, "'NOPE' is not a recognized built-in function name."));
-  for (const name of ['ROW_NUMBER', 'OBJECT_ID', 'ERROR_MESSAGE', 'STRING_SPLIT', 'JSON_VALUE', 'SERVERPROPERTY']) {
+  for (const name of ['ROW_NUMBER', 'HASHBYTES', 'ERROR_MESSAGE', 'STRING_SPLIT', 'JSON_VALUE', 'SERVERPROPERTY']) {
     assert.throws(() => call(name, []), fails(195, `'${name}' is not supported in Dataverse SQL.`));
   }
   assert.equal(call('len', ['ab']), 2);
@@ -320,7 +320,10 @@ test('NEWSEQUENTIALID returns increasing GUIDs in SQL Server order', () => {
 });
 
 test('systemVariable exposes @@VERSION and @@ROWCOUNT and rejects unsupported variables', () => {
-  assert.equal(systemVariable('@@VERSION'), 'Microsoft SQL Azure (RTM) - 12.0.2000.8');
+  assert.equal(
+    systemVariable('@@VERSION'),
+    'Microsoft SQL Azure (RTM) - 12.0.2000.8 \n\tNov  6 2026 19:14:33 \n\tCopyright (C) 2026 Microsoft Corporation\n',
+  );
   assert.equal(systemVariable('@@ROWCOUNT', { rowCount: 3 }), 3);
   assert.throws(() => systemVariable('@@ERROR'), fails(195));
 });
@@ -357,7 +360,7 @@ test('castValue follows CAST rules and raises the T-SQL conversion errors', () =
   assert.deepStrictEqual(castValue('1', 'binary'), Buffer.from([0x31]));
   assert.deepStrictEqual(castValue('2026-10-19', 'datetime'), utc(2026, 10, 19));
   assert.deepStrictEqual(castValue('2026-10-19 13:45:10.5', 'datetime'), utc(2026, 10, 19, 13, 45, 10, 500));
-  assert.throws(() => castValue('2026-02-30', 'datetime'), fails(241));
+  assert.throws(() => castValue('2026-02-30', 'datetime'), fails(242));
   assert.throws(() => castValue('1752-12-31', 'datetime'), fails(242));
 });
 
@@ -497,7 +500,7 @@ const typeCases = [
     { type: 'int' },
   ],
   ['DATEPART is int', 'DATEPART', [{ type: 'nvarchar' }, { type: 'datetime' }], {}, { type: 'int' }],
-  ['GETDATE is datetime', 'GETDATE', [], {}, { type: 'datetime' }],
+  ['GETDATE is a datetime the endpoint writes as datetime2', 'GETDATE', [], {}, { type: 'datetime', precise: true }],
   ['NEWID is uniqueidentifier', 'NEWID', [], {}, { type: 'uniqueidentifier' }],
   ['ROWCOUNT_BIG is bigint', 'ROWCOUNT_BIG', [], {}, { type: 'bigint' }],
   [

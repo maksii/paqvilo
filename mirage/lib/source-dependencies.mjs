@@ -1,7 +1,8 @@
-import fs from 'node:fs/promises';
+import { PortalSourceCache } from './portal-source-cache.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
+import { hasWebFileSource } from './web-file-source.mjs';
 
 function strings(value, output = []) {
   if (typeof value === 'string') output.push(value);
@@ -78,28 +79,33 @@ const scriptSources = (html) =>
   [...String(html).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1]);
 
 /** Find browser globals used by exported code so clean local runs can supply
- * small, named compatibility assets only when the source needs them. */
-export async function discoverSourceDependencies(portal) {
+ * small, named compatibility assets only when the source needs them. `sources` (a PortalSourceCache)
+ * keeps the scripts' texts for the next call. */
+export async function discoverSourceDependencies(portal, { sources = new PortalSourceCache() } = {}) {
   const files = (portal.webFiles ?? []).filter(
     (file) => /\.m?js(?:$|\?)/i.test(file.url ?? '') || /javascript/i.test(file.mimeType ?? ''),
   );
-  const authored = [];
-  for (const file of files) {
-    if (
-      /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
-      /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
-      /datetimepicker/i.test(file.url ?? '')
-    )
-      continue;
-    try {
-      const body = await fs.readFile(file.file, 'utf8');
-      authored.push(body);
-    } catch {
-      // The normal resource index reports missing files. A missing optional
-      // source file must not prevent the rest of the portal from starting.
-    }
-  }
+  const scripts = files.filter(
+    (file) =>
+      hasWebFileSource(file) &&
+      !(
+        /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
+        /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
+        /datetimepicker/i.test(file.url ?? '')
+      ),
+  );
+  // The normal resource index reports missing files. A missing optional
+  // source file (an empty text here) must not prevent the rest of the portal from starting.
+  const authored = [
+    ...(
+      await sources.texts(
+        scripts.filter((script) => script.file).map((script) => script.file),
+        { optional: true },
+      )
+    ).values(),
+  ];
   authored.push(
+    ...scripts.filter((script) => script.content).map((script) => script.content.toString('utf8')),
     ...strings(portal.templates),
     ...strings(portal.snippets),
     ...strings(portal.snippetTranslations),
@@ -271,10 +277,13 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
   }
   // Inline page templates can contain a semantic footer even when source
   // dependency scanning only sees external files and shared metadata.
+  const footerScript = ['footer-overlap-check.js', 'footer-spacing-compat.js'].find((name) =>
+    adapterEnabled(name, dependencies.compat),
+  );
   if (
-    dependencies.compat?.footerSpacing !== false &&
+    footerScript &&
     (dependencies.footerSpacing || /<footer\b|\brole\s*=\s*["']contentinfo["']/i.test(html)) &&
-    !present.has('/__sim-static/vendor/footer-spacing-compat.js')
+    !present.has('/__sim-static/vendor/' + footerScript)
   ) {
     // The inserted adapters contain no closing body tag: the body end tag of the document is the same.
     const closingBody = documentAnchorsOnce().bodyEnd;
@@ -282,7 +291,7 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
       edits.push({
         start: closingBody,
         end: closingBody,
-        text: `<script${mark} src="/__sim-static/vendor/footer-spacing-compat.js"></script>`,
+        text: `<script${mark} src="/__sim-static/vendor/${footerScript}"></script>`,
       });
   }
   return edits.sort((a, b) => a.start - b.start);

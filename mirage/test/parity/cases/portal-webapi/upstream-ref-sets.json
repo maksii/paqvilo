@@ -1,0 +1,152 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-webapi",
+  "suite": "upstream-ref-sets",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "PUT of a lookup's $ref whose @odata.id names the lookup's own entity set, another existing set with a row of that set or with a valid row of the lookup's table, and an unknown set, with the lookup read back. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-ref-sets-a",
+      "sha256": "140fa6c8f7f31de73c829673864833ae9bcf73c616855d3044d0330dd611b182",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-ref-sets-b",
+      "sha256": "6769902f395673915e2cd793a797fbb11502bf9bc9757bc5f93d1c9107b0b106",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "right-set",
+      "input": {
+        "lane": "ref",
+        "target": "/_api/ctso_upparents(c5c5c5c5-0000-4000-8000-000000000031)",
+        "settings": {
+          "Webapi/ctso_upchild/enabled": "true",
+          "Webapi/ctso_upchild/fields": "ctso_upchildid,ctso_name,ctso_parent"
+        },
+        "family": "writable",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "parent": "c5c5c5c5-0000-4000-8000-000000000031"
+      },
+      "volatile": []
+    },
+    {
+      "id": "unknown-set",
+      "input": {
+        "lane": "ref",
+        "target": "/_api/ctso_nothings(c5c5c5c5-0000-4000-8000-000000000031)",
+        "settings": {
+          "Webapi/ctso_upchild/enabled": "true",
+          "Webapi/ctso_upchild/fields": "ctso_upchildid,ctso_name,ctso_parent"
+        },
+        "family": "writable",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "parent": "c5c5c5c5-0000-4000-8000-000000000034"
+      },
+      "volatile": []
+    },
+    {
+      "id": "wrong-set",
+      "input": {
+        "lane": "ref",
+        "target": "/_api/ctso_upchildren(c5c5c5c5-0000-4000-8000-000000000044)",
+        "settings": {
+          "Webapi/ctso_upchild/enabled": "true",
+          "Webapi/ctso_upchild/fields": "ctso_upchildid,ctso_name,ctso_parent"
+        },
+        "family": "writable",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "parent": "c5c5c5c5-0000-4000-8000-000000000034"
+      },
+      "volatile": []
+    },
+    {
+      "id": "wrong-set-parent-id",
+      "input": {
+        "lane": "ref",
+        "target": "/_api/ctso_upchildren(c5c5c5c5-0000-4000-8000-000000000031)",
+        "settings": {
+          "Webapi/ctso_upchild/enabled": "true",
+          "Webapi/ctso_upchild/fields": "ctso_upchildid,ctso_name,ctso_parent"
+        },
+        "family": "writable",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "parent": "c5c5c5c5-0000-4000-8000-000000000031"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

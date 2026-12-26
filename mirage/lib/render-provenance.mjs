@@ -6,6 +6,10 @@ const buffers = new WeakMap();
 const bindings = new WeakMap();
 const objectSources = new WeakMap();
 const PROVENANCE_ATTRIBUTE = 'data-paqvilo-source';
+// The source intervals one buffer records. A table of 5000 rows (a FetchXML page) with 50 outputs stays below it. The
+// text after the limit is one opaque interval, which proves nothing (pushRenderInterval).
+export const RENDER_INTERVAL_LIMIT = 500_000;
+const NO_CONTRIBUTORS = Object.freeze([]);
 
 // What the toolkit adds to rendered portal output, shared by every live-versus-local comparison. Provenance annotations
 // (data-paqvilo-source, data-paqvilo-script) sit on portal elements: the attribute is ignored and the element kept.
@@ -101,46 +105,168 @@ export function createRenderTrace({
     invocation: null,
     ordinal: 0,
     invocations: [],
-    maxIntervals: limits.intervals ?? 50000,
+    maxIntervals: limits.intervals ?? RENDER_INTERVAL_LIMIT,
     complete: true,
   };
 }
 
-function appendReplayRenderIntervals(state, trace) {
-  // Text of another source that the code being rendered prints as it is (a snippet, a setting's value, a page copy
-  // through an output): the place that printed it is that code, as the include tag is for an included template.
-  const printed = new Map();
-  const printedBy = (sourceRefId) => {
-    if (!trace.source || !trace.invocation || !trace.node?.span || sourceRefId === trace.source.id) return null;
-    if (!printed.has(sourceRefId)) {
-      const callSite = renderCallSite({ source: trace.source, node: trace.node });
-      let invocation = null;
-      if (callSite && trace.invocations.length < trace.maxIntervals) {
-        invocation = { id: ++trace.ordinal, parentId: trace.invocation.id, sourceRefId, callSite };
-        trace.invocations.push(invocation);
-      }
-      printed.set(sourceRefId, invocation);
-    }
-    return printed.get(sourceRefId);
-  };
-  for (const original of state.replay.intervals) {
-    if (state.intervals.length >= trace.maxIntervals) {
-      trace.complete = false;
-      break;
-    }
-    const invocation =
-      original.mapping === 'literal' && original.invocationId == null && original.sourceRefId
-        ? printedBy(original.sourceRefId)
-        : null;
-    const span = invocation ? { ...original, invocationId: invocation.id } : original;
-    const recordContexts = trace.records?.length ? mergeRecordContexts(span.recordContexts, trace.records) : null;
-    state.intervals.push({
-      ...span,
-      start: state.length + span.start,
-      end: state.length + span.end,
-      ...(recordContexts?.length ? { recordContexts } : {}),
-    });
+// What a buffer or a fragment recorded, by fragment: { parts, partCount, markParts, markCount, count, marked, length,
+// overflow, sources, open, nested, limit }. `parts` holds intervals and replays, `count` the intervals they stand for;
+// `sources` the exported sources they name and `open` those of literal text that no invocation printed yet.
+const recordings = new WeakMap();
+/**
+ * A fragment printed at `start`, kept as a reference to its recording: a capture that appends to itself in a loop then
+ * copies nothing per turn (flattenParts copies the intervals of the value that is used). `printed` (source id ->
+ * invocation) and `records` are the state of the place that printed it, at that moment.
+ */
+class Replay {
+  constructor(recording, start, printed, records) {
+    this.recording = recording;
+    this.start = start;
+    this.printed = printed;
+    this.records = records;
   }
+}
+const isUnprinted = (span) => span.mapping === 'literal' && span.invocationId == null && Boolean(span.sourceRefId);
+function noteSource(recording, span) {
+  if (span.sourceRefId) recording.sources.add(span.sourceRefId);
+  if (isUnprinted(span)) recording.open.add(span.sourceRefId);
+}
+function recordingOf(fragment) {
+  const known = recordings.get(fragment);
+  if (known) return known;
+  const parts = fragment.intervals ?? [],
+    markParts = fragment.marks ?? [];
+  const recording = {
+    parts,
+    partCount: parts.length,
+    markParts,
+    markCount: markParts.length,
+    count: parts.length,
+    marked: markParts.length > 0,
+    sources: new Set(),
+    open: new Set(),
+  };
+  for (const span of parts) noteSource(recording, span);
+  recordings.set(fragment, recording);
+  return recording;
+}
+/** The ids of the exported sources a fragment's intervals name, each once. */
+export const fragmentSourceIds = (fragment) => [...recordingOf(fragment).sources];
+
+/** A part's interval (or record mark) as the replays around it print it. */
+function replayedSpan(span, { start, printed, records }) {
+  const invocation = printed && isUnprinted(span) ? printed.get(span.sourceRefId) : null;
+  const recordContexts = records ? mergeRecordContexts(span.recordContexts, records) : null;
+  return {
+    ...span,
+    start: start + span.start,
+    end: start + span.end,
+    ...(invocation ? { invocationId: invocation.id } : {}),
+    ...(recordContexts?.length ? { recordContexts } : {}),
+  };
+}
+const replayedMark = (mark, { start, records }) => ({
+  start: start + mark.start,
+  end: start + mark.end,
+  records: mergeRecordContexts(mark.records, records),
+});
+// The frame of a replay inside `frame`: the innermost print of a source names it, the records of every place add up.
+function replayFrame({ recording, start, printed, records }, frame, marks) {
+  let names = printed ?? frame.printed;
+  if (printed && frame.printed) names = new Map([...frame.printed, ...printed]);
+  return {
+    parts: marks ? recording.markParts : recording.parts,
+    at: 0,
+    end: marks ? recording.markCount : recording.partCount,
+    start: frame.start + start,
+    printed: names,
+    records: records && frame.records ? mergeRecordContexts(records, frame.records) : (records ?? frame.records),
+  };
+}
+/**
+ * The intervals (or, with `marks`, the record marks) that `parts` from index `from` on stand for, at most `limit`. A
+ * loop, not a recursion: a capture built in a loop nests one replay per turn.
+ */
+function flattenParts(parts, end, { from = 0, limit = Infinity, marks = false } = {}) {
+  const result = [];
+  const frames = [{ parts, at: from, end, start: 0, printed: null, records: null }];
+  while (frames.length) {
+    const frame = frames.at(-1);
+    if (frame.at >= frame.end) {
+      frames.pop();
+      continue;
+    }
+    const part = frame.parts[frame.at++];
+    if (part instanceof Replay) {
+      frames.push(replayFrame(part, frame, marks));
+      continue;
+    }
+    if (result.length >= limit) break;
+    if (frames.length === 1) result.push(part);
+    else result.push(marks ? replayedMark(part, frame) : replayedSpan(part, frame));
+  }
+  return result;
+}
+function recordedIntervals({ parts, partCount, nested, overflow, length, limit }) {
+  if (!nested && overflow == null && partCount === parts.length) return parts;
+  const intervals = flattenParts(parts, partCount, { limit });
+  if (overflow != null)
+    intervals.push({ start: overflow, end: length, sourceSpan: null, mapping: 'derived', opaque: true });
+  return intervals;
+}
+
+/**
+ * Records one interval of the buffer's text. Past the limit nothing more is recorded: the text from there on is one
+ * opaque interval, so what follows (data included) never looks like text that only the platform could have written.
+ */
+function pushRenderInterval(state, trace, span) {
+  if (state.overflow != null) return;
+  if (state.count >= trace.maxIntervals) {
+    state.count++;
+    state.overflow = Math.min(span.start, state.length);
+    trace.complete = false;
+    return;
+  }
+  state.count++;
+  state.parts.push(span);
+  noteSource(state, span);
+}
+
+// Text of another source that the code being rendered prints as it is (a snippet, a setting's value, a page copy
+// through an output): the place that printed it is that code, as the include tag is for an included template.
+// Returns source id -> invocation for the sources of `recording` that no invocation printed yet, or null.
+function printedInvocations(recording, trace) {
+  if (!recording.open.size || !trace.source || !trace.invocation || !trace.node?.span) return null;
+  const callSite = renderCallSite({ source: trace.source, node: trace.node });
+  if (!callSite) return null;
+  const printed = new Map();
+  for (const sourceRefId of recording.open) {
+    if (sourceRefId === trace.source.id || trace.invocations.length >= trace.maxIntervals) continue;
+    const invocation = { id: ++trace.ordinal, parentId: trace.invocation.id, sourceRefId, callSite };
+    trace.invocations.push(invocation);
+    printed.set(sourceRefId, invocation);
+  }
+  return printed.size ? printed : null;
+}
+
+function appendReplay(state, trace, recording) {
+  const printed = printedInvocations(recording, trace);
+  const replay = new Replay(recording, state.length, printed, trace.records?.length ? trace.records : null);
+  if (recording.marked) {
+    state.markParts.push(replay);
+    state.marked = true;
+  }
+  if (!recording.count || state.overflow != null) return;
+  state.count += recording.count;
+  if (state.count > trace.maxIntervals) {
+    state.overflow = state.length;
+    trace.complete = false;
+  }
+  state.parts.push(replay);
+  state.nested = true;
+  for (const sourceRefId of recording.sources) state.sources.add(sourceRefId);
+  for (const sourceRefId of recording.open) if (!printed?.has(sourceRefId)) state.open.add(sourceRefId);
 }
 
 /** Record contexts ({ sourceRefId }) of both lists, each source once, in order. */
@@ -173,6 +299,8 @@ const IDENTITY_OFFSET_MAP = [{ start: 0, end: Number.MAX_SAFE_INTEGER, sourceSta
 function appendMappedRenderIntervals(state, trace, text) {
   const span = trace.node.span;
   const runs = trace.node.mapping === 'literal' ? literalRuns(span, text) : null;
+  // Text that is no copy of its place, such as a filter the site wrote into plain text (liquid-request-text.mjs), is derived.
+  const mapping = span && !runs ? 'derived' : trace.node.mapping;
   const offsetMap = trace.source.offsetMap ?? (span?.segments ? IDENTITY_OFFSET_MAP : null);
   const maps =
     offsetMap && runs
@@ -199,40 +327,34 @@ function appendMappedRenderIntervals(state, trace, text) {
   const recordContexts = mergeRecordContexts(trace.records, trace.node.recordContexts);
   const records = recordContexts.length ? { recordContexts } : {};
   for (const mapped of maps)
-    if (state.intervals.length < trace.maxIntervals)
-      state.intervals.push({
-        start: state.length,
-        end: state.length + text.length,
-        sourceRefId: trace.source.id,
-        sourceSpan: trace.node.span,
-        mapping: trace.node.mapping,
-        invocationId: trace.invocation?.id,
-        contributors: trace.node.contributors ?? [],
-        ...records,
-        ...mapped,
-      });
-    else trace.complete = false;
+    pushRenderInterval(state, trace, {
+      start: state.length,
+      end: state.length + text.length,
+      sourceRefId: trace.source.id,
+      sourceSpan: trace.node.span,
+      mapping,
+      invocationId: trace.invocation?.id,
+      contributors: trace.node.contributors ?? NO_CONTRIBUTORS,
+      ...records,
+      ...mapped,
+    });
 }
 
 function appendRenderBufferValue(value, state, trace) {
   const text = String(value);
-  if (state.replay) appendReplayRenderIntervals(state, trace);
+  const replay = state.replay ? recordingOf(state.replay) : null;
+  if (replay) appendReplay(state, trace, replay);
   else if (trace.source && trace.node) appendMappedRenderIntervals(state, trace, text);
   // The data records the pushed text was rendered for (a loop item, a record member) name the elements a platform region
   // binds (withPlatformRegion); a replayed fragment brings the marks of its own rendering.
-  if (state.replay?.marks?.length)
-    for (const mark of state.replay.marks)
-      state.marks.push({
-        start: state.length + mark.start,
-        end: state.length + mark.end,
-        records: mergeRecordContexts(mark.records, trace.records),
-      });
-  else if (text && (trace.records?.length || trace.node?.recordContexts?.length))
-    state.marks.push({
+  if (!replay?.marked && text && (trace.records?.length || trace.node?.recordContexts?.length)) {
+    state.markParts.push({
       start: state.length,
       end: state.length + text.length,
       records: mergeRecordContexts(trace.records, trace.node?.recordContexts),
     });
+    state.marked = true;
+  }
   state.length += text.length;
 }
 
@@ -240,7 +362,19 @@ export function createRenderBuffer(context) {
   const trace = context?.provenance;
   const out = [];
   if (!trace) return out;
-  const state = { trace, length: 0, intervals: [], replay: null, marks: [] };
+  const state = {
+    trace,
+    length: 0,
+    parts: [],
+    markParts: [],
+    count: 0,
+    marked: false,
+    nested: false,
+    overflow: null,
+    sources: new Set(),
+    open: new Set(),
+    replay: null,
+  };
   buffers.set(out, state);
   Object.defineProperty(out, 'push', {
     value(...values) {
@@ -250,14 +384,39 @@ export function createRenderBuffer(context) {
   });
   return out;
 }
+/** An enumerable property whose value is computed by its first read. */
+function lazyProperty(read) {
+  let value;
+  return { enumerable: true, configurable: true, get: () => (value ??= read()) };
+}
 export function renderFragment(buffer) {
-  return {
-    text: buffer.join(''),
-    intervals: buffers.get(buffer)?.intervals ?? [],
-    complete: buffers.get(buffer)?.trace.complete ?? true,
-    invocations: buffers.get(buffer)?.trace.invocations ?? [],
-    ...(buffers.get(buffer)?.marks.length ? { marks: buffers.get(buffer).marks } : {}),
+  const state = buffers.get(buffer),
+    text = buffer.join('');
+  if (!state) return { text, intervals: [], complete: true, invocations: [] };
+  const recording = {
+    ...state,
+    partCount: state.parts.length,
+    markCount: state.markParts.length,
+    limit: state.trace.maxIntervals,
   };
+  const fragment = Object.defineProperties(
+    { text, complete: state.trace.complete, invocations: state.trace.invocations },
+    {
+      intervals: lazyProperty(() => recordedIntervals(recording)),
+      ...(recording.marked
+        ? { marks: lazyProperty(() => flattenParts(recording.markParts, recording.markCount, { marks: true })) }
+        : {}),
+    },
+  );
+  recordings.set(fragment, recording);
+  return fragment;
+}
+/** The part of `spans` within the first `length` characters: a span that crosses the end is cut there. */
+export function clipRenderSpans(spans, length) {
+  return spans.flatMap((span) => {
+    if (span.end <= length) return [span];
+    return span.start >= length || span.mapping === 'platform' ? [] : [headOf(span, length)];
+  });
 }
 export function appendRenderFragment(buffer, fragment) {
   const state = buffers.get(buffer);
@@ -269,7 +428,8 @@ export function appendRenderFragment(buffer, fragment) {
   }
 }
 
-function renderCallSite(previous) {
+/** The span, in its exported source, of the node that a trace renders; null when no source holds it. */
+export function renderCallSite(previous) {
   const callerSpan = previous.node?.span;
   const callerMap = previous.source?.offsetMap?.find(
     (map) => callerSpan && map.start <= callerSpan.start && map.end >= callerSpan.end,
@@ -392,18 +552,35 @@ export function transformRenderFragment(fragment, text) {
     fragment.text.at(-1 - suffix) === text.at(-1 - suffix)
   )
     suffix++;
-  const delta = text.length - fragment.text.length;
+  const delta = text.length - fragment.text.length,
+    changedEnd = fragment.text.length - suffix;
   return {
     ...fragment,
     text,
     intervals: fragment.intervals.flatMap((span) => {
       if (span.end <= prefix) return [span];
-      if (span.start >= fragment.text.length - suffix)
-        return [{ ...span, start: span.start + delta, end: span.end + delta }];
-      return [];
+      if (span.start >= changedEnd) return [{ ...span, start: span.start + delta, end: span.end + delta }];
+      // Text past the interval limit stays unknown on both sides of the change, and so is the changed text.
+      return span.opaque
+        ? [{ ...span, start: Math.min(span.start, prefix), end: Math.max(span.end, changedEnd) + delta }]
+        : [];
     }),
   };
 }
+
+/** `span` with the given start or end; the source span, when it has one, is cut by as much. */
+function cutSpan(span, { start = span.start, end = span.end }, sourceSpan) {
+  return {
+    ...span,
+    start,
+    end,
+    ...(span.sourceSpan ? { sourceSpan: { ...span.sourceSpan, ...sourceSpan(span) } } : {}),
+  };
+}
+const headOf = (span, at) =>
+  cutSpan(span, { end: at }, ({ sourceSpan }) => ({ end: sourceSpan.start + at - span.start }));
+const tailOf = (span, from, at, end) =>
+  cutSpan(span, { start: at, end }, ({ sourceSpan }) => ({ start: sourceSpan.start + from - span.start }));
 
 function applyOneRenderEdit(result, edit) {
   const delta = edit.text.length - (edit.end - edit.start),
@@ -412,19 +589,8 @@ function applyOneRenderEdit(result, edit) {
     if (span.end <= edit.start) intervals.push(span);
     else if (span.start >= edit.end) intervals.push({ ...span, start: span.start + delta, end: span.end + delta });
     else {
-      if (span.start < edit.start)
-        intervals.push({
-          ...span,
-          end: edit.start,
-          sourceSpan: { ...span.sourceSpan, end: span.sourceSpan.start + edit.start - span.start },
-        });
-      if (span.end > edit.end)
-        intervals.push({
-          ...span,
-          start: edit.start + edit.text.length,
-          end: span.end + delta,
-          sourceSpan: { ...span.sourceSpan, start: span.sourceSpan.start + edit.end - span.start },
-        });
+      if (span.start < edit.start) intervals.push(headOf(span, edit.start));
+      if (span.end > edit.end) intervals.push(tailOf(span, edit.end, edit.start + edit.text.length, span.end + delta));
     }
   }
   for (const span of edit.intervals ?? [])
@@ -433,9 +599,82 @@ function applyOneRenderEdit(result, edit) {
 }
 
 export function applyRenderEdits(fragment, edits) {
+  const ordered = [...edits].sort((a, b) => b.start - a.start);
+  if (!ordered.length) return fragment;
+  if (separateEdits(fragment, ordered)) return applySeparateEdits(fragment, ordered.toReversed());
   let result = fragment;
-  for (const edit of [...edits].sort((a, b) => b.start - a.start)) result = applyOneRenderEdit(result, edit);
+  for (const edit of ordered) result = applyOneRenderEdit(result, edit);
   return result;
+}
+
+// Whether edits (from the last to the first) can be applied in one pass. Where two of them touch, an empty span between
+// them has no side of its own: its place depends on the order they are applied in.
+function separateEdits(fragment, ordered) {
+  const gaps = ordered.slice(1).map((edit, index) => ordered[index].start - edit.end);
+  if (gaps.every((gap) => gap > 0)) return true;
+  const empty = (span) => span.start >= span.end;
+  return (
+    gaps.every((gap) => gap >= 0) &&
+    !fragment.intervals.some(empty) &&
+    !ordered.some((edit) => edit.intervals?.some(empty))
+  );
+}
+
+/**
+ * Edits that do not overlap, in text order, applied in one pass: the result is that of applying them one by one from the
+ * end, without copying the text and every span for each of them.
+ */
+function applySeparateEdits(fragment, edits) {
+  const pieces = [];
+  // By how much the text up to each edit has moved.
+  const moved = [0];
+  let at = 0;
+  for (const edit of edits) {
+    pieces.push(fragment.text.slice(at, edit.start), edit.text);
+    at = edit.end;
+    moved.push(moved.at(-1) + edit.text.length - (edit.end - edit.start));
+  }
+  pieces.push(fragment.text.slice(at));
+  // How many of the first `limit` edits stand before a span.
+  const editsBefore = (span, limit) => {
+    let lo = 0;
+    let hi = limit;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (span.end > edits[mid].start && span.start >= edits[mid].end) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const intervals = [];
+  // Adds a span, cut where one of the first `limit` edits replaces a part of it.
+  const place = (span, limit) => {
+    let index = editsBefore(span, limit);
+    if (index === limit || span.end <= edits[index].start) {
+      const delta = moved[index];
+      intervals.push(delta ? { ...span, start: span.start + delta, end: span.end + delta } : span);
+      return;
+    }
+    const add = (start, end) => {
+      if (start >= end) return;
+      const cut = cutSpan(span, { start, end }, ({ sourceSpan }) => ({
+        ...(start > span.start ? { start: sourceSpan.start + start - span.start } : {}),
+        ...(end < span.end ? { end: sourceSpan.start + end - span.start } : {}),
+      }));
+      intervals.push({ ...cut, start: start + moved[index], end: end + moved[index] });
+    };
+    let start = span.start;
+    for (; index < limit && edits[index].start < span.end; index++) {
+      add(start, edits[index].start);
+      start = edits[index].end;
+    }
+    add(start, span.end);
+  };
+  for (const span of fragment.intervals) place(span, edits.length);
+  for (let index = edits.length - 1; index >= 0; index--)
+    for (const span of edits[index].intervals ?? [])
+      place({ ...span, start: span.start + edits[index].start, end: span.end + edits[index].start }, index);
+  return { ...fragment, text: pieces.join(''), intervals };
 }
 
 // Elements whose content the HTML tokenizer reads as text (parse5 with scripting enabled), so a `<` inside is no tag.
@@ -556,7 +795,8 @@ function lastStartingAtOrBefore(rows, offset) {
 /**
  * Platform intervals ({ mapping: 'platform', start, end, tag, attributes, component, sourceRefIds, contextSourceRefId,
  * recordContexts }) for the start tags of `text` (at `offset` in the buffer) that the platform generated: every tag
- * whose opening `<` no interval of an exported source (and no inner platform region) already accounts for.
+ * whose opening `<` no interval of an exported source (and no inner platform region, and no text past the interval
+ * limit) already accounts for.
  * `platform` is { component, sourceRefIds?, contextSourceRefId?, recordContexts? } or a function of the scanned tag that
  * returns one (null leaves the tag unbound). `intervals` are the buffer's intervals over the text, `marks` its record
  * marks ({ start, end, records }).
@@ -565,7 +805,7 @@ export function platformTagIntervals(text, platform, { offset = 0, intervals = [
   const tags = scanStartTags(text);
   const owned = new Set();
   for (const span of intervals) {
-    if (span.mapping !== 'platform' && !span.sourceRefId) continue;
+    if (span.mapping !== 'platform' && !span.sourceRefId && !span.opaque) continue;
     let index = lastStartingAtOrBefore(tags, span.start - offset - 1) + 1;
     for (; index < tags.length && tags[index].start + offset < span.end; index++) owned.add(index);
   }
@@ -631,8 +871,8 @@ export async function withPlatformRegion(context, out, platform, run) {
   if (!trace || !state) return run();
   const startLength = state.length,
     startIndex = out.length,
-    startIntervals = state.intervals.length,
-    startMarks = state.marks.length;
+    startParts = state.parts.length,
+    startMarks = state.markParts.length;
   const contextSourceRefId = trace.source?.id ?? trace.platformContext ?? null;
   // A runtime template standing in for an exported record without text (liquid.mjs generatedByInclude): its tags are
   // the include tag's, at that tag's place in the source that rendered it.
@@ -649,7 +889,8 @@ export async function withPlatformRegion(context, out, platform, run) {
   } finally {
     trace.platformContext = previous;
     const text = out.slice(startIndex).join('');
-    if (text.length === state.length - startLength) {
+    // Past the interval limit the writer of a tag is not known, so none is bound to the platform.
+    if (state.overflow == null && text.length === state.length - startLength) {
       const withContext = (descriptor) =>
         descriptor && !descriptor.contextSourceRefId && contextSourceRefId
           ? { ...descriptor, contextSourceRefId }
@@ -657,11 +898,13 @@ export async function withPlatformRegion(context, out, platform, run) {
       const added = platformTagIntervals(
         text,
         typeof platform === 'function' ? (tag) => withContext(platform(tag)) : withContext(platform),
-        { offset: startLength, intervals: state.intervals.slice(startIntervals), marks: state.marks.slice(startMarks) },
+        {
+          offset: startLength,
+          intervals: flattenParts(state.parts, state.parts.length, { from: startParts }),
+          marks: flattenParts(state.markParts, state.markParts.length, { from: startMarks, marks: true }),
+        },
       );
-      for (const span of added)
-        if (state.intervals.length < trace.maxIntervals) state.intervals.push(span);
-        else trace.complete = false;
+      for (const span of added) pushRenderInterval(state, trace, span);
     }
   }
 }
@@ -771,7 +1014,7 @@ function collectInlineScriptMappings(state, start, end) {
   const mappings = [];
   for (const span of overlappingIntervals(state.intervals, start, end)) {
     if (span.mapping !== 'literal' || !span.sourceSpan) continue;
-    const source = state.index.sources.get(span.sourceRefId),
+    const source = state.sources.get(span.sourceRefId),
       mappedStart = Math.max(start, span.start),
       mappedEnd = Math.min(end, span.end);
     const sourceStart = span.sourceSpan.start + mappedStart - span.start,
@@ -795,7 +1038,7 @@ function collectInlineScriptMappings(state, start, end) {
   return mappings;
 }
 
-function addInlineScriptDebugUrl(script, body, mappings, index) {
+function addInlineScriptDebugUrl(script, body, mappings, sources) {
   const debugUrl = [...body.matchAll(/(?:^|\n)\/\/# sourceURL=(\S+)/g)].at(-1)?.[1];
   if (!debugUrl) return;
   try {
@@ -804,7 +1047,7 @@ function addInlineScriptDebugUrl(script, body, mappings, index) {
       url.protocol === 'file:' &&
       (!url.search || /^\?inline=\d+$/.test(url.search)) &&
       mappings.some((mapping) => {
-        const file = index.sources.get(mapping.sourceRefId)?.file;
+        const file = sources.get(mapping.sourceRefId)?.file;
         return file && pathToFileURL(file).pathname === url.pathname;
       })
     ) {
@@ -840,7 +1083,7 @@ function processInlineScriptNode(node, location, endTag, inertTemplateId, state)
   };
   const at = attributeOffset(node, location, state.fragment.text);
   if (at < 0) return true;
-  addInlineScriptDebugUrl(script, body, mappings, state.index);
+  addInlineScriptDebugUrl(script, body, mappings, state.sources);
   state.scripts.push(script);
   const existing = node.sourceCodeLocation.attrs?.['data-paqvilo-script'];
   if (existing) state.edits.push({ start: existing.startOffset, end: existing.endOffset, text: '' });
@@ -932,7 +1175,7 @@ function addRecordContexts(state, spans) {
   const seen = new Set((entry.contexts ?? []).map((context) => context.sourceRefId));
   for (const span of spans)
     for (const record of span.recordContexts ?? []) {
-      const source = state.index.sources.get(record.sourceRefId);
+      const source = state.sources.get(record.sourceRefId);
       if (!source || seen.has(source.id) || seen.size >= 24) continue;
       seen.add(source.id);
       entry.contexts ??= [];
@@ -981,7 +1224,7 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
   if (state.channel !== 'mirage-render' || platforms.length !== 1) return false;
   const span = platforms[0],
     attributes = span.attributes ?? [],
-    sourceIds = (span.sourceRefIds ?? []).filter((id) => state.index.sources.has(id));
+    sourceIds = (span.sourceRefIds ?? []).filter((id) => state.sources.has(id));
   if (
     !span.component?.key ||
     !attributes.every((attribute) =>
@@ -993,11 +1236,11 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
   // The Liquid tag of the hosting source that rendered the component (its entityform, entitylist or include tag),
   // as the renderer recorded it. The component's configuration is its source; this is the place in a template or
   // page copy that asks for it.
-  const host = span.host && state.index.sources.has(span.host.sourceRefId) ? span.host : null;
+  const host = span.host && state.sources.has(span.host.sourceRefId) ? span.host : null;
   const hostContext = host
     ? {
         sourceRefId: host.sourceRefId,
-        region: sourceRegion(state, state.index.sources.get(host.sourceRefId), host.start, host.end),
+        region: sourceRegion(state, state.sources.get(host.sourceRefId), host.start, host.end),
       }
     : null;
   // Written by a runtime template the export holds only as a record: generated by the include tag, as served.
@@ -1017,7 +1260,7 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
       inertTemplateId,
     );
     addRecordContexts(state, [span]);
-    rememberSourceRef(state, state.index.sources.get(hostContext.sourceRefId));
+    rememberSourceRef(state, state.sources.get(hostContext.sourceRefId));
     stampNode(node, location, state, id);
     return true;
   }
@@ -1036,7 +1279,7 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
     inertTemplateId,
   );
   for (const sourceId of [...sourceIds, span.contextSourceRefId, hostContext?.sourceRefId].filter(Boolean)) {
-    const source = state.index.sources.get(sourceId);
+    const source = state.sources.get(sourceId);
     if (source) rememberSourceRef(state, source);
   }
   addRecordContexts(state, [span]);
@@ -1045,7 +1288,7 @@ function bindPlatformNode(node, location, contributing, inertTemplateId, state) 
 }
 
 function isExactLiteralSource(span, location, state) {
-  const source = state.index.sources.get(span.sourceRefId);
+  const source = state.sources.get(span.sourceRefId);
   const sourceStart = span.sourceSpan?.start + location.startOffset - span.start;
   return Boolean(
     source &&
@@ -1063,7 +1306,7 @@ function addLiteralInvocationContexts(span, state) {
   while (invocation?.parentId && contexts.length < 16 && !seen.has(invocation.parentId)) {
     seen.add(invocation.parentId);
     const parent = state.invocations.get(invocation.parentId);
-    const contextSource = parent && state.index.sources.get(parent.sourceRefId);
+    const contextSource = parent && state.sources.get(parent.sourceRefId);
     if (contextSource) {
       contexts.push({ sourceRefId: contextSource.id, region: invocation.callSite, invocationId: parent.id });
       const { text: _text, file: _file, sourceDir: _root, ...ref } = contextSource; // NOSONAR: binding is excluded from the rest object or is a placeholder
@@ -1081,7 +1324,7 @@ function bindLiteralNode(node, location, contributing, inertTemplateId, state, e
   if (!enabled || spans.length !== 1) return false;
   const span = spans[0];
   if (!isExactLiteralSource(span, location, state)) return false;
-  const source = state.index.sources.get(span.sourceRefId);
+  const source = state.sources.get(span.sourceRefId);
   const sourceStart = span.sourceSpan?.start + location.startOffset - span.start;
   const id = nextBindingId(state);
   const attrs = (node.attrs ?? []).filter((a) => RELEVANT_ATTRIBUTE.test(a.name));
@@ -1117,7 +1360,7 @@ function bindTemplateTagNode(node, location, contributing, inertTemplateId, stat
     last = contributing.at(-1);
   if (first.mapping !== 'literal' || last.mapping !== 'literal' || !first.sourceSpan || !last.sourceSpan) return false;
   if (first.start > location.startOffset || last.end < location.endOffset) return false;
-  const source = state.index.sources.get(first.sourceRefId);
+  const source = state.sources.get(first.sourceRefId);
   if (!source || source.ambiguous) return false;
   for (let i = 0; i < contributing.length; i++) {
     const span = contributing[i];
@@ -1162,20 +1405,20 @@ function bindTemplateTagNode(node, location, contributing, inertTemplateId, stat
 
 function bindDerivedNode(node, location, contributing, inertTemplateId, state) {
   if (state.channel !== 'mirage-render') return false;
-  const known = contributing.filter((span) => state.index.sources.has(span.sourceRefId));
+  const known = contributing.filter((span) => state.sources.has(span.sourceRefId));
   const contributors = [
     ...new Set(
       contributing
         .flatMap((span) => [span.sourceRefId, ...(span.contributors ?? [])])
-        .filter((id) => state.index.sources.has(id)),
+        .filter((id) => state.sources.has(id)),
     ),
   ];
   if (!contributors.length) return false;
   const id = nextBindingId(state);
-  const conflicting = contributors.some((sourceId) => state.index.sources.get(sourceId)?.ambiguous);
+  const conflicting = contributors.some((sourceId) => state.sources.get(sourceId)?.ambiguous);
   // One source's Liquid code wrote the whole start tag: the region is that code (an output, a tag, a filter chain).
   const writers = new Set(known.map((span) => span.sourceRefId));
-  const writer = writers.size === 1 ? state.index.sources.get(known[0].sourceRefId) : null;
+  const writer = writers.size === 1 ? state.sources.get(known[0].sourceRefId) : null;
   const spans = known.map((span) => span.sourceSpan).filter(Boolean);
   const located =
     !conflicting &&
@@ -1206,7 +1449,7 @@ function bindDerivedNode(node, location, contributing, inertTemplateId, state) {
   );
   if (located && known[0].invocationId != null) addLiteralInvocationContexts(known[0], state);
   addRecordContexts(state, contributing);
-  for (const sourceId of contributors) rememberSourceRef(state, state.index.sources.get(sourceId));
+  for (const sourceId of contributors) rememberSourceRef(state, state.sources.get(sourceId));
   stampNode(node, location, state, id);
   return true;
 }
@@ -1302,7 +1545,7 @@ function bindServedNode(node, location, inertTemplateId, state) {
   const served = state.tagBindings?.get(location.startOffset);
   if (!served || served.end !== location.endOffset || served.tag !== node.tagName.toLowerCase()) return false;
   const sourceOf = (sourceRefId) => {
-    const source = state.index.sources.get(sourceRefId);
+    const source = state.sources.get(sourceRefId);
     return source && !source.ambiguous ? source : null;
   };
   const id = nextBindingId(state);
@@ -1422,7 +1665,7 @@ export function finalizePortalProvenance({
   const intervals = [...fragment.intervals].sort((a, b) => a.start - b.start || a.end - b.end);
   const state = {
     fragment,
-    index,
+    sources: index.renderSources ?? index.sources,
     edits,
     entries,
     scripts,
@@ -1541,7 +1784,7 @@ function intervalsOfProbes(intervals, probes) {
 /** The part of a literal span inside [start, end) when it is the exact text of its exported source there, else null. */
 function verifiedLiteralPiece(span, start, end, state) {
   if (span.mapping !== 'literal' || !span.sourceSpan) return null;
-  const source = state.index?.sources?.get(span.sourceRefId);
+  const source = state.sources?.get(span.sourceRefId);
   const from = Math.max(start, span.start),
     to = Math.min(end, span.end);
   if (!source || source.ambiguous || to <= from) return null;
@@ -1583,12 +1826,14 @@ function startTagWriter(spans, location, tagName, state) {
 /** True when an inline script's end tag comes from its start tag's writer, not from text written inside it. */
 function endTagFromWriter(spans, location, elementStart, writer, state) {
   if (writer === 'source') return literalCovers(spans, location.startOffset, location.endOffset, state);
-  // A platform script's end tag: no output that began inside the element (a value it embeds) wrote any of it.
+  // A platform script's end tag: no output that began inside the element (a value it embeds) wrote any of it, and it is
+  // not past the interval limit, where such output is not known.
   return spans.every(
     (span) =>
-      span.start <= elementStart ||
-      isProvenPlatform(span) ||
-      verifiedLiteralPiece(span, location.startOffset, location.endOffset, state),
+      !span.opaque &&
+      (span.start <= elementStart ||
+        isProvenPlatform(span) ||
+        verifiedLiteralPiece(span, location.startOffset, location.endOffset, state)),
   );
 }
 
@@ -1608,14 +1853,16 @@ function policyElements(tree) {
     const location = node.sourceCodeLocation?.startTag;
     if (!location) continue;
     const script = node.tagName === 'script';
+    const title = node.tagName === 'title' && Boolean(node.sourceCodeLocation.endTag);
     const handlers = (node.attrs ?? [])
       .filter((attr) => EVENT_HANDLER_ATTRIBUTE.test(attr.name))
       .map((attr) => (location.attrs?.[attr.name] ? attr : { ...attr, merged: true }));
-    if (script || handlers.length)
+    if (script || title || handlers.length)
       elements.push({
         node,
         location,
         script,
+        title,
         handlers,
         selectContent: insideSelect.has(node),
         start: [],
@@ -1750,23 +1997,48 @@ function decideScript({ node, location }, decided, { nonce, pending, edits, poli
 }
 
 /**
+ * A site adds the nonce to a script tag of a page title before it encodes the title (recorded 2026-12-24, two runs), so
+ * the text of the platform's own `<title>` shows it. That text runs nothing.
+ */
+function titleScriptEdits({ node, location }, text, nonce) {
+  const inside = text.slice(location.endOffset, node.sourceCodeLocation.endTag.startOffset);
+  return [...inside.matchAll(/&lt;script(?=\s|\/|&gt;)/gi)].map(({ 0: tag, index }) => {
+    const at = location.endOffset + index + tag.length;
+    return { start: at, end: at, text: ` nonce=&quot;${nonce}&quot;` };
+  });
+}
+
+/**
  * The script nonce and handler hash decisions for the elements of a parsed render fragment (parse5 tree with source
  * locations over `fragment.text`). `nonce` is the response's nonce; `pending` names the attribute that marks every
  * script left without it, so nonceInjectedScripts can tell them from scripts the toolkit adds later.
- * Returns { edits, scriptPolicy: { handlerHashes, handlerHashGroups, nonced, withheld, external } }:
+ * Returns { edits, scriptPolicy: { handlerHashes, handlerHashGroups, nonced, withheld, external, limited? } }
+ * (`limited`: an element is withheld because the render passed RENDER_INTERVAL_LIMIT, not for what wrote it):
  * `handlerHashGroups` holds the hashes of the platform's handlers, then those of the page's own (non-empty groups),
  * as hosted pages list them (session F3).
  */
 function scriptNonceDecisions(tree, fragment, index, { nonce, pending, everyScript = false }) {
-  const state = { index, text: fragment.text };
+  const state = { sources: index?.renderSources ?? index?.sources, text: fragment.text };
   const elements = policyElements(tree);
   assignCoverage(elements, fragment.intervals ?? []);
   const edits = [],
     hashes = new Map(),
-    policy = { handlerHashes: [], handlerHashGroups: [], nonced: 0, withheld: [], external: 0 };
+    policy = {
+      handlerHashes: [],
+      handlerHashGroups: [],
+      nonced: 0,
+      withheld: [],
+      external: 0,
+    };
+  // Withheld for the interval limit: its text is past the limit, or in a platform region that reached the limit and so
+  // names no writer. A script that data writes before the limit is withheld for the data.
+  const pastLimit = ({ start, end, content }) =>
+    fragment.complete === false && (!start.length || [start, end, content].flat().some((span) => span.opaque));
   for (const element of elements) {
+    const withheldBefore = policy.withheld.length;
     const writer = startTagWriter(element.start, element.location, element.node.tagName, state);
     decideHandlers(element, writer, hashes, policy.withheld, everyScript);
+    if (element.title && writer === 'platform') edits.push(...titleScriptEdits(element, fragment.text, nonce));
     if (element.script)
       decideScript(element, everyScript ? { trusted: true } : scriptDecision(element, writer, state), {
         nonce,
@@ -1775,6 +2047,7 @@ function scriptNonceDecisions(tree, fragment, index, { nonce, pending, everyScri
         policy,
         text: fragment.text,
       });
+    if (!everyScript && policy.withheld.length > withheldBefore && pastLimit(element)) policy.limited = true;
   }
   const groups = [0, 1].map((group) => [...hashes].filter(([, of]) => of === group).map(([hash]) => hash));
   policy.handlerHashGroups = groups.filter((group) => group.length);
@@ -1921,23 +2194,8 @@ export function applyElementRenderEdits(fragment, edits) {
       if (span.mapping === 'platform')
         return span.start < edit.start && span.end > edit.end ? [{ ...span, end: span.end + delta }] : [];
       const pieces = [];
-      if (span.start < edit.start)
-        pieces.push({
-          ...span,
-          end: edit.start,
-          ...(span.sourceSpan
-            ? { sourceSpan: { ...span.sourceSpan, end: span.sourceSpan.start + edit.start - span.start } }
-            : {}),
-        });
-      if (span.end > edit.end)
-        pieces.push({
-          ...span,
-          start: edit.start + edit.text.length,
-          end: span.end + delta,
-          ...(span.sourceSpan
-            ? { sourceSpan: { ...span.sourceSpan, start: span.sourceSpan.start + edit.end - span.start } }
-            : {}),
-        });
+      if (span.start < edit.start) pieces.push(headOf(span, edit.start));
+      if (span.end > edit.end) pieces.push(tailOf(span, edit.end, edit.start + edit.text.length, span.end + delta));
       return pieces;
     });
     if (marks)

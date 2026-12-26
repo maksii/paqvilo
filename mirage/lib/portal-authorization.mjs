@@ -32,7 +32,7 @@ import {
   uuidV5,
 } from './dataverse-security.mjs';
 import { portalWebRoles } from './permissions.mjs';
-import { SYSTEM_ADMINISTRATOR_STAND_IN } from './dataverse-fls.mjs';
+import { SYSTEM_ADMINISTRATOR_STAND_IN, denied } from './dataverse-fls.mjs';
 import { ENHANCED_AUTHORIZATION_ENABLED, ENHANCED_AUTHORIZATION_STATES } from './platform-changes.mjs';
 import { CUSTOM_ACCESS_ENABLED_STATE } from './custom-table-permission.mjs';
 import { RECORD_FILTER_DEPTH } from './record-filter.mjs';
@@ -130,7 +130,7 @@ function ensureKnownPrivilege(context, id, logical) {
   if (known.has(id) || !logical) return;
   try {
     for (const added of grantTablePrivileges(store, organizationId, logical))
-      known.add(privilegeId(organizationId, added));
+      known.add(privilegeId(organizationId, added, store));
   } catch {
     /* reported by the caller when the required privilege is still unknown */
   }
@@ -177,7 +177,7 @@ function syncDerivedRole(context) {
   const grants = [],
     filters = [];
   for (const [name, grant] of role.grants) {
-    const id = privilegeId(organizationId, name);
+    const id = privilegeId(organizationId, name, store);
     if (!grant.implicit) ensureKnownPrivilege({ known, store, organizationId }, id, grant.logical);
     if (known.has(id)) {
       if (grant.mask !== RECORD_FILTER_DEPTH) {
@@ -220,6 +220,8 @@ function recordFilterRow(roleId, name, grant) {
     fetchxml: recordFilterFetchXml(grant.root, grant),
     filterlinkedrecords: false,
     isrolebusinessunitquery: false,
+    statecode: 0,
+    statuscode: 1,
   };
 }
 
@@ -232,8 +234,8 @@ function replaceRecordFilters(tables, previous, filters) {
 }
 
 // The visitor's powerpagesusermapping row: its contact, mapped user and parent account (the columns the generated record
-// filters join on). Anonymous visitors have none, so a filtered grant reaches nothing for them.
-function syncUserMapping({ tables, identity, userId, contactOf, ref, name }) {
+// filters join on) and the site it belongs to. Anonymous visitors have none, so a filtered grant reaches nothing for them.
+function syncUserMapping({ tables, identity, userId, contactOf, ref, name, siteId }) {
   const rows = (tables.powerpagesusermapping ??= []);
   const id = uuidV5(userId, 'powerpagesusermapping');
   const index = rows.findIndex((row) => key(row.powerpagesusermappingid) === id);
@@ -247,29 +249,39 @@ function syncUserMapping({ tables, identity, userId, contactOf, ref, name }) {
     contact: ref('contact', contact, name),
     systemuser: ref('systemuser', userId, name),
     parentcustomerid: identity.accountId ? ref('account', key(identity.accountId)) : null,
+    siteid: ref('powerpagesite', siteId()),
+    statecode: 0,
+    statuscode: 1,
   };
   if (index >= 0) rows[index] = row;
   else rows.push(row);
 }
 
 /** Whether the visitor's stored user mapping row is current (see syncUserMapping). */
-function userMappingCurrent(store, identity, userId, contactOf) {
+function userMappingCurrent(store, identity, userId, contactOf, siteId) {
   const id = uuidV5(userId, 'powerpagesusermapping');
   const row = store
     .tableRows('powerpagesusermapping')
     .find((candidate) => key(candidate.powerpagesusermappingid) === id);
   const contact = contactOf(identity);
   if (!contact) return !row;
-  return Boolean(row) && key(row.contact) === contact && key(row.parentcustomerid) === key(identity.accountId);
+  return (
+    Boolean(row) &&
+    key(row.contact) === contact &&
+    key(row.parentcustomerid) === key(identity.accountId) &&
+    key(row.siteid) === siteId() &&
+    row.statecode !== undefined
+  );
 }
 
 function syncMappedUser(context) {
-  const { tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref } = context;
+  const { tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref, siteId } =
+    context;
   const users = (tables.systemuser ??= []);
   const name = String(
     identity.fullname || identity.name || (contactOf(identity) ? contactOf(identity) : 'Anonymous users'),
   );
-  syncUserMapping({ tables, identity, userId, contactOf, ref, name });
+  syncUserMapping({ tables, identity, userId, contactOf, ref, name, siteId });
   const user = users.find((row) => key(row.systemuserid) === userId);
   if (user) user.fullname = name;
   else
@@ -277,7 +289,9 @@ function syncMappedUser(context) {
       systemuserid: userId,
       fullname: name,
       systemmanagedusertype: 1,
-      accessmode: ACCESS_MODE.NonInteractive,
+      // As a hosted site writes it (list-bg-enhanced mapped, 2026-12-25): Read-Write and without a licence.
+      accessmode: ACCESS_MODE.ReadWrite,
+      islicensed: false,
       isdisabled: false,
       businessunitid: businessUnitRef,
       organizationid: organizationRef,
@@ -326,7 +340,8 @@ export function portalAuthorizationModel(website) {
 /**
  * The bridge for one site and organization. website(): the site record; principals, fieldSecurity(): the organization's
  * (dataverse-security createPrincipals, api.fieldSecurity); applicationUser(): async, the site's application user id (the
- * caller of impersonated writes); diagnostic(entry): records a runtime diagnostic.
+ * caller of impersonated writes); diagnostic(entry): records a runtime diagnostic; delaySeconds(): how long a permission
+ * change takes to reach the generated roles (observed.recordFilterDelaySeconds).
  */
 export function createPortalAuthorization({
   store,
@@ -338,6 +353,8 @@ export function createPortalAuthorization({
   applicationUser = async () => null,
   existingApplicationUser = () => null,
   diagnostic = () => {},
+  delaySeconds = () => 0,
+  now = Date.now,
 }) {
   const describe = () => portalAuthorizationModel(website());
   const enhanced = (identity) => !identity?.admin && describe().model === 'enhanced';
@@ -392,7 +409,9 @@ export function createPortalAuthorization({
   function derivedRoles() {
     const roles = webRoles(),
       byId = new Map(roles.map((role) => [role.id, role]));
-    const permissions = (store.state.permissions ?? []).filter((rule) => rule.enabled !== false && rule.entity);
+    const permissions = (store.portalPermissions ?? store.state.permissions ?? []).filter(
+      (rule) => rule.enabled !== false && rule.entity,
+    );
     const everyTable = () =>
       Object.keys(store.state.mappings ?? {}).filter(
         (logical) => store.state.mappings[logical]?.dataverseOnly !== true,
@@ -402,6 +421,7 @@ export function createPortalAuthorization({
     for (const role of roles) out.set(securityRoleId(role.id), { name: role.name, grants: new Map() });
     for (const rule of permissions)
       addDerivedRule({
+        store,
         out,
         roles,
         byId,
@@ -416,6 +436,29 @@ export function createPortalAuthorization({
       });
     for (const role of out.values()) addImplicitGrants(role.grants);
     return out;
+  }
+  // A hosted site writes its roles and record filters some minutes after a permission or web role changes. With a delay the
+  // roles stay as they were for that time, then take the state of that moment; the first request of a run takes it at once.
+  let generated = null;
+  function generatedRoles() {
+    const derived = derivedRoles(),
+      wait = Number(delaySeconds() ?? 0) * 1000;
+    if (!(wait > 0)) return derived; // NOSONAR: NaN means no delay
+    const signature = [...derived].map(([id, role]) => `${id}=${signatureOf(role.grants)}`).join('\n');
+    if (generated && generated.signature !== signature) {
+      if (generated.changedAt === null) {
+        generated.changedAt = now();
+        diagnostic({
+          code: 'PORTAL_AUTHORIZATION_ROLES_DELAYED',
+          severity: 'info',
+          model: 'enhanced',
+          message: `The table permissions or web roles changed. The security roles and record filters in Dataverse keep their former state for ${wait / 1000} seconds (observed.recordFilterDelaySeconds), so a deleted or narrowed permission still reaches its rows and a new one reaches none.`,
+        });
+      }
+      if (now() - generated.changedAt < wait) return generated.derived;
+    }
+    generated = { signature, derived, changedAt: null };
+    return derived;
   }
   const signatureOf = (grants) =>
     [...grants]
@@ -443,7 +486,7 @@ export function createPortalAuthorization({
     if (!enhanced(identity)) return;
     try {
       applicationUserId ??= await applicationUser();
-      const derived = derivedRoles(),
+      const derived = generatedRoles(),
         userId = userIdOf(identity);
       const wanted = new Set(
         identityRoles(identity, webRoles())
@@ -465,7 +508,7 @@ export function createPortalAuthorization({
             !store.tableRows('role').some((row) => key(row.roleid) === roleId),
         ) ||
         !store.tableRows('systemuser').some((row) => key(row.systemuserid) === userId) ||
-        !userMappingCurrent(store, identity, userId, contactOf) ||
+        !userMappingCurrent(store, identity, userId, contactOf, siteId) ||
         [...derived.keys()].some((roleId) => linked.has(roleId) !== wanted.has(roleId)) ||
         Object.keys(marks).some((roleId) => !derived.has(roleId));
       if (stale) await store.transact(() => sync(derived, identity, userId, wanted));
@@ -517,7 +560,18 @@ export function createPortalAuthorization({
         storedGrants,
         diagnostic,
       });
-    syncMappedUser({ tables, identity, userId, wanted, derived, businessUnitRef, organizationRef, contactOf, ref });
+    syncMappedUser({
+      tables,
+      identity,
+      userId,
+      wanted,
+      derived,
+      businessUnitRef,
+      organizationRef,
+      contactOf,
+      ref,
+      siteId,
+    });
   }
 
   // Security role id -> Set(privilege id) of its grants, rebuilt when roleprivileges change.
@@ -539,7 +593,7 @@ export function createPortalAuthorization({
   const mappedUser = (identity) => (unusable.has(userIdOf(identity)) ? null : principals.byId(userIdOf(identity)));
   // The security roles prepare() would link the visitor to and the privileges sync() would grant them (organization-defined only).
   const previewMapping = (identity) => {
-    const derived = derivedRoles(),
+    const derived = generatedRoles(),
       known = new Set(store.tableRows('privilege').map((row) => key(row.privilegeid)));
     return {
       roles: new Set(
@@ -551,7 +605,7 @@ export function createPortalAuthorization({
         new Set(
           [...(derived.get(roleId)?.grants ?? [])]
             .filter(([, grant]) => grant.mask > 0)
-            .map(([name]) => privilegeId(organizationId, name))
+            .map(([name]) => privilegeId(organizationId, name, store))
             .filter((id) => known.has(id)),
         ),
     };
@@ -576,6 +630,8 @@ export function createPortalAuthorization({
   return {
     describe,
     customAccessEnabled: () => describe().state === CUSTOM_ACCESS_ENABLED_STATE,
+    /** Whether the visitor's last sync failed, which denies it everything; kept in memory, so no data revision tells it. */
+    mappingFailed: (identity = {}) => enhanced(identity) && unusable.has(userIdOf(identity)),
     /** The table permissions of `granted` that the mapped user's Dataverse privileges keep (data.mjs rules()). */
     filterRules(granted, entity, operation, identity = {}) {
       if (!enhanced(identity) || !granted.length || !RIGHT[operation]) return granted;
@@ -590,7 +646,7 @@ export function createPortalAuthorization({
       if (!user && !preview) return [];
       const roles = webRoles(),
         holds = preview ? preview.roles : new Set(principals.roles(user).map((role) => key(role.roleid)));
-      const privilege = privilegeId(organizationId, privilegeName(RIGHT[operation], noun(entity)));
+      const privilege = privilegeId(organizationId, privilegeName(RIGHT[operation], noun(entity)), store);
       // ponytail: Dataverse-level checks (records.mjs) still name a custom activity's own privilege; only the portal
       // mapping uses the shared activity privileges.
       return granted.filter((rule) =>
@@ -680,6 +736,21 @@ export function createPortalAuthorization({
       if (!(enhanced(identity) || portalRequest)) return false;
       return Boolean(fieldSecurity()?.maskedFor?.(reader(identity), logical, column));
     },
+    /**
+     * null, or (table, column) => whether maskRow keeps the stored value of the column from that reader. A visitor's own column
+     * security empties a hidden column before the read (rowMasker), so only its masked columns count there.
+     */
+    concealedColumn(identity, { portalRequest = false } = {}) {
+      const fls = fieldSecurity();
+      if (!fls?.resultMask || !(enhanced(identity) || portalRequest)) return null;
+      let user, emptied;
+      return (logical, column) => {
+        user ??= reader(identity);
+        emptied ??= enhanced(identity) && mappedUser(identity) != null;
+        if (fls.resultMask(user, logical, column, { unmask: false, single: true })) return true;
+        return !emptied && (fls.hiddenFrom(user, logical, column) || !fls.canRead(user, logical, column));
+      };
+    },
     /** Whether a portal reader may restore or stream the bytes of a raw attachment column. */
     canReadRawColumn(identity, logical, column, recordId) {
       const fls = fieldSecurity();
@@ -709,6 +780,65 @@ export function createPortalAuthorization({
           'PermissionDenied',
         );
       return { user, caller: (applicationUserId && principals.byId(applicationUserId)) || user };
+    },
+    /** Refuses what the visitor's mapped user may not do in the organization; without a row only the table is asked. */
+    assertPrivilege(identity, mapping, operation, row) {
+      const { user } = this.principal(identity);
+      if (user)
+        principals.authorize({
+          user,
+          entity: mapping.logicalName,
+          mapping,
+          operation: operation.toLowerCase(),
+          ...(row ? { row } : {}),
+        });
+    },
+    /**
+     * Refuses a create or an update of a visitor whose mapped user has no Read on the written table. For a create Dataverse
+     * asks it of the owner of the new row, who is the mapped user: with the text of that check, but the code of a missing
+     * privilege (recorded). `writerReads` lets a basic form show the text (recorded).
+     */
+    assertWriterReads(identity, mapping, { create = false } = {}) {
+      const { user } = this.principal(identity);
+      if (!user) return;
+      const { logicalName } = mapping;
+      try {
+        if (create)
+          principals.assertOwnerReads({
+            owner: { id: user.systemuserid, logical_name: 'systemuser' },
+            mapping,
+            caller: user,
+            create,
+            objectTypeCode: store.objectTypeCode?.(logicalName),
+            displayName: store.recordPipeline?.organizationApi?.metadata?.displayName?.(logicalName),
+          });
+        else this.assertPrivilege(identity, mapping, 'read');
+      } catch (error) {
+        error.writerReads = true;
+        if (error.code === 'PrivilegeDenied') error.details.innerCode = '0x80040220';
+        throw error;
+      }
+    },
+    /** Refuses a column the visitor's mapped user may not write, for a value the portal write itself leaves out. */
+    assertColumnWrite(identity, logical, column, operation, id) {
+      const { user } = this.principal(identity);
+      const fls = fieldSecurity();
+      if (user && fls && !fls.canWrite(user, logical, column, operation, id))
+        throw denied(operation, user, column, logical);
+    },
+    /**
+     * Standard model: the first of the columns that column security keeps the site's application user from writing, as
+     * { column, user }, else null. A column with a masking rule is not asked: what a form answers there is not recorded.
+     */
+    refusedColumn(identity, logical, columns, operation, id) {
+      const fls = fieldSecurity();
+      if (enhanced(identity) || !fls?.hasSecuredColumn(logical)) return null;
+      const user = reader(identity);
+      // refusesCondition: the column has a masking rule that this user does not unmask for every record.
+      const column = columns.find(
+        (name) => !fls.canWrite(user, logical, name, operation, id) && !fls.refusesCondition(user, logical, name),
+      );
+      return column === undefined ? null : { column, user };
     },
     /** The systemuser row a portal read runs as (reader above); a read never creates the application user. */
     readerUser(identity = {}) {

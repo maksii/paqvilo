@@ -222,7 +222,9 @@ test('solution form layout creates typed data, saved view filters rows, and sour
       '/_portal/modal-form-template-path/00000000-0000-0000-0000-000000000000?entityformid=contact-basic&pageid=private-page',
       403,
     ],
-    ['/_portal/modal-form-template-path/wrong-website?entityformid=contact-basic', 404],
+    // The route ignores the value of the website segment, as recorded, and needs one.
+    ['/_portal/modal-form-template-path/wrong-website?entityformid=contact-basic', 200],
+    ['/_portal/modal-form-template-path/?entityformid=contact-basic', 404],
     ['/_portal/modal-form-template-path/website?entityformid=missing', 404],
     ['/_portal/modal-form-template-path/website?entityformid=contact-basic&pageid=missing', 404],
     ['/_portal/modal-form-template-path/website?entityformid=contact-basic&pageid=private-page', 403],

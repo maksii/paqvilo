@@ -240,3 +240,14 @@ export function nestedElementText(text, name) {
   }
   return undefined;
 }
+
+/**
+ * The end of a Liquid tag or output whose text starts at `from`, behind its last mark, or -1. A hosted site reads neither
+ * quotes nor escapes here (recorded 2026-12-24, two runs): a tag ends at its first `%}`, an output at its first `}}` or
+ * `%}`. An output that ends at `%}` is a syntax error.
+ */
+export function liquidCodeEnd(text, from, isTag) {
+  const end = isTag ? /%\}/g : /[%}]\}/g;
+  end.lastIndex = from;
+  return end.test(text) ? end.lastIndex : -1;
+}

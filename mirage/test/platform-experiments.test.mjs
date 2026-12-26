@@ -6,7 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { DataStore } from '../lib/data.mjs';
 import { createSimulator } from '../server.mjs';
-import { platformSettingEntries, validatePlatformOverrides } from '../lib/platform-settings.mjs';
+import {
+  assertAttachmentPolicy,
+  platformSettingEntries,
+  validatePlatformOverrides,
+} from '../lib/platform-settings.mjs';
 import { dispatchSdkCall } from '../lib/plugin-clr.mjs';
 import { applyPortalOverrides } from '../lib/portal-overrides.mjs';
 import { applyExperiment, validateExperimentPresets } from '../lib/experiment-presets.mjs';
@@ -195,7 +199,7 @@ async function isolatedRuntimeConfiguration(t) {
     auth = (sim) => ({ headers: { cookie: sim.signIn(id).cookieHeader } }),
     answer = await fetch(a.url + query, auth(a));
   assert.equal(answer.status, 200, await answer.text());
-  assert.equal((await fetch(b.url + query, auth(b))).status, 400);
+  assert.equal((await fetch(b.url + query, auth(b))).status, 500);
   const p = {
     id: 'scenario-a',
     name: 'Scenario A',
@@ -240,6 +244,33 @@ async function isolatedRuntimeConfiguration(t) {
   assert.equal(await fs.readFile(path.join(root, 'sitesetting.yml'), 'utf8'), before);
   assert.equal(implementationStats, 0, 'configuration, CSRF and revision reads do not need implementation evidence');
 }
+
+// @test-kind security+observation: recorded 2026-12-24 with the Dataverse Web API, two runs: the notes .exe, x.exe., x.exe.. and "x.exe " are refused, and x.exe::$DATA is stored as x.exe$DATA; the other names, and the refusal of x.exe::$DATA for the attachment of an activity, are safeguards of Mirage
+test('a blocked extension is found behind trailing dots and spaces, and a note loses the colons of its name', async () => {
+  const state = initial();
+  state.simulator.platformOverrides = { BlockedAttachments: 'exe' };
+  const store = new DataStore({ state });
+  const create = (filename) => store.create('annotation', { filename, documentbody: 'YQ==' });
+  for (const name of ['.exe', 'x.EXE', 'x.exe.', 'x.exe..', 'x.exe ', 'x.exe. .', 'x.exe/', 'x.exe:'])
+    await assert.rejects(
+      create(name),
+      (e) => e.code === 'AttachmentTypeBlocked' && e.details.innerCode === '0x80043e09',
+      name,
+    );
+  const note = await create('x.exe::$DATA');
+  assert.equal(note.filename, 'x.exe$DATA');
+  await store.update('annotation', note.annotationid, { filename: 'y.exe::$DATA' });
+  assert.equal(store.tableRows('annotation')[0].filename, 'y.exe$DATA');
+  await assert.rejects(store.update('annotation', note.annotationid, { filename: 'y.exe:' }), {
+    code: 'AttachmentTypeBlocked',
+  });
+  for (const filename of ['x.exe::$DATA', 'x.exe.::$data'])
+    assert.throws(() => assertAttachmentPolicy(state, 'activitymimeattachment', { filename, body: 'YQ==' }), {
+      code: 'AttachmentTypeBlocked',
+    });
+  for (const name of ['exe', 'x.exe.txt', 'exe.', 'x.exe/notes', '...'])
+    assert.equal((await create(name)).filename, name);
+});
 
 test('attachment policy checks plugin mutations and leaves untouched legacy files editable', async () => {
   const state = initial();

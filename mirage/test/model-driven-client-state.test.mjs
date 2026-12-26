@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
-import { batchResponses, createFormClientRuntime } from '../lib/model-driven/client-runtime.mjs';
+import { batchResponses } from '../lib/model-driven/client-runtime.mjs';
+import { createItemFormClient } from './support/item-form-client.mjs';
 import { compileForm } from '../lib/model-driven/solution.mjs';
 import { staffContext, USER_SETTINGS_EXTENSION } from '../lib/staff-session.mjs';
 import { createModelDrivenWebApi } from '../lib/dataverse-model-driven.mjs';
@@ -44,26 +45,7 @@ test('$batch answers split on their declared boundaries only, so a body holding 
 });
 
 test('globalContext.client.isOffline answers false like the PCF client', () => {
-  const table = {
-    entity: 'x_item',
-    idColumn: 'x_itemid',
-    nameColumn: 'x_name',
-    fields: { x_name: { name: 'x_name', type: 'text' } },
-  };
-  const { Xrm } = createFormClientRuntime({
-    table,
-    tables: { x_item: table },
-    form: { clientEvents: [], attributes: ['x_name'] },
-    record: {},
-    read: () => null,
-    write() {},
-    isDirty: () => false,
-    controlNames: (name) => (name ? [name] : ['x_name']),
-    controlField: (name) => name,
-    controlState() {},
-    notification() {},
-    request: async () => ({}),
-  });
+  const { Xrm } = createItemFormClient();
   const client = Xrm.Utility.getGlobalContext().client;
   assert.equal(client.isOffline(), false);
   assert.equal(client.getClientState(), 'Online');

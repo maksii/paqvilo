@@ -14,8 +14,17 @@
 // read changes; a behaviour formula may change anything, so it clears the memo when it completes.
 // Connector operations (`Source.Operation(...)`) are asynchronous: a formula suspends at a call that has no answer yet and
 // runs again once it has one (see the behaviour section).
-import { COMMON_DEFAULTS, CONTROL_CATALOGUE, controlKind, unsupportedControls } from './canvas-controls.mjs';
+import { createHash } from 'node:crypto';
+import {
+  COMMON_DEFAULTS,
+  CONTROL_CATALOGUE,
+  NESTED_GALLERY,
+  controlKind,
+  nestedGalleries,
+  unsupportedControls,
+} from './canvas-controls.mjs';
 import { prepareCanvasSource } from './canvas-components.mjs';
+import { validCanvasPcfObject } from './model-driven/pcf-runtime.mjs';
 import { CANVAS_ASSETS, canvasAssetUrls } from './canvas-assets.mjs';
 import {
   CAUSE,
@@ -34,6 +43,7 @@ import {
   typedPowerFxFunction,
 } from './power-fx.mjs';
 import { dataverseHost } from './power-fx-dataverse.mjs';
+import { carryRow, linkRow, rowId, rowLink } from './power-fx-rows.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 
 const enumOf = (...names) => Object.freeze(Object.fromEntries(names.map((name) => [name, name])));
@@ -212,6 +222,31 @@ export function splitTop(text, separator) {
   parts.push(text.slice(start));
   return parts.map((part) => part.trim());
 }
+/** The text with every comment outside strings and quoted names replaced by a space. */
+function withoutComments(text) {
+  let out = '';
+  let start = 0;
+  while (start < text.length) {
+    const end = skipFormulaSegment(text, start, text[start]);
+    const comment = end !== undefined && text[start] === '/';
+    const next = (end ?? start) + 1;
+    out += comment ? ' ' : text.slice(start, next);
+    start = next;
+  }
+  return out;
+}
+/** A named formula `Name = formula` as [name, formula]; undefined for text that holds none (a comment on its own). */
+function namedFormula(entry) {
+  let at = -1;
+  scan(entry, (char, index, depth) => {
+    if (char !== '=' || depth !== 0) return undefined;
+    at = index;
+    return false;
+  });
+  const name = at < 0 ? '' : unquote(withoutComments(entry.slice(0, at)).trim());
+  const formula = entry.slice(at + 1).trim();
+  return name && formula ? [name, formula] : undefined;
+}
 const closing = (text, open) => {
   let found = -1;
   scan(text.slice(open), (char, index, depth) => {
@@ -320,6 +355,13 @@ function canvasFormulaMap(source) {
   return formulas;
 }
 
+/** Marks a control and everything inside it as not hosted. */
+function excludeControl(controls, name, reason) {
+  const control = controls.get(name);
+  Object.assign(control, { supported: false, reason });
+  for (const child of control.children) excludeControl(controls, child, reason);
+}
+
 function canvasControlModel(tree, format) {
   const screens = new Map(),
     controls = new Map(),
@@ -350,6 +392,7 @@ function canvasControlModel(tree, format) {
   }
   for (const control of controls.values())
     if (control.parent) controls.get(control.parent)?.children.push(control.name);
+  nestedGalleries([...controls.values()], format).forEach((name) => excludeControl(controls, name, NESTED_GALLERY));
   const order = (tree.screensOrder ?? []).filter((name) => screens.has(name));
   const screenNames = [...order, ...[...screens.keys()].filter((name) => !order.includes(name))];
   return { screens, controls, lower, screenNames };
@@ -369,19 +412,16 @@ function prepareCanvasModel(source) {
   const unsupported = unsupportedControls({ tree, app: source.app });
   const namedFormulas = new Map(
     splitTop(formulas.get('App')?.get('Formulas')?.formula ?? '', ';')
-      .filter(Boolean)
-      .map((entry) => {
-        const at = entry.indexOf('=');
-        return [unquote(entry.slice(0, at).trim()), entry.slice(at + 1).trim()];
-      })
-      .filter(([name, formula]) => name && formula),
+      .map(namedFormula)
+      .filter(Boolean),
   );
   return { tree, format, formulas, screens, controls, lower, screenNames, dataSources, unsupported, namedFormulas };
 }
 
-function canvasRecordKeys(text) {
-  return /^\{[\s\S]*\}$/.test(text?.trim() ?? '')
-    ? splitTop(text.trim().slice(1, -1), ',')
+function canvasRecordKeys(source) {
+  const text = withoutComments(source ?? '').trim();
+  return /^\{[\s\S]*\}$/.test(text)
+    ? splitTop(text.slice(1, -1), ',')
         .map((entry) => unquote(entry.slice(0, entry.indexOf(':')).trim()))
         .filter(Boolean)
     : [];
@@ -596,7 +636,7 @@ function validComponentValue(type, value, integer, numeric, text, enumeration, d
     (enumeration && ((typeof value === 'string' && value.length <= 65536) || Number.isSafeInteger(value))) ||
     (date &&
       typeof value === 'string' &&
-      (type === 'datetime.dateonly'
+      (type === 'dateandtime.dateonly'
         ? /^\d{4}-\d{2}-\d{2}$/.test(value)
         : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) &&
       !Number.isNaN(Date.parse(value)) &&
@@ -691,13 +731,20 @@ export function createCanvasApp({
     noticeCount: 0,
     launches: [],
     errors: [],
+    errorCount: 0,
     log: [],
     diagnostics: [],
     started: false,
   };
+  // The reactive graph: computed values, who read a key, what a computed key read, and the keys computing now.
   const cache = new Map(),
     dependents = new Map(),
+    reads = new Map(),
     stack = [];
+  // Connector answers of property formulas, and the answers each computed key took.
+  const propertyAnswers = new Map(),
+    propertyWaits = new Map(),
+    tapes = new Map();
   let pending = [];
   const log = (entry) => {
     state.log.push(entry);
@@ -725,10 +772,10 @@ export function createCanvasApp({
     if (entry?.operation !== 'fromFx') report({ ...entry, source: where });
   }
   const track = (key) => {
-    if (stack.length) {
-      if (!dependents.has(key)) dependents.set(key, new Set());
-      dependents.get(key).add(stack.at(-1));
-    }
+    if (!stack.length) return;
+    if (!dependents.has(key)) dependents.set(key, new Set());
+    dependents.get(key).add(stack.at(-1));
+    reads.get(stack.at(-1)).add(key);
   };
   const changed = (key) => {
     const queue = [key];
@@ -736,23 +783,47 @@ export function createCanvasApp({
       const next = queue.pop();
       for (const dependent of dependents.get(next) ?? []) {
         cache.delete(dependent);
-        if (dependent.startsWith('prop:')) {
-          const property = dependent.slice(5);
-          propertyAnswers.delete(property.includes('#') ? property : `${property}#`);
-        }
+        for (const tape of tapes.get(dependent) ?? []) propertyAnswers.delete(tape);
+        tapes.delete(dependent);
         queue.push(dependent);
       }
       dependents.delete(next);
     }
   };
+  // Computes a value of the graph; what it reads replaces what its earlier computation read.
+  const computed = (key, fn) => {
+    for (const source of reads.get(key) ?? []) dependents.get(source)?.delete(key);
+    reads.set(key, new Set());
+    stack.push(key);
+    try {
+      return fn();
+    } finally {
+      stack.pop();
+    }
+  };
+  // Every value is computed again on its next read. The part of the graph that leads to a connector answer stays, so a
+  // later change still finds the answer; the rest is built again (rows of a rebuilt collection never come back).
   const forget = () => {
     cache.clear();
-    dependents.clear();
+    const kept = new Set(),
+      queue = [...tapes.keys()];
+    while (queue.length) {
+      const key = queue.pop();
+      if (kept.has(key)) continue;
+      kept.add(key);
+      queue.push(...(reads.get(key) ?? []));
+    }
+    for (const key of reads.keys()) if (!kept.has(key)) reads.delete(key);
+    for (const [key, readers] of dependents) {
+      for (const reader of readers) if (!kept.has(reader)) readers.delete(reader);
+      if (!readers.size) dependents.delete(key);
+    }
   };
   const pushError = (entry, dedupe) => {
     if (dedupe && state.errors.some((item) => item.source === entry.source && item.message === entry.message))
       return entry;
     state.errors.push(entry);
+    state.errorCount += 1;
     if (state.errors.length > MAX_LOG) state.errors.shift();
     return entry;
   };
@@ -879,6 +950,8 @@ export function createCanvasApp({
     const form = formOf(scope.control);
     if (scope.item !== undefined) out.ThisItem = out.ThisRecord = scope.item;
     else if (form) define('ThisItem', () => formRecord(form));
+    // A property of a gallery's control read without a row (from outside the gallery) has no record; an action needs one.
+    else if (!scope.behaviour && galleryOf(scope.control)) out.ThisItem = out.ThisRecord = null;
   };
   const values = (scope = {}) => {
     const out = { ...ENUMS };
@@ -912,6 +985,8 @@ export function createCanvasApp({
     if (!componentVariables.has(root)) componentVariables.set(root, {});
     return componentVariables.get(root);
   };
+  // The graph key of a data source's rows; two sources of one table share it.
+  const dataKey = (name) => `data:${String(dataSources.get(name)?.table ?? name).toLowerCase()}`;
   const hostFor = (scope, where) =>
     scope.pureComponent
       ? {
@@ -941,7 +1016,7 @@ export function createCanvasApp({
               recordApi = /** @type {{store?: {state?: {mappings?: Record<string, {entitySet?: string}>}}}} */ (api);
             // By entity set: a store mapping keyed by logical name need not repeat its logicalName.
             const found = records?.dataSource(recordApi.store?.state?.mappings?.[table]?.entitySet ?? table);
-            if (found) return new FxDataSource(name, journaledAdapter(found.adapter, name));
+            if (found) return new FxDataSource(name, journaledAdapter(found.adapter, name, dataKey(name)));
             if (entry && String(entry.kind).toLowerCase() === 'table') {
               const message = `Canvas data source ${name} is declared but has no configured local table.`;
               report({ code: 'CANVAS_DATASOURCE_UNAVAILABLE', source: name, message });
@@ -949,6 +1024,7 @@ export function createCanvasApp({
             }
             return undefined;
           },
+          rowMember: (record, name) => rowControl(record, scope.component?.locals?.[name] ?? name),
           diagnostic: (entry) => hostDiagnostic(entry, where),
           ...(records ? { user: records.user, timeZone: records.timeZone, language: records.language } : {}),
           // Now() and GUID() answer from the replay journal when a behaviour formula runs again after a connector answer.
@@ -1015,7 +1091,10 @@ export function createCanvasApp({
 
   // ---- reactive properties ----
   const keyOf = (name, property, scope) =>
-    `prop:${name}.${property}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    `prop:${name}.${property}${scope.itemIndex !== undefined ? '#' + (scope.rowKey ?? scope.itemIndex) : ''}`;
+  // What the user did in a gallery row (input, search text, selection, component outputs) belongs to the row's record, not
+  // to its position: it follows the record when rows are removed, sorted or filtered.
+  const rowSuffix = (scope) => (scope.rowKey !== undefined ? '#' + scope.rowKey : '');
   function read(name, property, scope = {}) {
     const key = keyOf(name, property, scope);
     track(key);
@@ -1030,29 +1109,36 @@ export function createCanvasApp({
       });
       return null;
     }
-    stack.push(key);
-    // A gallery row's property depends on the row: it is dirtied with the gallery's Items.
-    if (scope.gallery && scope.itemIndex !== undefined) track(`prop:${scope.gallery}.Items`);
-    if (scope.option && scope.itemIndex !== undefined) track(`prop:${name}.Items`);
-    let value;
-    try {
-      value = compute(name, property, scope);
-      if (property === 'Text' && ['label', 'button', 'textinput'].includes(kindOf(name)))
-        value = choiceDisplayValue(value);
-    } finally {
-      stack.pop();
-    }
+    const value = computed(key, () => {
+      // A gallery row's property depends on the row: it is dirtied with the gallery's rows, also when Items is a table whose
+      // rows are read later.
+      if (scope.gallery && scope.itemIndex !== undefined) track(`rows:${scope.gallery}`);
+      if (scope.option && scope.itemIndex !== undefined) track(`prop:${name}.Items`);
+      const result = compute(name, property, scope);
+      return property === 'Text' && ['label', 'button', 'textinput'].includes(kindOf(name))
+        ? choiceDisplayValue(result)
+        : result;
+    });
     cache.set(key, value);
     return value;
   }
   // A property formula's value; an error value or a failed evaluation reads blank and is recorded once.
   const pure = (formula, scope, where) => {
-    const tapeKey = `${where}#${scope.itemIndex ?? ''}`;
-    if (!propertyAnswers.has(tapeKey)) propertyAnswers.set(tapeKey, []);
+    const tapeKey = `${where}#${scope.rowKey ?? scope.itemIndex ?? ''}`;
+    const answers = propertyAnswers.get(tapeKey) ?? [];
+    const reader = stack.at(-1);
+    // Only a formula that calls a connector keeps answers, and with them its part of the graph.
+    const keepAnswers = () => {
+      propertyAnswers.set(tapeKey, answers);
+      if (reader === undefined) return;
+      if (!tapes.has(reader)) tapes.set(reader, new Set());
+      tapes.get(reader).add(tapeKey);
+    };
+    if (answers.length) keepAnswers();
     try {
       const value = evaluate(
         formula,
-        { ...scope, connectors: { list: propertyAnswers.get(tapeKey), next: 0, key: tapeKey } },
+        { ...scope, behaviour: false, connectors: { list: answers, next: 0, key: tapeKey } },
         where,
       );
       if (value instanceof FxError) {
@@ -1063,6 +1149,7 @@ export function createCanvasApp({
     } catch (error) {
       // A property formula's connector call: blank until settle() has the answer (then the property is computed again).
       if (error?.[SUSPEND]) {
+        keepAnswers();
         propertyWaits.set(tapeKey, error[SUSPEND]);
         return null;
       }
@@ -1099,7 +1186,7 @@ export function createCanvasApp({
     return COMMON_DEFAULTS[property] ?? null;
   };
   const input = (name, scope) => {
-    const key = `input:${name}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    const key = `input:${name}${rowSuffix(scope)}`;
     track(key);
     return state.inputs.get(key);
   };
@@ -1110,19 +1197,78 @@ export function createCanvasApp({
     if (Array.isArray(value)) return value;
     return [];
   };
-  const items = (name) => {
-    const key = `rows:${name}`;
+  // The rows of a list control's Items. A list inside a gallery row reads them for that row; the rows of a query are read
+  // once for every row that asks the same query.
+  const items = (name, scope = {}) => {
+    const row = kindOf(name) === 'gallery' ? {} : scope;
+    const value = row.rowKey === undefined ? undefined : read(name, 'Items', row);
+    const query = value instanceof FxDataSource ? `${value.name}:${JSON.stringify(value.query)}` : null;
+    const suffix = value === undefined ? '' : (query ?? rowSuffix(row));
+    const key = `rows:${name}${suffix}`;
     track(key);
     if (cache.has(key)) return cache.get(key);
-    stack.push(key);
-    let rows;
-    try {
-      rows = rowsOf(read(name, 'Items', {}));
-    } finally {
-      stack.pop();
-    }
+    const rows = computed(key, () => rowsOf(value === undefined ? read(name, 'Items', {}) : read(name, 'Items', row)));
     cache.set(key, rows);
     return rows;
+  };
+  // A key per row: the identity of a collection row, a table record or a record the formula writes out, else a digest of
+  // the row's content (a connector answer, parsed JSON). Rows with the same key are told apart by their order.
+  const contentKey = (row) =>
+    `value:${createHash('sha256')
+      .update(JSON.stringify(observable(row)) ?? '')
+      .digest('base64url')}`;
+  const keysByRows = new WeakMap();
+  const rowKeys = (rows) => {
+    if (keysByRows.has(rows)) return keysByRows.get(rows);
+    const seen = new Map();
+    const keys = rows.map((row) => {
+      const key = rowId(row) ?? contentKey(row);
+      const count = seen.get(key) ?? 0;
+      seen.set(key, count + 1);
+      return count ? `${key}~${count}` : key;
+    });
+    keysByRows.set(rows, keys);
+    return keys;
+  };
+  const rowScope = (gallery, index, rows = items(gallery)) => ({
+    gallery,
+    itemIndex: index,
+    item: rows[index],
+    rowKey: rowKeys(rows)[index],
+  });
+  // The scope of a row after the rows may have changed: the record's present position and values; the scope as it was when
+  // the record left the gallery.
+  const presentRow = (scope) => {
+    if (scope.rowKey === undefined) return scope;
+    const rows = items(scope.gallery);
+    const index = rowKeys(rows).indexOf(scope.rowKey);
+    return index < 0 ? scope : { ...scope, ...rowScope(scope.gallery, index, rows) };
+  };
+  // A row as AllItems and Selected hand it out: a copy that also reaches the controls of its gallery row.
+  const galleryRow = (gallery, row, index) => {
+    if (row === null || typeof row !== 'object') return row;
+    const copy = Object.defineProperties({}, Object.getOwnPropertyDescriptors(row));
+    return linkRow(carryRow(row, copy), { gallery, index, rowKey: rowKeys(items(gallery))[index] });
+  };
+  // The gallery control a name means for such a row (`Filter(Gallery1.AllItems, CheckBox1.Value)`); undefined for any other
+  // name or record, blank when the row has left the gallery.
+  function rowControl(record, name) {
+    const link = rowLink(record);
+    if (!link || !controls.has(name) || galleryOf(name) !== link.gallery) return undefined;
+    const rows = items(link.gallery),
+      keys = rowKeys(rows);
+    const index = keys[link.index] === link.rowKey ? link.index : keys.indexOf(link.rowKey);
+    return index < 0 ? null : reference(name, rowScope(link.gallery, index, rows));
+  }
+  // The selected row: the one the user selected while the gallery still shows it, else Default, else the first row.
+  const selectedIndex = (name) => {
+    track(`sel:${name}`);
+    const list = items(name),
+      chosen = state.selected.has(name) ? rowKeys(list).indexOf(state.selected.get(name)) : -1;
+    if (chosen >= 0) return chosen;
+    const wanted = declared(name, 'Default', {});
+    const preset = wanted.found && wanted.value ? list.findIndex((row) => sameRow(row, wanted.value)) : -1;
+    return preset < 0 && list.length ? 0 : preset;
   };
   const formState = (name) => {
     track(`form:${name}`);
@@ -1222,7 +1368,7 @@ export function createCanvasApp({
     const definition = source.codeComponents?.[name];
     const descriptor = definition?.properties?.find((entry) => entry.name === property);
     if (!descriptor) return { found: false };
-    const key = `pcf:${name}.${property}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    const key = `pcf:${name}.${property}${rowSuffix(scope)}`;
     track(key);
     if (state.inputs.has(key)) return { found: true, value: state.inputs.get(key) };
     const value = declared(name, property, scope);
@@ -1305,7 +1451,7 @@ export function createCanvasApp({
         return { found: true, value: set !== undefined ? set : fallback(name, 'Default', scope) };
       }
       case 'combobox.SearchText': {
-        const key = `search:${name}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+        const key = `search:${name}${rowSuffix(scope)}`;
         track(key);
         return { found: true, value: state.inputs.get(key) ?? '' };
       }
@@ -1345,7 +1491,7 @@ export function createCanvasApp({
     switch (`${kindOf(name)}.${property}`) {
       case 'radio.Selected':
       case 'dropdown.Selected': {
-        const list = items(name),
+        const list = items(name, scope),
           chosen = input(name, scope);
         if (chosen !== undefined) return { found: true, value: list[chosen] ?? null };
         const wanted = fallback(name, 'Default', scope);
@@ -1360,7 +1506,7 @@ export function createCanvasApp({
         };
       }
       case 'combobox.SelectedItems': {
-        const list = items(name),
+        const list = items(name, scope),
           chosen = input(name, scope);
         if (chosen !== undefined) return { found: true, value: chosen.map((index) => list[index]).filter(Boolean) };
         return { found: true, value: rowsOf(fallback(name, 'DefaultSelectedItems', scope)) };
@@ -1372,23 +1518,15 @@ export function createCanvasApp({
     }
   }
 
-  function galleryPropertyValue(name, property, scope) {
+  function galleryPropertyValue(name, property) {
     switch (`${kindOf(name)}.${property}`) {
       case 'gallery.AllItems':
-        return { found: true, value: items(name) };
+        return { found: true, value: items(name).map((row, index) => galleryRow(name, row, index)) };
       case 'gallery.AllItemsCount':
-        return { found: true, value: read(name, 'AllItems', scope).length };
+        return { found: true, value: items(name).length };
       case 'gallery.Selected': {
-        track(`sel:${name}`);
-        const list = items(name),
-          chosen = state.selected.get(name);
-        if (chosen !== undefined) return { found: true, value: list[chosen] ?? null };
-        const wanted = declared(name, 'Default', scope);
-        return {
-          found: true,
-          value:
-            (wanted.found && wanted.value ? list.find((row) => sameRow(row, wanted.value)) : null) ?? list[0] ?? null,
-        };
+        const index = selectedIndex(name);
+        return { found: true, value: index < 0 ? null : galleryRow(name, items(name)[index], index) };
       }
       default:
         return { found: false };
@@ -1464,7 +1602,7 @@ export function createCanvasApp({
     if (inputs.found) return inputs;
     const selections = selectionPropertyValue(name, property, scope);
     if (selections.found) return selections;
-    const gallery = galleryPropertyValue(name, property, scope);
+    const gallery = galleryPropertyValue(name, property);
     if (gallery.found) return gallery;
     const form = formPropertyValue(name, property, scope);
     if (form.found) return form;
@@ -1529,19 +1667,40 @@ export function createCanvasApp({
       },
       Reset: (target) => {
         const control = controlArg(target, null, 'Reset');
-        clearInputs(control, true);
+        // From inside a gallery row, Reset reaches the controls of that row only.
+        clearInputs(control, true, galleryOf(control) && scope.gallery === galleryOf(control) ? rowSuffix(scope) : '');
         if (source.componentScopes?.[control]?.root === control) pending.push(() => behaviour(control, 'OnReset', {}));
         return true;
       },
-      // The target's OnSelect is queued and runs after the current formula.
-      Select: (target) => {
+      // The target's OnSelect is queued and runs after the current formula. Select(Gallery, row[, child]) names the row
+      // (from 1); otherwise a gallery or its control is selected in the row of the calling control, and from outside the
+      // gallery in the selected row.
+      Select: (target, row, child) => {
         const control = controlArg(target, null, 'Select');
-        pending.push(() => select(control, scope.gallery && scope.gallery === galleryOf(control) ? scope : {}));
+        const gallery = kindOf(control) === 'gallery' ? control : galleryOf(control);
+        if (row !== undefined || child !== undefined) {
+          if (kindOf(control) !== 'gallery')
+            throw fail('Select needs a gallery to select a row or a child control.', 'CanvasActionInvalid');
+          const selected = child === undefined || child === null ? control : controlArg(child, null, 'Select');
+          if (selected !== control && galleryOf(selected) !== control)
+            throw fail(`${selected} is not a control of gallery ${control}.`, 'CanvasControlNotFound', 404);
+          const rowTarget = itemScope(control, Number(row) - 1, `Gallery ${control} has no row ${row}.`);
+          pending.push(() => select(selected, rowTarget));
+          return true;
+        }
+        let rowTarget = {};
+        if (gallery && scope.gallery === gallery && scope.rowKey !== undefined)
+          rowTarget = { gallery, itemIndex: scope.itemIndex, item: scope.item, rowKey: scope.rowKey };
+        else if (gallery && selectedIndex(gallery) >= 0) rowTarget = rowScope(gallery, selectedIndex(gallery));
+        pending.push(() => select(control, rowTarget));
         return true;
       },
       Refresh: typedPowerFxFunction((target) => {
         if (target instanceof FxDataSource) writeErrors.delete(target.name);
-        pending.push(() => forget());
+        pending.push(() => {
+          if (target instanceof FxDataSource) changed(dataKey(target.name));
+          forget();
+        });
         return true;
       }),
       Launch: (address, ...parameters) => {
@@ -1590,13 +1749,18 @@ export function createCanvasApp({
     state.forms.set(form, { ...state.forms.get(form), ...change });
     changed(`form:${form}`);
   };
-  const clearInputs = (name, self = false) => {
-    if (self && kindOf(name) === 'codecomponent') {
-      for (const key of [...state.inputs.keys()].filter((key) => key.startsWith(`pcf:${name}.`))) {
+  // Drops the user's input of a control's descendants (and of the control itself with `self`), in every gallery row or, with
+  // `suffix`, in one row.
+  const clearInputs = (name, self = false, suffix = '') => {
+    const drop = (base) => {
+      const reached = (key) => key === base + suffix || (!suffix && key.startsWith(`${base}#`));
+      for (const key of [...state.inputs.keys()].filter(reached)) {
         state.inputs.delete(key);
         changed(key);
       }
-    }
+    };
+    if (self && kindOf(name) === 'codecomponent')
+      for (const property of source.codeComponents?.[name]?.properties ?? []) drop(`pcf:${name}.${property.name}`);
     if (self && ['audio', 'video'].includes(kindOf(name))) {
       state.media.delete(name);
       changed(`media:${name}`);
@@ -1605,13 +1769,7 @@ export function createCanvasApp({
       state.timers.delete(name);
       changed(`timer:${name}`);
     }
-    for (const control of [...(self ? [name] : []), ...descendants(name)])
-      for (const key of [...state.inputs.keys()].filter(
-        (key) => key === `input:${control}` || key.startsWith(`input:${control}#`),
-      )) {
-        state.inputs.delete(key);
-        changed(key);
-      }
+    for (const control of [...(self ? [name] : []), ...descendants(name)]) drop(`input:${control}`);
     if (self && kindOf(name) === 'gallery') {
       state.selected.delete(name);
       changed(`sel:${name}`);
@@ -1788,11 +1946,18 @@ export function createCanvasApp({
     }
   };
   const writeErrors = new Map();
-  const journaledAdapter = (adapter, sourceName) => {
+  // A read makes the computing property depend on the table; a write (replayed or not) invalidates what depends on it.
+  const journaledAdapter = (adapter, sourceName, key) => {
+    const trackRead = (operation, run) => {
+      track(key);
+      return journaled(operation, run);
+    };
     const trackWrite = (operation, record, run) => {
       writeErrors.delete(sourceName);
       try {
-        return journaled(operation, run);
+        const value = journaled(operation, run);
+        changed(key);
+        return value;
       } catch (error) {
         if (error?.status)
           writeErrors.set(sourceName, [
@@ -1808,8 +1973,8 @@ export function createCanvasApp({
     };
     return {
       ...adapter,
-      read: (query) => journaled('read', () => adapter.read(query)),
-      count: (query) => journaled('count', () => adapter.count(query)),
+      read: (query) => trackRead('read', () => adapter.read(query)),
+      count: (query) => trackRead('count', () => adapter.count(query)),
       errors: () => writeErrors.get(sourceName) ?? [],
       create: (record) => trackWrite('create', null, () => adapter.create(record)),
       update: (base, changes) => trackWrite('update', base, () => adapter.update(base, changes)),
@@ -1886,18 +2051,27 @@ export function createCanvasApp({
     if (status === null) return result;
     return status >= 200 && status < 300 ? (result.body ?? null) : connectorFailure(source, status, result.body);
   };
-  // The app state a suspended attempt may have changed, copied so the attempt can be undone.
+  // The app state a suspended attempt may have changed, copied so the attempt can be undone. The computed values belong to
+  // it: a value the first attempt took from the cache made no entry in the replay journal, so the next attempt has to find
+  // it there too.
+  const suspends = [...dataSources.values()].some((entry) => entry.connectorId);
+  const copySets = (map) => new Map([...map].map(([key, set]) => [key, new Set(set)]));
+  const saveVariables = (values) =>
+    Object.entries(values).map(([key, value]) => ({ key, value, rows: Array.isArray(value) ? [...value] : null }));
+  const restoreVariables = (target, saved) => {
+    for (const key of Object.keys(target)) delete target[key];
+    for (const { key, value, rows } of saved) {
+      if (rows && (rows.length !== value.length || rows.some((row, index) => row !== value[index]))) {
+        value.length = 0;
+        for (const row of rows) value.push(row);
+      }
+      target[key] = value;
+    }
+  };
   const saveState = () => ({
-    variables: Object.fromEntries(
-      Object.entries(variables).map(([key, item]) => [key, Array.isArray(item) ? [...item] : item]),
-    ),
-    contexts: new Map([...contexts].map(([screen, values]) => [screen, { ...values }])),
-    componentVariables: new Map(
-      [...componentVariables].map(([root, values]) => [
-        root,
-        Object.fromEntries(Object.entries(values).map(([key, item]) => [key, Array.isArray(item) ? [...item] : item])),
-      ]),
-    ),
+    variables: saveVariables(variables),
+    contexts: new Map([...contexts].map(([screen, values]) => [screen, saveVariables(values)])),
+    componentVariables: new Map([...componentVariables].map(([root, values]) => [root, saveVariables(values)])),
     forms: new Map(state.forms),
     inputs: new Map(state.inputs),
     selected: new Map(state.selected),
@@ -1906,22 +2080,21 @@ export function createCanvasApp({
     notifications: state.notifications.length,
     launches: state.launches.length,
     pending: pending.length,
+    cache: new Map(cache),
+    dependents: copySets(dependents),
+    reads: copySets(reads),
+    tapes: copySets(tapes),
+    propertyAnswers: new Map(propertyAnswers),
   });
+  const restoreMap = (target, saved) => {
+    target.clear();
+    for (const [key, value] of saved) target.set(key, value);
+  };
   const restoreState = (saved) => {
-    for (const key of Object.keys(variables)) delete variables[key];
-    Object.assign(
-      variables,
-      Object.fromEntries(
-        Object.entries(saved.variables).map(([key, item]) => [key, Array.isArray(item) ? [...item] : item]),
-      ),
-    );
+    restoreVariables(variables, saved.variables);
     componentVariables.clear();
-    for (const [root, values] of saved.componentVariables) componentVariables.set(root, values);
-    for (const [screen, values] of saved.contexts) {
-      const target = contexts.get(screen);
-      for (const key of Object.keys(target)) delete target[key];
-      Object.assign(target, values);
-    }
+    for (const [root, values] of saved.componentVariables) restoreVariables(localVariables(root), values);
+    for (const [screen, values] of saved.contexts) restoreVariables(contexts.get(screen), values);
     state.forms = saved.forms;
     state.inputs = saved.inputs;
     state.selected = saved.selected;
@@ -1930,11 +2103,19 @@ export function createCanvasApp({
     state.notifications.length = saved.notifications;
     state.launches.length = saved.launches;
     pending.length = saved.pending;
-    forget();
+    restoreMap(cache, saved.cache);
+    restoreMap(dependents, saved.dependents);
+    restoreMap(reads, saved.reads);
+    restoreMap(tapes, saved.tapes);
+    restoreMap(propertyAnswers, saved.propertyAnswers);
+  };
+  // The snapshot carries these lists in full, so a long session keeps the latest entries, as the log does. An attempt that
+  // may still be undone counts on their lengths: they are cut only when a formula has completed.
+  const trimHistory = () => {
+    for (const list of [state.notifications, state.launches])
+      if (list.length > MAX_LOG) list.splice(0, list.length - MAX_LOG);
   };
   // Connector answers persist until a tracked dependency changes or refresh; settle() resumes waiting properties.
-  const propertyAnswers = new Map(),
-    propertyWaits = new Map();
   async function settle() {
     for (let round = 0; round < MAX_CONNECTOR_CALLS; round++) {
       propertyWaits.clear();
@@ -2008,7 +2189,7 @@ export function createCanvasApp({
             'CanvasConnectorLimit',
             508,
           );
-        const saved = saveState();
+        const saved = suspends ? saveState() : null;
         tape.next = 0;
         tape.journal.next = 0;
         const outcome = await transact(() => {
@@ -2034,6 +2215,7 @@ export function createCanvasApp({
       current.errors = [fromError(error, where)];
     }
     forget();
+    trimHistory();
     for (const entry of current.errors) pushError(entry);
     const queued = pending;
     pending = [];
@@ -2109,7 +2291,7 @@ export function createCanvasApp({
     return run(
       entry.formula,
       {
-        ...scope,
+        ...presentRow(scope),
         component: formulaComponent(owner, entry),
         control: controls.has(owner) ? owner : scope.control,
         screen: screens.has(owner) && !controls.has(owner) ? owner : scope.screen,
@@ -2195,14 +2377,28 @@ export function createCanvasApp({
       } else await startTimer(control);
     }
     const gallery = kindOf(control) === 'gallery' ? control : galleryOf(control);
-    if (gallery && scope.itemIndex !== undefined) {
-      state.selected.set(gallery, scope.itemIndex);
+    if (gallery && scope.rowKey !== undefined) {
+      state.selected.set(gallery, scope.rowKey);
       changed(`sel:${gallery}`);
     }
     log({ event: 'select', control, ...(scope.itemIndex !== undefined ? { item: scope.itemIndex } : {}) });
     return behaviour(control, 'OnSelect', scope);
   }
 
+  // A picked day as the date value a Date() formula answers: the calendar day of the input, in no time zone.
+  const pickedDate = (given) => {
+    const invalid = () => fail('The date is not valid.', 'CanvasInputInvalid');
+    const text = given instanceof Date && !Number.isNaN(given.getTime()) ? given.toISOString() : String(given);
+    const parsed = new Date(text);
+    if (Number.isNaN(parsed.getTime())) throw invalid();
+    const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+    const [year, month, day] = iso
+      ? iso.slice(1).map(Number)
+      : [parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate()];
+    const picked = new Date(Date.UTC(year, month - 1, day));
+    if (picked.getUTCMonth() !== month - 1 || picked.getUTCDate() !== day) throw invalid();
+    return new FxDate('date', picked.getTime());
+  };
   const numberInputValue = (name, given, scope) => {
     const next = Number(given);
     if (!Number.isFinite(next)) throw fail('The number is not valid.', 'CanvasInputInvalid');
@@ -2212,14 +2408,14 @@ export function createCanvasApp({
       throw fail('The number is outside the control bounds.', 'CanvasInputInvalid');
     return next;
   };
-  const singleChoiceValue = (name, given) => {
-    const list = items(name);
+  const singleChoiceValue = (name, given, scope) => {
+    const list = items(name, scope);
     const next = choiceIndex(list, given);
     if (next < 0 || next >= list.length) throw fail(`${name} has no item ${given}.`, 'CanvasItemNotFound', 404);
     return next;
   };
   const multipleChoiceValue = (name, given, scope) => {
-    const list = items(name);
+    const list = items(name, scope);
     const next = [given].flat().map((choice) => choiceIndex(list, choice));
     if (next.length > 1 && read(name, 'SelectMultiple', scope) === false)
       throw fail(`${name} allows only one selection.`, 'CanvasInputInvalid');
@@ -2229,22 +2425,27 @@ export function createCanvasApp({
   };
 
   // ---- driver API ----
-  const itemScope = (control, item) => {
+  const itemScope = (
+    control,
+    item,
+    missing = `Gallery ${kindOf(control) === 'gallery' ? control : galleryOf(control)} has no item ${item}.`,
+  ) => {
     const gallery = kindOf(control) === 'gallery' ? control : galleryOf(control);
     if (item === undefined || item === null) return gallery ? { gallery } : {};
     if (!gallery)
       throw fail(`${control} is not inside a gallery; item applies to gallery rows.`, 'CanvasActionInvalid');
     const list = items(gallery),
       index = Number(item);
-    if (!Number.isInteger(index) || index < 0 || index >= list.length)
-      throw fail(`Gallery ${gallery} has no item ${item}.`, 'CanvasItemNotFound', 404);
-    return { gallery, itemIndex: index, item: list[index] };
+    if (!Number.isInteger(index) || index < 0 || index >= list.length) throw fail(missing, 'CanvasItemNotFound', 404);
+    return rowScope(gallery, index, list);
   };
   const hosted = (name) => {
     if (!controls.has(name)) throw fail(`Control ${name} is not part of this app.`, 'CanvasControlNotFound', 404);
     if (!controls.get(name).supported)
       throw fail(
-        `Control ${name} (${controls.get(name).type}) is not hosted by the canvas runtime.`,
+        controls.get(name).reason
+          ? `Control ${name} (${controls.get(name).type}) is not hosted: ${controls.get(name).reason}`
+          : `Control ${name} (${controls.get(name).type}) is not hosted by the canvas runtime.`,
         'CanvasControlUnsupported',
         501,
       );
@@ -2253,7 +2454,7 @@ export function createCanvasApp({
   async function setInput(name, given, item, { change = true } = {}) {
     const entry = hosted(name),
       scope = itemScope(name, item);
-    const key = `input:${name}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    const key = `input:${name}${rowSuffix(scope)}`;
     let next;
     switch (entry.kind) {
       case 'textinput':
@@ -2264,8 +2465,7 @@ export function createCanvasApp({
         next = given === true || given === 'true';
         break;
       case 'datepicker':
-        next = given ? new Date(given) : null;
-        if (next && Number.isNaN(next.getTime())) throw fail('The date is not valid.', 'CanvasInputInvalid');
+        next = given ? pickedDate(given) : null;
         break;
       case 'slider':
       case 'numberinput':
@@ -2273,7 +2473,7 @@ export function createCanvasApp({
         break;
       case 'dropdown':
       case 'radio': {
-        next = singleChoiceValue(name, given);
+        next = singleChoiceValue(name, given, scope);
         break;
       }
       case 'combobox': {
@@ -2328,7 +2528,7 @@ export function createCanvasApp({
     if (!validPictureName(name) || !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mime))
       throw fail('The picture is invalid or exceeds the local size limit.', 'CanvasInputInvalid');
     validatePictureData(data, mime);
-    const key = `input:${entry.name}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    const key = `input:${entry.name}${rowSuffix(scope)}`;
     state.inputs.set(key, { name, uri: `data:${mime};base64,${data}` });
     changed(key);
     return behaviour(entry.name, 'OnChange', scope);
@@ -2362,6 +2562,29 @@ export function createCanvasApp({
     Boolean(descriptor) && ['output', 'bound'].includes(descriptor.usage);
   const supportedComponentValueType = (numeric, text, date, enumeration, type) =>
     numeric || text || date || enumeration || type === 'twooptions';
+  function checkedComponentValue(descriptor, value) {
+    const type = descriptor.ofType.toLowerCase();
+    const invalid = () =>
+      fail(`Code component property ${descriptor.name} has an invalid value.`, 'CanvasInputInvalid');
+    if (type === 'object') {
+      if (descriptor.usage !== 'output' || !descriptor.schemaInput || !validCanvasPcfObject(value)) throw invalid();
+      return structuredClone(value);
+    }
+    const integer = isIntegerComponentType(type);
+    const numeric = isNumericComponentType(type, integer);
+    const text = isTextComponentType(type);
+    const enumeration = type === 'enum';
+    const date = ['dateandtime.dateonly', 'dateandtime.dateandtime'].includes(type);
+    if (
+      !validComponentValue(type, value, integer, numeric, text, enumeration, date) ||
+      !supportedComponentValueType(numeric, text, date, enumeration, type)
+    )
+      throw invalid();
+    // Formulas read the output as a date value, as they read a bound date; the component and the snapshot see its text.
+    if (date && value !== null)
+      return new FxDate(type === 'dateandtime.dateonly' ? 'date' : 'datetime', Date.parse(value));
+    return value;
+  }
   function codeComponentAction(request) {
     const entry = hosted(request.control);
     const definition = source.codeComponents?.[entry.name];
@@ -2377,21 +2600,8 @@ export function createCanvasApp({
       const descriptor = definition.properties.find((item) => item.name === property);
       if (!writableComponentProperty(descriptor))
         throw fail(`Code component property ${property} is not writable.`, 'CanvasActionInvalid');
-      const type = descriptor.ofType.toLowerCase();
-      const integer = isIntegerComponentType(type);
-      const numeric = isNumericComponentType(type, integer);
-      const text = isTextComponentType(type);
-      const enumeration = type === 'enum';
-      const date = ['datetime.dateonly', 'datetime.datetime'].includes(type);
-      if (
-        !validComponentValue(type, value, integer, numeric, text, enumeration, date) ||
-        !supportedComponentValueType(numeric, text, date, enumeration, type)
-      )
-        throw fail(`Code component property ${property} has an invalid value.`, 'CanvasInputInvalid');
-      changes.push([
-        `pcf:${entry.name}.${property}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`,
-        value,
-      ]);
+      const key = `pcf:${entry.name}.${property}${rowSuffix(scope)}`;
+      changes.push([key, checkedComponentValue(descriptor, value)]);
     }
     for (const [key, value] of changes) {
       state.inputs.set(key, value);
@@ -2430,7 +2640,7 @@ export function createCanvasApp({
     if (entry.kind !== 'combobox' || typeof request.value !== 'string' || request.value.length > 1000)
       throw fail('search needs a combo box and text up to 1000 characters.', 'CanvasActionInvalid');
     const scope = itemScope(request.control, request.item);
-    const key = `search:${request.control}${scope.itemIndex !== undefined ? '#' + scope.itemIndex : ''}`;
+    const key = `search:${request.control}${rowSuffix(scope)}`;
     state.inputs.set(key, request.value);
     changed(key);
   }
@@ -2506,7 +2716,7 @@ export function createCanvasApp({
       serial(async () => {
         if (!CANVAS_ACTIONS.includes(request?.action))
           throw fail(unknownCanvasActionMessage(request?.action, CANVAS_ACTIONS), 'CanvasActionInvalid');
-        const before = state.errors.length;
+        const before = state.errorCount;
         let result = null;
         switch (request?.action) {
           case 'select':
@@ -2584,7 +2794,12 @@ export function createCanvasApp({
         await settle();
         if (request?.action !== 'evaluate') captureFormInputBaselines(true);
         if (request?.action !== 'evaluate') await synchronizeResetInputs();
-        return { result: observable(result), errors: state.errors.slice(before), snapshot: instance.snapshot() };
+        const raised = state.errorCount - before;
+        return {
+          result: observable(result),
+          errors: state.errors.slice(Math.max(0, state.errors.length - raised)),
+          snapshot: instance.snapshot(),
+        };
       }),
     /** The snapshot after the connector calls property formulas wait for have answered. */
     observe: () =>
@@ -2641,16 +2856,16 @@ export function createCanvasApp({
           out.total = rows.length;
           out.offset = offset;
           out.hasMore = offset + SNAPSHOT_ITEMS < rows.length;
-          out.items = rows.slice(offset, offset + SNAPSHOT_ITEMS).map((item, rowIndex) => {
+          out.items = rows.slice(offset, offset + SNAPSHOT_ITEMS).map((_, rowIndex) => {
             const index = offset + rowIndex;
             const children = descendants(name).filter((child) => controls.get(child).supported);
             return {
               index,
               templateProperties: formulas.get(name)?.has('TemplateFill')
-                ? { TemplateFill: observable(read(name, 'TemplateFill', { gallery: name, itemIndex: index, item })) }
+                ? { TemplateFill: observable(read(name, 'TemplateFill', rowScope(name, index, rows))) }
                 : {},
               controls: Object.fromEntries(
-                children.map((child) => [child, describe(child, { gallery: name, itemIndex: index, item }).properties]),
+                children.map((child) => [child, describe(child, rowScope(name, index, rows)).properties]),
               ),
               controlInfo: Object.fromEntries(
                 children.map((child) => {
