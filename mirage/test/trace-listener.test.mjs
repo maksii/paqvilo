@@ -230,3 +230,17 @@ test('a response the client closes before it completes ends the root with a Clie
     ['error', 499, 'ClientClosedRequest', 'the client closed the connection before the response completed', 499],
   );
 });
+
+// @test-kind tooling: a listener whose token request fails is closed, so that its test file ends
+test('a listener that gets no token is closed', async (t) => {
+  const servers = () => process.getActiveResourcesInfo().filter((name) => name === 'TCPServerWrap').length;
+  const before = servers();
+  t.mock.method(globalThis, 'fetch', async () => {
+    assert.ok(servers() > before);
+    throw new Error('Invented: no free port.');
+  });
+  await assert.rejects(startListener(), /Invented: no free port/);
+  // A closed server leaves the list in a later turn of the event loop.
+  for (let turn = 0; turn < 50 && servers() > before; turn++) await new Promise(setImmediate);
+  assert.ok(servers() <= before);
+});

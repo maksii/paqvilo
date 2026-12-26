@@ -16,7 +16,7 @@ import { createChangeLog } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
-import { renameMembershipSets } from './site-tables.mjs';
+import { completeMembershipMappings } from './site-tables.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
@@ -565,7 +565,7 @@ async function composeOrganizationRuntime({
   const seedMappings = (state) => {
     const store = { state };
     const restore = setRemovedMappingsAside(state);
-    renameMembershipSets(state);
+    completeMembershipMappings(state);
     seedManagedIdentityMapping(store);
     seedSecurityMappings(store);
     const view = Object.create(api, { store: { value: store } });

@@ -101,6 +101,35 @@ const MAPPING_COLUMNS = {
   parentcustomerid: { type: 'lookup', dataverseType: 'customer', targets: ['account', 'contact'] },
   siteid: lookup('powerpagesite'),
 };
+const mappingLookup = (from, entity, to, schemaName, cascade) => ({
+  entity,
+  from,
+  to,
+  many: false,
+  schemaName,
+  type: 'many-to-one',
+  partner: schemaName,
+  cascade: { assign: 'NoCascade', delete: 'RemoveLink', reparent: 'NoCascade', share: 'NoCascade', ...cascade },
+});
+// Live list-bj-usermapping, 2026-12-26: these names are not the column names, unlike those of the other site tables. Two
+// relationships, to account and to contact, share ParentCustomerId; the service binds it to an account.
+const MAPPING_RELATIONSHIPS = {
+  siteid_powerpagesite: mappingLookup(
+    'siteid',
+    'powerpagesite',
+    'powerpagesiteid',
+    'powerpagesite_powerpagesusermapping',
+    { delete: 'Cascade' },
+  ),
+  Contact: mappingLookup('contact', 'contact', 'contactid', 'powerpagesusermapping_Contact_contact'),
+  SystemUser: mappingLookup('systemuser', 'systemuser', 'systemuserid', 'powerpagesusermapping_SystemUser_systemuser'),
+  ParentCustomerId: mappingLookup(
+    'parentcustomerid',
+    'account',
+    'accountid',
+    'powerpagesusermapping_customer_accounts',
+  ),
+};
 // Live list-bh-notelinks facts, 2026-12-25; the lengths were not read.
 const RECORD_FILTER_COLUMNS = {
   displayname: text(undefined, { isPrimaryName: true }),
@@ -284,6 +313,7 @@ export function siteComponentTables(portal) {
       singular: 'Power Pages User Mapping',
       schemaName: 'PowerPagesUserMapping',
       columns: MAPPING_COLUMNS,
+      relationships: MAPPING_RELATIONSHIPS,
       definitionOnly: true,
     }),
     recordfilter: tableOf('recordfilter', {

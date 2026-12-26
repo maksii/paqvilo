@@ -32,6 +32,7 @@ import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { membershipMapping } from './site-tables.mjs';
 import { RULE_OPERATORS } from './rule-keys.mjs';
 import { ruleApplies } from './rule-switches.mjs';
 import {
@@ -5876,8 +5877,8 @@ export class DataStore {
     for (const logical of Object.keys(PLATFORM_TABLES))
       this.storageAdapter.platformMapping(logical, this.#platformMapping(logical));
     for (const logical of SITE_MEMBERSHIPS) {
-      const mapping = this.virtualTable(logical)?.mapping;
-      if (mapping?.siteMembership) this.storageAdapter.platformMapping(logical, clone(mapping));
+      const mapping = this.virtualTable(logical)?.mapping ?? membershipMapping(logical);
+      if (mapping.siteMembership) this.storageAdapter.platformMapping(logical, clone(mapping));
     }
   }
   liveData() {
