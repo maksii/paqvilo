@@ -37,8 +37,9 @@ export function formWriteError(error, observed, kind = 'entityform', portal = nu
   // Dataverse message as it is, whatever Site/EnableCustomPluginError says (hosted F2, both runs).
   if (error.code === 'PicklistValueOutOfRange' || String(error.details?.innerCode).toLowerCase() === '0x8004431a')
     return { type: 'error', ...markup, message: String(error.message) };
-  // A save that column security refuses shows the Dataverse message too (recorded, secured columns, two runs).
-  if (error.columnSecurity) return { type: 'error', ...markup, message: String(error.message) };
+  // A save that column security refuses shows the Dataverse message too (recorded, secured columns, two runs), and with
+  // enhanced authorization one of a visitor without Read on the table (recorded 2026-12-26, two runs, an insert form).
+  if (error.columnSecurity || error.writerReads) return { type: 'error', ...markup, message: String(error.message) };
   if (pluginRefusal(error)) {
     const requestId = randomUUID();
     return {

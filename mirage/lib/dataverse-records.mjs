@@ -9080,6 +9080,13 @@ export function createRecordHandlers({
   // plug-in's service, whose user's roles decide. The table permissions of a portal write have decided its lookups.
   const asksLookups = (c, authorized, authorizeOwner) =>
     Boolean(c.user) && (!authorized || (authorizeOwner && !c.portal));
+  // The portal's own refusal comes before the one of the visitor's mapped user, who has no Create then either (recorded
+  // 2026-12-26, two runs, the portal Web API with enhanced authorization).
+  function assertPortalCreate(c, mapping, data, extra) {
+    if (!c.portal || !c.identity || store.createsThroughParent(extra)) return;
+    if (extra.webApiCreate === true) store.webApiCreatedRows.add(data);
+    store.assertCreateOffered(mapping, data, c.identity);
+  }
   function* createSteps(
     c,
     logical,
@@ -9089,6 +9096,7 @@ export function createRecordHandlers({
     const mapping = store.resolveMapping(logical);
     if (c.user && !authorized) deferCreateRefusal(c, mapping, data);
     if (asksLookups(c, authorized, authorizeOwner)) authorizeLookups(c, mapping, data);
+    if (authorizeOwner) assertPortalCreate(c, mapping, data, extra);
     if (c.user && (!authorized || authorizeOwner)) deferCreatedRow(c, mapping, data);
     derivedCreateColumns.set(data, defaultCreateState(mapping, data));
     const hookInfo = {

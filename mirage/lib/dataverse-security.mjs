@@ -618,13 +618,16 @@ const FOLLOWS_PARENT = new Set(['activityparty', 'customeraddress']);
 const ADDRESS_PARENTS = ['account', 'contact'];
 // Activity tables (isActivity in the standard file) check the activitypointer privileges: prvReadActivity, prvCreateActivity, and so on.
 const isActivityTable = (logical) => standardTableDef(logical)?.isActivity === true;
-const privilegeParent = (logical) =>
-  INTERSECT_PARENT[logical] ??
-  (logical !== 'activitypointer' && isActivityTable(logical) ? 'activitypointer' : undefined);
+// So do custom activity tables (hosted session F1: a site granted the permissions of one through them), known by their key.
+const isActivityOf = (logical, table, mapping) =>
+  logical !== 'activitypointer' &&
+  (isActivityTable(logical) || table?.isActivity === true || mapping?.idColumn === 'activityid');
+const privilegeParent = (logical, table, mapping) =>
+  INTERSECT_PARENT[logical] ?? (isActivityOf(logical, table, mapping) ? 'activitypointer' : undefined);
 // The one resolver for a table's privilege noun. Callers that have the Solution schema entry pass it as `table`; the mapping
 // (which a Solution import fills with dataverseMetadata.schemaName) is enough on its own.
 export const privilegeNounOf = (logical, table, mapping) => {
-  const parent = privilegeParent(logical);
+  const parent = privilegeParent(logical, table, mapping);
   return parent
     ? privilegeNounOf(parent)
     : (PRIVILEGE_NOUN[logical] ?? PLATFORM_NOUN[logical] ?? schemaNameOf(logical, table, mapping));
@@ -1519,6 +1522,7 @@ function tableInfo(store, schema, { manyToMany = false } = {}) {
         own: ownershipOf(logical, byName.get(logical), mapping),
         schemaName: privilegeNounOf(logical, table, mapping),
         created: meta?.createdByMetadataApi === true,
+        activity: isActivityOf(logical, table, mapping),
       };
     });
 }
@@ -1533,7 +1537,7 @@ function templateGrants(p) {
   if (!p.right && SYSTEM_ADMINISTRATOR_ONLY.has(p.name)) return [['System Administrator', DEPTH.Global]];
   if (ADMIN_ONLY_TABLES.has(p.table)) return [['System Administrator', DEPTH.Global]];
   const customizer =
-    p.right && (CUSTOMIZER_BASIC.has(p.table) || isActivityTable(p.table)) ? DEPTH.Basic : DEPTH.Global;
+    p.right && (CUSTOMIZER_BASIC.has(p.table) || p.activity || isActivityTable(p.table)) ? DEPTH.Basic : DEPTH.Global;
   const admins = [
     ['System Administrator', DEPTH.Global],
     ['System Customizer', customizer],
@@ -1564,6 +1568,7 @@ function tablePrivilegesOf(table) {
       own: table.own,
       table: table.logical,
       created: table.created,
+      activity: table.activity,
     }));
 }
 

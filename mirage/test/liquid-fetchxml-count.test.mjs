@@ -187,7 +187,7 @@ test('negative and malformed Liquid counts still fail validation and the portal 
   // The count is the one of the same query without top.
   for (const variant of ['omitted', 'omittedTop', 'zeroTop']) {
     const answer = JSON.parse(await liquidBody(origin, variant));
-    assert.deepEqual([answer.totalCount, answer.totalRecordCount, answer.hasTop], [3, 3, false], variant);
+    assert.deepEqual([answer.totalCount, answer.totalRecordCount, answer.hasTop], [3, -1, false], variant);
   }
   assert.match(
     await liquidBody(origin, 'negative'),

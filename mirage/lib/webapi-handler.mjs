@@ -1339,6 +1339,7 @@ function assertOwnTableRead(t, kind, params) {
   else {
     assertListedQuery(t, t.mapping, t.policy, read);
     assertTableReadable(t, t.mapping);
+    t.store.assertNotesListed(t.mapping.logicalName, t.deps.identity);
     t.policy.assertWildcard();
     t.policy.assertSelectLess();
   }
@@ -2446,6 +2447,7 @@ function assertCollectionQuery(t, mapping, policy, params) {
   assertPlatformTop(top);
   assertNoEmptyOption(params, ['$filter', '$orderby']);
   assertQueryBackend(t, mapping, params);
+  t.store.assertNotesListed(mapping.logicalName, t.deps.identity);
 }
 
 // observed.webApiManyToManyParentChain: unexpected-error — an OData collection read of a table one of whose read grants
@@ -3074,6 +3076,9 @@ async function getFetch(t) {
   }
   admitReadableFetchTables(store, xml, deps);
   if (refusal) throw refusal;
+  if (store.enhancedAuthorization())
+    for (const table of fetchTables(store, xml, deps.identity ?? {}))
+      store.assertNotesListed(table, deps.identity ?? {});
   const queryFault = portalFetchQueryFault(store, xml, deps.metadata);
   if (queryFault) throw queryFault;
   reportIgnoredFirstRow(t, authoredXml, xml);
@@ -3762,7 +3767,7 @@ function portalCreate(t, mapping, data, extra) {
   if (!records) return t.store.createRecordAsync(mapping.logicalName, data, t.deps.identity, writeOptions(t, extra));
   const c = portalContext(t);
   // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
-  const options = { ...internalOptions(t, extra), authorizeOwner: Boolean(c.user) };
+  const options = { ...internalOptions(t, extra), authorizeOwner: Boolean(c.user) && t.store.enforcesPermissions() };
   return records.createInternal(c, mapping.logicalName, data, options);
 }
 function portalUpdate(t, mapping, id, data, extra) {

@@ -1664,7 +1664,7 @@ test('functions bound to a user answer when a Solution has a lookup to the user 
   );
   assert.deepEqual(targets, ['systemuser']);
   const { RolePrivileges: held } = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.RetrieveUserPrivileges()`);
-  assert.ok(held.some(({ PrivilegeName }) => PrivilegeName === 'prvReadX_item'));
+  assert.ok(held.some(({ PrivilegeName }) => PrivilegeName === 'prvReadx_item'));
   const cast = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.systemuser?$select=systemuserid`);
   assert.equal(cast.systemuserid, user);
 });

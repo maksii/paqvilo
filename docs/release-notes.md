@@ -545,6 +545,22 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   three from a Contact permission, and for writes of a child row or note below one. Before, Mirage refused them. Do not rely
   on a missing Read to protect child rows: change the child permission or the scope. See
   [parent permissions without Read](../mirage/docs/dataverse-parity.md#parent-permissions-without-read).
+- **On a site with enhanced authorization a visitor, signed in or not, needs Read on a table to create or change its rows**, as
+  recorded, in the portal Web API and in forms. Before, Create or Write was enough. Without Read the answer is 403
+  `9004010D`, and an insert form shows the text of Dataverse. Add Read to the table permission; the hosted site needs it
+  too. Standard authorization is not affected.
+- **On such a site the rows below a parent table permission without Read are open too**, as recorded; before, Mirage hid
+  them. A list of notes without Read on their parent table, and taking a row from its parent, now answer the recorded 403
+  `9004010D`. See
+  [the rules](../mirage/docs/dataverse-parity.md#rows-below-a-parent-permission-under-enhanced-authorization).
+- **`total_record_count` of a Liquid `fetchxml` is `-1` unless the query has `returntotalrecordcount="true"`**, as
+  recorded; before, Mirage always gave the number of rows. For a table that the visitor may not read it is 0. Add the
+  attribute where a template shows or tests the count.
+- On a site with enhanced authorization a create in the portal Web API on a table where no permission gives the visitor
+  Create answers 403 `90040103`, as recorded; before, it was `9004010D`. Custom activity tables use the activity
+  privileges there, as `prvReadActivity`, so their rows can be created and changed. The permissive mode refuses no write there.
+- The SchemaName of a custom table is its name in the export also when that is in lower case, so a privilege is
+  `prvReadx_order`, as in Dataverse; before, Mirage wrote `prvReadX_order`. Privileges are still found in either spelling.
 - A `DELETE` of the `$ref` of a many-to-many link needs neither the navigation in `Webapi/<table>/fields` nor Write on the
   row, only the association rights, as recorded. To keep visitors from removing links, take away Append or Append To. The
   removal of a web role from a contact still needs both. A `POST` without Write on the row now answers 403 `90040103`, where

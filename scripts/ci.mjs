@@ -1452,7 +1452,9 @@ async function verificationIdentity(allowStaged = false) {
 
 function policyUnitFiles() {
   const { files, flags } = packageTests('', 'test');
-  if (!flags.every((flag) => /^--test-(?:concurrency|timeout)=\d+$/.test(flag))) return [];
+  // Only flags that leave out no test: another one may run a part of the files.
+  if (!flags.every((flag) => /^--test-(?:(?:concurrency|timeout)=\d+|reporter(?:-destination)?=\S+)$/.test(flag)))
+    return [];
   return files.map((file) => file.replaceAll('\\', '/'));
 }
 

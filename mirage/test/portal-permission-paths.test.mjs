@@ -641,7 +641,7 @@ test('writes through a Parent scope need Read or every other right on the parent
   }
 });
 
-// @test-kind security: only standard authorization was recorded; the enhanced model still needs Read on the parent permission, and a blocked anonymous visitor reads nothing through it
+// @test-kind security+observation: online-behaviour-parity list-bk-enhancedread (2026-12-26, two runs): with enhanced authorization a signed-in visitor reads the rows below a Contact permission without Read too; a Global one with fewer rights and a visitor who is not signed in are not recorded and stay closed, and a blocked anonymous visitor reads nothing
 test('enhanced authorization and blocked anonymous access keep their rule for the parent permission', async (t) => {
   const { app } = await start(t, { initial: orderLines(['update']) });
   const { store } = app;
@@ -650,10 +650,13 @@ test('enhanced authorization and blocked anonymous access keep their rule for th
   assert.deepEqual(names(visitor), ['L1']);
   const { portalAuthorization } = store;
   store.portalAuthorization = { describe: () => ({ model: 'enhanced' }), filterRules: (granted) => granted };
-  assert.deepEqual(names(visitor), []);
-  store.portalAuthorization = portalAuthorization;
+  assert.deepEqual(names(visitor), ['L1']);
   await store.transact(() => {
     store.state.permissions[0].scope = 'global';
+  });
+  assert.deepEqual([names(visitor), names({})], [[], []]);
+  store.portalAuthorization = portalAuthorization;
+  await store.transact(() => {
     for (const rule of store.state.permissions) rule.roles = [];
   });
   // Only a signed-in visitor was recorded without that Read.
