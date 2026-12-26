@@ -1,6 +1,8 @@
 // The tables that a portal export names, and what a state needs for them. mirage/docs/bootstrap-and-sources.md, "New tables".
 import { portalField as field } from './importer.mjs';
 import { isRemovedMapping } from './solution-data.mjs';
+import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { membershipMapping } from './site-tables.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 
 const MISSING = 'TABLE_METADATA_MISSING';
@@ -37,6 +39,38 @@ function inferredMapping(entity) {
   };
 }
 
+function withoutColumnFacts(imported) {
+  const { fieldMetadata: _fields, schemaComplete: _complete, ...mapping } = imported; // NOSONAR: binding is excluded from the rest object or is a placeholder
+  return structuredClone(mapping);
+}
+
+// The platform has the web role memberships, and the site derives their rows until one changes: only the mapping is added.
+function nameMembership(state, entity, metadata) {
+  const stored = state.mappings[entity];
+  if (stored && !isRemovedMapping(stored)) return;
+  const imported = metadata?.mappings?.[entity];
+  state.mappings[entity] = imported ? withoutColumnFacts(imported) : membershipMapping(entity, stored);
+}
+
+// A table that no Solution layer defines: its inferred mapping, and the finding about it.
+function inferTable(state, entity, metadata) {
+  const inferred = inferredMapping(entity);
+  // A table that lost its Solution is named by the portal alone, as at a start without that Solution.
+  if (isRemovedMapping(state.mappings[entity])) state.mappings[entity] = inferred;
+  const mapping = (state.mappings[entity] ??= inferred);
+  if (!metadata?.mappings || mapping.entitySet !== inferred.entitySet || mapping.idColumn !== inferred.idColumn)
+    return [];
+  return [
+    {
+      code: MISSING,
+      entity,
+      entitySet: mapping.entitySet,
+      message:
+        'The portal references this table, but no selected solution layer defines it; its entity set and primary key use the documented Dataverse catalogue or the pluralization fallback.',
+    },
+  ];
+}
+
 /**
  * Add what `state` lacks of the tables these portals name: a mapping and an empty table. A mapping or table the state
  * has stays as it is, so a kept state gets the tables its sources name since. Returns the findings about the tables that
@@ -44,26 +78,14 @@ function inferredMapping(entity) {
  */
 export function addReferencedTables(state, portals, metadata) {
   const findings = [];
-  for (const entity of new Set(portals.flatMap((portal) => [...referencedTables(portal)]))) {
+  const named = new Set(portals.flatMap((portal) => [...referencedTables(portal)]));
+  for (const entity of SITE_MEMBERSHIPS) if (named.delete(entity)) nameMembership(state, entity, metadata);
+  for (const entity of named) {
     const imported = metadata?.mappings?.[entity];
     if (imported && !state.mappings[entity]) {
-      const { fieldMetadata: _fields, schemaComplete: _complete, ...mapping } = imported; // NOSONAR: binding is excluded from the rest object or is a placeholder
-      state.mappings[entity] = structuredClone(mapping);
+      state.mappings[entity] = withoutColumnFacts(imported);
     }
-    if (!imported) {
-      const inferred = inferredMapping(entity);
-      // A table that lost its Solution is named by the portal alone, as at a start without that Solution.
-      if (isRemovedMapping(state.mappings[entity])) state.mappings[entity] = inferred;
-      const mapping = (state.mappings[entity] ??= inferred);
-      if (metadata?.mappings && mapping.entitySet === inferred.entitySet && mapping.idColumn === inferred.idColumn)
-        findings.push({
-          code: MISSING,
-          entity,
-          entitySet: mapping.entitySet,
-          message:
-            'The portal references this table, but no selected solution layer defines it; its entity set and primary key use the documented Dataverse catalogue or the pluralization fallback.',
-        });
-    }
+    if (!imported) findings.push(...inferTable(state, entity, metadata));
     // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes.
     if (!Object.hasOwn(state.tables, entity)) state.tables[entity] = [];
   }

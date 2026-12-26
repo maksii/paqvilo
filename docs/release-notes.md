@@ -952,7 +952,9 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   [Impersonation](../mirage/docs/dataverse-api.md#impersonation).
 - The web role memberships are `powerpagecomponent_mspp_webrole_contactset`, as online, and by the same naming rule
   `adx_webrole_contactset` for a standard site. Before, the names ended in `contacts`. Correct the address in clients. In an
-  organization with several sites the sets hold the memberships of all of them.
+  organization with several sites the sets hold the memberships of all of them. Rows of a data pack need no mapping for it.
+- On an enhanced site, web roles that a supplied state assigns in `simulator.contactRoles` count too when a Solution has the
+  contact table or the site names the membership table. Before, an empty table hid them and the contact had no role.
 - **A many-to-many link needs Append and Append To on both tables**, as recorded, over the Dataverse Web API and for a plug-in
   that runs as a user, also to remove the link. Before, one right on each side was enough. Without the others the answer is
   403 `0x80040220`. Add the missing privileges to the security role in your Solution; Dataverse needs them too.
@@ -962,6 +964,10 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A user mapping and a record filter have `statecode` 0 and `statuscode` 1, and `recordfilters` can be read. A System
   Administrator reads the site tables of every site of an organization; where a site with another data model started first, the
   answer was 403 `0x80040220`.
+- The lookups of `powerpagesusermapping` have their platform names: bind and expand `siteid_powerpagesite`, `Contact`,
+  `SystemUser` and `ParentCustomerId`. Before, Mirage took the column names, which Dataverse refuses with 400 `0x80048d19`.
+  Where the navigation of a lookup has another name than its column, the column name is no path segment either:
+  `siteid/$ref` answers 400 `0x80060888`.
 - The user that enhanced authorization makes for a visitor is Read-Write and without a licence (`accessmode` 0, `islicensed`
   false), as online, where it was Non-interactive (4). Users that a state already has stay as they are.
 - A refresh or code redemption that names a resource the simulator does not have now answers 400 `invalid_scope`

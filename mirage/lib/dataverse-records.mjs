@@ -207,6 +207,7 @@ import {
   deleteNotFoundName,
   partyListMasks,
   ownerNavigation,
+  relationshipsOf,
   standardTableDef,
 } from './dataverse-standard.mjs';
 import {
@@ -6533,7 +6534,7 @@ export function createRecordHandlers({
   }
   // A bind to a row that is not there: an elastic row is bound unread, an unchecked lookup is left, a row created
   // earlier in the request is bound once it exists; any other is not found.
-  function bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier }) {
+  function bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier, namedSet }) {
     if (isElastic(target) && !ref.id.includes('=') && data[`${rel?.from ?? nav}pid`] == null) {
       authorize(c, target.logicalName, 'appendto', target);
       data[key] = `/${ref.set}(${ref.id})`;
@@ -6559,8 +6560,10 @@ export function createRecordHandlers({
     const typed = target.logicalName === ACTIVITY_VIEW && store.state.mappings[String(data.objecttypecode ?? '')];
     if (typed && standardTableDef(typed.logicalName)?.isActivity) throw notFoundRecord(typed.logicalName, ref.id);
     if (c.sdkReferences) throw missingLookup(mapping, rel?.from ?? nav, target, ref.id);
-    // A new row that names itself is refused by the table's schema name (recorded 2026-12-23, two runs, parentaccountid).
-    if (target.logicalName === mapping.logicalName && guidKey(ref.id) === guidKey(data[mapping.idColumn]))
+    // A new row that names itself is refused by the table's schema name (recorded 2026-12-23, two runs, parentaccountid), and
+    // so is a row of another set (live list-bj-usermapping, 2026-12-26, two runs: a contact bound to ParentCustomerId).
+    const itself = target.logicalName === mapping.logicalName && guidKey(ref.id) === guidKey(data[mapping.idColumn]);
+    if (itself || (http && namedSet !== target.entitySet))
       throw notFoundRecordText(`Entity '${schemaNameOf(target)}' With Id = ${ref.id} Does Not Exist`);
     throw notFoundRecord(target.logicalName, ref.id);
   }
@@ -6607,6 +6610,7 @@ export function createRecordHandlers({
     // A lookup with one target reads the key on that target, whatever set of the service the link names (Web API and portal
     // Web API, recorded live 2026-12-22: a create, an update and an update in a change set).
     const http = c.dataverseHttpReader && !c.portal;
+    const namedSet = ref.set;
     if ((http || c.portal) && rel?.many === false && leadsToOneTable(rel))
       ref.set = store.resolveMapping(rel.entity).entitySet;
     const target = mappingForSet(ref.set);
@@ -6621,7 +6625,7 @@ export function createRecordHandlers({
       rowOf(c, target, ref.id, isElastic(target) ? data[`${rel?.from ?? nav}pid`] : null) ??
       pendingParent?.(target, ref.id, rel?.from ?? nav);
     authorizeBind(c, mapping, nav, existing, activity?.mapping ?? target, row);
-    if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier });
+    if (!row) return bindMissingRow(c, mapping, data, key, { ref, rel, nav, target, http, earlier, namedSet });
     data[key] = `/${ref.set}(${ref.id})`;
     // A mismatched navigation still goes through the store's lookup validation.
     if (!rel || (rel.many === false && rel.entity === target.logicalName))
@@ -7537,6 +7541,18 @@ export function createRecordHandlers({
       !isNoLookup(mapping, segment) &&
       !unreadableColumn(mapping.logicalName, segment)) ||
     (segment === CURRENCY && Object.keys(mapping.fields ?? {}).some((key) => isMoney(mapping, key)));
+  // A path names a lookup by its navigation or by `_name_value`: where a relationship gives the column another navigation, its
+  // own name is no segment (live list-bj-usermapping, 2026-12-26, two runs).
+  const hasOtherNavigation = (mapping, column) =>
+    Object.values(relationshipsOf(store, mapping.logicalName, mapping.relationships)).some(
+      (rel) => rel?.many === false && rel.from === column,
+    );
+  const hasSegment = (mapping, segment) =>
+    hasProperty(mapping, segment) &&
+    (segment === mapping.idColumn ||
+      LOOKUP_VALUE.test(segment) ||
+      fieldKind(readDefinition(mapping, segment)) !== 'lookup' ||
+      !hasOtherNavigation(mapping, segment));
   function assertProperty(mapping, segment, selection) {
     if (hasProperty(mapping, segment)) return;
     // A write-only OData property is known but cannot be retrieved. Non-OData fields stay unknown.
@@ -7553,7 +7569,7 @@ export function createRecordHandlers({
 
   function assertPropertySegment(mapping, segment, repeatRequestId = false) {
     // A path segment that names no column is a missing resource (404 0x80060888), not a bad query option.
-    if (!hasProperty(mapping, segment))
+    if (!hasSegment(mapping, segment))
       throw new DataError(`Resource not found for the segment '${segment}'`, 404, 'UnknownEntity', {
         httpStatus: 404,
         innerCode: '0x80060888',
@@ -7928,7 +7944,7 @@ export function createRecordHandlers({
         exception: 'System.NotImplementedException',
       });
     }
-    if (!hasProperty(mapping, segment))
+    if (!hasSegment(mapping, segment))
       throw new DataError(
         `The URI segment '${suffix}' is invalid after the segment '${segment}'.`,
         400,
@@ -8157,6 +8173,9 @@ export function createRecordHandlers({
   async function deleteRef(c) {
     const { mapping, route } = c;
     const rel = navigationOf(mapping, route.segment);
+    // The name of a lookup column, in any case, as for the other methods.
+    if (!rel && route.kind === 'ref' && hasOtherNavigation(mapping, route.segment.toLowerCase()))
+      requiredNavigation(c, '$ref');
     if (!rel) throw noResource(c);
     if (rel.many === false) {
       const parent = parentRow(c, mapping, 'update');

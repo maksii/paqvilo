@@ -464,11 +464,10 @@ export function standardRelationships() {
   ];
 }
 
-// Custom N:N tables use the intersect name with a "set" suffix (Dataverse EntityDefinitions, 2026-12-14).
-// Exclude built-in relationships even when their names look like a publisher prefix.
+// Custom N:N tables use the intersect name with a "set" suffix (Dataverse EntityDefinitions, 2026-12-14), and so do the web role
+// memberships (read live 2026-12-25). Of the built-in relationships only those have a name with a prefix.
 export function customIntersectSetName(logicalName) {
-  if (/^[a-z0-9]+_/.test(logicalName) && !MANY_TO_MANY.some((row) => row[3] === logicalName))
-    return logicalName + 'set';
+  if (/^[a-z0-9]+_/.test(logicalName)) return logicalName + 'set';
 }
 
 /**

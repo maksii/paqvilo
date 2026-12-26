@@ -24,7 +24,8 @@ import { resolvePreset } from './presets.mjs';
 import { fieldIndexFromMappings, formatViolations, schemaViolations } from './schema-validation.mjs';
 import { validatePersonaCatalog, mergePersonaCatalogs } from './persona-catalog.mjs';
 import { membershipsForRoles, portalWebRoles } from './permissions.mjs';
-import { grantContactRoles } from './site-tables.mjs';
+import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { grantContactRoles, membershipMapping } from './site-tables.mjs';
 import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -923,14 +924,11 @@ function mergeScaffoldTables(output, scaffold, metadata) {
       const { fieldMetadata: _fields, schemaComplete: _complete, ...mapping } = own(metadata.mappings, table); // NOSONAR: binding is excluded from the rest object or is a placeholder
       output.mappings[table] = cloneStateData(mapping);
     } else if (!own(output.mappings, table))
-      // Tables the solution layers do not define (such as the web role
-      // membership intersect) get the conventional mapping of their rows.
-      output.mappings[table] = {
-        entitySet: `${table}s`,
-        idColumn: own(scaffold.idColumns, table),
-        relationships: {},
-        inferred: true,
-      };
+      // Tables the solution layers do not define get the conventional mapping of their rows, the web role memberships the
+      // platform's.
+      output.mappings[table] = SITE_MEMBERSHIPS.includes(table)
+        ? membershipMapping(table, { idColumn: own(scaffold.idColumns, table) })
+        : { entitySet: `${table}s`, idColumn: own(scaffold.idColumns, table), relationships: {}, inferred: true };
     const key = own(output.mappings, table)?.idColumn ?? own(scaffold.idColumns, table);
     const existing = own(output.tables, table) ?? (output.tables[table] = []);
     // An existing row without the key never hides a generated row without it.

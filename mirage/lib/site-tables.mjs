@@ -106,13 +106,40 @@ function webRoleTable(records, declared) {
 // The set of a many-to-many table ends in "set" (powerpagecomponent_mspp_webrole_contactset, read live 2026-12-25). A state of an
 // earlier release that stored a membership has the former name.
 const membershipSetName = (intersect, stored) => (stored && stored !== `${intersect}s` ? stored : `${intersect}set`);
-/** Gives the web role memberships that an earlier release stored in this state their set name. */
-export function renameMembershipSets(state) {
+const ROLE_COLUMNS = {
+  adx_webrole_contact: 'adx_webroleid',
+  powerpagecomponent_mspp_webrole_contact: 'powerpagecomponentid',
+};
+/** The mapping of a web role membership table; `stored` is the one that the state has. */
+export const membershipMapping = (intersect, stored) => ({
+  logicalName: intersect,
+  entitySet: membershipSetName(intersect, stored?.entitySet),
+  idColumn: stored?.idColumn ?? `${intersect}id`,
+  fields: {
+    contactid: { dataverseType: 'uniqueidentifier' },
+    [ROLE_COLUMNS[intersect]]: { dataverseType: 'uniqueidentifier' },
+  },
+  relationships: {},
+  // The web role memberships: a permitted portal association stores them as local data (data.mjs storeSiteMembership).
+  intersect: true,
+  siteMembership: true,
+});
+// Whether nobody describes the table: neither a data pack nor a Solution.
+const isUndescribed = (mapping) => !mapping || (mapping.inferred === true && !mapping.metadataSources);
+/**
+ * Gives stored web role memberships their mapping: rows of a data pack that declares none, or whose mapping was inferred from
+ * the rows, and the set name of those that an earlier release stored. A mapping of a data pack or a Solution stays.
+ */
+export function completeMembershipMappings(state) {
   for (const intersect of SITE_MEMBERSHIPS) {
     const mapping = state.mappings?.[intersect];
-    if (!mapping?.siteMembership) continue;
-    const entitySet = membershipSetName(intersect, mapping.entitySet);
-    if (mapping.entitySet !== entitySet) mapping.entitySet = entitySet;
+    if (mapping?.siteMembership) {
+      const entitySet = membershipSetName(intersect, mapping.entitySet);
+      if (mapping.entitySet !== entitySet) mapping.entitySet = entitySet;
+    } else if (state.tables?.[intersect] !== undefined && isUndescribed(mapping)) {
+      state.mappings ??= {};
+      state.mappings[intersect] = membershipMapping(intersect, mapping);
+    }
   }
 }
 
@@ -317,16 +344,7 @@ export function buildSiteTables(portal, state) {
   if (webRoles) tables.mspp_webrole = webRoles;
   if (!Object.hasOwn(state.tables ?? {}, intersect))
     tables[intersect] = {
-      mapping: {
-        logicalName: intersect,
-        entitySet: membershipSetName(intersect, declared(intersect)?.entitySet),
-        idColumn: declared(intersect)?.idColumn ?? `${intersect}id`,
-        fields: { contactid: { dataverseType: 'uniqueidentifier' }, [idColumn]: { dataverseType: 'uniqueidentifier' } },
-        relationships: {},
-        // The web role memberships: a permitted portal association stores them as local data (data.mjs storeSiteMembership).
-        intersect: true,
-        siteMembership: true,
-      },
+      mapping: membershipMapping(intersect, declared(intersect)),
       rows: memberships(portal, state)
         .filter((membership) => roleIds.has(membership.roleId))
         .map((membership) => ({

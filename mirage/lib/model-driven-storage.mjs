@@ -84,7 +84,10 @@ function materializedFields(previous, fields) {
 const metadataNames = (table, previous) =>
   table.schemaName ? { dataverseMetadata: { schemaName: table.schemaName, ...previous.dataverseMetadata } } : {};
 
-/** The mapping of a table that the site has and the runtime fills: one that a Solution or the user declares stays as it is. */
+/**
+ * The mapping of a table that the site has and the runtime fills: one that a Solution or the user declares stays as it is.
+ * A lookup that no relationship covers gets the platform's, also in a state of an earlier version.
+ */
 function declareTable(state, entity, table) {
   state.mappings[entity] ??= {
     logicalName: entity,
@@ -96,6 +99,10 @@ function declareTable(state, entity, table) {
     fields: copy(table.fields),
     relationships: {},
   };
+  const mapping = state.mappings[entity];
+  const covered = new Set(Object.values(mapping.relationships ?? {}).map((rel) => rel.from));
+  const missing = Object.entries(table.relationships ?? {}).filter(([, rel]) => !covered.has(rel.from));
+  if (missing.length) mapping.relationships = { ...mapping.relationships, ...copy(Object.fromEntries(missing)) };
 }
 
 // Component rows that the project supplies itself stay, as they do for the portal (site-tables.mjs). A reload of a Solution

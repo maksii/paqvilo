@@ -29,6 +29,28 @@ export function passFileTimes(dir) {
   while (Date.now() < newest);
 }
 
+/**
+ * Waits until the system has reported what was written in `dir`. macOS reports a write some milliseconds late, also to a
+ * watch that began after it: a fixture written just before a start then counts as edited. Reports keep their order, so
+ * the one about a file written last shows that the others are out.
+ */
+export async function passFileEvents(dir) {
+  const last = path.join(dir, 'last-write.tmp');
+  const watcher = fs.watch(dir);
+  const reported = new Promise((resolve, reject) => {
+    watcher.on('error', reject);
+    watcher.on('change', (_event, name) => name === path.basename(last) && resolve());
+  });
+  // The first write can come before the watch is at work: write until one is reported.
+  const writing = setInterval(() => fs.writeFileSync(last, String(Date.now())), 20);
+  try {
+    await reported;
+  } finally {
+    clearInterval(writing);
+    watcher.close();
+  }
+}
+
 /** The same for child Node processes, including ones they start: the environment with an --import of a shifted clock. */
 export const settledClockEnv = (env = process.env) => ({
   ...env,

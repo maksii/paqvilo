@@ -17,6 +17,7 @@ import {
   tableColumnDefaults,
   assertReadableRoots,
 } from './solution-schema.mjs';
+import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import { forgetClosing, isSwitchedOff, resolveScopedRelationship, scopeRelationship } from './permissions.mjs';
 import { withKeptChanges } from './kept-source-columns.mjs';
@@ -60,6 +61,7 @@ function mappingFor(schema, name) {
     mapping.nameColumnSource = table.primaryNameSource;
   }
   if (table.isIntersect) mapping.intersect = true;
+  if (table.isIntersect && SITE_MEMBERSHIPS.includes(name)) mapping.siteMembership = true;
   // The table's display name by language (Entity.xml LocalizedNames): services that show a table type use it.
   if (table.labels && Object.keys(table.labels).length) mapping.labels = copyPlainGraph(table.labels);
   // Alternate keys (Web API key addressing and uniqueness) with the defining file.
@@ -504,8 +506,9 @@ function applyImportedMappings({
       dataverseSeeded,
       schema: metadata.schema,
     });
-    // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes.
-    if (!Object.hasOwn(result.tables, name)) result.tables[name] = [];
+    // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes. The web role
+    // memberships are derived until one changes: an empty table would hide them (site-tables.mjs contactRoleAssignments).
+    if (!Object.hasOwn(result.tables, name) && !SITE_MEMBERSHIPS.includes(name)) result.tables[name] = [];
   }
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
   restoreApiRelationships(result.mappings, created);

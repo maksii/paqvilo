@@ -1266,6 +1266,16 @@ function fromMapping(logical, nav, rel) {
   };
 }
 
+// The relationships of a lookup to several tables that have one navigation name in common: the mapping keeps the one that
+// the service binds, and `shared` names the others. $metadata can name a navigation only once: it leaves them out.
+const mappedRecords = (logical, nav, { shared = [], ...rel }) => [
+  fromMapping(logical, nav, rel),
+  ...shared.map((other) => ({
+    ...fromMapping(logical, nav, { ...rel, ...other, partner: other.schemaName }),
+    sharesNavigation: true,
+  })),
+];
+
 function addOwnerNavigation(navs, logical, lookup) {
   if (!PRINCIPAL_TABLES.has(logical))
     navs.get(logical).push({
@@ -1286,6 +1296,7 @@ function addLookupTargetNavigations(navs, logical, lookup, known, oneToMany, sin
         r.referencingAttribute === lookup.LogicalName &&
         r.referencedEntity === target,
     );
+    if (rel?.sharesNavigation) continue;
     // Standard tables can expose a structural organization GUID without a navigation or binding.
     if (!rel && organizationNavigation(lookup.LogicalName, target) && standardTableDef(logical)) continue;
     navs.get(logical).push({
@@ -1408,6 +1419,7 @@ function addScalarNavigation(navs, tables, rel) {
 function addCsdlRelationshipNavigations(navs, oneToMany, manyToMany, lookupOf, singleNav, tables) {
   const intersections = new Set(manyToMany.map((rel) => rel.intersectEntity));
   for (const r of oneToMany) {
+    if (r.sharesNavigation) continue;
     const lookup = lookupOf(r.referencingEntity, r.referencingAttribute);
     if (!lookup && !intersections.has(r.referencingEntity)) addScalarNavigation(navs, tables, r);
     if (lookup?.AttributeType === 'Lookup' && !lookup.Targets?.length && r.referencingEntity === r.referencedEntity)
@@ -2488,7 +2500,7 @@ export function createMetadataService({
     const mappingStore = storeOf();
     for (const logical of logicalNames())
       for (const [nav, rel] of Object.entries(relationshipsOf(mappingStore, logical, source(logical).m?.relationships)))
-        add(fromMapping(logical, nav, rel));
+        mappedRecords(logical, nav, rel).forEach(add);
     for (const logical of logicalNames())
       for (const rel of implicitRelationships(source(logical), { existing: [...records.keys()] })) add(rel);
     return [...records.values()];

@@ -170,7 +170,11 @@ export const unnamedLookup = (logical, attribute, row) =>
 // Lookups the platform answers without their navigation when they reference a row of these tables: a party that is a
 // user (live cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties: the Sender and Owner parties of
 // the calling user carry only the lookup's table; the account and contact parties name partyid_account, partyid_contact).
-const UNNAVIGATED_TARGETS = new Map([['activityparty', new Map([['partyid', new Set(['systemuser'])]])]]);
+// The mapped user of a site visitor has no navigation either (live list-bj-usermapping, 2026-12-26, two runs).
+const UNNAVIGATED_TARGETS = new Map([
+  ['activityparty', new Map([['partyid', new Set(['systemuser'])]])],
+  ['powerpagesusermapping', new Map([['systemuser', new Set(['systemuser'])]])],
+]);
 /** Whether a read answers this lookup of a standard table, referencing a row of `target`, without its navigation. */
 export const unnavigatedLookup = (logical, attribute, target) =>
   UNNAVIGATED_TARGETS.get(logical)?.get(attribute)?.has(target) === true;

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { stateOutputFilter } from '../lib/state-output.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { passFileTimes } from './support/file-times.mjs';
+import { passFileEvents, passFileTimes } from './support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -115,6 +115,7 @@ for (const [name, host] of Object.entries(HOSTS))
         await fs.mkdir(path.join(root, 'pack'));
         await fs.writeFile(inPack('pack.mjs'), PACK(dataFiles));
         await fs.writeFile(inPack('data.json'), JSON.stringify({ records: records('Before') }));
+        await passFileEvents(path.join(root, 'pack'));
         passFileTimes(root);
         const sim = await createSimulator({
           ...host.options(root),

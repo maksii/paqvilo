@@ -32,6 +32,7 @@ import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { membershipMapping } from './site-tables.mjs';
 import { RULE_OPERATORS } from './rule-keys.mjs';
 import { ruleApplies } from './rule-switches.mjs';
 import {
@@ -5844,8 +5845,13 @@ export class DataStore {
    * transaction. Local mode only: with live data the memberships stay read-only (assertWritable).
    */
   storeSiteMembership(logical) {
+    if (own(this.state.tables, logical) || this.liveData() || !this.siteMembership(logical)) return;
     const derived = this.virtualTable(logical);
-    if (!derived?.mapping?.siteMembership || own(this.state.tables, logical) || this.liveData()) return;
+    // No site with this data model derives it: the Solutions or the sources only name it.
+    if (!derived) {
+      this.state.tables[logical] = [];
+      return;
+    }
     this.#addPlatformMapping(logical, clone(derived.mapping));
     // Row by row: a journaled state file takes the rows of a new table from the row operations only.
     const rows = [];
@@ -5876,8 +5882,8 @@ export class DataStore {
     for (const logical of Object.keys(PLATFORM_TABLES))
       this.storageAdapter.platformMapping(logical, this.#platformMapping(logical));
     for (const logical of SITE_MEMBERSHIPS) {
-      const mapping = this.virtualTable(logical)?.mapping;
-      if (mapping?.siteMembership) this.storageAdapter.platformMapping(logical, clone(mapping));
+      const mapping = this.virtualTable(logical)?.mapping ?? membershipMapping(logical);
+      if (mapping.siteMembership) this.storageAdapter.platformMapping(logical, clone(mapping));
     }
   }
   liveData() {
