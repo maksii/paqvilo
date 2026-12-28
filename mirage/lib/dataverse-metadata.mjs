@@ -232,13 +232,18 @@ function withoutNavigations(item, names, expand) {
 // Numbers as the JSON writer spells their Edm type: an integral Edm.Double keeps its ".0", Edm.Decimal never uses an
 // exponent, and Edm.Int64 is exact (a Double past its range is the range's end).
 const INT64 = ['-9223372036854775808', '9223372036854775807'];
+// Number rounds both Int64 limits to magnitudes of 2^63. Use the same exact text in JSON and SOAP.
+export function metadataInt64Limit(value) {
+  if (!Number.isFinite(value) || Math.abs(value) < 2 ** 63) return null;
+  return INT64[value > 0 ? 1 : 0];
+}
+
 function primitiveJson(value, type) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return value;
   let text = null;
   if (type === 'Double' && Number.isInteger(value) && Math.abs(value) < 1e21) text = `${value}.0`;
   else if (type === 'Decimal' && /e/i.test(String(value))) text = decimalText(decimalParts(value));
-  else if (type === 'Int64' && !Number.isSafeInteger(value) && Math.abs(value) >= 2 ** 63)
-    text = INT64[value > 0 ? 1 : 0];
+  else if (type === 'Int64') text = metadataInt64Limit(value);
   return text === null ? value : { $type: 'DataverseNumeric', numericType: 'Literal', value: text, lexeme: text };
 }
 

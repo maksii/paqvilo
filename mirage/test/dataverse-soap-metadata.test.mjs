@@ -694,6 +694,28 @@ test('EntityMetadata managed properties are BooleanManagedProperty elements, nev
   assert.equal(textOfChild(child(value, 'CanCreateCharts'), 'ManagedPropertyLogicalName'), 'cancreatecharts');
 });
 
+// @test-kind compatibility: the original Metadata Browser Companion reads these SDK bounds as signed 64-bit values.
+test('SOAP writes the exact Int64 bounds for BigInt metadata, without changing smaller ranges', () => {
+  const state = { mappings: structuredClone(mappings) };
+  const fields = state.mappings.invented_widget.fields;
+  for (const [minimum, maximum] of [
+    ['-9223372036854775808', '9223372036854775807'],
+    ['-128', '127'],
+  ]) {
+    fields.invented_counter = { dataverseType: 'bigint', minValue: Number(minimum), maxValue: Number(maximum) };
+    const value = valueOf(
+      runOn(state, 'RetrieveAttribute', [
+        ['EntityLogicalName', text('invented_widget')],
+        ['LogicalName', text('invented_counter')],
+      ]),
+      'AttributeMetadata',
+    );
+    assert.equal(typeOfNode(value), 'm:BigIntAttributeMetadata');
+    assert.equal(textOfChild(value, 'MaxValue'), maximum);
+    assert.equal(textOfChild(value, 'MinValue'), minimum);
+  }
+});
+
 test('decimal ranges are written in full, since xs:decimal has no exponent form', () => {
   const state = { mappings: structuredClone(mappings) };
   state.mappings.invented_widget.fields.invented_rate = { dataverseType: 'decimal', minValue: 1e-12, maxValue: 1e21 };

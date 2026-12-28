@@ -5,7 +5,7 @@
 // Limits: the Label/ManagedProperty nested types carry no xsi:type; a condition's multi-value Value (In, NotIn) is read as
 // a string list, so numeric lists compare as text.
 import { DataError } from './data-error.mjs';
-import { createMetadataService } from './dataverse-metadata.mjs';
+import { createMetadataService, metadataInt64Limit } from './dataverse-metadata.mjs';
 import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { DATA_CONTRACTS, ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
 import { NS, SOAP_VALUE_TYPES, decodeValue, encodeValue } from './dataverse-soap-xml.mjs';
@@ -112,6 +112,8 @@ function orderedMembers(object, type) {
 // Member value as the DataContract reads it. A plain value on a ManagedProperty<T> member becomes the
 // { Value, CanBeChanged, ManagedPropertyLogicalName } object; a numeric enum value becomes its member name (ENUM_MEMBERS).
 const memberValue = (type, name, value) => {
+  if (type === 'BigIntAttributeMetadata' && (name === 'MaxValue' || name === 'MinValue'))
+    return metadataInt64Limit(value) ?? value;
   const chain = chainOf(type);
   const logical = chain.map((t) => MANAGED_MEMBERS[t]?.[name]).find(Boolean);
   if (logical)
