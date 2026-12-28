@@ -173,7 +173,10 @@ const schemaHashes = (state, platformMappings) => {
     : mappings;
   return { mappings: schemaDigest(compared), rest: schemaDigest(rest) };
 };
-const rowHashes = (state) => new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, hash(rows)]));
+// A definition whose members are in another order is unchanged for both schema policy and DATA ownership.
+const recordHash = (table, value) => (schemaTables.includes(table) ? schemaDigest(value) : hash(value));
+const rowHashes = (state) =>
+  new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, recordHash(table, rows)]));
 // The table hashes after a transaction that names its written tables (DataStore passes the row
 // transaction's touched tables): unchanged tables keep their baseline hash instead of being rehashed.
 const dirtyRowHashes = (state, baseline, dirty) => {
@@ -181,7 +184,7 @@ const dirtyRowHashes = (state, baseline, dirty) => {
     rows = new Map(baseline);
   for (const table of baseline.keys()) if (!Object.hasOwn(tables, table)) rows.delete(table);
   for (const table of Object.keys(tables))
-    if (!baseline.has(table) || dirty.has(table)) rows.set(table, hash(tables[table]));
+    if (!baseline.has(table) || dirty.has(table)) rows.set(table, recordHash(table, tables[table]));
   return rows;
 };
 const rowIdentity = (row, mapping, idColumn = mapping?.idColumn) =>
@@ -223,6 +226,34 @@ function loadSchemaRecords(state, schemaRecords, schemaTables, authoritativeSche
       state.tables[table] = structuredClone(schemaRecords[table]);
       authoritativeSchemaRecords.add(table);
     }
+}
+
+// A preset can repeat the same custom API signature beside different business data. Keep exactly
+// those definitions, including the absence of a version in older checkpoints. The normal schema
+// policy still checks every new, edited or removed definition.
+function retainPresetSchema(state, tables) {
+  const retained = new Map();
+  for (const table of schemaTables) {
+    const rows = tables?.[table];
+    const prior = state.tables?.[table];
+    if (!rows?.length || !prior?.length) continue;
+    const id = state.mappings?.[table]?.idColumn ?? `${table}id`;
+    const previous = new Map(prior.map((row) => [row[id], row]));
+    const kept = new Set();
+    for (const [index, row] of rows.entries()) {
+      const before = previous.get(row[id]);
+      if (!before) continue;
+      const versionnumber = before.versionnumber;
+      if (
+        !isDeepStrictEqual({ ...row, versionnumber: row.versionnumber ?? versionnumber }, { ...before, versionnumber })
+      )
+        continue;
+      rows[index] = cloneStateData(before);
+      kept.add(index);
+    }
+    retained.set(table, kept);
+  }
+  return retained;
 }
 
 function restoreVersion(row, before, systemId) {
@@ -511,6 +542,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
     },
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
+    retainPresetSchema,
     /** Names a mapping that the runtime itself declares (DataStore.ensurePlatformTable, declarePlatformTables). */
     platformMapping: (table, mapping) => platformMappings.set(table, schemaDigest(mapping)),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */
@@ -598,7 +630,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
         initialRecords.set(table, {
           idColumn,
           mapping,
-          rows: new Map(rows.map((row) => [rowIdentity(row, mapping), hash(row)])),
+          rows: new Map(rows.map((row) => [rowIdentity(row, mapping), recordHash(table, row)])),
         });
       }
     },
@@ -707,7 +739,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
           idColumn = state.mappings?.[table]?.idColumn ?? before?.idColumn;
         const mapping = state.mappings?.[table] ?? before?.mapping;
         const after = new Map(
-          (state.tables?.[table] ?? []).map((row) => [rowIdentity(row, mapping, idColumn), hash(row)]),
+          (state.tables?.[table] ?? []).map((row) => [rowIdentity(row, mapping, idColumn), recordHash(table, row)]),
         );
         return (
           total +

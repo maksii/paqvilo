@@ -5116,7 +5116,8 @@ async function startSimulator(options) {
     const seededTables = Object.keys(preset.tables ?? {}).filter(
       (table) => via !== 'startup' || !storageAdapter?.dataOwned(table),
     );
-    stampSeededVersions(state, seededTables);
+    const retained = storageAdapter?.retainPresetSchema(previous, preset.tables);
+    stampSeededVersions(state, seededTables, { retained });
     preserveOrganizationPresetSections(organizationSections, preset, state);
     // At startup the tables a pack DATA file owns keep the file's rows: the file is authoritative, and its first write
     // must not publish the preset's rows over it. An explicit /_sim/ apply replaces them and writes them to the file.

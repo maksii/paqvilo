@@ -656,3 +656,37 @@ test('a replacement whose schema only has another order of members is no schema 
   changed.mappings.item.fields.name.type = 'memo';
   await assert.rejects(store.replaceState(changed), { code: 'SimulationSchemaDisabled', status: 403 });
 });
+
+test('reapplying unchanged operation definitions preserves legacy and stored versions without permitting schema edits', async (t) => {
+  const seed = initial();
+  seed.rowVersion = 41;
+  const definitions = {
+    customapi: [{ customapiid: id, uniquename: 'invented_Operation', versionnumber: 40 }],
+    customapirequestparameter: [{ customapirequestparameterid: id, customapiid: id, type: 10 }],
+    customapiresponseproperty: [{ customapiresponsepropertyid: id, customapiid: id, type: 10, versionnumber: 41 }],
+  };
+  Object.assign(seed.tables, structuredClone(definitions));
+  const files = [{ file: 'data.json', tables: { item: { path: ['records'], idColumn: 'itemid' } } }];
+  const { store, open } = await workspace(t, 'simulation', { seed, files });
+  const apply = (tables) => store.applyPreset('same', { generatedPresets: { same: { tables } } });
+  const submitted = structuredClone(definitions);
+  submitted.customapi[0] = { uniquename: 'invented_Operation', customapiid: id };
+  submitted.customapirequestparameter[0] = { type: 10, customapiid: id, customapirequestparameterid: id };
+  submitted.customapiresponseproperty[0].versionnumber = null;
+  await apply(submitted);
+  await store.transact(() => {
+    for (const table of Object.keys(definitions)) {
+      const row = store.state.tables[table][0];
+      store.state.tables[table][0] = Object.fromEntries(Object.entries(row).reverse());
+    }
+  });
+  assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 0);
+  const reopened = await open();
+  for (const [table, rows] of Object.entries(definitions)) {
+    assert.deepEqual(store.state.tables[table], rows);
+    assert.deepEqual(reopened.state.tables[table], rows);
+    const changed = structuredClone(submitted);
+    changed[table][0].name = 'Changed';
+    await assert.rejects(apply(changed), { code: 'SimulationSchemaDisabled' });
+  }
+});

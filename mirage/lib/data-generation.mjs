@@ -572,11 +572,9 @@ function applyDataset(state, item, { packId, fragment, version, basePreset, runt
   );
   if (runtime) {
     const tables = new Set([...Object.keys(report.base), ...Object.keys(report.generated)]);
-    stampSeededVersions(
-      state,
-      tables,
-      (name) => (report.base[name]?.added ?? 0) + (report.generated[name]?.added ?? 0),
-    );
+    stampSeededVersions(state, tables, {
+      added: (name) => (report.base[name]?.added ?? 0) + (report.generated[name]?.added ?? 0),
+    });
   }
   return report;
 }

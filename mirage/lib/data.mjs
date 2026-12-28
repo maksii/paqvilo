@@ -11351,6 +11351,7 @@ export class DataStore {
       this.transact(
         () => {
           const fileRows = owned ? Object.entries(this.state.tables ?? {}).filter(([table]) => owned(table)) : [];
+          const retained = this.storageAdapter?.retainPresetSchema?.(this.state, preset.tables);
           applyPresetSections(this.state, preset, { owned: true, stays: owned });
           recordPresetRules(this.state, name, preset, [generatedPresets, builtinPresets]);
           recordPresetVersion(this.state, name, preset, [generatedPresets, builtinPresets], { merges: true });
@@ -11359,7 +11360,7 @@ export class DataStore {
           this.state = normalizeState(this.state, this.presetLibrary, this.platformConfig, true);
           releaseStamps(this); // as replaceState: the applied preset is stamped from the clock again
           if (startup || this.state.rowVersion != null)
-            stampSeededVersions(this.state, Object.keys(preset.tables ?? {}));
+            stampSeededVersions(this.state, Object.keys(preset.tables ?? {}), { retained });
           return returnSnapshot ? this.state : undefined;
         },
         { cloneResult: returnSnapshot },

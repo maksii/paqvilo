@@ -42,7 +42,7 @@ export function maxRowVersion(state) {
 
 // A pack bypasses the create pipeline. Stamp only the tables it supplies, leaving other rows (including rows
 // without a stored version, whose ETag follows the content) alone. Count from the highest version already present.
-export function stampSeededVersions(state, tables, added = (_table, rows) => rows.length) {
+export function stampSeededVersions(state, tables, { added = (_table, rows) => rows.length, retained } = {}) {
   const store = { state };
   const names = [...tables];
   if (!names.length) return;
@@ -51,15 +51,16 @@ export function stampSeededVersions(state, tables, added = (_table, rows) => row
     const rows = untrackedMember(state.tables, table);
     if (!Array.isArray(rows) || !rows.length) continue;
     const count = added(table, rows);
-    if (count) stampLastRows(store, state.tables[table], count);
+    if (count) stampLastRows(store, state.tables[table], count, retained?.get(table));
   }
 }
 
 // A dataset appends rows to an existing table. Keep earlier rows, including unversioned ones, untouched.
-function stampLastRows(store, rows, count) {
+function stampLastRows(store, rows, count, retained) {
   const paged = pagedRecordsOf(rows);
   batchRecordEdits(rows, () => {
     for (let index = rows.length - count; index < rows.length; index++) {
+      if (retained?.has(index)) continue;
       const row = paged ? paged.raw(index) : rows[index];
       if (row && typeof row === 'object' && row.versionnumber == null)
         rows[index] = { ...row, versionnumber: nextRowVersion(store) };
