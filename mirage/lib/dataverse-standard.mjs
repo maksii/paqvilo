@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
 import { HIERARCHICAL_STANDARD, standardReference } from './solution-standard.mjs';
 import { builtInKey, SYSTEM_ATTRIBUTES } from './dataverse-elastic.mjs';
-import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
@@ -931,10 +931,15 @@ function completedElasticFields(mapping) {
 // Keep a partial mapping in step with EntityDefinitions. Runtime paths such as partition lookup, expiry and
 // plug-in registration consult the stored mapping directly. Dataverse navigations already inherit through
 // relationshipsOf, so the portal keeps only the relationships the project declared.
-export function completeElasticMappings(mappings) {
+export function completeElasticMappings(mappings, names = Object.keys(mappings)) {
   const tables = standardSchema().tables;
-  for (const [name, mapping] of untrackedEntries(mappings)) {
+  for (const name of names) {
     const table = tables[name];
+    const mapping = untrackedMember(mappings, name);
+    if (mapping === undefined && table?.tableType === 'Elastic') {
+      mappings[name] = mappingOf(table);
+      continue;
+    }
     if (!mapping || (mapping.tableType ?? mapping.dataverseMetadata?.TableType ?? table?.tableType) !== 'Elastic')
       continue;
     const fields = table ? null : completedElasticFields(mapping);

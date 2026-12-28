@@ -6,6 +6,7 @@ import { DataError } from './data-error.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stampSeededVersions } from './dataverse-changes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { completeElasticMappings } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { packDirectory } from './preset-registry.mjs';
@@ -289,6 +290,14 @@ function loadRows(state, table, rows, owner) {
 }
 
 function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
+  // DATA loads before organization startup. Validation, version restoration and later writes must all
+  // use the same partition-aware mapping, including when a schema file supplies just the column names.
+  const load = (table, rows, owner) => {
+    state.mappings ??= {};
+    completeElasticMappings(state.mappings, [table]);
+    validateRows(table, rows, owner, state);
+    loadRows(state, table, rows, owner);
+  };
   if (entry.newTablesPath) {
     const tables = at(entry.document, entry.newTablesPath);
     if (!plain(tables)) throw fail(`The new tables location in ${entry.file} must already exist as an object.`);
@@ -301,15 +310,13 @@ function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
       )
         throw fail(`Invalid or conflicting new table owner ${table}.`);
       const owner = { entry, path: [...entry.newTablesPath, table], idColumn: state.mappings?.[table]?.idColumn };
-      validateRows(table, rows, owner, state);
+      load(table, rows, owner);
       owners.set(table, owner);
-      loadRows(state, table, rows, owner);
     }
   }
   for (const [table, owner] of Object.entries(entry.tables)) {
     const rows = at(entry.document, owner.path);
-    validateRows(table, rows, owner, state);
-    loadRows(state, table, rows, owner);
+    load(table, rows, owner);
   }
 }
 

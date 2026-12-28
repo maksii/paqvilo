@@ -23,7 +23,7 @@ const initial = () => ({
   tables: { item: [] },
   settings: { permissionMode: 'permissive' },
 });
-async function workspace(t, level, { io, files, seed = initial() } = {}) {
+async function workspace(t, level, { io, files, seed = initial(), data } = {}) {
   // Persistence refuses declared files below a symbolic link (lib/transactional-files.mjs), and a runner's temporary
   // directory may be one (a symlinked TMPDIR, macOS /var): start from its real path.
   const directory = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'paqvilo-pack-data-')));
@@ -45,6 +45,7 @@ async function workspace(t, level, { io, files, seed = initial() } = {}) {
           schema: {},
           newTables: {},
           unrelated: { keep: true },
+          ...data,
         },
         null,
         2,
@@ -689,4 +690,63 @@ test('reapplying unchanged operation definitions preserves legacy and stored ver
     changed[table][0].name = 'Changed';
     await assert.rejects(apply(changed), { code: 'SimulationSchemaDisabled' });
   }
+});
+
+for (const table of ['flowrun', 'x_measurement'])
+  test(`partial DATA schema keeps partition identity for ${table} on load, write and restart`, async (t) => {
+    const fixed = table === 'flowrun';
+    const idColumn = `${table}id`;
+    const partial = { entitySet: table + 's', idColumn, nameColumn: 'name', fields: { name: { type: 'text' } } };
+    if (!fixed) partial.dataverseMetadata = { TableType: 'Elastic' };
+    const schema = { mappings: { [table]: partial } };
+    const rows = ['West', 'west'].map((partitionid) => ({ [idColumn]: id, partitionid, name: partitionid }));
+    const location = fixed
+      ? { tables: { [table]: { path: ['records'], idColumn } } }
+      : { newTablesPath: ['newTables'] };
+    const files = [{ file: 'data.json', schemaPath: ['schema'], ...location }];
+    const data = fixed ? { schema, records: rows } : { schema, newTables: { [table]: rows } };
+    const { store, open, dataFile } = await workspace(t, 'simulation', { files, data });
+    assert.equal(store.resolveMapping(table).tableType, 'Elastic');
+    assert.deepEqual(
+      store.state.tables[table].map((row) => row.versionnumber),
+      [1, 2],
+    );
+    await store.update(table, id, { name: 'changed' }, { admin: true }, { partitionId: 'west' });
+    assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 1);
+    const saved = JSON.parse(await fs.readFile(dataFile, 'utf8'));
+    assert.deepEqual(saved.schema, schema);
+    const records = fixed ? saved.records : saved.newTables[table];
+    assert.deepEqual(
+      records.map((row) => [row.name, row.versionnumber]),
+      [
+        ['West', 1],
+        ['changed', 3],
+      ],
+    );
+    // A file without versions reuses the previous versions by partition even after the rows move.
+    records.reverse();
+    for (const row of records) delete row.versionnumber;
+    await fs.writeFile(dataFile, JSON.stringify(saved));
+    const restarted = await open();
+    assert.deepEqual(
+      restarted.state.tables[table].map((row) => row.versionnumber),
+      [3, 1],
+    );
+    saved.schema.mappings[table].tableType = 'Standard';
+    await fs.writeFile(dataFile, JSON.stringify(saved));
+    await assert.rejects(open(), /duplicate record identity/);
+  });
+
+test('declared DATA can load partitions before the organization seeds its standard mappings', async (t) => {
+  const files = [{ file: 'data.json', tables: { flowrun: { path: ['records'], idColumn: 'flowrunid' } } }];
+  const records = ['West', 'west'].map((partitionid) => ({ flowrunid: id, partitionid }));
+  records.push({ flowrunid: '22222222-2222-4222-8222-222222222222', partitionid: 'West' });
+  const { store, open } = await workspace(t, 'simulation', { files, data: { records } });
+  assert.equal(store.state.tables.flowrun.length, 3);
+  await store.update('flowrun', id, { name: 'changed' }, { admin: true }, { partitionId: 'west' });
+  assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 1);
+  assert.deepEqual(
+    (await open()).state.tables.flowrun.map((row) => row.name),
+    [undefined, 'changed', undefined],
+  );
 });
