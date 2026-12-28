@@ -54,6 +54,15 @@ test('a profile follows the selected environment into a real Mirage child and ca
   const ordinary = await work.start([...target, '--source-profile', 'default']);
   assert.equal(await fs.realpath(ordinary.sourceDir), await fs.realpath(repo));
   assert.notEqual(ordinary.stateFile, preview.stateFile);
+  const drift = async (session) =>
+    (await (await fetch(new URL('/_sim/api/status', session.adminUrl))).json()).running.configuration;
+  site.environments.test.sourceProfile = 'default';
+  await save();
+  assert.equal((await drift(preview)).changed, true);
+  assert.deepEqual(await drift(ordinary), { changed: false, settings: [] });
+  site.environments.test.sourceProfile = 'preview';
+  await save();
+  assert.deepEqual(await drift(preview), { changed: false, settings: [] });
   assert.equal((await work.start(target)).pid, preview.pid);
   const selected = ['--source-profile', 'preview'];
   assert.deepEqual(
@@ -65,6 +74,7 @@ test('a profile follows the selected environment into a real Mirage child and ca
   assert.equal(await fs.readFile(local, 'utf8'), edit);
   site.sourceProfiles.preview.portal.repo = 'removed';
   await save();
+  assert.deepEqual(await drift(restarted), { changed: true, settings: [], loadable: false });
   const status = await command('status', selected);
   assert.deepEqual(
     status.sessions.map((s) => [s.pid, s.sourceSelection.portal.branch]),

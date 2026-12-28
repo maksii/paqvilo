@@ -72,7 +72,7 @@ const steps = action === 'restart' ? ['stop', 'start'] : [action];
 for (const step of steps) {
   began = new Date().toISOString();
   await record({ state: 'running', step });
-  if (step === 'stop' && (cancel || selection)) {
+  if (step === 'stop' && (cancel || selection?.stop)) {
     try {
       if (cancel) await endStart(cancel);
       // A start that finished at this moment has left a running preview; one started before it stays.
@@ -83,8 +83,12 @@ for (const step of steps) {
     }
     if (selection) continue;
   }
-  const options = selection ? ['--portals', 'selected', '--source-profile', selection.profile] : [];
+  const options = selection && site ? ['--portals', 'selected'] : [];
+  if (selection?.profile) options.push('--source-profile', selection.profile);
   if (selection?.env) options.push('--env', selection.env);
+  // A restart can carry launch flags without a source selection (a project, or a single checkout).
+  // They were checked against this site by Setup, and apply only to the new process.
+  if (step === 'start' && action === 'restart' && selection?.launchFlags) options.push(...selection.launchFlags);
   const result = await runCommand(
     [bin, 'mirage', step, flag, file, ...(site ? ['--site', site] : []), ...options, '--json'],
     {

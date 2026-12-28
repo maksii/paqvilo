@@ -645,7 +645,9 @@ For an application that can only call `graph.microsoft.com`, list `https://graph
 `PATCH /_sim/api/dataverse/environment` sets `requestsPer300s`, `executionMsPer300s` and `concurrentRequests`; `null`
 turns one off. So do the fields of Environment settings in the administration. A change applies to the next request; a
 value set this way is kept with the state and replaces the one of the settings. Requests already made within the window
-count. The windows follow the simulated clock. The same route sets [`faults`](#failures-on-request).
+count. The 300-second windows use real elapsed time, even when simulated time is frozen or shifted. When you
+lower a limit, `Retry-After` allows enough earlier requests to expire for both the request count and execution
+time budgets. The same route sets [`faults`](#failures-on-request).
 
 ## Failures on request
 
@@ -2009,8 +2011,14 @@ implemented.
 
 ### Elastic tables and search
 
-An elastic collection returns at most 500 rows per Web API page. Follow `@odata.nextLink` for the rest. Use one
-non-lookup column to sort. [Elastic tables lack composite indexes and lookup ordering](https://learn.microsoft.com/power-apps/maker/data-platform/create-edit-elastic-tables#elastic-tables-feature-support).
+Mirage returns at most 500 rows per elastic Web API page. Follow `@odata.nextLink` for the rest.
+For ordinary collections, grouped results and saved views, Mirage keeps the initial page size in the link.
+This local safeguard prevents gaps or duplicates if a client later changes or omits `odata.maxpagesize`.
+When a client sends a page size, `Preference-Applied` reports the size Mirage used. For hosted
+[Dataverse paging](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/page-results),
+send the same preference on every request.
+
+Use one non-lookup column to sort. [Elastic tables lack composite indexes and lookup ordering](https://learn.microsoft.com/power-apps/maker/data-platform/create-edit-elastic-tables#elastic-tables-feature-support).
 A composite `$orderby` returns HTTP 400 `0x80048d0b`, as observed on `flowruns`. Mirage models the same error for lookup
 orders and for FetchXML orders that need a composite index. Collection `$expand` and FetchXML `link-entity` return
 the same code with the message "Link entities are not supported".

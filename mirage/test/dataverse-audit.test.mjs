@@ -222,6 +222,84 @@ test("the schema's object-keyed table flag drives auditing when the mapping says
   }
 });
 
+test('one changeset shares an audit transaction id across record, association and share writes', async () => {
+  const api = await setup();
+  const { store } = api;
+  await store.create('widget', { name: 'Before' }, IDENTITY);
+  await flush(api);
+  const id = widgetId(api);
+  const write = () =>
+    store.transact(
+      async () => {
+        await store.update('widget', id, { name: 'After' }, IDENTITY);
+        await api.hooks.afterWrite({ identity: IDENTITY }, store.resolveMapping('widget'), {
+          operation: 'associate',
+          id,
+          relationship: 'widget_tags',
+        });
+        await writeAudit(api, { entity: 'widget', id, action: AUDIT_ACTION.share, identity: IDENTITY });
+      },
+      { isolated: true },
+    );
+  await write();
+  await flush(api);
+  const [creation, ...changes] = auditRows(api);
+  assert.deepEqual(
+    changes.map((row) => row.action).sort((a, b) => a - b),
+    [2, 14, 33],
+  );
+  assert.ok(changes.every((row) => row.transactionid && row.transactionid !== creation.transactionid));
+  assert.equal(new Set(changes.map((row) => row.transactionid)).size, 1);
+});
+
+for (const path of ['failed transaction', 'failed read lane', 'successful read lane']) {
+  test(`independent SDK writes retain a single audit transaction id after a ${path}`, async () => {
+    const api = await setup();
+    const { store } = api;
+    await store.create('widget', { name: 'Before' }, IDENTITY);
+    await flush(api);
+    const id = widgetId(api);
+    const write = async (name, action) => {
+      store.updateRecord('widget', id, { name }, IDENTITY);
+      await writeAudit(api, { entity: 'widget', id, action, identity: IDENTITY });
+    };
+    const independentWrites = async () => {
+      await store.sdkMutationAsync(() => write('First', AUDIT_ACTION.share), { joined: false });
+      await store.sdkMutationAsync(() => write('Second', AUDIT_ACTION.modifyShare), { joined: false });
+    };
+    if (path === 'failed transaction') {
+      await assert.rejects(
+        store.transact(
+          async () => {
+            await independentWrites();
+            await write('Rolled back', AUDIT_ACTION.unshare);
+            throw new Error('Rejected');
+          },
+          { tracked: true },
+        ),
+        /Rejected/,
+      );
+    } else {
+      await store.withOperationContext(async () => {
+        store.pluginReadOnly = true;
+        store.openReadLane();
+        await independentWrites();
+        store.closeReadLane(null, path === 'failed read lane' ? new Error('Rejected') : null);
+      });
+      await store.settleReadLanes();
+    }
+    await flush(api);
+    assert.equal(store.state.tables.widget[0].name, 'Second');
+    const [creation, ...changes] = auditRows(api);
+    assert.deepEqual(
+      changes.map((row) => row.action).sort((a, b) => a - b),
+      [2, 2, 14, 48],
+    );
+    assert.ok(changes.every((row) => row.transactionid && row.transactionid !== creation.transactionid));
+    assert.equal(new Set(changes.map((row) => row.transactionid)).size, 1);
+  });
+}
+
 test('an association audit joins the open write transaction and rolls back with it', async () => {
   const api = await setup();
   const widget = api.store.state.mappings.widget;

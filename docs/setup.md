@@ -67,7 +67,9 @@ The preview can execute their code.
 
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
-Preview controls use the saved settings. You can check a preview while editing, then save and restart to try the changes.
+Preview controls use the saved settings. **Restart** preserves an owned preview's startup profile and explicit
+Dataverse listener flags. Removing that startup profile blocks the restart before the preview stops. Use **Stop** and
+**Start** separately to switch back to the site's defaults.
 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
@@ -168,8 +170,11 @@ on its own to repair the project.
 
 Saves apply on the next preview start: saving never redirects a running browser, resets simulator data, flushes
 in-memory edits or changes source watchers. The workspace compares the runtime settings the preview loaded with those of
-the saved configuration, not file contents, and when they differ shows the exact restart command for the running product
-and site.
+the saved configuration. When they differ, the restart command for the running product and site keeps the Mirage
+startup profile, explicit Dataverse listener flags and `--portals` selection. If that profile has been removed, Setup
+omits the command so a restart cannot silently switch to the site's default companion services. Setup and status
+check the companion services selected by the profile and include changes on other portals of the same shared
+organization. Changes to the saved source profile apply unless the launch explicitly selected a source profile.
 
 Saves ensure project ignore rules for `.env`, personal configuration, a saved project file's local file and local
 runtime state, preserving existing ignore-file content. While a save runs, `<file>.setup.lock` beside the settings

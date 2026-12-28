@@ -35,6 +35,7 @@ import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
 import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
+import { organizationSettings } from '../../mirage/lib/configuration-watch.mjs';
 import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
@@ -786,7 +787,13 @@ export class SetupStore {
     if (siteId && catalogue.sites[siteId]) id = siteId;
     else if (catalogue.root.defaultSite && catalogue.sites[catalogue.root.defaultSite]) id = catalogue.root.defaultSite;
     if (!catalogue.sites[id]) return null;
-    const { site, mirage, sourceSelection } = runtimeSources(catalogue, id, runtime);
+    const { site, mirage: settings, sourceSelection } = runtimeSources(catalogue, id, runtime);
+    const name = runtime.startupProfileName;
+    const profile = name && settings.profiles?.[name];
+    // Compare the services this profile actually launches, including an explicit empty list.
+    const mirage = profile
+      ? { ...settings, profiles: { [name]: profile }, companionServices: profile.companionServices }
+      : settings;
     const linked = files.projects[id]?.text
       ? await resolveStoredProject(
           document(files.projects[id].text, 'Project configuration').raw,
@@ -801,6 +808,7 @@ export class SetupStore {
       sourceProfile: sourceSelection?.name,
       sourceDir: site.sourceDir,
       ...launchedSite(mirage),
+      ...organizationSettings(catalogue, id, name),
       ...launchedOptions({ project: linked, portal, catalogue: mirage }),
       linked: linked && {
         ...launchedProject(linked, portal ? [portal] : []),

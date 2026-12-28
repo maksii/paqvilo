@@ -16,6 +16,7 @@ import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { checkboxBesideLabel, measureView } from './readability.mjs';
 import { workspaceSettled } from './shared-browser.mjs';
+import { SITE, writeSite } from '../test/support/content-reload-site.mjs';
 import { endedTree, REJECTED, runTraceScenario, STRANGER } from '../test/support/trace-scenario.mjs';
 
 const SHOTS = process.env.PAQVILO_ACTIVITY_SCREENSHOTS;
@@ -47,7 +48,7 @@ after(async () => {
 });
 
 /** A new page at `viewport` in `colorScheme`; page errors are collected. */
-async function pageOf(t, { width = 1440, height = 1000, colorScheme = 'light' } = {}) {
+async function pageOf(t, { width = 1440, height = 1000, colorScheme = 'light', sim = run.sim } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme });
   let stopCoverage;
   ownedFixture(t).add(async () => {
@@ -58,7 +59,7 @@ async function pageOf(t, { width = 1440, height = 1000, colorScheme = 'light' } 
     }
   });
   const page = await context.newPage();
-  stopCoverage = await captureBrowserUiCoverage(page, new URL(run.sim.adminUrl).origin);
+  stopCoverage = await captureBrowserUiCoverage(page, new URL(sim.adminUrl).origin);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { page, errors };
@@ -1023,5 +1024,42 @@ test('tracing settings switch Activities to the request audit and export its tim
   assert.ok(exportedIds.has(denied.headers.get('x-sim-trace-id')));
   assert.ok(exportedIds.has(failed.headers.get('x-sim-trace-id')));
   assert.ok(items.every((entry) => Date.parse(entry.startedAt) >= from && ['error', 'denied'].includes(entry.outcome)));
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: a developer can locate an inferred or failed Liquid query from a finding and its activity
+test('Activity shows the source of each Liquid query alongside its page', async (t) => {
+  const template = 'portal/web-templates/main/Main.webtemplate.source.html';
+  const guessed =
+    '{% fetchxml missing %}<fetch><entity name="x_taks"><attribute name="x_taksid"/></entity></fetch>{% endfetchxml %}{{ missing.results.entities.size }}';
+  const failed =
+    '{% fetchxml broken %}<fetch><entity name="x_task"><filter><condition attribute="x_name" operator="x-bad" value="x"/></filter></entity></fetch>{% endfetchxml %}{{ broken.results.entities.size }}';
+  const site = await writeSite(t, {
+    [template]: SITE[template].replace('</body>', `\n${guessed}\n${failed}\n</body>`),
+  });
+  const sim = await site.start('findings');
+  const response = await fetch(sim.url);
+  await response.text();
+  await sim.settle();
+  const traceId = response.headers.get('x-trace-id');
+  const { page, errors } = await pageOf(t, { sim });
+  await page.goto(`${sim.adminUrl}#activity?tab=findings&q=LIQUID_FETCH_INFERRED_TABLE`);
+  const group = page.locator('details.ui-finding-group').first();
+  await group.locator('summary').click();
+  const finding = group.locator('.ui-finding');
+  const source = /Main\.webtemplate\.source\.html:2/;
+  assert.match(await finding.innerText(), source);
+  assert.match(await finding.innerText(), /query missing/);
+  assert.match(await finding.innerText(), /template Main/);
+  await finding.getByRole('link', { name: 'Open activity →' }).click();
+  await page.locator('#activity-detail-tab-log').click();
+  assert.ok(page.url().includes(`#activity/${traceId}`));
+  const items = page.locator('.ui-activity-detail .ui-finding');
+  await items.filter({ hasText: 'x_taks' }).first().waitFor();
+  const details = await items.allInnerTexts();
+  assert.match(details.find((text) => text.includes('x_taks')) ?? '', source);
+  assert.match(details.find((text) => text.includes('query broken')) ?? '', /Main\.webtemplate\.source\.html:3/);
+  await page.setViewportSize({ width: 390, height: 800 });
+  assert.equal(await sideways(page), 0);
   assert.deepEqual(errors, []);
 });

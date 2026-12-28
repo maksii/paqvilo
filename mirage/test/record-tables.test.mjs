@@ -1,12 +1,20 @@
+// @test-kind contract: local record storage preserves row identity, versions and values across paging and persistence.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { RecordPageSession, pagedRecordsOf, materializeRecord, assignRecordValues } from '../lib/record-tables.mjs';
+import {
+  appendStoredRecord,
+  RecordPageSession,
+  pagedRecordsOf,
+  materializeRecord,
+  assignRecordValues,
+} from '../lib/record-tables.mjs';
 import { exactNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { compactRecordGraph } from '../lib/record-compaction.mjs';
+import { maxRowVersion, nextRowVersion } from '../lib/dataverse-changes.mjs';
 
 function session(t, options) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'invented-paged-records-'));
@@ -640,4 +648,49 @@ test('a table changed after its compacted copy was made keeps its live versions 
   assert.equal(current.publish(), true);
   assert.equal(pagedRecordsOf(rows).session, current.session);
   assert.equal(rows[5].value, 'written during the save');
+});
+
+test('large imported Int64 versions keep their digits and a new version cannot round to a duplicate', (t) => {
+  const store = session(t);
+  for (const versionnumber of ['9007199254740993', exactNumeric('9007199254740993', 'Int64')]) {
+    const source = [{ id: 'one', versionnumber }];
+    for (const rows of [source, store.from(source, { primaryKey: 'id' })]) {
+      const state = { tables: { item: rows } };
+      state.rowVersion = maxRowVersion(state);
+      assert.throws(() => nextRowVersion({ state }), { code: 'NumericVersionOverflow' });
+      assert.equal(state.rowVersion, Number.MAX_SAFE_INTEGER);
+      assert.deepEqual(plain(rows), [{ id: 'one', versionnumber }]);
+    }
+  }
+});
+
+test('paged copies and row edits retain the high watermark of exact versions', (t) => {
+  const store = session(t);
+  const versionnumber = exactNumeric('9007199254740993', 'Int64');
+  const source = store.from([{ id: 'source', versionnumber }], { primaryKey: 'id' });
+  const copied = store.from([], { primaryKey: 'id' });
+  appendStoredRecord(copied, source, 0);
+  assert.equal(pagedRecordsOf(copied).maximumVersion(), Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(plain(copied), plain(source));
+  const edited = store.from([{ id: 'edited', versionnumber: 1 }], { primaryKey: 'id' });
+  edited[0].versionnumber = versionnumber;
+  assert.equal(pagedRecordsOf(edited).maximumVersion(), Number.MAX_SAFE_INTEGER);
+});
+
+test('a removed paged row edited before reinsertion advances the version watermark', (t) => {
+  const store = session(t);
+  for (const restore of [(rows, row) => rows.push(row), (rows, row) => rows.fill(row)]) {
+    const rows = store.from(
+      [
+        { id: 'one', versionnumber: 1 },
+        { id: 'two', versionnumber: 2 },
+      ],
+      { primaryKey: 'id' },
+    );
+    const removed = rows.pop();
+    removed.versionnumber = 33;
+    restore(rows, removed);
+    assert.equal(pagedRecordsOf(rows).maximumVersion(), 33);
+    assert.equal(rows.at(-1).versionnumber, 33);
+  }
 });

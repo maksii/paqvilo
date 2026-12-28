@@ -130,14 +130,54 @@ function commandHints(store) {
     }),
   };
 }
+function mirageRestartFlags(product, { startupProfileName, dataverseEnabled, dataversePort, launchPortals }, profiles) {
+  if (product !== 'Mirage') return [];
+  const words = [];
+  if (startupProfileName !== undefined) {
+    // A removed startup profile could now select a browser profile and launch the site's default services.
+    if (
+      typeof startupProfileName !== 'string' ||
+      !/^[a-z0-9][a-z0-9._-]*$/i.test(startupProfileName) ||
+      !Object.hasOwn(profiles ?? {}, startupProfileName)
+    )
+      return null;
+    words.push('--profile', startupProfileName);
+  }
+  if (dataverseEnabled) words.push('--dataverse-enabled');
+  if (dataversePort !== undefined) {
+    if (!/^\d+$/.test(dataversePort) || Number(dataversePort) > 65535) return null;
+    words.push('--dataverse-port', String(dataversePort));
+  }
+  if (['all', 'selected'].includes(launchPortals)) words.push('--portals', launchPortals);
+  return words;
+}
+// Validate the owned preview's original flags against the latest snapshot before stopping it.
+// The preview controls always act on the selected site, even when the terminal opened several sites.
+function previewRestartFlags(target, site) {
+  const { startupProfileName, dataverseEnabled, dataversePort } = target?.setupLaunchFlags ?? {};
+  const launchFlags = mirageRestartFlags(
+    'Mirage',
+    { startupProfileName, dataverseEnabled, dataversePort },
+    site?.profiles,
+  );
+  if (!launchFlags)
+    throw setupError(
+      'The startup profile or listener settings have changed. Check the preview before restarting it.',
+      409,
+    );
+  return launchFlags.length || target?.setupLaunchFlags?.launchPortals === 'selected' ? { launchFlags } : null;
+}
 /** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
-function restartCommand(runtime, store, value) {
+function restartCommand(runtime, store, value, options) {
   if (runtime.customOrigin) return null;
   const words = [...runtime.command.split(' '), store.kind === 'project' ? '--project' : '--config', store.file];
   if (!runtime.implicitSite) words.push(...siteOption(runtime, store, value));
   const target = value?.sites?.find(({ id }) => id === runtime.site);
   if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
   if (target?.environments?.[runtime.env] && SITE.test(runtime.env)) words.push('--env', runtime.env);
+  const launch = mirageRestartFlags(runtime.product, options, target?.mirage?.profiles);
+  if (!launch) return null;
+  words.push(...launch);
   const profile = runtime.explicitSourceProfile;
   if (profile && SITE.test(profile)) words.push('--source-profile', profile);
   for (const [option, file] of [
@@ -271,10 +311,12 @@ export async function createSetupHandler(options = {}) {
   // Restart drift compares what the preview loaded (store.runtimeIdentity), not the file revision.
   // An identity that cannot be computed makes the comparison unknown (null with a reason), never a silent false.
   const identity = () =>
-    store.runtimeIdentity(runtime?.site, runtime?.product, runtime).then(
-      (value) => ({ value }),
-      (error) => ({ error: error.message }),
-    );
+    store
+      .runtimeIdentity(runtime?.site, runtime?.product, { ...runtime, startupProfileName: options.startupProfileName })
+      .then(
+        (value) => ({ value }),
+        (error) => ({ error: error.message }),
+      );
   const initialIdentity = runtime ? await identity() : null;
   const drift = async () => {
     const now = await identity(),
@@ -292,7 +334,7 @@ export async function createSetupHandler(options = {}) {
           ...state,
           liveProxy: Boolean(live),
           restartScope: RESTART_SCOPE[runtime.product] ?? RESTART_SCOPE.Mirage,
-          restartCommand: restartCommand(runtime, store, value),
+          restartCommand: restartCommand(runtime, store, value, options),
         }
       : null;
   const templates = setupTemplates(store.kind),
@@ -306,7 +348,7 @@ export async function createSetupHandler(options = {}) {
       const attached = runtime?.product === 'Mirage' && runtime.site === site.id;
       const choice =
         rows?.find((row) => attached && runtime.env === row.environment) ?? rows?.find((row) => row.active);
-      return { id: site.id, sourceDir: site.sourceStatus?.path ?? null, choice };
+      return { id: site.id, sourceDir: site.sourceStatus?.path ?? null, choice, profiles: site.mirage?.profiles };
     });
     sourceRoot = value.settings?.resolvedSourceRoot ?? null;
     return value;
@@ -341,22 +383,29 @@ export async function createSetupHandler(options = {}) {
       ),
   };
   const previewSelection = async (site, action, pid, origin) => {
-    if (store.kind === 'project') return null;
-    const choice = sites.find((item) => item.id === site)?.choice;
-    const selected = { env: choice?.environment, profile: choice?.current ?? 'default' };
+    if (store.kind === 'project') {
+      if (action !== 'restart') return null;
+      const project = (await sessions(origin)).find((item) => item.owned && (pid === undefined || item.pid === pid));
+      return previewRestartFlags(project);
+    }
+    const currentSite = sites.find((item) => item.id === site);
+    const choice = currentSite?.choice;
+    const selected = choice ? { env: choice.environment, profile: choice.current ?? 'default' } : null;
     // A stop during a start ends that start; there is no preview of a source profile to choose yet.
     if (action === 'stop') {
       const current = await previewOperation(store.file, configuration);
-      if (current?.cancellable && current.site === site) return choice ? selected : null;
+      if (current?.cancellable && current.site === site) return selected;
     }
-    if (action === 'start') return choice ? selected : null;
+    if (action === 'start') return selected;
     const running = (await sessions(origin)).filter((item) => item.site === site);
-    if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return null;
     const target = running.find((item) => item.owned && !item.profileMismatch);
+    const restart = action === 'restart' ? previewRestartFlags(target, currentSite) : null;
+    if (!choice && pid === undefined && !running.some((item) => item.sourceProfile)) return restart;
     if (!target || pid !== target.pid)
       throw setupError('The selected preview changed or is ambiguous. Refresh before stopping it.', 409);
     return {
       ...selected,
+      ...restart,
       stop: { pid: target.pid, env: target.env, profile: target.sourceProfile, port: new URL(target.url).port },
     };
   };

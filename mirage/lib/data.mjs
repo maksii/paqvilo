@@ -30,7 +30,7 @@ import {
 } from './native-form-association.mjs';
 import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
-import { stampSeededVersions } from './dataverse-changes.mjs';
+import { nextRowVersion, stampSeededVersions } from './dataverse-changes.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { membershipMapping } from './site-tables.mjs';
@@ -586,15 +586,45 @@ function collectLaneRowChange(address, row, previous, changes) {
   const unset = Object.keys(previous).filter((column) => !Object.hasOwn(row, column));
   changes.push({ ...address, set, unset });
 }
+// A read lane or a waiting plug-in can have allocated the same versions as a concurrent writer. Move its
+// allocated range as a unit so repeated edits and the event images retain the SDK calls' original order.
+function rebaseVersions(state, base, pending) {
+  const start = base.rowVersion ?? 0;
+  const end = pending?.rowVersion;
+  if (!Number.isFinite(end)) return;
+  const current = state.rowVersion ?? 0;
+  if (current <= start || end <= start) {
+    state.rowVersion = Math.max(current, end);
+    return;
+  }
+  const count = end - start;
+  nextRowVersion({ state }, current + (count - 1));
+  const shifted = new WeakSet();
+  return (image) => {
+    const version = image?.versionnumber;
+    if (!Number.isSafeInteger(version) || version <= start || version > end || shifted.has(image)) return;
+    shifted.add(image);
+    image.versionnumber = current + (version - start);
+  };
+}
+
+// An event can hold the pending row itself. Copy its fields to the merged state before shifting that image.
+function rebaseEventVersions(shift, events) {
+  if (!shift) return;
+  for (const event of events) {
+    shift(event.previous);
+    shift(event.row);
+  }
+}
+
 // Applies a read lane's row changes onto the store's current state, inside the lane's own commit transaction.
-function applyLaneChanges(store, changes, committed) {
+function applyLaneChanges(store, changes, shift) {
   const state = store.state;
   for (const change of changes) {
+    shift?.(change.create ?? change.set);
     state.tables[change.table] ??= [];
     applyLaneChange(store, change, state.tables[change.table]);
   }
-  if (Number.isFinite(committed?.rowVersion))
-    state.rowVersion = Math.max(Number(state.rowVersion) || 0, committed.rowVersion);
   store.rowIndexes = null;
 }
 
@@ -681,10 +711,7 @@ function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
     return;
   }
   const row = cloneInternal(pending.tables[table].find(matches));
-  if (row.versionnumber > (base.rowVersion ?? 0) && row.versionnumber <= pending.rowVersion) {
-    merged.rowVersion = (merged.rowVersion ?? 0) + 1;
-    row.versionnumber = merged.rowVersion;
-  }
+  merge.shift?.(row);
   const mapping = merged.mappings[table];
   if (mapping?.alternateKeys?.length) store.assertAlternateKeys(mapping, row, rows, index);
   if (index < 0) rows.push(row);
@@ -722,7 +749,7 @@ function mergedSection(states, name, depth = 0) {
  * The committed state with the waiting transaction's own changes. It shares what neither side changed (and the side that
  * did) with `committed` and `pending`: only a fork of it (StateTracker.fork) or a copy may be changed.
  */
-function rebaseAfterCallbacks(store, ...states) {
+function rebaseAfterCallbacks(store, events, ...states) {
   const [base, pending, committed] = states.map((state) => untracked(state)),
     merged = { ...committed, tables: { ...committed.tables } };
   for (const section of new Set([...Object.keys(base), ...Object.keys(pending)])) {
@@ -731,9 +758,10 @@ function rebaseAfterCallbacks(store, ...states) {
     if (value === undefined) delete merged[section];
     else merged[section] = value;
   }
-  const merge = { base, pending, merged, owned: new Set() };
+  const shift = rebaseVersions(merged, base, pending);
+  const merge = { base, pending, merged, shift, owned: new Set() };
   for (const change of laneChanges(base, pending)) rebasePluginRow(store, merge, change);
-  if (pending.rowVersion != null) merged.rowVersion = Math.max(merged.rowVersion ?? 0, pending.rowVersion);
+  rebaseEventVersions(shift, events);
   return merged;
 }
 // Why the any or all of a portal $filter can depend on rows that the visitor may not read (PERMISSION_LAMBDA_UNCHECKED).
@@ -1521,7 +1549,13 @@ export function keysetPage(
     if (!Object.hasOwn(definitions, i)) definitions[i] = definition(specs[i].path);
     return definitions[i];
   };
-  const sortKey = (value, i) => makeSortKey(value, { definition: definitionAt(i), lookupName, rawChoice });
+  // The implicit partition order on a tracked elastic read is an identity comparison. Name collation
+  // would collapse case, accents and trailing spaces, losing rows that also share the same key and version.
+  const partition = isElastic(mapping) ? specs.findIndex(({ path }) => path[0] === 'partitionid') : -1;
+  const sortKey = (value, i) =>
+    i === partition && value != null
+      ? { t: 'partition', v: value }
+      : makeSortKey(value, { definition: definitionAt(i), lookupName, rawChoice });
   const primaryKey = (id) => makeSortKey(id, { definition: { dataverseType: 'primarykey' } });
   const keyed = (row, index) => ({
     row,
@@ -1562,7 +1596,7 @@ export function keysetPage(
         const value = cursorValue(cursor.values, spec.path, definitionAt(i), mapping, lookupName);
         // A cookie without the marker of an empty text (encodeSkipToken) reads as null; the cursor row, while it is there,
         // tells which one it was.
-        const row = value === null ? cursorRow() : null;
+        const row = value === null && i !== partition ? cursorRow() : null;
         return row && valueOf(row, spec.path) === '' ? '' : value;
       })
     : null;
@@ -4030,20 +4064,30 @@ export class DataStore {
       independent = boundary.independentCommit ? boundary.backup : null,
       pending = frame.working;
     boundary.persistenceBackup = boundary.backup = committed;
-    if (independent) boundary.backup = this.#rebased(frame, backupView(independent));
+    if (independent) {
+      // Only a failed outer transaction publishes these events independently. On success the full batch owns them.
+      const retained = succeeded ? [] : this.committedEventCandidates.slice(0, boundary.eventCount);
+      boundary.backup = this.#rebased(frame, backupView(independent), retained);
+    }
     if (!succeeded) return;
-    frame.working = this.#workingCopy(frame, this.#rebased(frame, pending));
+    frame.working = this.#workingCopy(frame, this.#rebased(frame, pending, this.committedEventCandidates));
     // The callback changed the state in place, so its commit can still journal the difference.
     if (boundary.graph === pending) boundary.graph = frame.working;
   }
   /** `state`, which began on the frame's base, with what was committed since. */
-  #rebased(frame, state) {
+  #rebased(frame, state, events) {
     const [base, pending, committed] = [frame.base, state, this._state].map((value) => untracked(value));
     // Where only services committed, everything else is still what the transaction began on.
     const rest =
       frame.recordCommits === this.#recordCommits
         ? withoutServices(pending)
-        : rebaseAfterCallbacks(this, withoutServices(base), withoutServices(pending), withoutServices(committed));
+        : rebaseAfterCallbacks(
+            this,
+            events,
+            withoutServices(base),
+            withoutServices(pending),
+            withoutServices(committed),
+          );
     return withServices(rest, { base, pending, committed, replaced: frame.replaced });
   }
   /** Keeps other commits out until the returned function is called. The caller waited until nobody else holds them. */
@@ -5031,7 +5075,10 @@ export class DataStore {
       () =>
         this.transact(
           () => {
-            applyLaneChanges(this, changes, committed);
+            if (frame.commitIdentity) transactionFrameOf(this).commitIdentity = frame.commitIdentity;
+            const shift = rebaseVersions(this.state, base, committed);
+            applyLaneChanges(this, changes, shift);
+            rebaseEventVersions(shift, events);
             if (changes.length) applyLaneFiles(this.state, base, committed);
             for (const row of traces) {
               const rows = (this.state.tables.plugintracelog ??= []);
@@ -5204,6 +5251,14 @@ export class DataStore {
       boundary.elasticEvents.push(lastEvent);
     }
   }
+  /** Opaque key for pairing in-transaction work with its eventual committed events, even when only a
+   * retained subset commits. A read lane carries the same key into the transaction that rebases its writes. */
+  commitIdentity() {
+    const frame = transactionFrameOf(this);
+    if (!frame) return null;
+    frame.commitIdentity ??= Object.freeze({});
+    return frame.commitIdentity;
+  }
   setCommittedEvents(provider) {
     this.committedEvents = typeof provider === 'function' ? provider : null;
   }
@@ -5335,6 +5390,7 @@ export class DataStore {
   dispatchCommittedEvents(events) {
     if (!events.length) return;
     const captured = clone(events),
+      commitIdentity = transactionFrameOf(this)?.commitIdentity,
       providers = [this.committedEvents, ...(this.committedEventConsumers ?? [])].filter(Boolean),
       sequence = (this.committedEventSequence = (this.committedEventSequence ?? 0) + 1);
     this.committedEventDispatches ??= new Set();
@@ -5342,7 +5398,7 @@ export class DataStore {
       queueMicrotask(() => {
         for (const provider of providers)
           try {
-            provider(clone(captured), { sequence });
+            provider(clone(captured), { sequence, commitIdentity });
           } catch (error) {
             this.committedEventErrors ??= [];
             this.committedEventErrors.push({
@@ -8420,11 +8476,13 @@ export class DataStore {
       publicCount = paging ? Math.min(count, 5000) : count;
     // A continuation that names the previous page's last row resumes after that row (key-set
     // paging), so a later page neither re-sorts the whole result nor shifts after a concurrent write.
+    // A tracked elastic first page must use the same ordinal partition order as its continuations.
     // Use the same bounded selection for a small first page. Offset-only requests still need their prefix.
+    const elastic = isElastic(m);
     const keyset =
       paging &&
-      (!isElastic(m) || paging.tracked) &&
-      (paging.after != null || (paging.offset === 0 && paging.pageSize * 2 < count))
+      (!elastic || paging.tracked) &&
+      (paging.after != null || (paging.offset === 0 && (elastic || paging.pageSize * 2 < count)))
         ? keysetPage(rows, order, { ...sortOptions, work: workOf(this) }, paging.after, paging.pageSize)
         : null;
     if (keyset) rows = keyset.rows;
@@ -10213,16 +10271,20 @@ export class DataStore {
   systemColumnsFor(option, mapping, row) {
     return typeof option === 'function' ? option(mapping, row) : option;
   }
-  /**
-   * Concurrency metadata that every Dataverse update sets: modifiedon is now and a
-   * stored versionnumber advances, so earlier ETags stop matching (rows without a
-   * stored version have a content-derived ETag, which changes with the row anyway).
-   */
+  /** Older checkpoint rows keep their content-derived ETags until the first write. */
   touchRow(previous, row, systemColumns = null) {
     row.modifiedon = this.recordStamp();
     if (systemColumns) Object.assign(row, systemColumns);
+    return this.updateRowVersion(previous, row, systemColumns);
+  }
+  updateRowVersion(previous, row, systemColumns) {
     // A caller that takes the row version itself (Dataverse's org-wide counter) keeps its value.
     if (systemColumns && 'versionnumber' in systemColumns) return row;
+    if (this.state.rowVersion != null) {
+      row.versionnumber = nextRowVersion(this, previous.versionnumber);
+      return row;
+    }
+    // A store without an organization counter keeps its per-row increments and exact Int64 versions.
     if (isExactNumeric(previous.versionnumber)) {
       const version = sumNumeric([previous.versionnumber, 1], 'Int64');
       if (compareNumeric(version, '9223372036854775807') > 0)
@@ -10584,7 +10646,8 @@ export class DataStore {
     row.createdon = previous?.createdon ?? row.modifiedon;
     if (previous?.createdby) row.createdby = clone(previous.createdby);
     keepOwner(row, previous);
-    Object.assign(row, this.systemColumnsFor(options.systemColumns, mapping, row));
+    const systemColumns = this.systemColumnsFor(options.systemColumns, mapping, row);
+    Object.assign(row, systemColumns);
     const target = clone(row),
       attributes = Object.keys(values);
     yield [mapping, 'upsert', 10, target, row, previous, identity, attributes, options];
@@ -10596,7 +10659,10 @@ export class DataStore {
     this.validateBindings(mapping, data, row, identity, previous);
     this.assertAlternateKeys(mapping, row, rows, index);
     if (index < 0) this.insertRow(mapping.logicalName, rows, row);
-    else this.writeRow(mapping.logicalName, rows, index, row);
+    else {
+      this.updateRowVersion(previous, row, systemColumns);
+      this.writeRow(mapping.logicalName, rows, index, row);
+    }
     this.commitElastic(mapping, row, options, () =>
       this.recordElasticUpsert(mapping, row, { target, previous, identity, attributes, options }),
     );

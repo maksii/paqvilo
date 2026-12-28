@@ -7,6 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { stampSeededVersions } from './dataverse-changes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { packDirectory } from './preset-registry.mjs';
 import { validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
@@ -224,12 +225,17 @@ function loadSchemaRecords(state, schemaRecords, schemaTables, authoritativeSche
     }
 }
 
-function restoreVersion(row, before) {
+function restoreVersion(row, before, systemId) {
   if (before?.versionnumber == null) return;
-  const { versionnumber, ...fields } = before;
-  for (const name of ['createdby', 'modifiedby', 'ownerid', 'owninguser', 'owningteam', 'owningbusinessunit'])
-    if (!Object.hasOwn(row, name)) delete fields[name];
-  if (isDeepStrictEqual(row, fields)) row.versionnumber = versionnumber;
+  // Compare the values a restart will expose. Only SYSTEM defaults can be filled back in by stampSeededOwnership.
+  const current = { ...row, versionnumber: before.versionnumber };
+  const automatic = (name) =>
+    systemId && row[name] == null && before[name]?.logical_name === 'systemuser' && before[name].id === systemId;
+  for (const name of ['createdby', 'modifiedby']) if (automatic(name)) current[name] = before[name];
+  if (automatic('ownerid'))
+    for (const name of ['ownerid', 'owninguser', 'owningteam', 'owningbusinessunit'])
+      if (Object.hasOwn(before, name)) current[name] = before[name];
+  if (isDeepStrictEqual(current, before)) row.versionnumber = before.versionnumber;
 }
 
 // A DATA file without versions is authoritative, but reading the same row again is not a write. Reuse its
@@ -238,12 +244,14 @@ function loadRows(state, table, rows, owner) {
   const prior = state.tables[table];
   const loaded = structuredClone(rows);
   if (prior?.length && loaded.some((row) => row.versionnumber == null)) {
+    const organization = guidKey(state.dataverse?.organizationId);
+    const systemId = organization && uuidV5(organization, 'systemuser:SYSTEM');
     const identity = (row) => rowIdentity(row, state.mappings?.[table], owner.idColumn);
     const previous = new Map(prior.map((row) => [identity(row), row]));
     for (const row of loaded) {
       if (row.versionnumber != null) continue;
       const before = previous.get(identity(row));
-      restoreVersion(row, before);
+      restoreVersion(row, before, systemId);
     }
   }
   state.tables[table] = loaded;

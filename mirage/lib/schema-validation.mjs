@@ -1,6 +1,5 @@
-// Schema validation of preset and generated rows: every row written into a
-// schema-complete table must use columns of the solution's field list and
-// respect option sets, lookup targets and text lengths. Data packs check
+// A partial export gives some field constraints but cannot rule out other columns or choices.
+// Complete tables also check column names and option sets. Data packs check
 // their presets against a field index derived from solution XML
 // (schemaFieldIndex); `data generate` checks generated rows against the
 // bootstrapped state's mapping metadata (fieldIndexFromMappings).
@@ -18,39 +17,46 @@ function fieldEntry(definition) {
 }
 
 // Keep the fields array/null format. Older saved indexes lack constraints and still check columns and choices.
-function indexTable(definitions) {
+function indexTable(definitions, schemaComplete) {
   const constraints = {};
   const fields = Object.fromEntries(
     Object.entries(definitions).map(([field, definition]) => {
       const { targets, maxLength } = definition;
       if (targets?.length) constraints[field] = { targets: [...targets] };
       else if (Number(maxLength) > 0) constraints[field] = { maxLength: Number(maxLength) };
-      return [field, fieldEntry(definition)];
+      return [field, schemaComplete ? fieldEntry(definition) : null];
     }),
   );
-  return { schemaComplete: true, fields, ...(Object.keys(constraints).length ? { constraints } : {}) };
+  return { schemaComplete, fields, ...(Object.keys(constraints).length ? { constraints } : {}) };
 }
 
-/** Index of schema-complete tables from a raw solution schema (importSolutionData().schema). */
+/** Index of declared fields from a raw solution schema (importSolutionData().schema). */
 export function schemaFieldIndex(schema, tableNames) {
   const tables = {};
   for (const name of [...new Set(tableNames)].sort((a, b) => (a < b ? -1 : Number(a > b)))) {
     const table = Object.hasOwn(schema.tables, name) ? schema.tables[name] : undefined;
-    if (!table?.schemaComplete) continue;
+    if (!table?.attributes) continue;
     const fields = tableFields(schema, name, { provenance: false });
     tables[name] = indexTable(
       Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : Number(a > b)))),
+      table.schemaComplete === true,
     );
   }
   return { tables };
 }
 
-/** Index from a bootstrapped state's mappings (Web API tables carry fieldMetadata). */
+/** Include pack fields and declared columns in the same order as DataStore.fieldDefinitions. */
 export function fieldIndexFromMappings(mappings = {}) {
   const tables = {};
   for (const [name, mapping] of Object.entries(mappings)) {
-    if (mapping?.schemaComplete !== true || !mapping.fieldMetadata) continue;
-    tables[name] = indexTable(mapping.fieldMetadata);
+    if (!mapping?.fieldMetadata && !mapping?.fields) continue;
+    const definitions = {
+      [mapping.idColumn ?? `${name}id`]: {},
+      ...(mapping.nameColumn ? { [mapping.nameColumn]: {} } : {}),
+      ...mapping.fieldMetadata,
+      ...mapping.fields,
+    };
+    tables[name] = indexTable(definitions, mapping.schemaComplete === true);
   }
   return { tables };
 }
@@ -88,7 +94,7 @@ export function schemaViolations(
   };
   for (const [table, rows] of Object.entries(tables)) {
     const definition = Object.hasOwn(index.tables, table) ? index.tables[table] : undefined;
-    if (!definition?.schemaComplete || !Array.isArray(rows)) continue;
+    if (!definition || !Array.isArray(rows)) continue;
     for (const row of rows) inspectRow(table, row, definition, add);
   }
   return [...found.values()].sort((a, b) => (a.table + a.column + a.kind < b.table + b.column + b.kind ? -1 : 1));
@@ -98,7 +104,7 @@ function inspectRow(table, row, definition, add) {
   for (const [column, value] of Object.entries(row)) {
     if (column.startsWith('__') || column.startsWith('@')) continue;
     if (!Object.hasOwn(definition.fields, column)) {
-      add(table, column, 'unknown-column', row);
+      if (definition.schemaComplete) add(table, column, 'unknown-column', row);
       continue;
     }
     const constraint = definition.constraints?.[column];

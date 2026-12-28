@@ -7,7 +7,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { previewOperation, runPreviewOperation } from '../lense/setup/preview.mjs';
@@ -62,22 +63,49 @@ const numberIn = (file) => fs.readFile(file, 'utf8').then(Number, () => 0);
 const ENDLESS =
   "import fs from 'node:fs';\nfs.writeFileSync('build.tmp', String(process.pid));\nfs.renameSync('build.tmp', 'build.txt');\nsetInterval(() => {}, 1000);\n";
 
+// A stop can release the PID before teardown. Remember the identity while the fixture is still running.
+function ownStart(owner, pid, { identify = processIdentity, end = endStart } = {}) {
+  const recorded = identify(pid);
+  owner.add(async () => {
+    if (isAlive(pid)) await end({ pid, process: recorded });
+  });
+}
+
 /**
  * The process ID of the running ENDLESS command, which ends with the test even when no stop ends it. A start that ends
  * without the command fails the test with its reason.
  */
-async function endlessBuild({ at, owner }, operation) {
+async function endlessBuild({ at, owner }, operation, processes) {
   const build = await until(async () => {
     const value = await operation();
     const pid = await numberIn(at('build.txt'));
     assert.ok(pid || value?.state !== 'failed', value?.message);
     return pid;
   });
-  owner.add(async () => {
-    if (isAlive(build)) process.kill(build);
-  });
+  ownStart(owner, build, processes);
   return build;
 }
+
+// @test-kind tooling: the build fixture may outlive its assertion, but a reused PID belongs to another test.
+test('preview cleanup keeps the build identity from before the stop', async (t) => {
+  const pid = 123456789;
+  const { at } = await workspace(t, { 'build.txt': String(pid) });
+  const cleanups = [],
+    requests = [];
+  let identity = 'fixture';
+  t.mock.method(process, 'kill', (id, signal) => {
+    if (signal !== 0) requests.push({ pid: id, process: identity });
+    return true;
+  });
+  const owner = { add: (close) => cleanups.push(close) };
+  await endlessBuild({ at, owner }, () => null, {
+    identify: () => identity,
+    end: (record) => requests.push(record),
+  });
+  identity = 'later test';
+  for (const close of cleanups) await close();
+  assert.deepEqual(requests, [{ pid, process: 'fixture' }]);
+});
 
 /** A setup server: its status, its preview operation, requests for one, and the Run it step that its page shows. */
 async function setupPage({ directory, owner }, options) {
@@ -177,7 +205,7 @@ test('a start can be ended although its runner was faster than the setup process
   const operation = () => previewOperation(work.file, work.configuration);
   const build = await endlessBuild(work, operation);
   const running = await operation();
-  work.owner.add(() => endStart({ pid: running.pid, process: processIdentity(running.pid) ?? OTHER_PROCESS }));
+  ownStart(work.owner, running.pid);
   assert.equal(running.cancellable, true, 'the runner is recorded with its identity');
   await operationOf(work, 'stop');
   const ended = await settled(operation);
@@ -195,7 +223,8 @@ test(
     // stop goes on with that list once the command runs.
     await inRunner(
       work,
-      `const { spawn, execFile } = child_process, { readdirSync } = fs;
+      `const { processIdentity } = await import(${JSON.stringify(new URL('../lense/process-identity.mjs', import.meta.url).href)});
+  const { spawn, execFile } = child_process, { readdirSync } = fs;
   const until = (file) => { while (!fs.existsSync(file)) pause(); };
   const commandBegins = () => {
     if (fs.existsSync(${listed})) return;
@@ -207,7 +236,8 @@ test(
       fs.writeFileSync(${held}, '');
       until(${listed});
       const child = spawn(...args);
-      fs.writeFileSync(${began} + '.tmp', String(child.pid));
+      const record = { pid: child.pid, process: processIdentity(child.pid) };
+      fs.writeFileSync(${began} + '.tmp', JSON.stringify(record));
       fs.renameSync(${began} + '.tmp', ${began});
       return child;
     };
@@ -230,8 +260,9 @@ test(
     await until(() => fsSync.existsSync(work.at('held')));
     const { pid } = await cancellable(operation);
     await operationOf(work, 'stop');
-    const command = await until(() => numberIn(work.at('began')));
-    work.owner.add(() => endStart({ pid: command, process: processIdentity(command) ?? OTHER_PROCESS }));
+    const record = await until(() => fs.readFile(work.at('began'), 'utf8').then(JSON.parse, () => null));
+    const command = record.pid;
+    work.owner.add(() => endStart(record));
     const ended = await settled(operation);
     assert.deepEqual([ended.action, ended.state], ['stop', 'done'], ended.message);
     assert.deepEqual([pid, command].filter(isAlive), [], 'the runner and its command have ended');
@@ -500,6 +531,25 @@ test('a start may take longer than the limit of a stop', async (t) => {
   assert.equal(failed.state, 'failed');
   assert.match(failed.message, /preStart.*\b3\b/s, 'the command ended by itself');
   assert.doesNotMatch(failed.message, /has not stopped yet|"type"/);
+});
+
+test('a preview command that exited does not wait for another process to close its output', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill: t.mock.fn(),
+  });
+  const answer = runCommand([], { spawnChild: () => child, limitMs: 1000 });
+  child.stdout.write('ready');
+  child.stderr.write('starting');
+  child.emit('exit', 0, null);
+  t.mock.timers.tick(1001);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(child.kill.mock.callCount(), 0);
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+  child.emit('close', 0, null);
+  assert.deepEqual(await answer, { status: 0, signal: null, stdout: 'ready', stderr: 'starting' });
 });
 
 test('the reason of a failed command is its error, its limit or its last line, never a progress record', async () => {

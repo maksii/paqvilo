@@ -6,15 +6,21 @@
 // A token's stamp is the log's epoch, so a token from another log (a restart, a reset) is expired, not replayed.
 // ponytail: in-memory ring, so a token outlives the process only as an "expired" answer; persist the log if that matters.
 // ponytail: epochs are whole seconds, made distinct per store; a new store in the same clock second as the old log aliases its tokens.
-import { batchRecordEdits, pagedRecordsOf } from './record-tables.mjs';
+import { batchRecordEdits, pagedRecordsOf, rowVersionFloor } from './record-tables.mjs';
 import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 import { DataError } from './data-error.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 
 /** The org-wide row version: the persisted counter every Dataverse create, update and delete takes the next value of. */
 const rowVersionOf = (store) => store.state?.rowVersion ?? 0;
-export function nextRowVersion(store) {
-  store.state.rowVersion = rowVersionOf(store) + 1;
+function versionAfter(version) {
+  const next = version + 1;
+  if (!Number.isSafeInteger(next))
+    throw new DataError('The organization row version exceeds the safe integer range.', 500, 'NumericVersionOverflow');
+  return next;
+}
+export function nextRowVersion(store, previous = 0) {
+  store.state.rowVersion = versionAfter(Math.max(rowVersionOf(store), rowVersionFloor(previous)));
   return store.state.rowVersion;
 }
 
@@ -27,8 +33,8 @@ export function maxRowVersion(state) {
       continue;
     }
     for (const row of Array.isArray(rows) ? rows : []) {
-      const version = Number(row?.versionnumber);
-      if (Number.isSafeInteger(version) && version > max) max = version;
+      const version = rowVersionFloor(row?.versionnumber);
+      if (version > max) max = version;
     }
   }
   return max;
@@ -125,6 +131,11 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
     const dropped = entries.splice(0, entries.length - limit);
     expiredBelow = Math.max(expiredBelow, dropped.at(-1).revision);
   };
+  // Deletes and other unstamped writes take a revision in the committed-event consumer. Check capacity
+  // before the save, while a failed allocation can still roll back the rows and their DATA files.
+  const unguard = store.addCommitStager?.(() => {
+    if (rowVersionOf(store) === lastStamp) versionAfter(lastStamp);
+  });
   const unsubscribe = store.addCommittedEvents((events) => {
     if (rowVersionOf(store) === lastStamp) nextRowVersion(store);
     const revision = (lastStamp = rowVersionOf(store));
@@ -246,6 +257,7 @@ export function createChangeLog(store, { limit = DEFAULT_LIMIT, clock = () => Da
     },
 
     close() {
+      unguard?.();
       unsubscribe();
       unsubscribeRestamped?.();
     },

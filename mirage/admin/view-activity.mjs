@@ -2149,10 +2149,20 @@ function logLines(d, lines, { openLinks = true } = {}) {
 /** How often a finding that is listed once occurred, and since when; its item shows the latest time. */
 const occurrences = (item) =>
   item.lastTime && item.count > 1 ? ` <span class="ui-help">×${e(item.count)}, first ${when(item.time)}</span>` : '';
+// The page can use several queries from a shared template. Keep the route and the source together.
+function findingLocation(item) {
+  const page = item.path || item.page;
+  const query = typeof item.variable === 'string' && item.variable ? `query ${item.variable}` : '';
+  const template = typeof item.template === 'string' && item.template ? `template ${item.template}` : '';
+  const line = Number.isInteger(item.line) && item.line > 0 ? item.line : null;
+  const source = item.file && line ? `${item.file}:${line}` : item.file;
+  return [page, query, template, source, !source && line && `line ${line}`].filter(Boolean).join(' · ');
+}
+
 function findingItems(d, items, { openLinks = true } = {}) {
   return `<ul class="ui-finding-list">${items
     .map((item) => {
-      const where = item.path || item.page || item.file;
+      const where = findingLocation(item);
       const route = pageRoute(item.path);
       const cause = chooseLazy(
         item.traceId,

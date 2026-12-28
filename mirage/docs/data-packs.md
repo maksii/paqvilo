@@ -116,11 +116,16 @@ When a runtime applies a preset, adds rows from a profile dataset or loads a pac
 `$filter=versionnumber gt 0` sees the new rows immediately, and each row's version matches its ETag. Keeping a
 checkpoint in bootstrap mode keeps its rows as they are. Back up any local edits before reapplying an older preset.
 
+Choose fixture versions well below `Number.MAX_SAFE_INTEGER` (9,007,199,254,740,991). The organization counter
+must be able to advance past the highest imported version. If it runs out of exact integers, the next allocation
+fails with `NumericVersionOverflow` to prevent two writes from sharing an ETag.
+
 To check fixtures, use `schemaFieldIndex(schema, tableNames)` or `fieldIndexFromMappings(mappings)` from
-`paqvilo/mirage/fixtures`, then `schemaViolations(tables, index)`. For schema-complete tables the checks cover
-unknown columns, choices and labels, lookup target tables (`logical_name`) and maximum text lengths. A saved 1.0.0
-index still checks columns and choices. Rebuild it to include targets and lengths. Use `findDanglingLookups` separately
-to check that the referenced rows exist.
+`paqvilo/mirage/fixtures`, then `schemaViolations(tables, index)`. Even a partial export can identify
+lookup targets (`logical_name`) and maximum text lengths. A complete schema also lets the checks reject unknown
+columns, choices and labels. A mapping index includes both Solution metadata and declared pack fields.
+A saved 1.0.0 index still checks columns and choices. Rebuild it to include targets and lengths.
+Use `findDanglingLookups` separately to check that the referenced rows exist.
 
 Write a choice as its option number, the form a write stores. A preset row may also hold the pair
 `{ value: 1, label: 'Male' }`: reads, filters, sorting and plug-ins use its `value`, and an update of another column,

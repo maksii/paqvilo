@@ -146,6 +146,36 @@ test('status and stop find the runtime of a project port, also after the port wa
   assert.deepEqual(await found(), []);
 });
 
+test('only active companion defaults trigger a restart for a selected profile', async (t) => {
+  const { directory, write } = await folder(t);
+  const mirage = {
+    profiles: { active: {}, 'no.workers': { companionServices: [] } },
+    companionServices: [{ name: 'worker', command: ['node', 'worker.mjs'] }],
+  };
+  const save = () =>
+    write('team.yml', {
+      sites: { portal: { source: 'portals/web', environments: { dev: 'https://test.invalid' }, mirage } },
+    });
+  const config = await save();
+  const watch = (profile) => watchConfiguration({ args: { config, profile }, cwd: directory, site: 'portal' });
+  const store = new SetupStore({ config, directory, processEnv: {} });
+  const identity = (startupProfileName) => store.runtimeIdentity('portal', 'Mirage', { startupProfileName });
+  const before = await identity('no.workers');
+  const inherited = await identity('active');
+  const active = await watch('active');
+  const disabled = await watch('no.workers');
+  mirage.companionServices[0].command[1] = 'updated.mjs';
+  await save();
+  assert.equal(await identity('no.workers'), before);
+  assert.notEqual(await identity('active'), inherited);
+  assert.deepEqual(await disabled(), { changed: false, settings: [] });
+  assert.deepEqual(await active(), { changed: true, settings: ['startupProfile'] });
+  delete mirage.profiles['no.workers'].companionServices;
+  await save();
+  assert.notEqual(await identity('no.workers'), before);
+  assert.deepEqual(await disabled(), { changed: true, settings: ['startupProfile'] });
+});
+
 test('a restart is needed after the project port changed, not after its browser changed', async (t) => {
   const { file, write, directory } = await folder(t, API, { port: 8791 });
   const check = await watchConfiguration({ args: { project: file }, cwd: directory });

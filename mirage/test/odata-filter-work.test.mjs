@@ -102,3 +102,32 @@ test('text alternatives and in lists keep scalar comparison rules across collati
     }
   }
 });
+
+test('a string filter resolves a protected path once per row and keeps hidden values unknown', () => {
+  let visits = 0;
+  let definitions = 0;
+  const ctx = {
+    hiddenColumn: () => (row) => {
+      visits++;
+      return row.hidden;
+    },
+    definition: () => {
+      definitions++;
+      return definition;
+    },
+  };
+  const filter = (text) => compileODataPredicate(parseODataExpression(text), { logicalName: 'item' }, ctx);
+  for (const expression of ["contains(name,'strasse')", "startswith(name,'stra')", "endswith(name,'sse')"]) {
+    visits = 0;
+    definitions = 0;
+    const matches = filter(expression);
+    assert.equal(matches({ name: 'Straße' }), true);
+    assert.equal(visits, 1);
+    assert.equal(matches({ name: 'Straße', hidden: true }), false);
+    assert.equal(visits, 2);
+    assert.equal(definitions, 1);
+    assert.equal(filter('not ' + expression)({ name: 'other', hidden: true }), false);
+  }
+  assert.equal(filter("contains(name,'a_b')")({ name: 'a1b' }), true);
+  assert.equal(filter("contains(name,'a[12]b')")({ name: 'a3b' }), false);
+});

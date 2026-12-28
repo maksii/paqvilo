@@ -3,6 +3,7 @@ import { sourceSelectionText } from '../source-reports.mjs';
 import path from 'node:path';
 import { DEV_READY } from '../dev-messages.mjs';
 import { redactText, redactUrl } from '../agent-server.mjs';
+import { setupLaunchFlags } from '../../mirage/lib/launch-settings.mjs';
 import { watchRootFiles } from '../../mirage/lib/source-watcher.mjs';
 import { watchFiles } from '../watch-files.mjs';
 import { createSourceRetry, heldFileError, heldFilesSync } from '../source-retry.mjs';
@@ -747,13 +748,12 @@ function setupSourceOptions(cfg, args) {
   };
 }
 
-export default async function dev(cfg, args) {
-  const progress = args.startup ?? startupProgress();
-  args = { ...args, startup: progress };
-  progress.phase('local setup');
-  const { startSetupServer } = await import('../setup/server.mjs');
-  const setup = await startSetupServer({
-    ...(args.project && !args.config ? { project: args.project } : { config: cfg.configFile }),
+export function devSetupOptions(cfg, args) {
+  const linked =
+    cfg.mirage && cfg.configFile && args.project && path.resolve(args.project) === cfg.mirageConfig?.project;
+  return {
+    ...(cfg.mirage && setupLaunchFlags(args, cfg)),
+    ...(args.project && !args.config && !linked ? { project: args.project } : { config: cfg.configFile }),
     runtime: {
       product: cfg.mirage ? 'Mirage' : 'Lense',
       site: cfg.catalogueSite ?? (cfg.mirage ? String(cfg.siteName).replace(/ Mirage$/, '') : cfg.siteName),
@@ -762,7 +762,15 @@ export default async function dev(cfg, args) {
       sourceDir: cfg.sourceDir,
       portalUrl: cfg.origin,
     },
-  });
+  };
+}
+
+export default async function dev(cfg, args) {
+  const progress = args.startup ?? startupProgress();
+  args = { ...args, startup: progress };
+  progress.phase('local setup');
+  const { startSetupServer } = await import('../setup/server.mjs');
+  const setup = await startSetupServer(devSetupOptions(cfg, args));
   console.log(`setup       ${setup.url}`);
   try {
     return await develop(args, setup);

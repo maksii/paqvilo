@@ -644,6 +644,18 @@ export function compileODataPredicate(ast, mapping, ctx) {
     collation: settings.collation ?? 'CI_AI',
     timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
   });
+  // A predicate reads one version of a column. Cache its definition and visibility test, never a row's result.
+  const columns = new Map();
+  const columnInfo = (table, name) => {
+    if (!columns.has(table.logicalName)) columns.set(table.logicalName, new Map());
+    const fields = columns.get(table.logicalName);
+    if (!fields.has(name))
+      fields.set(name, {
+        definition: ctx.definition(table.logicalName, name),
+        hidden: ctx.hiddenColumn?.(table, name),
+      });
+    return fields.get(name);
+  };
   // Resolve a path to { value, definition } for a row in scope.
   /* NOSONAR */ const resolvePath = (segments, row, rowMapping, scope, depth = 0) => {
     let [head, ...rest] = segments;
@@ -690,8 +702,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
         definition: { dataverseType: 'lookup' },
       };
     }
-    const definition = ctx.definition(currentMapping.logicalName, head);
-    const hidden = ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true;
+    const { definition, hidden: hides } = columnInfo(currentMapping, head);
+    const hidden = hides?.(currentRow) === true;
     // A direct Dataverse read asks a condition through a lookup of the related row. One whose column is hidden from the caller
     // meets none, as if there were no related row: `ne` and a negated condition take every row, whatever the value (recorded
     // 2026-12-23, four runs). The row's own hidden column stays unknown, and so does a lookup inside any and all.
@@ -774,12 +786,14 @@ export function compileODataPredicate(ast, mapping, ctx) {
   // Only the root row has the mapping known here. Lambda bodies can use the same name for another column.
   const textFilter = (node) => {
     const group = textAlternatives(node);
-    if (!group || fieldKind(ctx.definition(mapping.logicalName, group.column)) !== 'string') return null;
+    if (!group) return null;
     const { column, literals } = group;
+    const { definition, hidden } = columnInfo(mapping, column);
+    if (fieldKind(definition) !== 'string') return null;
     if ((ctx.relationships?.(mapping) ?? mapping.relationships)?.[column]) return null;
     const matches = textListMatcher(literals, settings.collation);
     return (row) => {
-      if (ctx.hiddenColumn?.(mapping, column)?.(row) === true) return null;
+      if (hidden?.(row) === true) return null;
       const value = columnValue(row, column);
       if (isEmpty(scalar(value))) return ctx.odataNullEquality ? false : null;
       return matches(value);
@@ -823,6 +837,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
   // included, so no row matches it; another branch of an `or` still can.
   const compile = (node) => {
     const condition = compileNode(node);
+    // A string function taking a path already resolves both the value and its visibility in one step.
+    if (node.type === 'string' && node.args[0].type === 'path') return condition;
     if (!ctx.hiddenColumn || !['compare', 'in', 'string', 'crm'].includes(node.type)) return condition;
     const hidden = readsHidden(node);
     return (row, rowMapping, scope) => (hidden(row, rowMapping, scope) ? null : condition(row, rowMapping, scope));
@@ -982,6 +998,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const matcher = stringFunctionMatcher(node.name, pattern.value, settings.collation ?? 'CI_AI');
         return (row, m, s) => {
           const resolved = subject.type === 'path' ? resolvePath(subject.segments, row, m, s) : null;
+          if (resolved?.hidden === true) return null;
           if (resolved && !joined(resolved)) return false;
           const value = resolved ? resolved.value : subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
@@ -1123,10 +1140,12 @@ export function compileODataPredicate(ast, mapping, ctx) {
   const root = joinedHierarchyFilter(ast, mapping, ctx);
   const predicate = (root.type === 'or' ? textFilter(root) : null) ?? truth(root);
   const readable = ctx.readableLambdas ?? [];
+  // Each lambda makes its own scope by copying this empty one.
+  const scope = new Map();
   return (row) =>
-    predicate(row, mapping, new Map()) === true &&
+    predicate(row, mapping, scope) === true &&
     ctx.readableRow?.(row) !== false &&
-    readable.every(({ path }) => collection(path, row, mapping, new Map(), ctx.navigate).rows.length > 0);
+    readable.every(({ path }) => collection(path, row, mapping, scope, ctx.navigate).rows.length > 0);
 }
 
 // ---- Query options

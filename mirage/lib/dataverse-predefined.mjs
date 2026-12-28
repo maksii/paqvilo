@@ -2,6 +2,7 @@
 // `userQuery=<id>` (saved Advanced Find queries). The query hook answers with the stored FetchXML,
 // which the records layer runs.
 import { DataError } from './data-error.mjs';
+import { ELASTIC_PAGE_SIZE, elasticContinuationSize, isElastic } from './dataverse-elastic.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
@@ -161,9 +162,15 @@ export function withRelationship(api, c, fetchXml) {
 // view's). Answers { xml, paged }.
 const VIEW_COOKIE = /<cookie\s+pagenumber="(\d+)"\s+pagingcookie="([^"]*)"/;
 const attributeText = (value) => String(value).replace(/[&<>"]/g, (ch) => `&#${ch.codePointAt(0)};`);
-function viewPageAttributes(c) {
-  const size = c.prefer?.maxPageSize;
-  if (!(size > 0) || c.url.searchParams.has('$top')) return []; // NOSONAR: <= 0 differs when no page size is preferred (undefined)
+function viewPageAttributes(c, mapping, fetchXml) {
+  // A plain elastic view needs the same next link as an ordinary collection on reaching the limit.
+  const top = c.url.searchParams.has('$top');
+  const elastic = isElastic(mapping);
+  if (top && !elastic) return [];
+  const plain = top || !/<fetch\b[^>]*?\s(?:top|count|page|paging-cookie)\s*=/i.test(fetchXml);
+  const size =
+    elasticContinuationSize(c.url, mapping) ?? c.prefer?.maxPageSize ?? (elastic && plain ? ELASTIC_PAGE_SIZE : 0);
+  if (size <= 0) return [];
   const cookie = VIEW_COOKIE.exec(c.url.searchParams.get('$skiptoken') ?? '');
   if (!cookie) return [`count="${size}"`];
   let inner = cookie[2];
@@ -173,6 +180,21 @@ function viewPageAttributes(c) {
     // A cookie that is no percent-encoding is read as it is.
   }
   return [`count="${size}"`, `page="${Number(cookie[1])}"`, `paging-cookie="${attributeText(inner)}"`];
+}
+// Override the paging options already saved on the view. Duplicating them produces invalid XML.
+// A new page size or top starts a fresh read unless the caller supplied a continuation.
+function withViewAttributes(fetchXml, attributes, resetPage, count) {
+  if (!attributes.length) return fetchXml;
+  return fetchXml.replace(/(<fetch\b)([^>]*)/i, (_, open, saved) => {
+    const kept = saved.replace(
+      /\s(top|page|count|paging-cookie|returntotalrecordcount)\s*=\s*(?:"[^"]*"|'[^']*')/g,
+      (attribute, name) => {
+        const replace = name === 'returntotalrecordcount' ? count : resetPage;
+        return replace ? '' : attribute;
+      },
+    );
+    return `${open} ${attributes.join(' ')}${kept}`;
+  });
 }
 function withViewOptions(api, c, mapping, fetchXml) {
   const params = c.url.searchParams;
@@ -184,11 +206,16 @@ function withViewOptions(api, c, mapping, fetchXml) {
       'InvalidRequest',
       { innerCode: '0x80060888' },
     );
-  const paging = viewPageAttributes(c);
+  const paging = viewPageAttributes(c, mapping, fetchXml);
   const attributes = [...paging];
-  if (params.has('$top')) attributes.push(`top="${parseDataverseTop(params.get('$top'))}"`);
-  if (params.get('$count') === 'true') attributes.push('returntotalrecordcount="true"');
-  let xml = attributes.length ? fetchXml.replace(/<fetch\b/i, (open) => `${open} ${attributes.join(' ')}`) : fetchXml;
+  // A paged elastic view applies $top across the returned pages. FetchXML cannot combine top and count.
+  if (params.has('$top')) {
+    const top = parseDataverseTop(params.get('$top'));
+    if (!paging.length) attributes.push(`top="${top}"`);
+  }
+  const count = params.get('$count') === 'true';
+  if (count) attributes.push('returntotalrecordcount="true"');
+  let xml = withViewAttributes(fetchXml, attributes, paging.length > 0 || params.has('$top'), count);
   const order = parseOrderBy(params.get('$orderby'), { nativeSyntax: true });
   if (order.length && order.every((item) => item.path.length === 1)) {
     const orders = order

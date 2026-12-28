@@ -102,8 +102,15 @@ test('a default companion of a sibling affects reuse even when the starting site
   assert.equal(sibling.runtime.startupPreset.companionServices, 'ready');
   assert.equal((await (await fetch(origin)).json()).portal, sibling.url);
   assert.equal((await start(args)).pid, launched.pid);
+  const restart = async () => {
+    const setup = await (await fetch(new URL('/_setup/api/status', launched.adminUrl))).json();
+    const status = await (await fetch(new URL('/_sim/api/status', launched.adminUrl))).json();
+    return [setup.runtime.restartRequired, status.running.configuration.changed];
+  };
+  assert.deepEqual(await restart(), [false, false]);
   other.companionServices[0].env.OTHER = 'updated';
   await fs.writeFile(config, JSON.stringify(catalogue));
+  assert.deepEqual(await restart(), [true, true]);
   const stale = await run(['mirage', 'start', ...args, '--json']);
   assert.notEqual(stale.status, 0);
   assert.match(stale.stdout + stale.stderr, /with different settings/);
@@ -137,6 +144,8 @@ test('the same startup profile selects sibling slices and services, including a 
     for (const entry of status.sessions) {
       const receipt = entry.runtime.startupPreset;
       assert.equal(receipt.profile, 'billing', entry.site);
+      const setup = await (await fetch(new URL('/_setup/api/status', entry.adminUrl))).json();
+      assert.match(setup.runtime.restartCommand, /--profile billing --portals selected/);
       assert.deepEqual(receipt.datasets, ['common', entry.site]);
       const expected = entry.site === 'one' ? ['common', 'one'] : ['two'];
       assert.deepEqual(receipt.appliedDatasets, first === 'one' ? expected : []);

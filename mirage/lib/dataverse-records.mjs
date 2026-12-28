@@ -44,7 +44,14 @@ import { odataToSdkQuery } from './plugin-query.mjs';
 import { upsertSourceOperation } from './plugin-delegation.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { bulkTargetsCollection } from './plugin-single-multiple.mjs';
-import { isElastic, recordKey, samePartition, sessionToken } from './dataverse-elastic.mjs';
+import {
+  ELASTIC_PAGE_SIZE,
+  elasticContinuationSize,
+  isElastic,
+  recordKey,
+  samePartition,
+  sessionToken,
+} from './dataverse-elastic.mjs';
 import { elasticBulkSteps } from './elastic-bulk.mjs';
 import {
   cursorText,
@@ -563,7 +570,13 @@ const namesSystemValue = (name) =>
   name === 'timezoneruleversionnumber' || name === 'exchangerate' || name.endsWith('_base');
 const withoutNulls = (row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
 const etagOf = (body) => (body['@odata.etag'] ? { ETag: body['@odata.etag'] } : {});
-const cappedPage = (prefer) => prefer?.maxPageSize && Math.min(prefer.maxPageSize, PAGE_CAP);
+const pageCapFor = (mapping) => (isElastic(mapping) ? ELASTIC_PAGE_SIZE : PAGE_CAP);
+const cappedPage = (prefer, mapping) => prefer?.maxPageSize && Math.min(prefer.maxPageSize, pageCapFor(mapping));
+const continuationSize = (c, mapping) => elasticContinuationSize(c.url, mapping) ?? cappedPage(c.prefer, mapping);
+const pagePreference = (prefer, size) => (prefer.maxPageSize ? { ...prefer, maxPageSize: size } : { ...prefer });
+function sizedCookie(token, mapping, size) {
+  return isElastic(mapping) && size <= ELASTIC_PAGE_SIZE ? token.replace(/ \/>$/, ` pagesize="${size}" />`) : token;
+}
 // Preference-Applied for the Prefer options a request carried; preferenceApplied owns the wording.
 const writtenHeader = (prefer) => appliedHeader({ ...prefer, maxPageSize: cappedPage(prefer) }, { paged: true });
 const appliedHeader = (prefer, options) => {
@@ -1697,7 +1710,7 @@ function assertCookieIdColumn(cookie, mapping) {
 // - a direct continuation read without a page size takes its $top for this page (live cov13-odata-query
 //   collection.appended.topNoPrefer: three rows after the cookie's row, where a page size of 2 left one of the three).
 function pageAloneTop(c, cookie, { after, authoredTop, pageSize, direct }) {
-  if (direct && after != null && authoredTop != null && c.prefer.maxPageSize == null) return true;
+  if (direct && after != null && authoredTop != null && continuationSize(c, c.mapping) == null) return true;
   const related = c.navigation && !c.navigation.links && cookie?.parentId;
   const topBeyondPage = authoredTop > pageSize;
   return Boolean(related && !topBeyondPage && sameId(c.navigation.parent.id, cookie.parentId));
@@ -1768,11 +1781,11 @@ function deltaWindow(entries, { max, last }) {
   };
 }
 
-// The counts of a direct $apply page: of the rows grouped, at most PAGE_CAP of them.
-function writeApplyCounts(c, body, counted, total) {
-  if (counted) body['@odata.count'] = Math.min(total, PAGE_CAP);
-  if (c.include?.(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = counted ? Math.min(total, PAGE_CAP) : -1;
-  if (c.include?.(RECORD_LIMIT)) body[`@${RECORD_LIMIT}`] = counted ? total > PAGE_CAP : false;
+// The counts of a direct $apply page use the collection limit of the grouped table.
+function writeApplyCounts(c, body, counted, total, cap) {
+  if (counted) body['@odata.count'] = Math.min(total, cap);
+  if (c.include?.(RECORD_COUNT)) body[`@${RECORD_COUNT}`] = counted ? Math.min(total, cap) : -1;
+  if (c.include?.(RECORD_LIMIT)) body[`@${RECORD_LIMIT}`] = counted ? total > cap : false;
 }
 
 // Full metadata states every row's address, which a row without its key has none of (live open32 distinctFull.*).
@@ -1920,7 +1933,7 @@ function dropForeignColumns(rows, foreign) {
 }
 
 // The headers of a FetchXML answer; a Web API answer with linked columns has its numbers read again.
-function fetchHeaders(c, rows, xml, webApi) {
+function fetchHeaders(c, mapping, rows, xml, webApi) {
   // Only a FetchXML with a link-entity answers its JSON type with charset=utf-8; over the Web API only when a row holds a
   // linked column (live q17: 72 of 72 such answers, none of 1,902 others).
   const headers = {};
@@ -1935,7 +1948,7 @@ function fetchHeaders(c, rows, xml, webApi) {
         {
           ...c.prefer,
           representation: false,
-          maxPageSize: cappedPage(c.prefer),
+          maxPageSize: cappedPage(c.prefer, mapping),
         },
         { paged: !storedQueryWithinTop(c) },
       )
@@ -4560,7 +4573,7 @@ export function createRecordHandlers({
       const context = contextFor(c, `${mapping.entitySet}/$deletedEntity`);
       return [{ index, entry: { '@odata.context': context, id, reason: 'deleted' } }];
     });
-    const pageSize = cappedPage(c.prefer) ?? PAGE_CAP;
+    const pageSize = cappedPage(c.prefer, mapping) ?? pageCapFor(mapping);
     const pageNumber = mark?.pageNumber ?? 1;
     const lastIndex = served[pageSize - 1]?.index ?? Infinity;
     const page = served.filter(({ index }) => index <= lastIndex);
@@ -4581,7 +4594,7 @@ export function createRecordHandlers({
       });
     else body['@odata.deltaLink'] = deltaLinkOf(c, collectionBase(c, mapping), changes.token(max));
     // A delta is tracked by its token, so only the page size is echoed (live open changes.empty.prefer).
-    const applied = preferenceApplied(c.prefer, { paged: true });
+    const applied = preferenceApplied({ ...c.prefer, maxPageSize: cappedPage(c.prefer, mapping) }, { paged: true });
     return { status: 200, headers: applied ? { 'Preference-Applied': applied } : {}, body };
   }
 
@@ -5144,7 +5157,7 @@ export function createRecordHandlers({
           .map((column) => orderCookieColumn(c, mapping, column)),
       });
       const base = nextBase ?? collectionBase(c, mapping);
-      return { '@odata.nextLink': nextLinkOf(c, base, cookie) };
+      return { '@odata.nextLink': nextLinkOf(c, base, sizedCookie(cookie, mapping, pageSize)) };
     }
     if (tracked) return { '@odata.deltaLink': deltaLinkOf(c, collectionBase(c, mapping), delta) };
     return {};
@@ -5165,8 +5178,8 @@ export function createRecordHandlers({
     // A direct read knows its options before it reads the paging token.
     const read = readsNatively(c) ? collectionParams(c, mapping) : null;
     const { url, prefer } = c;
-    const pageCap = isElastic(mapping) ? 500 : PAGE_CAP;
-    const pageSize = Math.min(prefer.maxPageSize ?? pageCap, pageCap);
+    const pageCap = pageCapFor(mapping);
+    const pageSize = continuationSize(c, mapping) ?? pageCap;
     // Tracked paging: the version the first page started at travels in the $skiptoken, so the delta link starts there.
     const mark = tracked ? decodeTrackedToken(url.searchParams.get('$skiptoken')) : null;
     const offset = mark ? (mark.pageNumber - 1) * pageSize : pageOffset(url, pageSize, Boolean(read));
@@ -5298,9 +5311,8 @@ export function createRecordHandlers({
     if (emptySize && limit && limit < total && result.paging) result.paging.moreRecords = true;
     Object.assign(body, collectionNextLink(c, mapping, result, { rows, offset, pageSize, tracked, delta, nextBase }));
     const paged = !params.has('$top') || emptySize || Number(params.get('$top')) > pageSize;
-    // The collection knows which page size actually applied. Echo the cap for oversized standard-table requests.
-    const effective =
-      pageCap === PAGE_CAP && prefer.maxPageSize > pageCap ? { ...prefer, maxPageSize: pageSize } : { ...prefer };
+    // The collection knows which page size actually applied. Echo the cap for oversized requests.
+    const effective = pagePreference(prefer, pageSize);
     if (direct) {
       effective.representation = false;
       // A $top over the cap is one too, named to any request that states a preference (live open8 large.*).
@@ -5463,9 +5475,11 @@ export function createRecordHandlers({
     const top = params.get('$top');
     const total = rows.length;
     if (top != null) rows = rows.slice(0, Number(top));
-    const pageSize = Math.min(c.prefer?.maxPageSize ?? PAGE_CAP, PAGE_CAP);
-    const offset = top == null ? pageOffset(c.url, pageSize) : 0;
-    const page = top == null ? rows.slice(offset, offset + pageSize) : rows;
+    const cap = pageCapFor(mapping);
+    const pageSize = continuationSize(c, mapping) ?? cap;
+    const paged = top == null || (isElastic(mapping) && Number(top) > pageSize);
+    const offset = paged ? pageOffset(c.url, pageSize) : 0;
+    const page = paged ? rows.slice(offset, offset + pageSize) : rows;
     const value = page.map((row) => {
       const out = {};
       if (projected) return out;
@@ -5486,14 +5500,19 @@ export function createRecordHandlers({
         body: { '@odata.context': contextFor(c, `${mapping.entitySet}/$entity`), ...value[0] },
       };
     const body = { '@odata.context': contextFor(c, ids ? mapping.entitySet : suffixFor(c, mapping)) };
-    writeApplyCounts(c, body, params.get('$count') === 'true', total);
+    writeApplyCounts(c, body, params.get('$count') === 'true', total, cap);
     if (!ids) addMetadataVersion(c, body);
     body.value = value;
-    if (top == null && offset + pageSize < rows.length) {
+    if (paged && offset + pageSize < rows.length) {
       const token = `<cookie pagenumber="${offset / pageSize + 2}" pagingcookie="" istracking="False" />`;
-      body['@odata.nextLink'] = linkOf(c, collectionBase(c, mapping), '$skiptoken', skipTokenQueryValue(token));
+      body['@odata.nextLink'] = linkOf(
+        c,
+        collectionBase(c, mapping),
+        '$skiptoken',
+        skipTokenQueryValue(sizedCookie(token, mapping, pageSize)),
+      );
     }
-    const applied = preferenceApplied({ ...c.prefer, maxPageSize: cappedPage(c.prefer) }, { paged: top == null });
+    const applied = preferenceApplied(pagePreference(c.prefer, pageSize), { paged });
     return { status: 200, headers: applied ? { 'Preference-Applied': applied } : {}, body, grouped: true };
   }
 
@@ -5868,7 +5887,7 @@ export function createRecordHandlers({
     body.value = rows;
     addProjectedPagingAnnotations(c, body, fetched, info, { paged, besideFetch });
     addFetchLinkAnnotations(c, body, info);
-    const headers = fetchHeaders(c, rows, xml, webApi);
+    const headers = fetchHeaders(c, mapping, rows, xml, webApi);
     return {
       status: 200,
       headers: Object.keys(headers).length ? headers : undefined,
@@ -6159,11 +6178,21 @@ export function createRecordHandlers({
       order: answer.columnOrder,
     });
     const { [`@${PAGING_COOKIE}`]: cookie, ...body } = read.body;
-    if (cookie) {
+    const size = continuationSize(c, mapping) ?? pageCapFor(mapping);
+    const top = c.url.searchParams.get('$top');
+    const remaining = top == null ? Infinity : Math.max(Number(top) - pageOffset(c.url, size), 0);
+    if (remaining < body.value.length) body.value = body.value.slice(0, remaining);
+    if (cookie && remaining > size) {
       const token = cookie.replace(/(pagingcookie=")([^"]*)/, (_, name, text) => name + decodeURIComponent(text));
-      body['@odata.nextLink'] = linkOf(c, collectionBase(c, mapping), '$skiptoken', skipTokenQueryValue(token));
+      body['@odata.nextLink'] = linkOf(
+        c,
+        collectionBase(c, mapping),
+        '$skiptoken',
+        skipTokenQueryValue(sizedCookie(token, mapping, size)),
+      );
     }
-    return { ...read, headers: { ...read.headers, ...writtenHeader(c.prefer) }, body };
+    const applied = appliedHeader(pagePreference(c.prefer, size), { paged: top == null || Number(top) > size });
+    return { ...read, headers: { ...read.headers, ...applied }, body };
   }
   async function collection(c) {
     const { mapping, url } = c;
@@ -6217,7 +6246,7 @@ export function createRecordHandlers({
     params.set('$select', mapping.idColumn);
     assertQueryMembers(c, mapping, params);
     const result = await store.query(mapping.logicalName, params, c.identity, undefined, secured(c));
-    return countAnswer(c, Math.min(result.value.length, isElastic(mapping) ? 500 : PAGE_CAP));
+    return countAnswer(c, Math.min(result.value.length, pageCapFor(mapping)));
   }
 
   async function getEntity(c) {

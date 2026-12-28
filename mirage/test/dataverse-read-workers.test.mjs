@@ -20,6 +20,7 @@ import {
   writeOf,
   writeSolution,
 } from './support/two-listeners.mjs';
+import { simulatorAdmin } from './support/simulator-admin.mjs';
 import { inventedSecret } from './support/signed-in-dataverse.mjs';
 
 // More steps: PAQVILO_READ_WORKERS_STEPS=6000 node --test mirage/test/dataverse-read-workers.test.mjs
@@ -354,6 +355,63 @@ test('failure rules, sign-in, limits and kept answers come before a worker', asy
     remaining.map((_, n) => remaining[0] - n),
   );
   assert.equal(answered(), start + 1, 'the others were kept answers');
+});
+
+test('live fault changes override worker and cached reads without leaking retry headers', async (t) => {
+  const org = await twoListeners(t, 'THROTTLE', { readWorkers: 1, readCache: true });
+  const { kept, call, simulator } = org;
+  const admin = simulatorAdmin(simulator);
+  const configure = async (body) => {
+    const changed = await admin('/dataverse/environment', { method: 'PATCH', body });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  };
+  const roles = 'roles?$select=name&$expand=roletemplateid($select=name)';
+  const read = async (method = 'GET') => {
+    const { status, raw, text } = await call(kept, null, method, roles, {
+      headers: { origin: 'http://localhost:3000' },
+    });
+    const headers = new Headers();
+    for (let i = 0; i < raw.length; i += 2) headers.append(raw[i], raw[i + 1]);
+    return { status, text, headers };
+  };
+  await ready(org);
+  const workers = kept.readWorkers.status().answered;
+  const hits = kept.readCache.status().hits;
+  const normal = await read();
+  assert.equal(normal.status, 200);
+  assert.equal(JSON.parse(normal.text).value.filter((row) => row.roletemplateid?.name === row.name).length, 3);
+  assert.equal((await read()).text, normal.text);
+  assert.equal(kept.readWorkers.status().answered, workers + 1);
+  assert.equal(kept.readCache.status().hits, hits + 1);
+  const rule = { table: 'role', operation: 'read', answer: 429, retryAfter: 0, times: 2, delayMs: 1 };
+  await configure({ faults: [rule] });
+  for (const method of ['GET', 'HEAD']) {
+    const { status, text, headers } = await read(method);
+    assert.equal(status, 429);
+    assert.equal(headers.get('retry-after'), '0');
+    assert.match(headers.get('access-control-expose-headers'), /Retry-After/);
+    assert.equal(headers.get('x-sim-fault'), '1');
+    if (method === 'HEAD') assert.equal(text, '');
+    else assert.equal(JSON.parse(text).error.code, '0x80072322');
+  }
+  assert.equal(kept.readWorkers.status().answered, workers + 1);
+  assert.equal(kept.readCache.status().hits, hits + 1);
+  const recovered = await read();
+  assert.equal(recovered.text, normal.text);
+  assert.equal(recovered.headers.get('retry-after'), null);
+  assert.equal(recovered.headers.get('x-sim-fault'), null);
+  await configure({ faults: [rule], requestsPer300s: 1 });
+  assert.equal((await read()).headers.get('retry-after'), '0');
+  await configure({ faults: [] });
+  const limited = await read();
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  assert.equal(limited.headers.get('x-sim-fault'), null);
+  await configure({ requestsPer300s: null });
+  const cleared = await read();
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.headers.get('retry-after'), null);
+  assert.equal(cleared.headers.get('x-ms-ratelimit-burst-remaining-xrm-requests'), null);
 });
 
 test("a worker's read leaves the spans, counters and times of a read here", async (t) => {

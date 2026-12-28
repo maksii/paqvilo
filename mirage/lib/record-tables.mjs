@@ -45,6 +45,13 @@ const indexOf = (key) => {
   const n = Number(key);
   return Number.isInteger(n) && n >= 0 && n < 4294967295 && String(n) === key ? n : -1;
 };
+// A stored Int64 can retain its exact digits in a wrapper or string. A value beyond the counter's
+// range exhausts it. Never let a later allocation start again at zero or round to a repeated version.
+export function rowVersionFloor(value) {
+  const number = Number(value?.value ?? value);
+  return Number.isInteger(number) && number > 0 ? Math.min(number, Number.MAX_SAFE_INTEGER) : 0;
+}
+
 const rawOf = (value) => rowStates.get(value)?.raw ?? value;
 const restoreProperties = (target, before) => {
   for (const key of Reflect.ownKeys(target)) if (!Object.hasOwn(before, key)) Reflect.deleteProperty(target, key);
@@ -1058,9 +1065,9 @@ class PagedRecords {
     return stored;
   }
   retainVersion(value) {
-    const version = Number(value);
+    const version = rowVersionFloor(value);
     if (this.versionHighWatermark === undefined) this.maximumVersion();
-    if (Number.isSafeInteger(version) && version > this.versionHighWatermark) this.versionHighWatermark = version;
+    if (version > this.versionHighWatermark) this.versionHighWatermark = version;
   }
   maximumVersion() {
     if (this.versionHighWatermark === undefined) {
@@ -1208,7 +1215,7 @@ class PagedRecords {
       const previousIds = previous && (!this.aliases || this.positions(previous).length === 1) ? [previous] : [];
       nextIndex = this.prepareIndex(previousIds, id ? [id] : []);
     }
-    const version = preparedVersion ?? (id ? Number(this.session.readRow(id).versionnumber) : undefined);
+    const version = preparedVersion ?? (id ? this.session.readRow(id).versionnumber : undefined);
     if (index >= this.length) this.resize(index + 1);
     const c = this.chunkAt(index),
       old = this.chunks[c],
@@ -1346,6 +1353,9 @@ class PagedRecords {
   reuse(state) {
     if (state.detachedDirty) {
       const next = this.store(state.raw);
+      // A detached edit has not advanced the table's watermark. Keep its version until the insertion
+      // passes the key checks, even when the first attempt fails and a later one reuses this stored id.
+      state.detachedVersion = rowVersionFloor(storedFields(state.raw, next.text).version);
       this.rows.delete(state.id);
       state.id = next.id;
       state.cacheBytes = next.bytes;
@@ -1540,7 +1550,7 @@ class PagedRecords {
   }
   appendStored(id) {
     const nextIndex = this.prepareIndex([], [id]);
-    this.retainVersion(Number(this.session.readRow(id).versionnumber));
+    this.retainVersion(this.session.readRow(id).versionnumber);
     this.appendIds([id]);
     this.keyTree = nextIndex;
   }
@@ -1603,8 +1613,10 @@ class PagedRecords {
     if (from >= to) return this.proxy;
     const state = rowStates.get(value);
     let id, version;
-    if (state?.owner?.deref() === this) id = this.reuse(state);
-    else {
+    if (state?.owner?.deref() === this) {
+      id = this.reuse(state);
+      version = state.detachedVersion;
+    } else {
       const stored = this.store(value);
       id = stored.id;
       version = storedFields(rawOf(value), stored.text).version;
@@ -1872,6 +1884,7 @@ function storeAddedRecords(table, start, added) {
     if (state?.owner?.deref() === table) {
       state.index = start + addedIds.length;
       addedIds.push(table.reuse(state));
+      if (state.detachedVersion) versions.push(state.detachedVersion);
       reused.push(state.id);
     } else {
       const stored = table.store(value);

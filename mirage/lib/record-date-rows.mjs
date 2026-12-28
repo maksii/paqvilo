@@ -2,7 +2,6 @@
 // (record-dates.mjs).
 import { nextRowVersion } from './dataverse-changes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
-import { scalar } from './dataverse-values.mjs';
 import { ABSENT, AUDIT_DETAILS, keyText } from './record-date-log.mjs';
 import { batchRecordEdits, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
 import { untrackedMember } from './state-tracking.mjs';
@@ -16,15 +15,6 @@ export function rowKeyOf(mapping, table) {
     if (id === null || id === undefined || id === '') return null;
     return elastic && row.partitionid != null ? `${keyText(id)}\u0001${row.partitionid}` : keyText(id);
   };
-}
-
-// At a start the counter can still be behind the versions that the rows of the state carry.
-function versionAfter(store, previous) {
-  const version = nextRowVersion(store),
-    known = Number(scalar(previous));
-  if (!Number.isSafeInteger(known) || version > known) return version;
-  store.state.rowVersion = known;
-  return nextRowVersion(store);
 }
 
 /** The rows of AUDIT_DETAILS have the columns `oldValue.<column>` and `newValue.<column>`. */
@@ -90,7 +80,7 @@ export function openTable(store, table) {
             if (value === ABSENT) delete after[column];
             else after[column] = value;
           if (before.versionnumber !== null && before.versionnumber !== undefined)
-            after.versionnumber = versionAfter(store, before.versionnumber);
+            after.versionnumber = nextRowVersion(store, before.versionnumber);
           store.writeRow(table, rows, index, after);
           note?.(before, after);
         }

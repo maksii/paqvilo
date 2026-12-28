@@ -1722,3 +1722,62 @@ test('fixture indexes from Solutions and mappings check lookup targets and text 
     assert.equal(schemaViolations({ sample_item: [{ sample_unknown: 2 }] }, saved)[0].kind, 'unknown-column');
   }
 });
+
+test('partial exports check known text and lookup constraints without rejecting unexported columns', async (t) => {
+  const { fieldIndexFromMappings, schemaViolations } = await import('../fixtures.mjs');
+  const root = await tree(t, {
+    'Other/Solution.xml': solution('Partial'),
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      attributes:
+        attribute('sample_itemid', 'primarykey') +
+        attribute('sample_name', 'nvarchar', '<MaxLength>100</MaxLength>') +
+        attribute('sample_parent', 'lookup'),
+    }),
+    'Other/Relationships/sample_item.xml': `<EntityRelationships>${oneToMany('sample_parent_item', 'sample_item', 'sample_parent', 'sample_parent')}</EntityRelationships>`,
+  });
+  const { schema } = await importSolutionData([root]);
+  assert.equal(schema.tables.sample_item.schemaComplete, false);
+  const mappings = { sample_item: { schemaComplete: false, fieldMetadata: tableFields(schema, 'sample_item') } };
+  const rows = {
+    sample_item: [
+      {
+        sample_itemid: 'one',
+        sample_name: 'a'.repeat(101),
+        sample_parent: { id: 'two', logical_name: 'contact' },
+        sample_unexported: 'kept',
+      },
+    ],
+  };
+  for (const index of [schemaFieldIndex(schema, ['sample_item']), fieldIndexFromMappings(mappings)]) {
+    const issues = schemaViolations(rows, JSON.parse(JSON.stringify(index)));
+    assert.deepEqual(
+      issues.map(({ column, kind, value, expected, sample }) => [column, kind, value, expected, sample]),
+      [
+        ['sample_name', 'max-length', 101, 100, 'one'],
+        ['sample_parent', 'lookup-target', 'contact', ['sample_parent'], 'one'],
+      ],
+    );
+  }
+});
+
+test('fixture indexes include pack fields, preserve declared key columns and use runtime field precedence', async () => {
+  const { fieldIndexFromMappings, schemaViolations } = await import('../fixtures.mjs');
+  const fields = { reference: { targets: ['sample_parent'] }, title: { maxLength: 3 } };
+  const defaults = fieldIndexFromMappings({ sample: { fields, schemaComplete: true } });
+  assert.deepEqual(schemaViolations({ sample: [{ sampleid: 'id', title: 'ok' }] }, defaults), []);
+  const rows = { sample: [{ key: 'id', name: 'ok', reference: { logical_name: 'contact' }, title: 'long', extra: 1 }] };
+  for (const schemaComplete of [false, true]) {
+    const mapping = { schemaComplete, idColumn: 'key', nameColumn: 'name', fields };
+    for (const fieldMetadata of [undefined, { title: { maxLength: 5 } }]) {
+      const index = fieldIndexFromMappings({ sample: { ...mapping, fieldMetadata } });
+      assert.deepEqual(
+        schemaViolations(rows, index).map(({ column, kind }) => [column, kind]),
+        [
+          ...(schemaComplete ? [['extra', 'unknown-column']] : []),
+          ['reference', 'lookup-target'],
+          ['title', 'max-length'],
+        ],
+      );
+    }
+  }
+});

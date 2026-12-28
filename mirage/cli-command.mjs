@@ -36,7 +36,7 @@ import {
 export { MIRAGE_COMMAND_OPTIONS };
 import { readJsonOption } from './lib/path-options.mjs';
 import { RUNNING } from './lib/running-summary.mjs';
-import { nodeHeapOption } from './lib/launch-settings.mjs';
+import { nodeHeapOption, setupLaunchFlags } from './lib/launch-settings.mjs';
 import { OWN_STATE_FOLDER } from './lib/state-file-claim.mjs';
 import {
   failureCode,
@@ -397,6 +397,25 @@ function setupSourceSelection(cfg, args) {
   };
 }
 
+function setupCommand(args) {
+  return {
+    ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
+    ...setupLaunchFlags({ ...args, portals: launchSources(args).portals }),
+  };
+}
+
+function setupOptions(args, project, cfg) {
+  const config = args.config ?? (!project && cfg?.configFile);
+  if (config)
+    return {
+      config: path.resolve(config),
+      site: args.site ?? cfg?.siteName,
+      ...setupSourceSelection(cfg, args),
+      ...setupCommand(args),
+    };
+  if (project) return { project: project.configFile, ...setupCommand(args) };
+}
+
 function sourceReport(cfg, solutionRoots) {
   return cfg?.sourceSelection
     ? { site: cfg.siteName, env: cfg.envName, sourceSelection: cfg.sourceSelection, solutionRoots }
@@ -655,7 +674,9 @@ const refreshOptions = (args) => ({
 async function configurationCheckFor(command, args, cwd, site) {
   if (command !== 'serve') return null;
   const { watchConfiguration } = await import('./lib/configuration-watch.mjs');
-  return watchConfiguration({ args, cwd, site: site ?? null });
+  // The launcher passes resolved sources to its child. Only explicit overrides stay pinned on a restart.
+  const selection = process.env.MIRAGE_SETUP_RUNTIME ? launchSources(args) : undefined;
+  return watchConfiguration({ args, cwd, site: site ?? null, selection });
 }
 
 /**
@@ -1213,21 +1234,6 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             if (args.config) return path.dirname(path.resolve(args.config));
             return cwd;
           };
-          const standaloneSetup = () => {
-            if (args.config)
-              return {
-                config: path.resolve(args.config),
-                site: args.site,
-                ...setupSourceSelection(siteSettings, args),
-                ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-              };
-            if (project)
-              return {
-                project: project.configFile,
-                ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-              };
-            return undefined;
-          };
           // Settings of every registered key (config-keys.mjs); command-line choices follow.
           const startup =
             command === 'serve'
@@ -1263,7 +1269,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               ...(profileMirage?.dataPacks ?? []),
               ...(args['pack-module'] ?? []).map((module) => ({ module })),
             ],
-            setup: standaloneSetup(),
+            setup: setupOptions(args, project, siteSettings),
             preset: startup.preset,
             presetMode: startup.presetMode,
             ...refreshOptions(args),
@@ -1445,16 +1451,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               configurationFindings: fileFindings,
               onStartup: reportStartup,
               stateDir,
-              setup: args.config
-                ? {
-                    config: path.resolve(args.config),
-                    site: args.site,
-                    ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-                  }
-                : {
-                    project: project.configFile,
-                    ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-                  },
+              setup: setupOptions(args, project),
               sourceDir: portal.sourceDir,
               stateFile,
               ...stateFolderOption(project, portal.id, stateFile),
@@ -1709,21 +1706,6 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               inputFiles: [sourceConfigFile, project?.configFile, stateFile],
             });
           }
-          const powerPagesSetup = () => {
-            if (args.config)
-              return {
-                config: path.resolve(args.config),
-                site: args.site,
-                ...setupSourceSelection(selectedConfig, args),
-                ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-              };
-            if (project)
-              return {
-                project: project.configFile,
-                ...(process.env.MIRAGE_SETUP_RUNTIME ? {} : { command: 'mirage serve' }),
-              };
-            return null;
-          };
           const powerPagesProjectRoot = () => {
             if (args.config) return path.dirname(path.resolve(args.config));
             if (project?.configFile) return path.dirname(project.configFile);
@@ -1739,7 +1721,10 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             await assertSiteSigningKeys(selectedConfig, siteMirage, members, { sourceDir, solutionRoots });
           const configurationCheck = await configurationCheckFor(command, args, cwd, args.site);
           const simulator = await createSimulator({
-            additionalPortals: members.map(portalEntryOptions),
+            additionalPortals: members.map((member) => ({
+              ...portalEntryOptions(member),
+              setup: { ...member.setup, ...setupCommand(args) },
+            })),
             configurationCheck,
             configurationFindings: await configurationFindings(
               { catalogue: selectedConfig ?? siteSettings, project, mirage: siteMirage, cwd },
@@ -1753,7 +1738,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,
             stateDir,
-            setup: powerPagesSetup(),
+            setup: setupOptions(args, project, selectedConfig),
             sourceDir,
             dataPacks: [...(siteMirage?.dataPacks ?? []), ...(args['pack-module'] ?? []).map((module) => ({ module }))],
             runtime,

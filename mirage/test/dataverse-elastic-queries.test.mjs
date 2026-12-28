@@ -109,3 +109,154 @@ test('elastic query ordering checks the user columns of OData and FetchXML only'
   await json(await request('GET', '/flowruns?' + xml('<order attribute="name"/>')), 200);
   await json(await request('GET', '/accounts?$orderby=createdon desc,name'), 200);
 });
+
+test('an elastic collection caps groups, counts and applied page sizes at 500', async (t) => {
+  const view = randomUUID();
+  const { request, json } = await fixture(
+    t,
+    { flowrun },
+    {
+      flowrun: Array.from({ length: 501 }, (_, i) => ({ flowrunid: randomUUID(), name: 'Group ' + i })),
+      savedquery: [
+        {
+          savedqueryid: view,
+          returnedtypecode: 'flowrun',
+          fetchxml:
+            '<fetch count="25" page="3" returntotalrecordcount="false"><entity name="flowrun"><attribute name="name"/></entity></fetch>',
+        },
+      ],
+    },
+  );
+  const headers = { Prefer: 'odata.maxpagesize=900' };
+  const fetchXml = '<fetch count="900"><entity name="flowrun"><attribute name="name"/></entity></fetch>';
+  for (const query of [
+    '$apply=groupby((name))&$count=true',
+    '$apply=groupby((name))&$count=true&$top=501',
+    '$select=name&$count=true',
+    `savedQuery=${view}&$count=true`,
+    'fetchXml=' + encodeURIComponent(fetchXml),
+  ]) {
+    const response = await request('GET', '/flowruns?' + query, null, headers);
+    const page = await json(response, 200);
+    assert.equal(page.value.length, 500, query);
+    assert.equal(response.headers.get('Preference-Applied'), 'odata.maxpagesize=500');
+    if (query.startsWith('fetchXml')) continue;
+    assert.equal(page['@odata.count'], 500);
+    const next = new URL(page['@odata.nextLink']);
+    const tail = await json(await request('GET', '/flowruns' + next.search, null, headers), 200);
+    assert.equal(tail.value.length, 1);
+    assert.equal(new Set([...page.value, ...tail.value].map((row) => row.name)).size, 501);
+  }
+});
+
+test('a partial custom elastic mapping has its system fields and addresses each partition of one key', async (t) => {
+  const x_part = {
+    tableType: 'Elastic',
+    entitySet: 'x_parts',
+    idColumn: 'x_partid',
+    nameColumn: 'name',
+    fields: { name: { dataverseType: 'nvarchar' } },
+  };
+  const id = randomUUID();
+  const rows = ['West', 'west'].map((partitionid, i) => ({ x_partid: id, partitionid, name: 'row' + i }));
+  const { request, json } = await fixture(t, { x_part }, { x_part: rows });
+  const page = await json(await request('GET', '/x_parts?$select=name,partitionid,ttlinseconds'), 200);
+  assert.deepEqual(
+    page.value.map(({ partitionid }) => partitionid),
+    ['West', 'west'],
+  );
+  for (const { partitionid, name } of rows) {
+    const key = `x_partid=${id},partitionid='${partitionid}'`;
+    const item = await json(await request('GET', `/x_parts(${key})?$select=name,partitionid`), 200);
+    assert.equal(item.partitionid, partitionid);
+    assert.equal(item.name, name);
+  }
+});
+
+test('elastic offset pages keep the original size across next links for several partitions of a single key', async (t) => {
+  const view = randomUUID();
+  const id = randomUUID();
+  const rows = ['East', 'east', 'West', 'west', 'South', 'south', 'North'].map((partitionid, i) => ({
+    flowrunid: id,
+    name: 'row' + i,
+    partitionid,
+  }));
+  const { request, json } = await fixture(
+    t,
+    { flowrun },
+    {
+      flowrun: rows,
+      savedquery: [
+        {
+          savedqueryid: view,
+          returnedtypecode: 'flowrun',
+          fetchxml: '<fetch><entity name="flowrun"><attribute name="name"/><order attribute="name"/></entity></fetch>',
+        },
+      ],
+    },
+  );
+  for (const query of [
+    '$select=name,partitionid',
+    '$orderby=name&$select=name,partitionid',
+    '$orderby=name&$select=name,partitionid&$top=5',
+    '$apply=groupby((name))',
+    '$apply=groupby((name))&$top=5',
+    `savedQuery=${view}`,
+    `savedQuery=${view}&$top=5`,
+  ]) {
+    for (const laterSize of [undefined, 2, 4]) {
+      const names = [];
+      let path = '/flowruns?' + query;
+      while (path) {
+        const size = names.length ? laterSize : 3;
+        const headers = size ? { Prefer: 'odata.maxpagesize=' + size } : {};
+        const response = await request('GET', path, null, headers);
+        const page = await json(response, 200);
+        if (size) assert.equal(response.headers.get('Preference-Applied'), 'odata.maxpagesize=3', query);
+        names.push(...page.value.map((row) => row.name));
+        const next = page['@odata.nextLink'];
+        if (next) assert.ok(names.length < rows.length && page.value.length > 0, query);
+        path = next && '/flowruns' + new URL(next).search;
+      }
+      const expected = query.includes('$top=5') ? rows.slice(0, 5) : rows;
+      assert.deepEqual(
+        names,
+        expected.map((row) => row.name),
+        `${query} with later size ${laterSize}`,
+      );
+    }
+  }
+});
+
+test('elastic saved and personal views link beyond the default page even without a preference', async (t) => {
+  const view = randomUUID();
+  const definition = {
+    returnedtypecode: 'flowrun',
+    fetchxml: '<fetch><entity name="flowrun"><attribute name="name"/><order attribute="name"/></entity></fetch>',
+  };
+  const { request, json } = await fixture(
+    t,
+    { flowrun },
+    {
+      flowrun: Array.from({ length: 501 }, (_, i) => ({ flowrunid: randomUUID(), name: 'Group ' + i })),
+      savedquery: [{ savedqueryid: view, ...definition }],
+      userquery: [{ userqueryid: view, ...definition }],
+    },
+  );
+  for (const kind of ['savedQuery', 'userQuery']) {
+    const limited = await json(
+      await request('GET', `/flowruns?${kind}=${view}&$top=7`, null, { Prefer: 'odata.maxpagesize=900' }),
+      200,
+    );
+    assert.equal(limited.value.length, 7);
+    assert.equal(limited['@odata.nextLink'], undefined);
+    for (const headers of [{}, { Prefer: 'odata.maxpagesize=900' }]) {
+      const first = await json(await request('GET', `/flowruns?${kind}=${view}`, null, headers), 200);
+      assert.equal(first.value.length, 500);
+      const next = new URL(first['@odata.nextLink']);
+      const tail = await json(await request('GET', '/flowruns' + next.search), 200);
+      assert.equal(tail.value.length, 1);
+      assert.equal(new Set([...first.value, ...tail.value].map((row) => row.name)).size, 501);
+    }
+  }
+});

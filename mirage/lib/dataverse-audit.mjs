@@ -149,6 +149,15 @@ async function appendLater(api, entries) {
   }
 }
 
+// Association and share rows can precede every record event. Keep the shared id off the persisted events.
+const transactionIds = new WeakMap();
+function currentTransactionId(api) {
+  const commit = api.store.commitIdentity();
+  if (!commit) return (api.ids ?? systemIds).uuid();
+  if (!transactionIds.has(commit)) transactionIds.set(commit, (api.ids ?? systemIds).uuid());
+  return transactionIds.get(commit);
+}
+
 function auditRow(api, { entity, id, operation, action, mask = null, identity, transactionId }) {
   return {
     auditid: (api.ids ?? systemIds).uuid(),
@@ -159,7 +168,7 @@ function auditRow(api, { entity, id, operation, action, mask = null, identity, t
     attributemask: mask,
     ...actorFields(api.store, identity),
     createdon: new Date(stampMs(api.store, api.clock)).toISOString(),
-    transactionid: transactionId ?? (api.ids ?? systemIds).uuid(),
+    transactionid: transactionId ?? currentTransactionId(api),
   };
 }
 
@@ -202,9 +211,9 @@ function eventEntries(api, event, transactionId) {
 }
 
 // One transaction id per committed change set (a fresh id each time, so restarts cannot collide).
-function onCommitted(api, events) {
+function onCommitted(api, events, sharedId) {
   if (!auditingOn(api.store)) return;
-  const transactionId = (api.ids ?? systemIds).uuid();
+  const transactionId = sharedId ?? (api.ids ?? systemIds).uuid();
   const entries = events.flatMap((event) => eventEntries(api, event, transactionId));
   if (entries.length) void appendLater(api, entries);
 }
@@ -823,7 +832,9 @@ export function reset(api) {
 export function install(api) {
   const { store } = api;
   seed(store);
-  store.addCommittedEvents((events) => onCommitted(api, events));
+  store.addCommittedEvents((events, { commitIdentity }) =>
+    onCommitted(api, events, transactionIds.get(commitIdentity)),
+  );
   api.recordHooks.add('beforeWrite', beforeWrite);
   api.recordHooks.add('afterWrite', (c, mapping, info) => afterWrite(api, c, mapping, info));
   for (const op of operations(api)) api.registry.register(op);

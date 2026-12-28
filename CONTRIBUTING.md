@@ -115,23 +115,23 @@ git merge-base origin/main HEAD
 If a shallow clone still has no common ancestor, deepen the history of both branches before retrying.
 
 **Feature PRs into a release branch.** Set GitHub CLI's PR base once per topic branch. For example, on a branch
-created from `1.0.0`, run these commands before the first push. Replace `my-topic` with your current branch name.
+created from `1.0.1`, run these commands before the first push. Replace `my-topic` with your current branch name.
 
 ```sh
-git fetch origin refs/heads/1.0.0:refs/remotes/origin/1.0.0
-git config --local branch.my-topic.gh-merge-base 1.0.0
+git fetch origin refs/heads/1.0.1:refs/remotes/origin/1.0.1
+git config --local branch.my-topic.gh-merge-base 1.0.1
 ```
 
 This also sets the default base for `gh pr create`. Update the setting if you retarget the PR. A single push of the
-current topic to the same branch name compares the entire PR with the merge base of `origin/1.0.0`. The hook prints
+current topic to the same branch name compares the entire PR with the merge base of `origin/1.0.1`. The hook prints
 the selected commit. The target must match the package version and have a unique merge base different from HEAD.
 Otherwise the usual `origin/main` comparison applies. Pushing the release line itself still checks it against main.
-For explicit local verification use `npm run ci:verify -- --base origin/1.0.0`. A push already runs its own scoped
+For explicit local verification use `npm run ci:verify -- --base origin/1.0.1`. A push already runs its own scoped
 checks, so a separate verification command is optional for tooling changes.
 
 On a fork, the hook compares against local `origin` tracking refs. Confirm that they represent the target before
 configuring a release base. If the target is on a separate `upstream` remote, fetch that branch and use
-`npm run ci:verify -- --base upstream/1.0.0` for the explicit comparison. The hook does not fetch or update your fork.
+`npm run ci:verify -- --base upstream/1.0.1` for the explicit comparison. The hook does not fetch or update your fork.
 If your fork lacks the comparison branches, you can clone the upstream repository as `origin` and push the topic
 to your fork as a separate remote. Manual verification leaves the hook's base selection unchanged.
 
@@ -322,7 +322,7 @@ The workflow builds `browser` and `slim` on amd64 and arm64, and `msedge` on amd
 Pull requests, pushes to `main` and release dry runs build and test the images without publishing them.
 After npm publication, Release publishes `ghcr.io/maksii/paqvilo`
 with an SBOM, provenance and a GitHub attestation. Stable releases get the version, minor line and `latest`
-(for example `1.0.0`, `1.0` and `latest`). Prereleases and previews get the version and their npm dist-tag.
+(for example `1.0.1`, `1.0` and `latest`). Prereleases and previews get the version and their npm dist-tag.
 For an image of any branch, run the workflow on that branch (`gh workflow run docker.yml --ref <branch>`): it pushes
 `branch-<name>` and `sha-<12>` tags. Tags are planned by `scripts/docker-image.mjs`.
 

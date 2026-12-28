@@ -683,6 +683,37 @@ const MONITOR_STATE = {
   diagnostics: [{ code: 'FX_FINDING', message: 'Invented finding.' }],
 };
 
+// @test-kind contract: Activity groups queue sends by transport and old webhook bookmarks can still open them
+test('Activity reports Service Bus under messaging and keeps old delivery links working', async (t) => {
+  const traces = createTraceStore({ settings: { level: 'summary' } });
+  recordTraffic(traces);
+  const api = traces.start({ kind: 'http', name: 'POST /invented/orders', module: 'portal' });
+  const send = traces.run(api, () =>
+    traces.start({ kind: 'servicebus', name: 'Send local/invented-orders', module: 'messaging' }),
+  );
+  send.end();
+  api.end();
+  const { origin } = await host(t, {
+    state: structuredClone(MONITOR_STATE),
+    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace'], eventChannels: ['logs', 'trace'] },
+    traces,
+  });
+  const { page, errors } = await open(t, origin, '#activity?tab=stats&module=messaging');
+  const breakdown = page.locator('table[data-table="activity-breakdown"]');
+  await breakdown.waitFor();
+  assert.deepEqual(await breakdown.locator('tbody tr td:first-child code').allTextContents(), ['servicebus']);
+  await page.evaluate(() => {
+    location.hash = '#activity?kind=webhook&module=webhooks';
+  });
+  const order = page.locator(`#activity-open-${api.traceId}`);
+  await order.waitFor();
+  assert.equal(await page.locator('[id^="activity-open-"]').count(), 1);
+  await order.click();
+  await page.locator(`#activity-span-${send.spanId}`).click();
+  assert.match(await page.locator('#activity-span-drawer').innerText(), /servicebus · messaging/);
+  assert.deepEqual(errors, []);
+});
+
 test('old addresses land on the view that replaced them, with filters in the Activity vocabulary (Lense deep links)', async (t) => {
   const traces = createTraceStore({ settings: { level: 'summary' } });
   const api = recordTraffic(traces),

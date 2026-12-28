@@ -36,7 +36,7 @@ import {
   launchSettingsOf,
   sharedStartupSettings,
 } from '../../mirage/lib/shared-organization.mjs';
-import { nodeHeapOption, STARTUP_TIMEOUT_DEFAULT } from '../../mirage/lib/launch-settings.mjs';
+import { nodeHeapOption, setupLaunchFlags, STARTUP_TIMEOUT_DEFAULT } from '../../mirage/lib/launch-settings.mjs';
 import { PRE_START_INTERRUPTED, preStartRunner } from '../pre-start.mjs';
 import { runtimePort } from '../../mirage/lib/runtime-port.mjs';
 import { assertInputPaths, assertSourceSelection, assertValueChoices } from '../../mirage/cli-options.mjs';
@@ -1549,7 +1549,15 @@ function isSelectedOwnedTarget(entry, pids, folders) {
 /** Sessions with ownership, project and portal information merged from both record kinds. */
 export async function mirageStatus(
   paths = DEFAULT_PATHS,
-  { identityOf = recordedIdentity, alive = isAlive, signal, probeTimeout, hostName = lockHost(), catalogueFile } = {},
+  {
+    identityOf = recordedIdentity,
+    alive = isAlive,
+    signal,
+    probeTimeout,
+    hostName = lockHost(),
+    catalogueFile,
+    forSetup = false,
+  } = {},
 ) {
   // Another host's records name processes this one cannot see: they are its status to list.
   const recorded = await ownedSessions(paths);
@@ -1593,7 +1601,7 @@ export async function mirageStatus(
     const isOwned = Boolean(owner && session.processAlive && owner.processIdentity && (await ours(owner)));
     sessions.push({
       ...session,
-      ...recordedSources(isOwned ? owner : undefined, catalogueFile),
+      ...recordedSources(isOwned ? owner : undefined, catalogueFile, forSetup),
       // A runtime this toolkit recorded as ready, whose process still has the recorded identity, stays ready when a
       // probe got no answer in time: a busy runtime answers late. Only an answer (or the process ending, which
       // removes the session) changes what is known about it.
@@ -1622,7 +1630,7 @@ export async function mirageStatus(
       adminUrl: entry.adminUrl ?? (entry.url ? adminUrlOf(entry.url) : null),
       appsUrl: entry.appsUrl,
       sourceDir: entry.sourceDir ?? null,
-      ...recordedSources(entry, catalogueFile),
+      ...recordedSources(entry, catalogueFile, forSetup),
       stateFile: entry.stateFile ?? null,
       simulation: entry.identity?.simulation ?? null,
       project: entry.project ?? null,
@@ -1639,10 +1647,13 @@ export async function mirageStatus(
   return sessions.sort((a, b) => a.pid - b.pid);
 }
 
-function recordedSources(entry, catalogueFile) {
+function recordedSources(entry, catalogueFile, forSetup) {
   const identity = entry?.identity;
   const owned = entry && catalogueFile ? ownerScope(entry, catalogueFile) : identity?.scope;
-  const scope = catalogueFile ? { catalogueScope: owned } : {};
+  const scope = {
+    ...(catalogueFile && { catalogueScope: owned }),
+    ...(forSetup && { setupLaunchFlags: entry?.setupLaunchFlags }),
+  };
   if (!identity?.sourceSelection)
     return identity?.env ? { ...scope, site: owned?.catalogueSite, env: identity.env } : scope;
   return {
@@ -3221,6 +3232,7 @@ export async function start(
     // The /_setup/ page this child mounts names the command and catalogue site that started it (lense/setup/server.mjs).
     const setupRuntime = JSON.stringify({
       command: startup.command,
+      portals: args.portals,
       ...(cfg.site?.sourceProfiles
         ? {
             env: cfg.envName,
@@ -3324,6 +3336,7 @@ export async function start(
         url: null,
         stateFile: identity.stateFile,
         identity,
+        setupLaunchFlags: setupLaunchFlags(args),
         log,
         ready: false,
         startedAt: new Date().toISOString(),
@@ -3413,6 +3426,7 @@ export async function start(
           appsUrl: session.appsUrl,
           stateFile: session.stateFile,
           identity,
+          setupLaunchFlags: setupLaunchFlags(args),
           log,
           ready: true,
           startedAt: new Date(started).toISOString(),

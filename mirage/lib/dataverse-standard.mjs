@@ -6,8 +6,8 @@
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
 import { HIERARCHICAL_STANDARD, standardReference } from './solution-standard.mjs';
-import { builtInKey } from './dataverse-elastic.mjs';
-import { untrackedMember } from './state-tracking.mjs';
+import { builtInKey, SYSTEM_ATTRIBUTES } from './dataverse-elastic.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 
 const LCID = 1033;
 const FILE = new URL('./dataverse-standard-tables.json', import.meta.url);
@@ -905,22 +905,47 @@ export function relationshipsOf(
   return out;
 }
 
+// Standard tables inherit their fields from the built-in reference. A custom table can have a partial
+// declaration too, including a field with its own read restrictions which must always win.
+function completedElasticFields(mapping) {
+  if (mapping.metadataAttributes === 'declared') return null;
+  const extra = {};
+  for (const attr of SYSTEM_ATTRIBUTES) {
+    const column = attr.SchemaName.toLowerCase();
+    if (Object.hasOwn(mapping.fields ?? {}, column) || Object.hasOwn(mapping.fieldMetadata ?? {}, column)) continue;
+    const text = attr['@odata.type'].endsWith('.StringAttributeMetadata');
+    extra[column] = {
+      dataverseType: text ? 'nvarchar' : 'int',
+      columnMetadata: {
+        schemaName: attr.SchemaName,
+        isCustomField: false,
+        isManaged: true,
+        isCustomizable: false,
+        ...(text ? { maxLength: attr.MaxLength } : { minValue: attr.MinValue, maxValue: attr.MaxValue }),
+      },
+    };
+  }
+  return Object.keys(extra).length ? { ...extra, ...mapping.fields } : null;
+}
+
 // Keep a partial mapping in step with EntityDefinitions. Runtime paths such as partition lookup, expiry and
 // plug-in registration consult the stored mapping directly. Dataverse navigations already inherit through
 // relationshipsOf, so the portal keeps only the relationships the project declared.
 export function completeElasticMappings(mappings) {
-  for (const [name, table] of Object.entries(standardSchema().tables)) {
-    if (table.tableType !== 'Elastic') continue;
-    const mapping = untrackedMember(mappings, name);
-    if (!mapping || (mapping.tableType ?? mapping.dataverseMetadata?.TableType ?? table.tableType) !== 'Elastic')
+  const tables = standardSchema().tables;
+  for (const [name, mapping] of untrackedEntries(mappings)) {
+    const table = tables[name];
+    if (!mapping || (mapping.tableType ?? mapping.dataverseMetadata?.TableType ?? table?.tableType) !== 'Elastic')
       continue;
-    if (mapping.tableType && mapping.alternateKeys?.length) continue;
+    const fields = table ? null : completedElasticFields(mapping);
+    if (mapping.tableType && mapping.alternateKeys?.length && !fields) continue;
     mappings[name] = {
       ...mapping,
       tableType: 'Elastic',
+      ...(fields ? { fields } : {}),
       alternateKeys: mapping.alternateKeys?.length
         ? mapping.alternateKeys
-        : [builtInKey(mapping.idColumn ?? table.primaryIdAttribute)],
+        : [builtInKey(mapping.idColumn ?? table?.primaryIdAttribute ?? `${name}id`)],
     };
   }
 }

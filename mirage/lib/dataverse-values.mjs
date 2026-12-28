@@ -113,6 +113,7 @@ export const CASE_SENSITIVE = 'CS_AS';
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
   if (collation === CASE_SENSITIVE) return text;
+  if (!/\P{ASCII}/u.test(text)) return text.toLowerCase();
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
   return text.toLowerCase().replaceAll('ß', 'ss');
@@ -708,7 +709,22 @@ function compareMatchingSortKeys(a, b, collation) {
 export function likeMatcher(pattern, collation = 'CI_AI') {
   const tokens = likeTokens(foldText(pattern ?? '', collation), { brackets: 'matcher' });
   if (tokens === null) return () => false;
-  return (value) => value != null && likeTokensMatch(tokens, foldText(scalar(value), collation));
+  const matches = literalLike(tokens) ?? ((text) => likeTokensMatch(tokens, text));
+  return (value) => value != null && matches(foldText(scalar(value), collation));
+}
+
+// A single literal surrounded by optional % wildcards covers the common text filters. Inspect
+// the parsed tokens so character classes and internal wildcards keep the full LIKE semantics.
+function literalLike(tokens) {
+  const leading = tokens[0] === LIKE_ANY;
+  const trailing = tokens.at(-1) === LIKE_ANY;
+  const middle = tokens.slice(leading ? 1 : 0, trailing ? -1 : undefined);
+  if (!middle.every((token) => token.char !== undefined)) return null;
+  const literal = middle.map((token) => token.char).join('');
+  if (leading && trailing) return (text) => text.includes(literal);
+  if (leading) return (text) => text.endsWith(literal);
+  if (trailing) return (text) => text.startsWith(literal);
+  return (text) => text === literal;
 }
 
 const LIKE_ANY = { any: true };

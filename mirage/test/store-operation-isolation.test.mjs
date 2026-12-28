@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { createChangeLog } from '../lib/dataverse-changes.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { dispatchSdkCall } from '../lib/plugin-clr.mjs';
 
@@ -246,5 +247,131 @@ test('nested stores retain each transaction graph and frame without publishing a
   assert.deepEqual(
     second.tableRows('widget').map((row) => row.title),
     ['Second committed'],
+  );
+});
+
+function versionFixture(t) {
+  const store = fixture();
+  const admin = { admin: true };
+  store.state.rowVersion = 100;
+  store.state.tables.widget = [
+    { widgetid: 'a', title: 'First', versionnumber: 99 },
+    { widgetid: 'b', title: 'Second', versionnumber: 100 },
+  ];
+  store.state.tables.child = [{ childid: 'c', title: 'Before', versionnumber: 97 }];
+  const log = createChangeLog(store);
+  t.after(() => log.close());
+  const entered = gate(),
+    release = gate(),
+    events = [];
+  store.addCommittedEvents((batch) => events.push(...batch));
+  return { store, admin, log, entered, release, events };
+}
+
+// @test-kind contract: independent SDK edits retain their write order and change tracking when committed after another writer.
+test('a delayed read lane assigns fresh versions to its edits and their committed events', async (t) => {
+  const { store, admin, log, entered, release, events } = versionFixture(t);
+  const lane = Promise.resolve().then(() =>
+    store.withOperationContext(
+      async () => {
+        store.pluginReadOnly = true;
+        store.openReadLane();
+        await store.sdkMutationAsync(
+          () => {
+            store.updateRecord('widget', 'b', { title: 'Lane first' }, admin);
+            store.updateRecord('widget', 'a', { title: 'Lane second' }, admin);
+            store.updateRecord('widget', 'b', { title: 'Lane third' }, admin);
+          },
+          { joined: false },
+        );
+        entered.resolve();
+        await release.promise;
+        store.closeReadLane(null, new Error('Rejected after SDK writes'));
+      },
+      { fresh: true },
+    ),
+  );
+  t.after(async () => {
+    release.resolve();
+    await lane;
+    await store.settleReadLanes();
+  });
+  await Promise.race([entered.promise, lane]);
+  await store.update('widget', 'a', { title: 'Concurrent', extra: 'Kept' }, admin);
+  await store.update('child', 'c', { title: 'Independent' }, admin);
+  await store.flushCommittedEvents();
+  const since = log.current();
+  assert.equal(since, 102);
+  release.resolve();
+  await lane;
+  await store.settleReadLanes();
+  await store.flushCommittedEvents();
+  const [a, b] = store.state.tables.widget;
+  assert.equal(a.extra, 'Kept');
+  assert.deepEqual([a.title, b.title], ['Lane second', 'Lane third']);
+  assert.deepEqual([a.versionnumber, b.versionnumber], [104, 105]);
+  assert.equal(store.state.tables.child[0].versionnumber, 102);
+  assert.equal(store.state.rowVersion, 105);
+  assert.deepEqual(
+    events.map(({ row }) => row.versionnumber),
+    [101, 102, 103, 104, 105],
+  );
+  assert.equal(events.at(-1).previous.versionnumber, 103);
+  const { entries } = await log.window('widget', since, log.current());
+  assert.deepEqual(
+    entries.map(({ id, version }) => [id, version]),
+    [
+      ['a', 104],
+      ['b', 105],
+    ],
+  );
+  assert.deepEqual(await log.since('child', since), { changed: [], deleted: [] });
+});
+
+// @test-kind contract: a callback and the waiting transaction publish distinct versions in write order.
+test('a concurrent callback leaves the waiting writer and its change log on the same versions', async (t) => {
+  const { store, admin, log, entered, release, events } = versionFixture(t);
+  const pending = store.transact(async () => {
+    for (let i = 1; i <= 5; i++) store.updateRecord('widget', i % 2 ? 'b' : 'a', { title: 'Edit ' + i }, admin);
+    // The third edit starts with the first edit's row. An event provider may reuse that image.
+    const writes = store.committedEventCandidates;
+    assert.deepEqual(writes[2].previous, writes[0].row);
+    writes[2].previous = writes[0].row;
+    assert.deepEqual(writes[3].row, store.state.tables.widget[0]);
+    writes[3].row = store.state.tables.widget[0];
+    store.isolatePluginTransaction();
+    entered.resolve();
+    await release.promise;
+  });
+  t.after(async () => {
+    release.resolve();
+    await pending;
+  });
+  await Promise.race([pending, entered.promise]);
+  await store.tryPluginCallback(() => store.updateRecord('child', 'c', { title: 'Callback' }, admin));
+  release.resolve();
+  await pending;
+  await store.flushCommittedEvents();
+  assert.equal(store.state.tables.child[0].versionnumber, 101);
+  assert.deepEqual(
+    store.state.tables.widget.map((row) => row.versionnumber),
+    [105, 106],
+  );
+  assert.deepEqual(
+    events.map(({ row }) => row.versionnumber),
+    [101, 102, 103, 104, 105, 106],
+  );
+  assert.deepEqual(
+    events.slice(3).map(({ previous }) => previous.versionnumber),
+    [102, 103, 104],
+  );
+  assert.equal(log.current(), 106);
+  const { entries } = await log.window('widget', 101, log.current());
+  assert.deepEqual(
+    entries.map(({ id, version }) => [id, version]),
+    [
+      ['a', 105],
+      ['b', 106],
+    ],
   );
 });

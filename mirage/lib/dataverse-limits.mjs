@@ -34,34 +34,30 @@ export function createServiceProtection({
     return s;
   }
 
-  // Entries are appended in clock order, so the expired ones lead each list: drop that prefix in place.
-  // A clock that moved backwards (an injected test clock) breaks the order; such a user keeps the full filter.
-  const expiredPrefix = (list, now, at) => {
-    let count = 0;
-    while (count < list.length && now - at(list[count]) >= WINDOW_MS) count++;
-    if (count) list.splice(0, count);
-  };
-  function prune(s, now) {
-    if (s.unordered) {
-      s.requests = s.requests.filter((at) => now - at < WINDOW_MS);
-      s.executed = s.executed.filter((e) => now - e.at < WINDOW_MS);
-      return;
-    }
-    expiredPrefix(s.requests, now, (at) => at);
-    expiredPrefix(s.executed, now, (e) => e.at);
-  }
-  const append = (s, list, entry, at) => {
-    if (list.length && at < (typeof list.at(-1) === 'number' ? list.at(-1) : list.at(-1).at)) s.unordered = true;
+  // The expiry order matters for both pruning and Retry-After. A clock adjustment can make an entry
+  // earlier than its predecessor, so restore the order only on that uncommon path.
+  const timeOf = (entry) => (typeof entry === 'number' ? entry : entry.at);
+  function append(list, entry) {
+    const previous = list.at(-1);
     list.push(entry);
-  };
+    if (previous !== undefined && timeOf(entry) < timeOf(previous)) list.sort((a, b) => timeOf(a) - timeOf(b));
+  }
+  function prune(s, now) {
+    for (const list of [s.requests, s.executed]) {
+      let count = 0;
+      while (count < list.length && now - timeOf(list[count]) >= WINDOW_MS) count++;
+      if (count) list.splice(0, count);
+    }
+  }
 
-  // Retry-After is the seconds until the oldest counted entry leaves the window (rounded up); a guess at the native rule.
-  const retryAfter = (oldestAt, now) => Math.max(1, Math.ceil(((oldestAt ?? now) + WINDOW_MS - now) / 1000));
+  // An imported zero limit can reject even an empty window. Preserve the full-window fallback in that case.
+  const retryAfter = (at, now) => Math.max(1, Math.ceil(((at ?? now) + WINDOW_MS - now) / 1000));
 
   // Execution time: the retry is the expiry of the first entry whose removal, with every older one, brings the counted
   // time under the limit. Expiring only the oldest entry can leave the user still over it, and the retry then fails again.
   function executionRetryAfter(entries, limit, now) {
     let sum = entries.reduce((total, e) => total + e.ms, 0);
+    if (sum < limit || Number.isNaN(Number(limit))) return 0;
     for (const e of entries) {
       sum -= e.ms;
       if (sum < limit) return retryAfter(e.at, now);
@@ -85,20 +81,22 @@ export function createServiceProtection({
       const s = stateOf(userId);
       prune(s, now);
       // Rejected requests are not counted toward the request or execution windows (a guess).
+      const executionWait = executionMsPer300s == null ? 0 : executionRetryAfter(s.executed, executionMsPer300s, now);
       if (requestsPer300s != null && s.requests.length >= requestsPer300s) {
+        // Lowering the limit can leave multiple requests over budget. Both windows must allow the retry.
+        const lastToExpire = s.requests[s.requests.length - requestsPer300s];
         return reject(
           `Number of requests exceeded the limit of ${requestsPer300s} over time window of 300 seconds.`,
           '0x80072322',
-          retryAfter(s.requests[0], now),
+          Math.max(retryAfter(lastToExpire, now), executionWait),
         );
       }
-      const executed = s.executed.reduce((sum, e) => sum + e.ms, 0);
-      if (executionMsPer300s != null && executed >= executionMsPer300s) {
+      if (executionWait) {
         // Native may count execution time at admission or completion; this counts at completion.
         return reject(
           `Combined execution time of incoming requests exceeded limit of ${thousands(executionMsPer300s)}  milliseconds over time window of 300 seconds. Decrease number of concurrent requests or reduce the duration of requests and try again later.`,
           '0x80072321',
-          executionRetryAfter(s.executed, executionMsPer300s, now),
+          executionWait,
         );
       }
       if (concurrentRequests != null && s.active >= concurrentRequests) {
@@ -106,7 +104,7 @@ export function createServiceProtection({
         return reject(`Number of concurrent requests exceeded the limit of ${concurrentRequests}.`, '0x80072326', 1);
       }
 
-      append(s, s.requests, now, now);
+      append(s.requests, now);
       s.active += 1;
       let released = false;
       return {
@@ -116,7 +114,7 @@ export function createServiceProtection({
           released = true;
           s.active -= 1;
           const at = clock();
-          append(s, s.executed, { at, ms: Math.max(0, Number(durationMs) || 0) }, at);
+          append(s.executed, { at, ms: Math.max(0, Number(durationMs) || 0) });
         },
       };
     },

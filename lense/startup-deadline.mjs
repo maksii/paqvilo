@@ -64,13 +64,14 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
     reason = failure;
     clearTimer();
     detachPages();
-    controller.abort(reason);
+    // An abort listener can reject the operation synchronously. Let the original reason win the race first.
     rejectDeadline(reason);
+    controller.abort(reason);
   };
   // A guard that is due ends the start now, even when its timer has not run yet (for example during synchronous work).
-  const tripped = () => {
+  const tripped = (now = clock.Date.now()) => {
     if (!expired && !finished) {
-      const failure = guardFailure(clock.Date.now());
+      const failure = guardFailure(now);
       if (failure) expire(failure);
     }
     return expired;
@@ -81,9 +82,13 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
     const due = Math.min(lastProgressAt + silenceMs, capAt);
     timer = clock.setTimeout(onTimer, Math.max(1, due - clock.Date.now()));
   };
-  // Progress only moves the silence mark; the timer re-arms itself for the next due check.
+  // A page event or phase can run before an overdue timer. Check the old phase and silence mark first
+  // so a late event cannot revive a start whose connection is already being disposed.
   const touch = () => {
-    if (!finished && !expired) lastProgressAt = clock.Date.now();
+    const now = clock.Date.now();
+    if (finished || tripped(now)) return false;
+    lastProgressAt = now;
+    return true;
   };
   function onTimer() {
     timer = null;
@@ -91,15 +96,12 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
   }
   const abort = () => {
     if (finished || expired) return;
-    expired = true;
-    reason = Object.assign(new Error(`Model-driven startup cancelled during ${phase}.`), {
-      code: 'startup_cancelled',
-      phase,
-    });
-    clearTimer();
-    detachPages();
-    controller.abort(reason);
-    rejectDeadline(reason);
+    expire(
+      Object.assign(new Error(`Model-driven startup cancelled during ${phase}.`), {
+        code: 'startup_cancelled',
+        phase,
+      }),
+    );
   };
   const releaseSignals = onShutdownSignals(shutdownSignalCounter({ onFirst: abort }));
   schedule();
@@ -112,11 +114,12 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
   return {
     signal: controller.signal,
     phase(value) {
-      phase = value;
-      touch();
+      if (touch()) phase = value;
     },
     /** Reports progress that is not a phase change, such as a completed step of the start. */
-    progress: touch,
+    progress() {
+      touch();
+    },
     /** Page requests, responses and navigations (a sign-in redirect included) count as progress until the deadline closes. */
     watchPage(page) {
       if (finished || expired || typeof page?.on !== 'function') return;
@@ -138,7 +141,7 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
       if (disposeLate) {
         const disposal = pending
           .then(async (value) => {
-            if (!admitted && (expired || (!finished && guardFailure(clock.Date.now())))) await dispose(value);
+            if (!admitted && tripped()) await dispose(value);
           })
           .catch(() => {})
           .finally(() => late.delete(disposal));
@@ -147,7 +150,8 @@ export function startupDeadline(value = STARTUP_PAGE_SILENCE_MS, { clock = globa
       if (tripped()) throw reason;
       const result = await Promise.race([pending, promise]);
       if (tripped()) {
-        await dispose(result);
+        // Preserve the startup failure even if the late connection was already closed, as above.
+        await dispose(result).catch(() => {});
         throw reason;
       }
       admitted = true;

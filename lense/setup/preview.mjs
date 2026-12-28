@@ -376,13 +376,31 @@ function matchProfiles(sessions, sites, live) {
   return sessions;
 }
 
+// An older owned preview has no recorded flags. Its startup receipt still names the profile.
+// A selected port is an explicit CLI override, never the transient port a listener bound.
+function restartSettings(session) {
+  if (!session.owned) return {};
+  const recorded = session.setupLaunchFlags;
+  const startupProfileName =
+    recorded?.startupProfileName ?? session.runtime?.startupPreset?.profile ?? session.runtime?.running?.profile;
+  if (!recorded && !startupProfileName) return {};
+  return {
+    setupLaunchFlags: {
+      ...(startupProfileName && { startupProfileName }),
+      ...(recorded?.launchPortals === 'selected' && { launchPortals: 'selected' }),
+      ...(recorded?.dataverseEnabled && { dataverseEnabled: true }),
+      ...(recorded?.dataversePort !== undefined && { dataversePort: recorded.dataversePort }),
+    },
+  };
+}
+
 /** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
 export async function previewSessions({ kind, file, sites = [], live }) {
   const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
-  const sessions = (await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file })).filter(
-    (session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)),
-  );
+  const sessions = (
+    await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file, forSetup: true })
+  ).filter((session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)));
   const before = seenReady.get(file) ?? new Map();
   const now = new Map();
   seenReady.set(file, now);
@@ -402,6 +420,7 @@ export async function previewSessions({ kind, file, sites = [], live }) {
     if (answered) now.set(key, answered);
     return {
       site: site?.id ?? null,
+      ...restartSettings(session),
       ...(!live && site?.choice && !matchesCheckout(site.choice, session) ? { profileMismatch: true } : {}),
       ...(session.env || session.sourceSelection
         ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env }

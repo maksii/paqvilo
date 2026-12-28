@@ -1727,7 +1727,9 @@ test('Mirage navigation fetches a page summary; the full Inspect report is fetch
   assert.deepEqual((await call('tweaks')).tables, ['contact']);
 });
 
-test("Mirage browser sessions: Tweaks show this browser's session and identity provider; sign-in and sign-out run the portal's own flow in the page", async () => {
+test("Mirage browser sessions: Tweaks show this browser's session and identity provider; sign-in and sign-out run the portal's own flow in the page", async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const deadline = Date.now() + 120_000;
   const { b, tab, session, panel, call, request } = await setup();
   session.cfg.mirage = true;
   let signedIn = null;
@@ -1821,6 +1823,9 @@ test("Mirage browser sessions: Tweaks show this browser's session and identity p
     [true, true, 'Local IdP', '/scripts/', 'alex'],
   );
   assert.deepEqual(flows.at(-1), {
+    origin: ORIGIN,
+    scope: panel.stateFor(tab.page).token,
+    deadline,
     logOff: null,
     token: '/_layout/tokenhtml',
     action: '/Account/Login/ExternalLogin?returnUrl=%2Fscripts%2F',
@@ -1845,7 +1850,12 @@ test("Mirage browser sessions: Tweaks show this browser's session and identity p
   // Sign out goes to the portal's LogOff, which ends the session through the provider's end-session.
   const out = await call('signout');
   assert.deepEqual([out.ok, out.navigating], [true, true]);
-  assert.deepEqual(flows.at(-1), { navigate: '/Account/Login/LogOff?returnUrl=%2Fscripts%2F' });
+  assert.deepEqual(flows.at(-1), {
+    origin: ORIGIN,
+    scope: panel.stateFor(tab.page).token,
+    deadline,
+    navigate: '/Account/Login/LogOff?returnUrl=%2Fscripts%2F',
+  });
   signedIn = null;
   const idle = await call('signout');
   assert.deepEqual([idle.ok, idle.navigating], [true, false], 'an anonymous browser has nothing to sign out');
@@ -1912,6 +1922,9 @@ test("Mirage browser sessions: Tweaks show this browser's session and identity p
   const local = await call('signin', { contactId: 'alex' });
   assert.deepEqual([local.ok, local.via], [true, 'the local sign-in page']);
   assert.deepEqual(flows.at(-1), {
+    origin: ORIGIN,
+    scope: panel.stateFor(tab.page).token,
+    deadline,
     logOff: null,
     token: '/_layout/tokenhtml',
     action: '/SignIn?ReturnUrl=%2Fscripts%2F',
@@ -1930,7 +1943,12 @@ test("Mirage browser sessions: Tweaks show this browser's session and identity p
   let flow = sessionFlow(tab.page);
   tab.page.emit('load');
   await flow;
-  assert.deepEqual(flows.at(-1), { navigate: '/Account/Login/LogOff?returnUrl=%2Fscripts%2F' });
+  assert.deepEqual(flows.at(-1), {
+    origin: ORIGIN,
+    scope: panel.stateFor(tab.page).token,
+    deadline,
+    navigate: '/Account/Login/LogOff?returnUrl=%2Fscripts%2F',
+  });
   signedIn = null;
   const asAlex = await call('scenario', { id: 'as-alex' });
   assert.deepEqual([asAlex.ok, asAlex.navigating, asAlex.contactId], [true, true, 'alex']);
@@ -1993,6 +2011,265 @@ test('a sign-in whose persona read outlasts the dev loop starts no session flow 
   assert.deepEqual(loop.tab.page.flows, [], 'the stopped dev loop ran no sign-in in the page');
 });
 
+// @test-kind contract: the browser's request budget includes the host's session and persona reads
+test('a sign-in that runs out of time while reading the persona cannot start in the page', async (t) => {
+  const loop = await sessionLoop();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  loop.personas = Promise.withResolvers();
+  const answer = loop.call(
+    'signin',
+    { contactId: 'alex' },
+    {
+      'x-paqvilo-token': loop.panel.stateFor(loop.tab.page).token,
+      'x-paqvilo-deadline': String(Date.now() + 1_000),
+    },
+  );
+  await loop.asked.promise;
+  t.mock.timers.tick(1_001);
+  loop.personas.resolve();
+  const result = await answer;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /timed out/);
+  assert.deepEqual(loop.tab.page.flows, []);
+});
+
+// @test-kind contract: a persona chosen on one portal belongs to that portal even if the tab switches before the read finishes
+test('a sign-in ends when its tab switches portals during the persona read', async () => {
+  const loop = await sessionLoop();
+  loop.personas = Promise.withResolvers();
+  const answer = loop.call('signin', { contactId: 'alex' });
+  await loop.asked.promise;
+  loop.tab.page.url = () => 'http://127.0.0.1:8123/';
+  loop.personas.resolve();
+  const result = await answer;
+  assert.equal(result.ok, false);
+  assert.match(result.error, /left the portal/);
+  assert.deepEqual(loop.tab.page.flows, []);
+});
+
+// @test-kind contract: an outstanding sign-in or scenario reload cannot retain a closed tab
+test('closing a tab releases its outstanding sign-in and scenario reload listeners', async () => {
+  for (const [action, body] of [
+    ['signin', { contactId: 'alex' }],
+    ['scenario', { id: 'as-alex' }],
+  ]) {
+    const { tab, call } = await sessionLoop();
+    const before = tab.page.listenerCount('load');
+    assert.equal((await call(action, body)).navigating, true);
+    assert.equal(tab.page.listenerCount('load'), before + 1);
+    tab.page.isClosed = () => true;
+    tab.page.emit('close');
+    assert.equal(tab.page.listenerCount('load'), 0, action);
+  }
+});
+
+// @test-kind contract: disposing a panel during a post-navigation session read prevents a new load listener
+test('a session check that finishes after panel disposal cannot start another wait', async () => {
+  const { b, tab, panel, call } = await sessionLoop();
+  assert.equal((await call('signin', { contactId: 'alex' })).navigating, true);
+  const started = Promise.withResolvers(),
+    answer = Promise.withResolvers();
+  const get = b.context.request.get;
+  b.context.request.get = async (url, options) => {
+    if (new URL(url).pathname.endsWith('/session')) {
+      started.resolve();
+      await answer.promise;
+    }
+    return get(url, options);
+  };
+  tab.page.url = () => ORIGIN + '/Account/Login/ExternalLogin';
+  tab.page.emit('load');
+  await started.promise;
+  await panel.dispose();
+  answer.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(tab.page.listenerCount('load'), 0);
+});
+
+// @test-kind contract: a scenario cannot start a write after its request expired
+test('an expired scenario request never starts the apply write', async () => {
+  const { b, tab, panel, call } = await sessionLoop();
+  let writes = 0;
+  b.context.request.fetch = async () => {
+    writes++;
+    throw new Error('unexpected write');
+  };
+  const result = await call(
+    'scenario',
+    { id: 'as-alex' },
+    {
+      'x-paqvilo-token': panel.stateFor(tab.page).token,
+      'x-paqvilo-deadline': String(Date.now() - 1),
+    },
+  );
+  assert.equal(writes, 0);
+  assert.match(result.error, /timed out/);
+});
+
+// @test-kind contract: retries must respect the same request deadline as the first scenario write
+test('a scenario write that expires while refreshing its token never retries', async (t) => {
+  const { b, tab, panel, call } = await sessionLoop();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let writes = 0;
+  b.context.request.fetch = async () => {
+    writes++;
+    t.mock.timers.tick(1_001);
+    return { ok: () => false, status: () => 403, json: async () => ({ error: 'CSRF' }) };
+  };
+  const result = await call(
+    'scenario',
+    { id: 'as-alex' },
+    {
+      'x-paqvilo-token': panel.stateFor(tab.page).token,
+      'x-paqvilo-deadline': String(Date.now() + 1_000),
+    },
+  );
+  assert.equal(writes, 1);
+  assert.match(result.error, /timed out/);
+});
+
+// @test-kind contract: failed scenario writes must leave a tab ready for a new scenario
+test('a dropped scenario write cancels its pending reload', async () => {
+  const { b, tab, call } = await sessionLoop();
+  const before = tab.page.listenerCount('load');
+  b.context.request.fetch = async () => {
+    throw new Error('dropped scenario');
+  };
+  const result = await call('scenario', { id: 'as-alex' });
+  assert.equal(result.error, 'dropped scenario');
+  assert.equal(tab.page.listenerCount('load'), before);
+});
+
+// @test-kind contract: a catalogue scenario must not switch a tab that has already left the requesting portal
+test('a delayed catalogue scenario does not replace a newly selected portal', async (t) => {
+  const { b, tab, call } = await sessionLoop();
+  fakeMirage(b, {
+    personas: { scenarios: [{ id: 'as-alex' }] },
+    onWrite: async () => ({
+      status: 200,
+      body: { origin: 'http://127.0.0.1:8124', path: '/orders/', contactId: 'alex' },
+    }),
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const go = t.mock.method(tab.page, 'goto');
+  const result = await call('scenario', { id: 'as-alex', catalogue: true });
+  assert.equal(result.navigating, true);
+  tab.page.url = () => 'http://127.0.0.1:8123/';
+  t.mock.timers.tick(100);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(go.mock.callCount(), 0);
+  assert.deepEqual(tab.page.flows, []);
+  assert.equal(result.contactId, 'alex', 'the confirmation describes a sign-in');
+});
+
+// @test-kind contract: a scenario sign-in in another local runtime is cancelled on disposal without forwarding the source panel's token
+test('a panel retires its own outstanding sign-in in a separate scenario runtime', async (t) => {
+  const { b, tab, panel, call } = await sessionLoop();
+  const origin = 'http://127.0.0.1:8124';
+  const persona = { origin, path: '/orders/', contactId: 'alex' };
+  const get = b.context.request.get;
+  fakeMirage(b, {
+    personas: { scenarios: [{ id: 'as-alex' }] },
+    onWrite: async () => ({ status: 200, body: persona }),
+  });
+  const catalogue = b.context.request.get;
+  b.context.request.get = (url, options) =>
+    new URL(url).origin === origin ? get(url, options) : catalogue(url, options);
+  tab.page.goto = async (url) => {
+    tab.page.url = () => url;
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const result = await call('scenario', { id: 'as-alex', catalogue: true });
+  assert.equal(result.contactId, 'alex');
+  const received = sessionFlow(tab.page);
+  t.mock.timers.tick(100);
+  const flow = await received;
+  assert.equal(flow.origin, origin);
+  await panel.dispose();
+  assert.ok(flow.scope, 'the scenario has a separate cancellation id');
+  assert.notEqual(flow.scope, panel.stateFor(tab.page).token);
+  assert.deepEqual(tab.page.drawn, { token: flow.scope });
+});
+
+// @test-kind contract: check a completed login even when the previous page's session answer is still in flight
+for (const timing of ['before', 'after']) {
+  test(`a stale identity-provider session answer ${timing} the return load does not hide success`, async () => {
+    const { b, tab, panel, call } = await sessionLoop();
+    assert.equal((await call('signin', { contactId: 'alex' })).navigating, true);
+    const started = Promise.withResolvers(),
+      answer = Promise.withResolvers();
+    let reads = 0;
+    b.context.request.get = async () => {
+      const signedIn = ++reads > 1;
+      if (!signedIn) {
+        started.resolve();
+        await answer.promise;
+      }
+      return {
+        ok: () => true,
+        status: () => 200,
+        json: async () => ({ signedIn, contactId: signedIn ? 'alex' : null }),
+      };
+    };
+    tab.page.url = () => 'http://127.0.0.1:8123/scripts/';
+    tab.page.emit('load');
+    await started.promise;
+    tab.page.url = () => ORIGIN + '/scripts/';
+    if (timing === 'before') {
+      answer.resolve();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    tab.page.emit('load');
+    if (timing === 'after') answer.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    const activity = panel.stateFor(tab.page).activity.filter(({ type }) => type === 'signin');
+    assert.equal(activity[0].text, 'Signed in as Alex Local');
+    assert.equal(
+      activity.some(({ failed }) => failed),
+      false,
+    );
+  });
+}
+
+// @test-kind contract: a failed read cannot establish that the visitor is anonymous
+test('a failed Mirage session read cannot confirm a sign-out', async () => {
+  const { b, tab, panel, call } = await sessionLoop();
+  const failure = async () => ({ ok: () => false, status: () => 503 });
+  b.context.request.get = async () => ({
+    ok: () => true,
+    status: () => 200,
+    json: async () => ({ signedIn: true, contactId: 'alex' }),
+  });
+  assert.equal((await call('signout')).navigating, true);
+  b.context.request.get = failure;
+  tab.page.emit('load');
+  await new Promise((resolve) => setImmediate(resolve));
+  const activity = panel.stateFor(tab.page).activity.filter(({ type }) => type === 'signin');
+  assert.equal(activity[0].failed, true);
+  assert.match(activity[0].text, /503/);
+  const unavailable = await call('signout');
+  assert.equal(unavailable.ok, false);
+  assert.match(unavailable.error, /503/);
+});
+
+// @test-kind contract: the browser's confirmation cannot revive a disposed sign-in
+test('a deferred sign-in that outlasts the panel does not report a started flow', async () => {
+  const { tab, panel, call } = await sessionLoop();
+  const started = Promise.withResolvers(),
+    answer = Promise.withResolvers();
+  const evaluate = tab.page.evaluate;
+  tab.page.evaluate = async (fn, data) => {
+    if (fn.name !== 'runSessionFlow') return evaluate(fn, data);
+    started.resolve();
+    return answer.promise;
+  };
+  const result = call('signin', { contactId: 'alex' });
+  await started.promise;
+  await panel.dispose();
+  answer.resolve(true);
+  assert.equal((await result).ok, false);
+});
+
 // @test-kind contract: a scenario sign-in that waits for the reload is dropped with its load listener when the dev loop stops
 test('a scenario sign-in waiting for the reload leaves no load listener once the dev loop stops', async () => {
   const { tab, panel, call } = await sessionLoop();
@@ -2012,7 +2289,7 @@ test('a scenario sign-in waiting for the reload leaves no load listener once the
 // @test-kind contract: a scenario sign-in starts at the page's load and at no deadline before it
 test('a scenario sign-in starts at the reload itself, however long the reload takes', async (t) => {
   const { tab, call } = await sessionLoop();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const applied = await call('scenario', { id: 'as-alex' });
   assert.deepEqual([applied.ok, applied.navigating], [true, true]);
   t.mock.timers.tick(3_600_000);
@@ -2021,6 +2298,7 @@ test('a scenario sign-in starts at the reload itself, however long the reload ta
   const flow = sessionFlow(tab.page);
   tab.page.emit('load');
   await flow;
+  assert.equal(tab.page.flows.at(-1).deadline, Date.now() + 120_000);
   assert.deepEqual(tab.page.flows.at(-1).fields, { contactId: 'alex' });
 });
 

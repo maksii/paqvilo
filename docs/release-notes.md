@@ -12,17 +12,23 @@ This patch fixes issues in 1.0.0. If you are moving from 0.9.x, read [Upgrading]
 - Applying a preset gives each new row a stored `versionnumber` that matches its ETag. Keeping an existing
   checkpoint preserves its rows, including those without a version. Back up your local changes before
   reapplying a preset, then refresh cached rows and version checkpoints. Earlier ETags derived from row
-  contents were unrelated to the sequence of writes.
+  contents were unrelated to the sequence of writes. Overlapping plug-in and request writes now get
+  distinct versions when their changes commit.
 - [Auditing](../mirage/docs/dataverse-api.md#auditing) records changes to tables from Solutions and respects
-  excluded columns. Changes made while the old version missed the events have no history to recover.
+  excluded columns. Record, association and sharing changes in a single change set share an audit transaction
+  ID. Changes made while the old version missed the events have no history to recover.
 - A partial mapping for a standard [elastic table](../mirage/docs/dataverse-api.md#elastic-tables-and-search)
   keeps its elastic limits, including 500 rows per page. Ordering by multiple columns or a lookup now fails.
-  Use one supported sort column and follow the next link.
+  Use one supported sort column and follow the next link. Tracked pages preserve distinct partitions even
+  when their names differ only by case, accents or trailing spaces. Elastic collection and saved view
+  links retain the original page size when resuming by offset.
 - Expand `roletemplateid` on a role or follow `role_template_roles` back to its roles.
 - To test retry handling for one table, add `{ table: account, answer: 429, retryAfter: 5, times: 2 }` to
   [dataverse.faults](../mirage/docs/dataverse-api.md#failures-on-request). Other tables keep answering normally.
+  After a limit changes, the retry delay accounts for both the request count and the execution time window.
 - Fixture checks report lookups to the wrong table and text that exceeds the column length. Rebuild any saved
-  field index with `schemaFieldIndex` to include these checks. Existing indexes still load.
+  field index with `schemaFieldIndex` or `fieldIndexFromMappings` to include these checks. A partial export
+  checks the constraints it declares. Existing indexes still load.
 
 ### Power Pages and administration
 
@@ -36,6 +42,14 @@ This patch fixes issues in 1.0.0. If you are moving from 0.9.x, read [Upgrading]
 - [Tracing](../mirage/docs/tracing.md) labels sends as `servicebus`, `eventhub` or `eventgrid` under `messaging`.
   Existing webhook filters still match them. Trace watch and stored queries accept the same ID prefixes.
 - A running tenant clock now reports the same offset in each organization, including previews.
+
+### Lense and Setup
+
+- Switching portals cancels a pending persona choice. Closing a tab removes its pending sign-in listeners.
+- A late page event can no longer extend an expired browser startup. Setup finishes a preview command
+  when the command exits even if another process keeps its output open.
+- Setup preserves the startup profile and explicit Dataverse port settings on restart. If you remove the
+  active profile, Setup leaves the preview running until you choose to stop it.
 
 ### Project configuration
 

@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { releaseOutputAtExit } from '../child-output.mjs';
 import { endRecordedWindowsProcess, isAlive, processIdentityAsync } from '../process-identity.mjs';
 import { endProcessTree } from '../process-tree.mjs';
 
@@ -43,6 +44,9 @@ export function runCommand(args, { cwd, limitMs = null, spawnChild = spawn, star
       clearTimeout(timer);
       resolve({ status: null, signal: null, stdout: stdout(), stderr: stderr(), ...result });
     };
+    // The limit concerns the command, even when another process inherited its output pipes.
+    child.once('exit', () => clearTimeout(timer));
+    releaseOutputAtExit(child);
     if (limitMs)
       timer = setTimeout(() => {
         // A process the command left behind can keep its output open, so only the end of the command counts now.

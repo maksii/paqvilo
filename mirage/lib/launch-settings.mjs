@@ -22,6 +22,17 @@ export function nodeHeapOption(value) {
   return nodeHeapSetting(/^\d+$/.test(value) ? Number(value) : Number.NaN, '--node-heap');
 }
 
+/** A serve receives only startup profiles. A browser-facing dev may also have a browser profile. */
+export function setupLaunchFlags(args, devTarget) {
+  const startup = !devTarget || Object.hasOwn(devTarget.mirageConfig?.profiles ?? {}, args.profile);
+  return {
+    startupProfileName: startup ? args.profile : undefined,
+    launchPortals: args.portals,
+    dataverseEnabled: args['dataverse-enabled'],
+    dataversePort: args['dataverse-port'],
+  };
+}
+
 /** Trusted commands as argument lists. They run without a shell, in the folder of the file that declares them. */
 export function preStartSetting(value, label, base = '.') {
   if (value == null) return null;

@@ -909,6 +909,8 @@ export function encodeTrackedToken({ pageNumber, table, max, last, min = 0 }) {
  */
 export function trackedRowMark(version, id, partition) {
   const parts = [version ?? '', id, partition ?? ''].map((part) => encodeURIComponent(String(part).toWellFormed()));
+  // A missing partition uses the original empty slot. An explicit empty string is a distinct partition.
+  if (partition === '') parts.push('empty');
   const text = parts.join(':').padStart(TRACKED_ROW_LENGTH);
   return BigInt(`0x01${Buffer.from(text, 'utf8').toString('hex')}`).toString();
 }
@@ -917,7 +919,9 @@ function trackedRow(digits) {
   if (digits.length <= 20) return null;
   const text = Buffer.from(BigInt(digits).toString(16).slice(1), 'hex').toString('utf8').trimStart();
   const parts = text.split(':').map(decode);
-  return parts.length === 3 && !parts.includes(null) ? { version: parts[0], id: parts[1], partition: parts[2] } : null;
+  const empty = parts.length === 4 && parts[2] === '' && parts[3] === 'empty';
+  if ((!empty && parts.length !== 3) || parts.includes(null)) return null;
+  return { version: parts[0], id: parts[1], partition: empty ? { empty: true } : parts[2] };
 }
 
 /**

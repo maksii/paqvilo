@@ -2,6 +2,7 @@
 // options of the command line stay as they were; the catalogue and the project file, each with its personal file,
 // are read again. Settings are compared, never reported: only the names of the changed ones leave this module.
 import { loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
+import { runtimeSources } from '../../lense/setup/source-profiles.mjs';
 import { loadProjectConfig } from './project-config.mjs';
 
 // Settings of the launcher alone: a running runtime does not depend on them.
@@ -24,7 +25,7 @@ function settingsOf(values) {
   );
 }
 
-function catalogueSettings({ args, cwd, site }) {
+function catalogueSettings({ args, cwd, site, selection }) {
   const catalogue = loadCatalogue({
     config: args.config,
     repo: args.repo,
@@ -34,17 +35,43 @@ function catalogueSettings({ args, cwd, site }) {
   });
   const entry = catalogue.sites[site];
   if (!entry) throw new Error('The started site is no longer configured.');
-  const mirage = resolveMirageConfig(entry.mirage, {
-    analysis: entry.analysis,
-    configDir: catalogue.configDir,
-    sourceRoot: catalogue.sourceRoot,
-    ...(entry.sourceDir ? { sourceDir: entry.sourceDir } : {}),
-  });
-  const profile = args.profile ? mirage.profiles?.[args.profile] : undefined;
+  if (args.profile && !Object.hasOwn(entry.mirage?.profiles ?? {}, args.profile))
+    throw new Error('The started profile is no longer configured.');
+  return {
+    ...siteSettings(catalogue, site, args.profile, selection),
+    ...organizationSettings(catalogue, site, args.profile),
+  };
+}
+
+// A single runtime owns every portal of its shared organization. Setup and status must compare the same siblings.
+export function organizationSettings(catalogue, site, profileName) {
+  const organization = catalogue.sites[site].organization;
+  if (!organization) return {};
+  const siblings = organization.portals
+    .filter((name) => name !== site)
+    .map((name) => siteSettings(catalogue, name, profileName));
+  return settingsOf({ organization: { ...organization, siblings } });
+}
+
+function siteSettings(catalogue, name, profileName, selection) {
+  const entry = catalogue.sites[name];
+  const resolved = entry.sourceProfiles ? runtimeSources(catalogue, name, selection) : null;
+  const mirage =
+    resolved?.mirage ??
+    resolveMirageConfig(entry.mirage, {
+      analysis: entry.analysis,
+      configDir: catalogue.configDir,
+      sourceRoot: catalogue.sourceRoot,
+      ...(entry.sourceDir ? { sourceDir: entry.sourceDir } : {}),
+    });
+  const profile = profileName ? mirage.profiles?.[profileName] : undefined;
   const { preStart, startupTimeout, ...startupProfile } = profile ?? {}; // NOSONAR: launcher settings are left out
   return settingsOf({
     ...mirage,
-    source: entry.sourceDir,
+    // The resolved profile already carries the services it inherits or replaces.
+    companionServices: profile ? undefined : mirage.companionServices,
+    source: resolved?.site.sourceDir ?? entry.sourceDir,
+    sourceProfile: resolved?.sourceSelection?.name,
     startupProfile: profile ? startupProfile : undefined,
   });
 }
@@ -57,9 +84,9 @@ async function projectSettingsOf(args) {
 }
 
 // The files a start reads, each read on its own.
-function configurationReaders({ args, cwd, site }) {
+function configurationReaders({ args, cwd, site, selection }) {
   return [
-    ...(site ? [() => catalogueSettings({ args, cwd, site })] : []),
+    ...(site ? [() => catalogueSettings({ args, cwd, site, selection })] : []),
     ...(args.project ? [() => projectSettingsOf(args)] : []),
   ];
 }
@@ -84,12 +111,18 @@ async function changesSince(started) {
 /**
  * The check of one start: resolves to `{ changed, settings }`, and to `loadable: false` when the files can no longer be
  * read (a restart would be refused). Null when the start read no configuration file.
- * @param {{ args: Record<string, any>, cwd: string, site?: string|null }} options
+ * @param {{ args: Record<string, any>, cwd: string, site?: string|null, selection?: Record<string, any> }} options
  */
-export async function watchConfiguration({ args, cwd, site = null }) {
+export async function watchConfiguration({ args, cwd, site = null, selection }) {
   const started = [];
+  const sources = selection ?? {
+    env: args.env,
+    explicitSourceProfile: args['source-profile'],
+    explicitSource: args.source,
+    customOrigin: Boolean(args.origin),
+  };
   // The arguments as typed at start: the command changes them later.
-  for (const read of configurationReaders({ args: { ...args }, cwd, site })) {
+  for (const read of configurationReaders({ args: { ...args }, cwd, site, selection: sources })) {
     try {
       started.push({ read, settings: await read() });
     } catch {

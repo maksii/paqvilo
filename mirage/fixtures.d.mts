@@ -133,7 +133,7 @@ export interface SchemaViolation {
   /** ID of the first of these rows, or null when it has none. */
   sample: string | null;
 }
-/** Unknown columns, invalid choices or lookup targets and text that exceeds its maximum length. */
+/** Check declared targets and lengths. Only complete schemas can rule out unknown columns and choices. */
 export function schemaViolations(
   tables: Rows,
   index: SchemaFieldIndex,

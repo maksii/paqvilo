@@ -35,6 +35,78 @@ test('startup deadline names the blocked phase and disposes late browser ownersh
   assert.equal(disposed, 1);
 });
 
+test('late progress before a delayed timer cannot revive a disposed startup connection', async (t) => {
+  for (const progress of ['phase', 'request']) {
+    const clock = manualClock();
+    let now = 0;
+    clock.Date.now = () => now;
+    const deadline = startupDeadline(1000, { clock });
+    t.after(() => deadline.close());
+    deadline.phase('browser attachment');
+    const page = new EventEmitter();
+    deadline.watchPage(page);
+    const connection = Promise.withResolvers();
+    const closed = [];
+    const waiting = deadline.wait(connection.promise, (value) => closed.push(value));
+    // Synchronous work keeps the timer from firing. A phase or page event can arrive between
+    // resolution of the connection and resumption of the caller awaiting it.
+    now = 1001;
+    if (progress === 'phase') deadline.phase('navigation');
+    connection.resolve('browser');
+    if (progress === 'request') queueMicrotask(() => page.emit('request'));
+    await assert.rejects(waiting, { code: 'startup_timeout', guard: 'silence', phase: 'browser attachment' });
+    await deadline.settled();
+    assert.deepEqual(closed, ['browser']);
+    assert.equal(clock.armed, 0);
+    assert.equal(page.listenerCount('request'), 0);
+  }
+});
+
+for (const code of ['startup_cancelled', 'startup_timeout']) {
+  test(`an operation rejecting on abort preserves the startup reason ${code}`, async (t) => {
+    const clock = manualClock();
+    const deadline = startupDeadline(1000, { clock });
+    t.after(() => deadline.close());
+    deadline.phase('page navigation');
+    const navigation = Promise.withResolvers();
+    deadline.signal.addEventListener('abort', () => navigation.reject(new Error('Navigation interrupted')), {
+      once: true,
+    });
+    const waiting = deadline.wait(navigation.promise);
+    if (code === 'startup_cancelled') deadline.abort();
+    else clock.expire(1000);
+    await assert.rejects(waiting, (error) => error === deadline.signal.reason && error.code === code);
+    await assert.rejects(navigation.promise, /Navigation interrupted/);
+    assert.equal(deadline.signal.reason.phase, 'page navigation');
+    assert.equal(clock.armed, 0);
+  });
+
+  test(`a failed browser cleanup preserves ${code} on either side of connection readiness`, async (t) => {
+    for (const readyFirst of [false, true]) {
+      const clock = manualClock();
+      const deadline = startupDeadline(1000, { clock });
+      t.after(() => deadline.close());
+      deadline.phase('browser attachment');
+      const connection = Promise.withResolvers();
+      const closed = [];
+      const waiting = deadline.wait(connection.promise, (value) => {
+        closed.push(value);
+        throw new Error('Already closed');
+      });
+      const stop = code === 'startup_cancelled' ? deadline.abort : () => clock.expire(1000);
+      if (!readyFirst) stop();
+      connection.resolve('browser');
+      // Stop after the connection wins the race, before its caller resumes and takes ownership.
+      if (readyFirst) queueMicrotask(stop);
+      await assert.rejects(waiting, (error) => error === deadline.signal.reason && error.code === code);
+      await deadline.settled();
+      assert.equal(deadline.signal.reason.phase, 'browser attachment');
+      assert.deepEqual(closed, ['browser']);
+      assert.equal(clock.armed, 0);
+    }
+  });
+}
+
 test('silence budget restarts at each phase and ends independently of session lifetime', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const deadline = startupDeadline(1000);

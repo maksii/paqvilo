@@ -431,10 +431,13 @@ function panelBrowserImpl(data) {
       if (lifetime.signal.aborted) return { ok: false, error: 'the dev loop has stopped' };
       const controller = new AbortController();
       let timedOut = false;
+      const budget = 120_000;
+      // Mirage can freeze the portal's Date. Session requests use the same clock as browser timers.
+      const deadline = Math.floor(performance.timeOrigin + performance.now()) + budget;
       const timeout = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, 120_000);
+      }, budget);
       const stop = () => controller.abort();
       lifetime.signal.addEventListener('abort', stop, { once: true });
       try {
@@ -460,7 +463,11 @@ function panelBrowserImpl(data) {
         }
         return await nativeFetch('/__paqvilo/api/' + name, {
           method: 'POST',
-          headers: { 'content-type': 'application/json', 'x-paqvilo-token': S.d.token },
+          headers: {
+            'content-type': 'application/json',
+            'x-paqvilo-token': S.d.token,
+            ...(['signin', 'signout', 'scenario'].includes(name) ? { 'x-paqvilo-deadline': String(deadline) } : {}),
+          },
           body: JSON.stringify(body ?? {}),
           signal: controller.signal,
         }).then((r) => r.json());
