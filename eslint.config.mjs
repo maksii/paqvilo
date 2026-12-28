@@ -8,6 +8,7 @@ import defaultImport from 'eslint-plugin-import-x/rules/default';
 import { meta as importMeta } from 'eslint-plugin-import-x/meta';
 import { createNodeResolver } from 'eslint-plugin-import-x/node-resolver';
 import node from 'eslint-plugin-n';
+import unicorn from 'eslint-plugin-unicorn';
 import prettier from 'eslint-config-prettier';
 import tseslint from 'typescript-eslint';
 
@@ -147,6 +148,12 @@ export default [
         { patterns: [{ group: ['node:*'], message: 'Browser modules must not depend on Node built-ins.' }] },
       ],
     },
+  },
+  {
+    // Catch Sonar S7727 when Prism passes connection and file projectors to array methods.
+    files: ['prism/ui/**/*.mjs'],
+    plugins: { unicorn },
+    rules: { 'unicorn/no-array-callback-reference': 'error' },
   },
   {
     files: ['bin/**/*.mjs', 'docker/**/*.mjs', 'scripts/**/*.mjs', '.github/scripts/**/*.mjs'],

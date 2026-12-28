@@ -1,7 +1,7 @@
 // The tool host for Prism's own workbench: Refract methods go through Prism's /api/refract/rpc facade, connections
 // come from Prism's connection manager, and dialogs use Prism's UI.
 import { HostError } from '../tools/host-contract.mjs';
-import { toolConnection } from '../tools/connection-shape.mjs';
+import { toolConnection, toolConnections } from '../tools/connection-shape.mjs';
 
 /** Prism's JSON API client: same-origin, CSRF-protected, errors as HostError. */
 export function prismApi(csrf) {
@@ -87,7 +87,7 @@ export function prismHost({
     },
     connections: {
       active: () => toolConnection(getConnection()),
-      list: async () => connections().map(toolConnection),
+      list: async () => toolConnections(connections()),
       onChange: onConnectionChange,
     },
     ui,

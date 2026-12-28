@@ -2,7 +2,7 @@
 // page lives in views/; this module owns the state they share.
 import { prismApi, prismHost } from './adapters/prism-host.mjs';
 import { featuredTool } from './tools/catalogue.mjs';
-import { ENVIRONMENT_LABELS, toolConnection } from './tools/connection-shape.mjs';
+import { ENVIRONMENT_LABELS, toolConnections } from './tools/connection-shape.mjs';
 import { mountOriginalTool } from './tools/original-tool.mjs';
 import { h } from './tools/dom.mjs';
 import { loadRefractKit } from './tools/kit.mjs';
@@ -168,8 +168,8 @@ async function loadConnections() {
   const connections = await api('GET', '/api/prism/connections');
   if (sequence < appliedConnections) return state.connections;
   appliedConnections = sequence;
-  const choices = connections.map(toolConnection);
-  const changed = JSON.stringify(choices) !== JSON.stringify(state.connections.map(toolConnection));
+  const choices = toolConnections(connections);
+  const changed = JSON.stringify(choices) !== JSON.stringify(toolConnections(state.connections));
   state.connections = connections;
   if (changed) for (const tab of state.tabs) tab.controller?.syncConnections(choices);
   renderChrome();
@@ -659,7 +659,7 @@ async function openTool(packageId, { attach = null, connection: chosen = null, r
       } finally {
         tab.controller.destroy();
       }
-    } else tab.controller.syncConnections(state.connections.map(toolConnection));
+    } else tab.controller.syncConnections(toolConnections(state.connections));
     void loadInstalled().catch(failed);
     return state.tabs.includes(tab) && tab.controller.ready;
   } catch (error) {

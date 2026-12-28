@@ -584,7 +584,7 @@ export async function mountOriginalTool(
     const requested = (shell?.externalNavigation ?? []).filter((entry) => entry.sequence > lastNavigation);
     if (requested.length) {
       lastNavigation = requested.at(-1).sequence;
-      navigation = requested.map(navigationAction).filter(Boolean);
+      navigation = requested.map((request) => navigationAction(request)).filter(Boolean);
     }
     items.push(...navigation);
     if (commands.duplicate && data?.duplicateRequested)
@@ -647,7 +647,7 @@ export async function mountOriginalTool(
     const request = ++filesRequest;
     const list = await call('refract/sessions/files', { sessionId }).catch(() => null);
     if (destroyed || request !== filesRequest || !Array.isArray(list)) return;
-    const previous = new Set(savedFiles.map(fileKey));
+    const previous = new Set(savedFiles.map((file) => fileKey(file)));
     const added = list.filter((file) => !previous.has(fileKey(file)));
     if (!added.length && list.length === savedFiles.length) return;
     savedFiles = list;
@@ -779,7 +779,7 @@ export async function mountOriginalTool(
     retireView();
     showAlert(text, { tone: 'ok' });
     // Save dialogs can create exports during graceful close. Their lifetime exceeds that of the tab.
-    const before = new Set(savedFiles.map(fileKey));
+    const before = new Set(savedFiles.map((file) => fileKey(file)));
     await refreshFiles();
     if (destroyed || !savedFiles.some((file) => !before.has(fileKey(file)))) return;
     const dialog = h(

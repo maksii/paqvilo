@@ -6,7 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { BROKER_KEY_VARIABLE, ConnectionStore, refractProfile, upstreamTokenEndpoint } from '../prism/connections.mjs';
-import { fromPptbConnection, isProtected, toolConnection } from '../prism/ui/tools/connection-shape.mjs';
+import {
+  fromPptbConnection,
+  isProtected,
+  toolConnection,
+  toolConnections,
+} from '../prism/ui/tools/connection-shape.mjs';
 
 const TENANT = '0e1ee9bd-e8df-5175-83f1-85d3a33efc4d';
 const CLIENT = '11111111-1111-1111-1111-111111111111';
@@ -197,6 +202,11 @@ test('tool views see identity and environment only; a PPTB connection maps onto 
     'url',
   ]);
   assert.equal(tool.refractConnectionId, 'r1');
+  const profiles = [
+    { ...created, refract: { connectionId: 'r1' } },
+    { ...created, id: 'second', refract: { connectionId: 'r2' } },
+  ];
+  assert.deepEqual(toolConnections(profiles), [tool, { ...tool, id: 'second', refractConnectionId: 'r2' }]);
   const pptb = fromPptbConnection({
     id: 'p1',
     name: 'Contoso',

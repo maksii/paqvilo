@@ -29,6 +29,8 @@ export function toolConnection(connection) {
   };
 }
 
+export const toolConnections = (connections) => connections.map((connection) => toolConnection(connection));
+
 /** A PPTB tool-safe connection as the tool connection a Prism view expects; Refract binding is resolved separately. */
 export function fromPptbConnection(connection) {
   if (!connection) return null;

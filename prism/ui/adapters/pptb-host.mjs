@@ -69,7 +69,7 @@ export async function pptbHost({
 
   // PPTB never hands a tool its tokens. Match the available slots to existing Refract profiles by organization URL.
   async function bind(connections) {
-    const tools = connections.map(fromPptbConnection).filter(Boolean);
+    const tools = connections.map((connection) => fromPptbConnection(connection)).filter(Boolean);
     if (!tools.length) return [];
     const profiles = await worker.request('refract/connections/list', {});
     return tools.map((tool) => {
