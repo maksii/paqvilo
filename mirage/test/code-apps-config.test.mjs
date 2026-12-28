@@ -279,6 +279,32 @@ test('binding diagnostics recognize connector-id fallback when reference key dif
   assert.deepEqual(config.diagnostics, []);
 });
 
+test('a messaging connector without a binding is reported only for the actions that need one', async (t) => {
+  const root = await tempDir(t);
+  const id = (connector) => ({ id: '/providers/Microsoft.PowerApps/apis/' + connector });
+  await fs.writeFile(
+    path.join(root, 'power.config.json'),
+    JSON.stringify({
+      connectionReferences: { chat: id('shared_teams'), mail: id('shared_sendmail'), other: id('x_invented') },
+    }),
+  );
+  const unbound = (bindings) =>
+    readCodeAppConfig(root, 'power.config.json', { bindings }).diagnostics.map(({ code, message }) => {
+      assert.equal(code, 'CODEAPP_CONNECTION_UNBOUND');
+      return [message.match(/'(.+?)'/)[1], /Only its actions that just send work without one/.test(message)];
+    });
+  assert.deepEqual(unbound({}), [
+    ['chat', true],
+    ['other', false],
+  ]);
+  // An entry that does not fit decides, so not even sending works.
+  assert.deepEqual(unbound({ chat: { connector: 'x_other' }, mail: { connector: 'x_other' }, other: {} }), [
+    ['chat', false],
+    ['mail', false],
+  ]);
+  assert.deepEqual(unbound({ shared_teams: { provider: 'outbox' }, other: {} }), []);
+});
+
 // @test-kind security: inherited __proto__ properties cannot stand in for an explicitly configured connection binding.
 test('inherited binding properties do not satisfy a declared connection reference', async (t) => {
   const root = await tempDir(t);

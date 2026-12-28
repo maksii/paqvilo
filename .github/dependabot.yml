@@ -15,11 +15,8 @@ updates:
       - /
       - /mirage
       - /examples/company-operations
+      - /examples/implicit-grant/functions
       - /examples/project
-      - /examples/project/components/pcf-dataset-control
-      - /examples/project/components/pcf-field-control
-      - /examples/project/components/pcf-field-types
-      - /examples/project/components/pcf-web-api-control
       - /mirage/test-sdk/tds
       - /mirage/test-sdk/dynamics-web-api
       - /mirage/test-sdk/cert-auth
@@ -41,9 +38,43 @@ updates:
       tooling:
         patterns: ['*']
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directories:
+      - /examples/project/components/pcf-dataset-control
+      - /examples/project/components/pcf-field-control
+      - /examples/project/components/pcf-field-types
+      - /examples/project/components/pcf-web-api-control
+    target-branch: main
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    # Check these major versions together when pcf-scripts expands its peer ranges.
+    ignore:
+      - dependency-name: eslint
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@eslint/js'
+        update-types: ['version-update:semver-major']
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+    groups:
+      pcf-tooling:
+        patterns: ['*']
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    ignore:
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
   - package-ecosystem: nuget
     directories:
+      - /mirage/test-sdk/azure-clients/Gate
       - /mirage/test-sdk/cert-auth/Gate
+      - /mirage/test-sdk/functions-worker/App
       - /mirage/test-sdk/serviceclient/Gate
       - /mirage/test-sdk/webapi-samples/Gate
       - /examples/project/components/DataversePlugins

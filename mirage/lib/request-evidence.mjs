@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { sameSendReceipt } from './intentional-abort.mjs';
 const SCRIPT_OR_STYLE_TYPES = new Set([
@@ -265,8 +266,18 @@ export function reconcileSupersededRead(
     frameEvents = [],
     currentFrames = [],
     sharedHostClock = false,
+    ...unknown
   } = requiredArgument('reconcileSupersededRead(request, options)', 'an options object with cdpRecords'),
 ) {
+  assertKnownOptions('reconcileSupersededRead(request, options)', unknown, [
+    'cdpRecords',
+    'audit',
+    'origin',
+    'identity',
+    'frameEvents',
+    'currentFrames',
+    'sharedHostClock',
+  ]);
   if (!['GET', 'HEAD'].includes(request.method) || request.completedAt || request.failure || request.stream)
     return null;
   let parsed;

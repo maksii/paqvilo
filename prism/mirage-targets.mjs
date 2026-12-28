@@ -5,7 +5,14 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const loopback = (value) => {
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) ? url : null;
+    return url.protocol === 'http:' &&
+      LOOPBACK_HOSTS.has(url.hostname) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+      ? url
+      : null;
   } catch {
     return null;
   }
@@ -38,22 +45,31 @@ async function adminJson(adminUrl, route, { method = 'GET', body, csrf, signal }
   return value;
 }
 
+function matchesState(status, expected) {
+  if (!expected) return true;
+  const actual = status?.stateFile;
+  return typeof actual === 'string' && path.isAbsolute(actual) && path.relative(expected, actual) === '';
+}
+
 // Mirage's administration listener issues a CSRF token to a client without Origin (`requestShutdown` in
 // lense/commands/mirage.mjs uses the same exchange).
-async function csrfToken(adminUrl, signal) {
-  const state = await adminJson(adminUrl, 'state?summary=1', { signal });
+async function csrfToken(adminUrl, signal, stateFile) {
+  const state = await adminJson(adminUrl, 'status', { signal });
+  if (!matchesState(state, stateFile))
+    throw prismError('Another Mirage organization is using this address.', 'mirage_state_changed', 409);
   if (typeof state?.csrf !== 'string' || !state.csrf)
     throw prismError('Mirage administration did not issue a CSRF token.', 'mirage_admin_refused', 502);
   return state.csrf;
 }
 
 /** The Dataverse API a Mirage administration origin reports, or null when the runtime does not serve it. */
-export async function mirageDataverse(adminUrl, { signal } = {}) {
+export async function mirageDataverse(adminUrl, { signal, stateFile } = {}) {
   if (!loopback(adminUrl))
     throw prismError('Mirage administration must be on a loopback origin.', 'invalid_connection', 400);
-  // The state summary carries the same Dataverse status as GET api/dataverse without spending its once-shown
-  // managed identity header, which belongs to the person reading the administration page.
-  const state = await adminJson(adminUrl, 'state?summary=1', { signal });
+  // Both hosts publish stateFile, csrf and dataverse together on /status. The Power Pages state summary lacks
+  // stateFile and /dataverse would spend the once-shown managed identity header intended for the administrator.
+  const state = await adminJson(adminUrl, 'status', { signal });
+  if (!matchesState(state, stateFile)) return null;
   const value = state?.dataverse ?? null;
   if (!value?.enabled || !loopback(value.origin)) return null;
   return {
@@ -62,6 +78,10 @@ export async function mirageDataverse(adminUrl, { signal } = {}) {
     organizationId: value.organizationId ?? null,
     uniqueName: value.uniqueName ?? null,
     version: value.version ?? null,
+    // A linked organization has no local token endpoint. Only suggest issuers on this computer.
+    ...(Array.isArray(value.trustedAuthority) && {
+      trustedAuthority: value.trustedAuthority.filter((issuer) => loopback(issuer)?.origin === issuer),
+    }),
   };
 }
 
@@ -79,18 +99,20 @@ export async function listMirageTargets({ directories = [process.cwd()], signal 
       signal,
     }).catch(() => []);
     for (const session of sessions) {
-      if (!session.adminUrl || !loopback(session.adminUrl) || seen.has(session.adminUrl)) continue;
+      if (session.stopping || !session.adminUrl || !loopback(session.adminUrl) || seen.has(session.adminUrl)) continue;
       seen.add(session.adminUrl);
-      const dataverse = await mirageDataverse(session.adminUrl, { signal }).catch(() => null);
+      const stateFile = typeof session.stateFile === 'string' ? session.stateFile : null;
+      const dataverse = await mirageDataverse(session.adminUrl, { signal, stateFile }).catch(() => null);
       targets.push({
         key: session.adminUrl,
         pid: session.pid,
         site: session.id ?? null,
         runtime: session.runtime ?? null,
-        url: session.url ?? null,
+        url: loopback(session.url)?.href ?? null,
         adminUrl: session.adminUrl,
-        stateFile: session.stateFile ?? null,
-        project: session.project ?? null,
+        stateFile,
+        projectFolder: directory,
+        project: typeof session.project === 'string' ? session.project : null,
         dataverse,
       });
     }
@@ -99,16 +121,19 @@ export async function listMirageTargets({ directories = [process.cwd()], signal 
 }
 
 /** Registers a confidential application in a running Mirage organization; returns its id and one-time secret. */
-export async function registerMirageApplication(adminUrl, { displayName = 'Paqvilo Prism', roles, signal } = {}) {
-  const csrf = await csrfToken(adminUrl, signal);
+export async function registerMirageApplication(
+  adminUrl,
+  { displayName = 'Paqvilo Prism', roles, signal, stateFile } = {},
+) {
+  const csrf = await csrfToken(adminUrl, signal, stateFile);
   const created = await adminJson(adminUrl, 'dataverse/applications', {
     method: 'POST',
     csrf,
     signal,
     body: { displayName, roles: roles ?? ['System Administrator'] },
   });
-  // The creation answer carries the secret but not its id; an unchanged edit returns the registration with the id,
-  // so Prism can delete this secret when it stops.
+  if (created.secretId) return { appId: created.appId, secret: created.secret, secretId: created.secretId };
+  // Older runtimes only return the id on a subsequent edit.
   const registration = await adminJson(adminUrl, `dataverse/applications/${encodeURIComponent(created.appId)}`, {
     method: 'PATCH',
     csrf,
@@ -116,12 +141,22 @@ export async function registerMirageApplication(adminUrl, { displayName = 'Paqvi
     body: { displayName },
   }).catch(() => null);
   const secrets = registration?.secrets ?? [];
-  return { appId: created.appId, secret: created.secret, secretId: secrets.length === 1 ? secrets[0].id : null };
+  if (secrets.length !== 1 || !secrets[0].id) {
+    await undoMirageRegistration(adminUrl, created.appId, stateFile);
+    throw prismError('Mirage did not identify the new application secret.', 'mirage_admin_refused', 502);
+  }
+  return { appId: created.appId, secret: created.secret, secretId: secrets[0].id };
+}
+
+/** Roll back only the registration created by a failed connection attempt. */
+export async function undoMirageRegistration(adminUrl, appId, stateFile) {
+  const csrf = await csrfToken(adminUrl, undefined, stateFile);
+  await adminJson(adminUrl, `dataverse/applications/${encodeURIComponent(appId)}`, { method: 'DELETE', csrf });
 }
 
 /** Adds a secret to an existing Mirage application, for a Prism run that lost the previous one. */
-export async function issueMirageSecret(adminUrl, appId, { signal } = {}) {
-  const csrf = await csrfToken(adminUrl, signal);
+export async function issueMirageSecret(adminUrl, appId, { signal, stateFile } = {}) {
+  const csrf = await csrfToken(adminUrl, signal, stateFile);
   const issued = await adminJson(adminUrl, `dataverse/applications/${encodeURIComponent(appId)}/secrets`, {
     method: 'POST',
     csrf,
@@ -132,10 +167,10 @@ export async function issueMirageSecret(adminUrl, appId, { signal } = {}) {
 }
 
 /** Deletes a secret Prism issued; a runtime that is gone or already forgot it is not an error. */
-export async function revokeMirageSecret(adminUrl, appId, secretId, { signal } = {}) {
+export async function revokeMirageSecret(adminUrl, appId, secretId, { signal, stateFile } = {}) {
   if (!secretId) return false;
   try {
-    const csrf = await csrfToken(adminUrl, signal);
+    const csrf = await csrfToken(adminUrl, signal, stateFile);
     await adminJson(
       adminUrl,
       `dataverse/applications/${encodeURIComponent(appId)}/secrets/${encodeURIComponent(secretId)}`,

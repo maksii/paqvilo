@@ -87,6 +87,8 @@ test('ONE trace holds every hop with exactly the expected parent at each', () =>
                 // slot names them.
                 leaf('render-template snippet Browser Title Suffix'),
                 leaf('render-template snippet Head/Bottom'),
+                // The site's Tracking Code snippet renders on every page (Learn power-pages/go-live/telemetry-monitoring).
+                leaf('render-template snippet Tracking Code'),
                 [
                   'render-template webtemplate Order',
                   [['render-template webtemplate Order detail', [leaf('read liquid-fetchxml x_order')]]],
@@ -372,7 +374,7 @@ test('query filters find the trace by entity, actor, session, kind, module, erro
     action: 1,
     secret: 1,
     render: 1,
-    'render-template': 4,
+    'render-template': 5,
     read: 1,
     store: 1,
   });

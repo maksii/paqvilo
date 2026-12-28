@@ -7,6 +7,7 @@ import {
   mirageDataverse,
   registerMirageApplication,
   revokeMirageSecret,
+  undoMirageRegistration,
 } from './mirage-targets.mjs';
 import { prismError, readJson, writeJson } from './state.mjs';
 
@@ -14,6 +15,22 @@ const INTERACTIVE = new Set(['browser', 'device-code']);
 const BROKERED = new Set(['mirage-application', 'client-secret']);
 const POLL_MS = 5_000;
 const CHECK_TIMEOUT_MS = 20_000;
+
+function sharedRegistration(dataverse, auth) {
+  return (
+    auth?.type === 'client-secret' &&
+    auth.tenantId === dataverse.tenantId &&
+    dataverse.trustedAuthority?.some((origin) => auth.authority === `${origin}/${dataverse.tenantId}`)
+  );
+}
+
+function sharedRegistrationRequired() {
+  return prismError(
+    'This Mirage organization uses another runtime for sign-in. Refresh the list and connect with an app registered in both runtimes.',
+    'mirage_shared_registration_required',
+    409,
+  );
+}
 
 /** The project folder a Mirage state or discovery file belongs to: the folder that holds its `.paqvilo`. */
 function projectFolderOf(file) {
@@ -51,7 +68,14 @@ function explainFailure(error, connection) {
   // Refract reports an authority that does not answer (Prism's broker relays it as 502) as a failed token request;
   // the status says which it was.
   const unreachable =
-    ['network_error', 'oauth_token_unreachable', 'oauth_authority_timeout', 'refract_timeout'].includes(code) ||
+    [
+      'network_error',
+      'organization_unreachable',
+      'organization_timeout',
+      'oauth_token_unreachable',
+      'oauth_authority_timeout',
+      'refract_timeout',
+    ].includes(code) ||
     (code === 'oauth_token_request_failed' &&
       (Number(error?.status) >= 500 || /HTTP 5\d\d/.test(error?.message ?? '')));
   if (unreachable)
@@ -88,15 +112,22 @@ export function connectionService({
 }) {
   const health = new Map();
   const locks = new Map();
+  const shutdown = new AbortController();
+  const { signal } = shutdown;
   // One change at a time per connection: a check, a poll, an edit and a removal never interleave, so a connection gets
   // exactly one Refract profile and one issued secret.
-  function locked(id, operation) {
-    const run = (locks.get(id) ?? Promise.resolve()).then(operation, operation);
-    locks.set(
-      id,
-      run.catch(() => {}),
-    );
-    return run;
+  async function locked(id, operation) {
+    const run = (locks.get(id) ?? Promise.resolve()).then(() => {
+      signal.throwIfAborted();
+      return operation();
+    });
+    const settled = run.catch(() => {});
+    locks.set(id, settled);
+    try {
+      return await run;
+    } finally {
+      if (locks.get(id) === settled) locks.delete(id);
+    }
   }
   const watchFile = path.join(paths.root, 'watch.json');
   let targetsCache = [];
@@ -105,10 +136,17 @@ export function connectionService({
 
   const setHealth = (id, value) => health.set(id, { checkedAt: new Date().toISOString(), ...value });
 
+  async function fixedFolders() {
+    // --state and project.stateFile can place the file outside the folder where Mirage announces itself.
+    const connected = (await store.list())
+      .map((item) => item.mirage?.projectFolder ?? projectFolderOf(item.mirage?.stateFile))
+      .filter(Boolean);
+    return [...new Set([...directories, ...connected].map((item) => path.resolve(item)))];
+  }
+
   async function folders() {
     const saved = (await readJson(watchFile, { folders: [] })).folders ?? [];
-    const connected = (await store.list()).map((item) => projectFolderOf(item.mirage?.stateFile)).filter(Boolean);
-    return [...new Set([...directories, ...saved, ...connected].map((item) => path.resolve(item)))];
+    return [...new Set([...(await fixedFolders()), ...saved])];
   }
 
   async function addFolder(folder) {
@@ -123,41 +161,87 @@ export function connectionService({
   }
 
   async function removeFolder(folder) {
+    if (typeof folder !== 'string' || !folder.trim()) throw prismError('Enter a folder.', 'invalid_folder', 400);
     const saved = (await readJson(watchFile, { folders: [] })).folders ?? [];
     await writeJson(watchFile, { folders: saved.filter((item) => item !== path.resolve(folder)) });
+    await poll();
     return folders();
   }
 
-  async function sync(connection) {
+  async function removeProfile(id) {
+    await client.connections.remove(id, { signal }).catch((error) => {
+      if (error.code !== 'connection_not_found') throw error;
+    });
+  }
+
+  async function syncProfile(connection, replace = false) {
     const profile = refractProfile(connection, { brokerOrigin });
     const id = connection.refract?.connectionId;
-    if (id) {
+    if (id && !replace) {
       try {
-        await client.connections.update(id, profile);
-        return connection;
+        await client.connections.update(id, profile, { signal });
+        return id;
       } catch (error) {
         if (error.code !== 'connection_not_found') throw error;
       }
     }
-    return store.annotate(connection.id, { refractConnectionId: (await client.connections.create(profile)).id });
+    const created = await client.connections.create(profile, { signal });
+    if (id && replace) {
+      try {
+        await removeProfile(id);
+      } catch (error) {
+        await client.connections.remove(created.id).catch(() => {});
+        throw error;
+      }
+    }
+    return created.id;
   }
 
-  /** The running target for a Mirage connection: same identity first, then the same administration address. */
+  async function sync(connection) {
+    const id = await syncProfile(connection);
+    if (id === connection.refract?.connectionId) return connection;
+    try {
+      return await store.annotate(connection.id, { refractConnectionId: id });
+    } catch (error) {
+      await client.connections.remove(id).catch(() => {});
+      throw error;
+    }
+  }
+
+  /** A known state file takes precedence even if another runtime reuses the old listener. */
   function targetFor(connection, targets = targetsCache) {
     const key = runtimeKey(connection.mirage);
     return (
-      targets.find((target) => target.dataverse && runtimeKey(target) === key) ??
-      targets.find((target) => target.dataverse && target.adminUrl === connection.mirage?.adminUrl) ??
-      null
+      targets.find(
+        (target) =>
+          target.dataverse &&
+          (connection.mirage?.stateFile ? runtimeKey(target) === key : target.adminUrl === connection.mirage?.adminUrl),
+      ) ?? null
     );
   }
 
+  async function probe(connection) {
+    const { adminUrl, stateFile } = connection.mirage;
+    if (targetsCache.some((target) => target.adminUrl === adminUrl)) return null;
+    return mirageDataverse(adminUrl, { stateFile }).catch(() => null);
+  }
+
+  async function retire(id, adminUrl) {
+    const held = vault.get(id);
+    if (!held) return;
+    vault.delete(id);
+    await revokeMirageSecret(adminUrl ?? held.adminUrl, held.appId, held.secretId, { stateFile: held.stateFile });
+  }
+
   // Follows a Mirage connection to where its runtime runs now and holds a secret for this run.
-  async function attach(connection, targets = targetsCache) {
+  async function attach(connection, { reconnect = false } = {}) {
     if (connection.kind !== 'mirage' || !connection.mirage?.adminUrl) return connection;
-    const target = targetFor(connection, targets);
+    const target = targetFor(connection);
     const adminUrl = target?.adminUrl ?? connection.mirage.adminUrl;
-    const dataverse = target?.dataverse ?? (await mirageDataverse(adminUrl).catch(() => null));
+    const { stateFile } = connection.mirage;
+    const dataverse = target
+      ? await mirageDataverse(adminUrl, { stateFile }).catch(() => null)
+      : await probe(connection);
     if (!dataverse) {
       setHealth(connection.id, {
         state: 'offline',
@@ -165,42 +249,70 @@ export function connectionService({
       });
       return connection;
     }
-    if (health.get(connection.id)?.state === 'offline') health.delete(connection.id);
+    if (dataverse.trustedAuthority && !sharedRegistration(dataverse, connection.auth)) {
+      const error = sharedRegistrationRequired();
+      setHealth(connection.id, { state: 'error', code: error.code, message: error.message });
+      throw error;
+    }
+    const resumed = health.get(connection.id)?.state === 'offline';
+    if (resumed) health.delete(connection.id);
     let current = connection;
-    if (dataverse.origin !== current.url || adminUrl !== current.mirage.adminUrl) {
-      if (vault.get(current.id)?.adminUrl !== adminUrl) vault.delete(current.id);
-      current = await store.annotate(current.id, { url: dataverse.origin, mirage: { adminUrl } });
-      log(`${current.name} moved to ${dataverse.origin}.`);
+    const moved = dataverse.origin !== current.url || adminUrl !== current.mirage.adminUrl;
+    if (moved || resumed || reconnect) {
+      // The persisted app moved with its state file. Retire the old secret at the matched listener.
+      await retire(current.id, adminUrl);
+      current = await store.annotate(current.id, { url: dataverse.origin, mirage: { adminUrl }, rotateBroker: true });
+      if (moved) log(`${current.name} moved to ${dataverse.origin}.`);
     }
-    if (current.auth.type === 'mirage-application' && !vault.get(current.id)) {
-      let issued = await issueMirageSecret(adminUrl, current.auth.clientId).catch((error) => ({ error }));
-      // A runtime whose state was reset no longer knows Prism's application: register a new one.
-      if (issued.error?.status === 404) {
-        issued = await registerMirageApplication(adminUrl).catch((error) => ({ error }));
-        if (!issued.error)
+    if (current.auth.type === 'mirage-application' && !vault.get(current.id))
+      return renewApplication(current, dataverse.tenantId);
+    return current;
+  }
+
+  async function renewApplication(current, tenantId) {
+    const { adminUrl, stateFile } = current.mirage;
+    let issued = await issueMirageSecret(adminUrl, current.auth.clientId, { stateFile }).catch((error) => ({
+      error,
+    }));
+    // A runtime whose state was reset no longer knows Prism's application: register a new one.
+    if (issued.error?.status === 404) {
+      issued = await registerMirageApplication(adminUrl, { stateFile }).catch((error) => ({ error }));
+      if (!issued.error) {
+        try {
           current = await store.update(current.id, {
-            auth: { ...current.auth, tenantId: dataverse.tenantId, clientId: issued.appId },
+            auth: { ...current.auth, tenantId, clientId: issued.appId },
           });
+        } catch (error) {
+          await undoMirageRegistration(adminUrl, issued.appId, stateFile);
+          throw error;
+        }
       }
-      if (issued.error) {
-        setHealth(current.id, {
-          state: 'error',
-          message: `Mirage refused Prism's application: ${issued.error.message}`,
-        });
-        return current;
-      }
-      vault.set(current.id, { ...issued, adminUrl });
     }
+    if (issued.error) {
+      setHealth(current.id, {
+        state: 'error',
+        message: `Mirage refused Prism's application: ${issued.error.message}`,
+      });
+      return current;
+    }
+    vault.set(current.id, { ...issued, adminUrl, stateFile });
+    if (current.auth.tenantId !== tenantId)
+      current = await store.update(current.id, { auth: { ...current.auth, tenantId } });
     return current;
   }
 
   /** Tests a connection through Refract (WhoAmI) and records what it observed. */
-  async function check(connection) {
+  async function checkNow(connection) {
     if (!connection.refract?.connectionId) return health.get(connection.id);
     if (health.get(connection.id)?.state === 'offline' && connection.kind === 'mirage' && connection.mirage?.adminUrl)
       return health.get(connection.id);
     const variable = connection.auth.secretEnvironmentVariable;
-    if (connection.auth.type === 'client-secret' && !env[variable]) {
+    if (connection.auth.type === 'mirage-application' && !vault.get(connection.id)) {
+      if (health.get(connection.id)?.state !== 'error')
+        setHealth(connection.id, { state: 'error', message: 'Reconnect this Mirage application to obtain a secret.' });
+      return health.get(connection.id);
+    }
+    if (connection.auth.type === 'client-secret' && (typeof env[variable] !== 'string' || !env[variable])) {
       setHealth(connection.id, {
         state: 'error',
         code: 'connection_secret_missing',
@@ -211,7 +323,7 @@ export function connectionService({
     health.set(connection.id, { ...health.get(connection.id), state: 'checking' });
     try {
       const identity = await client.connections.test(connection.refract.connectionId, {
-        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(CHECK_TIMEOUT_MS)]),
       });
       setHealth(connection.id, { state: 'ready', message: null, identity });
       await store.annotate(connection.id, { lastUsedAt: new Date().toISOString() });
@@ -226,47 +338,57 @@ export function connectionService({
     return locked(connection.id, async () => prepareNow(await store.get(connection.id), options));
   }
 
-  async function prepareNow(connection, { test = true } = {}) {
-    const attached = await attach(connection);
+  async function prepareNow(connection, { test = true, reconnect = false } = {}) {
+    const attached = await attach(connection, { reconnect });
     const synced = await sync(attached);
     if (INTERACTIVE.has(synced.auth.type) && !['ready', 'checking'].includes(health.get(synced.id)?.state)) {
       setHealth(synced.id, { state: 'signin', message: 'Sign in to use this connection.' });
       return synced;
     }
-    if (test && health.get(synced.id)?.state !== 'offline') await check(synced);
+    if (test && health.get(synced.id)?.state !== 'offline') await checkNow(synced);
     return synced;
   }
 
+  async function follow(id, previous) {
+    const connection = await store.get(id);
+    if (!connection.mirage?.adminUrl) return;
+    const target = targetFor(connection);
+    const last = targetFor(connection, previous);
+    const running = target?.dataverse ?? (await probe(connection));
+    const offline = health.get(id)?.state === 'offline';
+    if (!running) {
+      if (!offline)
+        setHealth(id, {
+          state: 'offline',
+          message: 'This Mirage runtime is not running. Start it again and Prism reconnects on its own.',
+        });
+      return;
+    }
+    const moved = running.origin !== connection.url || (target && target.adminUrl !== connection.mirage.adminUrl);
+    const restarted =
+      target &&
+      last &&
+      (target.pid !== last.pid ||
+        JSON.stringify(target.dataverse.trustedAuthority) !== JSON.stringify(last.dataverse.trustedAuthority));
+    if (moved || offline || restarted) await prepareNow(connection, { reconnect: restarted });
+  }
+
   /** Rescans watched folders; follows moved runtimes and re-checks connections whose runtime came back. */
-  async function poll() {
+  async function poll({ initial = false } = {}) {
     polling ??= (async () => {
       try {
-        targetsCache = await listMirageTargets({ directories: await folders() });
+        const previous = targetsCache;
+        targetsCache = await listMirageTargets({
+          directories: await folders(),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+        });
+        if (initial) return;
         for (const connection of await store.list()) {
           if (connection.kind !== 'mirage' || !connection.mirage?.adminUrl) continue;
-          const target = targetFor(connection);
-          const state = health.get(connection.id)?.state;
-          const moved =
-            target && (target.dataverse.origin !== connection.url || target.adminUrl !== connection.mirage.adminUrl);
-          if (target && (moved || state === 'offline')) {
-            health.delete(connection.id);
-            await prepare(connection).catch((error) =>
-              setHealth(connection.id, { state: 'error', message: error.message }),
-            );
-          } else if (!target) {
-            // Not in a watched folder: its own administration address still tells whether it runs.
-            const running = await mirageDataverse(connection.mirage.adminUrl).catch(() => null);
-            if (running && state === 'offline') {
-              health.delete(connection.id);
-              await prepare(connection).catch((error) =>
-                setHealth(connection.id, { state: 'error', message: error.message }),
-              );
-            } else if (!running && state !== 'offline')
-              setHealth(connection.id, {
-                state: 'offline',
-                message: 'This Mirage runtime is not running. Start it again and Prism reconnects on its own.',
-              });
-          }
+          await locked(connection.id, () => follow(connection.id, previous)).catch((error) => {
+            if (error.code !== 'connection_not_found')
+              setHealth(connection.id, { state: 'error', code: error.code, message: error.message });
+          });
         }
       } finally {
         polling = null;
@@ -284,33 +406,64 @@ export function connectionService({
     }));
   }
 
-  async function connectMirage({ adminUrl, name, color }) {
+  async function connectMirage({ adminUrl, name, color, auth, environment, ...selection }) {
     const target = (await targets()).find((item) => item.adminUrl === adminUrl);
+    if (['site', 'stateFile', 'pid'].some((key) => Object.hasOwn(selection, key) && selection[key] !== target?.[key]))
+      throw prismError(
+        'The selected Mirage runtime changed. Refresh the list and choose it again.',
+        'mirage_state_changed',
+        409,
+      );
     if (target?.connectionId) return store.get(target.connectionId);
-    const dataverse = target?.dataverse ?? (await mirageDataverse(adminUrl));
+    if (!target) {
+      const current = (await store.list()).find((item) => item.mirage?.adminUrl === adminUrl);
+      if (current) return prepare(current);
+    }
+    const dataverse = target ? target.dataverse : await mirageDataverse(adminUrl);
     if (!dataverse)
       throw prismError(
         'This Mirage runtime does not serve the Dataverse API. Enable dataverse in its settings and restart it.',
         'mirage_dataverse_disabled',
         409,
       );
-    const registered = await registerMirageApplication(adminUrl);
-    const connection = await store.create({
+    const stateFile = target?.stateFile ?? null;
+    const definition = {
       name: name || uniqueName(await store.list(), `Mirage · ${target?.site ?? dataverse.uniqueName ?? 'local'}`),
       kind: 'mirage',
-      environment: 'local',
+      environment: environment ?? 'local',
       url: dataverse.origin,
       color: color ?? null,
-      auth: { type: 'mirage-application', tenantId: dataverse.tenantId, clientId: registered.appId },
       mirage: {
         adminUrl,
         site: target?.site ?? null,
-        stateFile: target?.stateFile ?? null,
+        stateFile,
+        projectFolder: target?.projectFolder ?? null,
         uniqueName: dataverse.uniqueName,
       },
-    });
-    vault.set(connection.id, { ...registered, adminUrl });
-    return prepare(connection);
+    };
+    if (dataverse.trustedAuthority || auth) {
+      if (!sharedRegistration(dataverse, auth)) throw sharedRegistrationRequired();
+      return create({ ...definition, auth });
+    }
+    const registered = await registerMirageApplication(adminUrl, { stateFile });
+    let connection;
+    try {
+      signal.throwIfAborted();
+      connection = await store.create({
+        ...definition,
+        auth: { type: 'mirage-application', tenantId: dataverse.tenantId, clientId: registered.appId },
+      });
+      vault.set(connection.id, { ...registered, adminUrl, stateFile });
+      return await prepare(connection);
+    } catch (error) {
+      if (connection) {
+        vault.delete(connection.id);
+        health.delete(connection.id);
+        await store.remove(connection.id);
+      }
+      await undoMirageRegistration(adminUrl, registered.appId, stateFile);
+      throw error;
+    }
   }
 
   /** Stores a new connection and gives it a Refract profile; a definition Refract refuses is not kept. */
@@ -319,6 +472,7 @@ export function connectionService({
     try {
       return await prepare(created);
     } catch (error) {
+      await retire(created.id);
       await store.remove(created.id).catch(() => {});
       health.delete(created.id);
       throw error;
@@ -326,25 +480,32 @@ export function connectionService({
   }
 
   /** Changes a connection; Refract refusing the change puts the previous definition back. */
-  async function update(id, patch) {
-    const { updated, signInChanged } = await locked(id, async () => {
-      const previous = await store.get(id);
-      const changed = await store.update(id, patch);
-      try {
-        const synced = await sync(changed);
-        return {
-          updated: synced,
-          signInChanged: JSON.stringify(previous.auth) !== JSON.stringify(synced.auth) || previous.url !== synced.url,
-        };
-      } catch (error) {
-        await store.restore(previous);
-        throw error;
-      }
+  function update(id, patch) {
+    return locked(id, async () => {
+      // Never let an old tool, or a stale picker, follow a profile into a different environment or identity.
+      // Publish the edited definition and its new binding in the same store write, after Refract accepts the change.
+      let replace = false;
+      const updated = await store.update(id, patch, async (changed, previous) => {
+        const runtime = changed.mirage?.adminUrl && targetFor(changed)?.dataverse;
+        if (runtime?.trustedAuthority && !sharedRegistration(runtime, changed.auth)) throw sharedRegistrationRequired();
+        replace =
+          changed.url !== previous.url ||
+          changed.environment !== previous.environment ||
+          JSON.stringify(changed.auth) !== JSON.stringify(previous.auth) ||
+          JSON.stringify(changed.mirage) !== JSON.stringify(previous.mirage);
+        const binding = await syncProfile(changed, replace);
+        if (binding !== previous.refract?.connectionId) replace = true;
+        return binding;
+      });
+      if (!replace) return updated;
+      health.delete(id);
+      await retire(id);
+      if (updated.mirage?.adminUrl) return prepareNow(updated);
+      if (INTERACTIVE.has(updated.auth.type))
+        setHealth(id, { state: 'signin', message: 'Sign in to use this connection.' });
+      else await checkNow(updated);
+      return updated;
     });
-    // An edit that keeps the address and sign-in keeps the observed status; anything else is checked again.
-    if (!signInChanged) return updated;
-    health.delete(id);
-    return prepare(updated);
   }
 
   function remove(id) {
@@ -352,12 +513,11 @@ export function connectionService({
   }
 
   async function removeNow(id) {
+    const current = await store.get(id);
+    if (current.refract?.connectionId) await removeProfile(current.refract.connectionId);
     const removed = await store.remove(id);
-    const held = vault.get(id);
-    if (held) await revokeMirageSecret(held.adminUrl, held.appId, held.secretId);
-    vault.delete(id);
+    await retire(id);
     health.delete(id);
-    if (removed.refract?.connectionId) await client.connections.remove(removed.refract.connectionId).catch(() => null);
     return removed;
   }
 
@@ -370,13 +530,18 @@ export function connectionService({
       health: health.get(connection.id) ?? { state: 'unchecked', message: null },
       runtime:
         connection.kind === 'mirage' && connection.mirage?.adminUrl
-          ? { running: Boolean(targetFor(connection)), adminUrl: connection.mirage.adminUrl }
+          ? {
+              running:
+                health.get(connection.id)?.state !== 'offline' &&
+                (Boolean(targetFor(connection)) || health.get(connection.id)?.state === 'ready'),
+              adminUrl: connection.mirage.adminUrl,
+            }
           : null,
     };
   }
 
   async function start() {
-    await poll().catch((error) => log(`Mirage discovery failed: ${error.message}`));
+    await poll({ initial: true }).catch((error) => log(`Mirage discovery failed: ${error.message}`));
     // Checks run in the background: Prism is usable while slow organizations answer.
     void Promise.all(
       (await store.list()).map((connection) =>
@@ -391,16 +556,22 @@ export function connectionService({
 
   return {
     start,
-    stop: () => clearInterval(timer),
+    stop: async () => {
+      clearInterval(timer);
+      shutdown.abort(prismError('Prism is stopping.', 'prism_stopping', 503));
+      await Promise.allSettled([polling, ...locks.values()]);
+    },
     folders,
-    addFolder,
-    removeFolder,
+    fixedFolders,
+    addFolder: (folder) => locked('folders', () => addFolder(folder)),
+    removeFolder: (folder) => locked('folders', () => removeFolder(folder)),
     targets,
-    connectMirage,
+    connectMirage: (input) => locked('connect', () => connectMirage(input)),
+    reconnect: (id) => locked(id, async () => prepareNow(await store.get(id), { reconnect: true })),
     create,
     update,
     prepare,
-    check,
+    check: ({ id }) => locked(id, async () => checkNow(await store.get(id))),
     remove,
     view,
     markSignedIn: (id) => health.delete(id),

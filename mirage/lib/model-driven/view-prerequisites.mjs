@@ -94,15 +94,22 @@ function appTables(app) {
   );
 }
 
-function appendViewGaps(results, view, missing, apps, views) {
-  for (const app of apps) {
-    const declared = (app.components ?? []).filter((component) => component.type === 26);
-    const matching = views.filter(
-      (candidate) =>
-        candidate.entity === view.entity && declared.some((component) => norm(component.id) === norm(candidate.id)),
-    );
-    if (matching.length && !matching.includes(view)) continue;
-    if (!appTables(app).has(norm(view.entity))) continue;
+/** What an app shows: its tables, the views it declares, and the tables it declares a view of. */
+function appSurface(app, views) {
+  const declaredIds = new Set(
+    (app.components ?? []).filter((component) => component.type === 26).map((component) => norm(component.id)),
+  );
+  const declared = new Set(views.filter((view) => declaredIds.has(norm(view.id))));
+  return { app, tables: appTables(app), declared, limited: new Set([...declared].map((view) => view.entity)) };
+}
+
+function appendViewGaps(results, view, missing, surfaces) {
+  if (!missing.size) return;
+  const table = norm(view.entity);
+  for (const { app, tables, declared, limited } of surfaces) {
+    // An app that declares views of a table shows only those; without one it shows every view of the table.
+    if (limited.has(view.entity) && !declared.has(view)) continue;
+    if (!tables.has(table)) continue;
     for (const gap of missing.values())
       results.push({
         app: app.uniqueName ?? app.id,
@@ -135,10 +142,12 @@ export function viewColumnPrerequisites({ metadata = {}, mappings = {} } = {}) {
     );
   }
   const results = [];
-  for (const view of metadata.views ?? []) {
+  const views = metadata.views ?? [];
+  const surfaces = (metadata.modelDrivenApps ?? []).map((app) => appSurface(app, views));
+  for (const view of views) {
     const missing = collectViewMissing(view, fields);
     if (!missing) continue;
-    appendViewGaps(results, view, missing, metadata.modelDrivenApps ?? [], metadata.views ?? []);
+    appendViewGaps(results, view, missing, surfaces);
   }
   return results;
 }

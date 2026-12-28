@@ -140,6 +140,9 @@ export function decodeRecordReferences(entry) {
   return entry;
 }
 
+/** The stored descriptor (row count, page files) behind a decoded reference that was not restored, or undefined. */
+export const recordDescriptorOf = (value) => references.get(value);
+
 export async function restoreRecordReferences(state, directory, options) {
   const sites = [],
     pending = [{ value: state, parent: null }],

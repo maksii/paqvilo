@@ -6,6 +6,8 @@
 // run. Other words are stemmed by the same rules; their hosted equivalence is not captured.
 
 const MAX_CACHE = 10_000;
+// A longer token is no word. It stays as it is: the rules read a run of "y" letter by letter for each letter of the run.
+const MAX_TOKEN = 100;
 const cache = new Map();
 
 function consonant(word, index) {
@@ -150,9 +152,9 @@ function porter(word) {
   return word.endsWith('ogu') ? word.slice(0, -1) : word;
 }
 
-/** The search stem of one lower-case indexed token; a token with characters outside a-z is its own stem. */
+/** The search stem of one lower-case indexed token; a token with characters outside a-z, or a very long one, is its own stem. */
 export function searchStem(token) {
-  if (!/^[a-z]+$/.test(token)) return token;
+  if (token.length > MAX_TOKEN || !/^[a-z]+$/.test(token)) return token;
   let stem = cache.get(token);
   if (stem === undefined) {
     stem = porter(token);

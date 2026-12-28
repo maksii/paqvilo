@@ -23,3 +23,9 @@ export function watchOptions(roots, options = {}, { platform = process.platform,
   if (platform !== 'linux' || [...roots].every((root) => !root || reportsEvents(root, statfs))) return options;
   return { ...options, usePolling: true, interval: 1000, binaryInterval: 3000 };
 }
+
+/** Whether chokidar polls with these options: CHOKIDAR_USEPOLLING decides before `usePolling`. */
+export function polls(options = {}, env = process.env) {
+  const setting = env.CHOKIDAR_USEPOLLING?.toLowerCase();
+  return setting === undefined ? options.usePolling === true : !['', '0', 'false'].includes(setting);
+}

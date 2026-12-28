@@ -1,4 +1,4 @@
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar {
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -10,7 +10,7 @@
   color: #242424;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button {
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
@@ -24,36 +24,52 @@
   overflow-wrap: anywhere;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:enabled:hover {
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button:enabled:hover {
   background: #e8e8e8;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:focus-visible {
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button:focus-visible {
   outline: 2px solid #145ea8;
   outline-offset: 1px;
 }
 
-[data-sim-editor-mode='compatibility'] > .sim-richtext-toolbar > button:disabled {
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button:disabled {
   opacity: 0.65;
 }
 
-[data-sim-editor-mode='compatibility'] > .cke_wysiwyg_frame {
-  display: block;
+/* Contained: a fixed or absolute position in the text stays inside the text box, not over the form. */
+[data-sim-editor-mode='compatibility'] .ck-editor__editable {
   box-sizing: border-box;
-  width: 100%;
-  min-height: 12rem;
+  height: 200px;
+  padding: 8px;
+  overflow: auto;
   border: 1px solid #8a8886;
   background: #fff;
-}
-
-body.sim-richtext-content {
-  margin: 8px;
-  min-height: 10rem;
-  font: inherit;
+  contain: layout paint;
   overflow-wrap: anywhere;
 }
 
-body.sim-richtext-content:focus-visible {
+[data-sim-editor-mode='compatibility'] .ck-editor__editable:empty::before {
+  color: #605e5c;
+  content: attr(data-placeholder);
+}
+
+[data-sim-editor-mode='compatibility'] .ck-editor__editable:focus-visible {
   outline: 2px solid #145ea8;
-  outline-offset: 2px;
+  outline-offset: -2px;
+}
+
+/* An image is one piece: text goes beside it, never into it. */
+[data-sim-editor-mode='compatibility'] .ck-editor__editable[contenteditable='true'] figure.image {
+  -webkit-user-modify: read-only;
+}
+
+[data-sim-editor-mode='compatibility'] .sim-richtext-notice {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem;
+  border: 1px solid #a4262c;
+  background: #fff;
+  color: #242424;
 }

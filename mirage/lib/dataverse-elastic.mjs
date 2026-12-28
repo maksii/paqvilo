@@ -4,6 +4,8 @@
 // Every rule keys on mapping.tableType === "Elastic", so portal and Solution mappings are unaffected.
 // The restrictions are documented without error codes: each refusal is a guessed 400 InvalidRequest.
 import { DataError } from './data-error.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
+import { onClockChange } from './runtime-clock.mjs';
 import { createHash } from 'node:crypto';
 import { contextUrl } from './dataverse-url.mjs';
 import { compileCosmosQuery, cosmosParameters } from './dataverse-cosmos-query.mjs';
@@ -17,6 +19,8 @@ const valueOf = (value) => (value !== null && typeof value === 'object' ? value.
 
 const TABLE_TYPES = ['Standard', 'Elastic'];
 export const isElastic = (mapping) => mapping?.tableType === 'Elastic';
+/** The session token of a write: a read that sends it back sees at least this version. */
+export const sessionToken = (store, logical) => `mirage:${logical}:${store.state.rowVersion ?? 0}`;
 
 // Partition identifiers are opaque, case-sensitive strings. A missing partition addresses only rows created without one.
 export const samePartition = (left, right) => (left ?? null) === (right ?? null);
@@ -166,9 +170,25 @@ function liveRows(rows, now) {
 }
 
 const elasticTables = (store) =>
-  Object.keys(store.state.mappings).filter((logical) => isElastic(store.state.mappings[logical]));
+  untrackedEntries(store.state.mappings)
+    .filter(([, mapping]) => isElastic(mapping))
+    .map(([logical]) => logical);
 const hasExpired = (store, now) =>
   elasticTables(store).some((logical) => (store.state.tables[logical] ?? []).some((row) => isExpired(row, now)));
+
+function removeExpiredRow(store, logical, rows, index, idColumn) {
+  const row = rows[index];
+  store.removeRow(logical, rows, index);
+  // The run store owns only unpartitioned flowruns. Release their replay state in the same transaction.
+  if (logical === 'flowrun' && samePartition(row.partitionid, null)) {
+    delete store.state.simulator?.flowRuns?.[row.flowrunid];
+  }
+  store.recordCommittedEvent(logical, 'delete', row, [idColumn], {
+    target: { [idColumn]: row[idColumn] },
+    previous: row,
+    identity: null,
+  });
+}
 
 /**
  * Purges every expired elastic row in one store transaction: a system delete, with no plug-in pipeline of its own.
@@ -184,14 +204,8 @@ export function sweepExpired(api) {
       const mapping = store.state.mappings[logical];
       const rows = store.state.tables[logical] ?? [];
       for (let index = rows.length - 1; index >= 0; index -= 1) {
-        const row = rows[index];
-        if (!isExpired(row, now)) continue;
-        store.removeRow(logical, rows, index);
-        store.recordCommittedEvent(logical, 'delete', row, [mapping.idColumn], {
-          target: { [mapping.idColumn]: row[mapping.idColumn] },
-          previous: row,
-          identity: null,
-        });
+        if (!isExpired(rows[index], now)) continue;
+        removeExpiredRow(store, logical, rows, index, mapping.idColumn);
         purged += 1;
       }
     }
@@ -227,14 +241,31 @@ function installCosmosQuery(api) {
 <Function Name="ExecuteCosmosSqlQuery"><Parameter Name="QueryText" Type="Edm.String" Nullable="false" /><Parameter Name="EntityLogicalName" Type="Edm.String" Nullable="false" /><Parameter Name="QueryParameters" Type="mscrm.ParameterCollection" /><Parameter Name="PageSize" Type="Edm.Int64" /><Parameter Name="PagingCookie" Type="Edm.String" /><Parameter Name="PartitionId" Type="Edm.String" /><ReturnType Type="mscrm.crmbaseentity" Nullable="false" /></Function>`,
     handle: (ctx) => {
       const args = { ...ctx.body, ...ctx.params };
-      const mapping = api.store.resolveMapping(String(args.EntityLogicalName ?? ''));
+      const name = String(args.EntityLogicalName ?? '');
+      let mapping;
+      try {
+        mapping = api.store.resolveMapping(name);
+      } catch (error) {
+        if (error?.code !== 'UnknownEntity') throw error;
+        // Recorded native operations-functions ExecuteCosmosSqlQuery.absent and gaps ops.elastic-cosmos-sql.
+        throw new DataError(`Entity with logical name '${name}' is not found.`, 400, 'InvalidRequest', {
+          innerCode: '0x80060888',
+        });
+      }
       if (!isElastic(mapping)) throw refuse('ExecuteCosmosSqlQuery requires an elastic table.');
       api.principals.authorize({ user: ctx.user, entity: mapping.logicalName, operation: 'read', mapping });
+      // One secured column refuses every query of the table, whatever it reads and whoever asks, a System Administrator included
+      // (recorded 2026-12-24, two runs).
+      if (api.fieldSecurity?.hasSecuredColumn(mapping.logicalName))
+        throw new DataError(
+          'ExecuteCosmosSqlQuery is not supported for entities with secured attributes.',
+          400,
+          'InvalidRequest',
+          { innerCode: '0x8009724b' },
+        );
       const parameters = cosmosParameters(args.QueryParameters);
       const execute = compileCosmosQuery(args.QueryText, parameters);
-      // Column security as on every read: a masked column is never a WHERE or ORDER BY operand (0x80041155), and the documents
-      // carry what the caller receives (hidden columns null, masked columns masked), so a projection or DISTINCT sees no clear value.
-      const view = { unmask: false, single: false };
+      // A column no read returns (validForRead false) is no operand, and the documents carry it as null.
       const refusal = execute.operands
         .filter((path) => path[1] === 'props')
         .map((path) => api.records.operandRefusal(ctx, mapping.logicalName, String(path[2] ?? '')))
@@ -248,9 +279,9 @@ function installCosmosQuery(api) {
             (args.PartitionId == null || samePartition(row.partitionid, args.PartitionId)) &&
             (!readFilter || readFilter(row)),
         );
-      const masked = api.fieldSecurity?.maskAll?.(ctx.user, mapping.logicalName, visible, { view }) ?? visible;
+      const readable = api.fieldSecurity?.maskAll?.(ctx.user, mapping.logicalName, visible) ?? visible;
       const rows = visible.map((row, index) => {
-        const props = { ...masked[index] };
+        const props = { ...readable[index] };
         for (const [name, value] of Object.entries(props)) {
           if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) continue;
           const definition = api.store.fieldDefinition(mapping.logicalName, name, api.metadataFields);
@@ -323,6 +354,7 @@ export function close(api) {
   const lifecycle = lifecycles.get(api);
   if (!lifecycle) return;
   clearInterval(lifecycle.timer);
+  lifecycle.stopClock();
   if (api.store.expiryFilter === lifecycle.filter) api.store.expiryFilter = lifecycle.previous;
   lifecycles.delete(api);
 }
@@ -333,17 +365,25 @@ export function install(api) {
   installCosmosQuery(api);
   // Reads filter first, so an expired row is invisible from the moment its time runs out; the purge only removes it.
   const previous = store.expiryFilter;
-  const filter = (logical, rows) => liveRows(rows, api.clock());
+  const filter = (logical, rows) => {
+    if (rows.some((row) => expiresAt(row) !== null)) store.noteOutsideRead?.();
+    return liveRows(rows, api.clock());
+  };
   store.expiryFilter = filter;
   // The lazy filter hides expired rows immediately; the timer removes their storage and reports the system deletes.
-  const timer = setInterval(() => {
+  const purge = () => {
     if (!hasExpired(store, api.clock())) return;
     Promise.resolve()
       .then(() => purgeExpired(api))
       .catch((error) => api.log?.('elastic TTL purge failed', { message: error?.message }));
-  }, 1000);
+  };
+  const timer = setInterval(purge, 1000);
   timer.unref?.();
-  lifecycles.set(api, { timer, filter, previous });
+  // With a jump ahead the rows go at once: how soon the time is set back must not decide whether they return.
+  const stopClock = onClockChange(store.clock, ({ previous: before, current }) => {
+    if (current > before) purge();
+  });
+  lifecycles.set(api, { timer, stopClock, filter, previous });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

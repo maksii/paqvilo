@@ -6,6 +6,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import workerThreads from 'node:worker_threads';
 import { once } from 'node:events';
 import {
   prepareClrRuntime,
@@ -13,6 +15,8 @@ import {
   pluginRuntimeDescriptors,
   validateClrDescriptor,
   executeClrPlugin,
+  closeClrHostPool,
+  clrHostPoolStatus,
 } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, clrSdk, compileClr, hostCommand } from './fixtures/clr-sdk.mjs';
 import { editorFiles } from '../../lense/project-editor.mjs';
@@ -97,6 +101,17 @@ test('debugging requires explicit opt-in and declared portable symbol paths; edi
   assert.deepEqual(descriptors.get(user).symbols, ['Original.pdb']);
   assert.deepEqual(descriptors.get(debugStep).symbols, ['Original.pdb']);
   assert.equal(normal.symbols, undefined, 'collecting shared symbols does not mutate the project pack');
+  // Only the steps in the host of a debugged step wait as long as that one.
+  const debugged = (other) =>
+    pluginRuntimeDescriptors([
+      {
+        id: 'invented',
+        pluginRuntimes: { [user]: other, [debugStep]: { ...base, debug: true, symbols: ['Original.pdb'] } },
+      },
+    ]).get(user).debuggedHost;
+  assert.equal(debugged(normal), true);
+  assert.equal(debugged({ ...normal, persistentHost: false }), undefined, 'a step with a host of its own');
+  assert.equal(debugged({ ...normal, assembly: 'Other.dll' }), undefined, 'a step of another assembly');
 });
 
 // @test-kind contract+security: a project can explicitly select its trusted original DLL on cold starts without enabling discovered or mismatched types
@@ -205,6 +220,48 @@ test('a step that only debugs is prepared, with its symbols beside the assembly'
   );
   assert.equal(folders[0], folders[1]);
 });
+
+test(
+  'the ordinary time limit of a step does not end the host another step debugs in',
+  { skip: CLR_SKIP },
+  async (t) => {
+    // Registered first: the host closes before its folder is removed.
+    ownedFixture(t).add(() => closeClrHostPool());
+    const fx = await fixture(t);
+    const { Worker } = workerThreads;
+    workerThreads.Worker = class extends Worker {
+      constructor(url, options) {
+        super(new URL('./fixtures/clr-short-timers-worker.mjs', import.meta.url), {
+          ...options,
+          workerData: { ...options.workerData, workerUrl: String(url), keepMs: 30 * 60_000 },
+        });
+      }
+    };
+    syncBuiltinESMExports();
+    t.after(() => {
+      workerThreads.Worker = Worker;
+      syncBuiltinESMExports();
+    });
+    const run = async (debug) => {
+      const descriptors = pluginRuntimeDescriptors([
+        {
+          id: 'invented',
+          pluginRuntimes: {
+            [user]: { ...fx.descriptor, timeoutMs: 1_000 },
+            [debugStep]: { ...fx.descriptor, debug },
+          },
+        },
+      ]);
+      const notes = [];
+      const runtime = await sharedClrRuntimePreparer()(descriptors.get(user));
+      executeClrPlugin(runtime, {}, { diagnostic: (note) => notes.push(note) });
+      return notes.filter((note) => note.code === 'PLUGIN_CLR_TRACE').map((note) => note.message);
+    };
+    await assert.rejects(run(false), { code: 'LocalPluginTimeout' });
+    assert.deepEqual(await run(true), ['original-executed']);
+    assert.equal(clrHostPoolStatus().length, 1, 'the host stays');
+  },
+);
 
 test(
   'normal and debugging steps share an assembly host; the gate waits beyond the ordinary budget and an orphan still exits',

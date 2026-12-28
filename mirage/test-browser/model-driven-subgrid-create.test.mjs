@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { modelDrivenFixture } from '../test/model-driven-fixture.mjs';
+import { createCopperChild } from './model-driven-subgrid.mjs';
 import { sharedBrowser } from './shared-browser.mjs';
 
 const chrome = sharedBrowser();
@@ -13,20 +14,7 @@ test('subgrid New opens the parent lookup with the parent name and saves a child
   await page.goto(`${origin}/main.aspx?appname=x_example&pagetype=entityrecord&etn=x_item&id=${parentId}`);
   await page.getByRole('tab', { name: 'Related items', exact: true }).click();
   await page.getByRole('button', { name: 'Copper child', exact: true }).waitFor();
-  await page.locator('[data-action=new-related]').click();
-  await page.getByLabel('Name', { exact: true }).fill('Subgrid bound child');
-  assert.equal(await page.getByLabel('Parent', { exact: true }).inputValue(), 'Copper');
-  const [createdResponse] = await Promise.all([
-    page.waitForResponse(
-      (response) => response.url().includes('/_apps/api/tables/x_child') && response.request().method() === 'POST',
-    ),
-    page.getByRole('button', { name: 'Save', exact: true }).click(),
-  ]);
-  assert.equal(createdResponse.status(), 201, await createdResponse.text());
-  await page.getByRole('heading', { name: 'Subgrid bound child', exact: true }).waitFor();
-  const result = await (await fetch(origin + '/_apps/api/tables/x_child')).json();
-  const created = result.rows.find((row) => row.x_name === 'Subgrid bound child');
-  const record = await (await fetch(origin + '/_apps/api/tables/x_child/' + created.x_childid)).json();
+  const { record } = await createCopperChild(page, origin, 'Subgrid bound child');
   assert.equal(record.row.x_parentid, parentId);
   await page.goto(`${origin}/main.aspx?appname=x_example&pagetype=entityrecord&etn=x_item&id=${parentId}`);
   await page.getByRole('tab', { name: 'Related items', exact: true }).click();

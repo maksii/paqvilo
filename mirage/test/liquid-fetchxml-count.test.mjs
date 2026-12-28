@@ -9,6 +9,7 @@ const fetchXml = (attributes) =>
 const variants = {
   zero: 'count="0"',
   one: 'count="1"',
+  two: 'count="2"',
   second: 'count="0" page="2"',
   zeroTotal: 'count="0" returntotalrecordcount="true"',
   omittedTotal: 'returntotalrecordcount="true"',
@@ -19,9 +20,11 @@ const variants = {
   negative: 'count="-1"',
   malformed: 'count="abc"',
 };
+// Liquid that prints a value as JSON: Power Pages has no filter for it.
+const jsonValue = (path, mark = '') => `{% if ${path} == nil %}null{% else %}${mark}{{ ${path} }}${mark}{% endif %}`;
 const id = (n) => `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`;
 
-async function startInventory(t, { count = 3, deny = false, observed } = {}) {
+async function startInventory(t, { count = 3, deny = false, observed, distinct = false } = {}) {
   const closers = [];
   t.after(() => drainFixture(closers));
   const cases = Object.entries(variants)
@@ -29,8 +32,9 @@ async function startInventory(t, { count = 3, deny = false, observed } = {}) {
     .join('');
   const attributes = `{% capture attributes %}{% case request.params.variant %}${cases}{% endcase %}{% endcapture %}`;
   const continuation = `{% if request.params.cookie %} paging-cookie="{{ request.params.cookie | escape }}" page="2"{% endif %}`;
-  const result = `{"totalCount":{{ widgets.results.entities.size | json }},"moreRecords":{{ widgets.results.more_records | json }},"totalRecordCount":{{ widgets.results.total_record_count | json }},"limitExceeded":{{ widgets.results.total_record_count_limit_exceeded | json }},"cookie":"{{ widgets.results.paging_cookie | url_encode }}","firstId":{{ widgets.results.entities.first.x_itemid | json }},"hasZeroCount":{% if widgets.xml contains 'count="0"' %}true{% else %}false{% endif %},"hasTop":{% if widgets.xml contains 'top=' %}true{% else %}false{% endif %},"granted":{{ widgets.permission_granted | json }}}`;
-  const source = `${attributes}{% fetchxml widgets %}${fetchXml(`{{ attributes }}${continuation}`)}{% endfetchxml %}{% if request.params.mode == 'preview' %}"{{ widgets.xml | url_encode }}"{% else %}${result}{% endif %}`;
+  const result = `{"totalCount":{{ widgets.results.entities.size }},"moreRecords":{{ widgets.results.more_records }},"totalRecordCount":${jsonValue('widgets.results.total_record_count')},"limitExceeded":${jsonValue('widgets.results.total_record_count_limit_exceeded')},"cookie":"{{ widgets.results.paging_cookie | url_encode }}","firstId":${jsonValue('widgets.results.entities.first.x_itemid', '"')},"hasZeroCount":{% if widgets.xml contains 'count="0"' %}true{% else %}false{% endif %},"hasTop":{% if widgets.xml contains 'top=' %}true{% else %}false{% endif %},"granted":{{ widgets.permission_granted }}}`;
+  const distinctAttribute = distinct ? ' distinct="true"' : '';
+  const source = `${attributes}{% fetchxml widgets %}${fetchXml(`${distinctAttribute}{{ attributes }}${continuation}`)}{% endfetchxml %}{% if request.params.mode == 'preview' %}"{{ widgets.xml | url_encode }}"{% else %}${result}{% endif %}`;
   const files = monitorPortal({ name: 'Inventory', fields: 'x_itemid', source });
   files['Main.pagetemplate.yml'] += '\nadx_usewebsiteheaderandfooter: false';
   files['Main.webtemplate.yml'] += '\nadx_mimetype: application/json';
@@ -54,8 +58,9 @@ async function startInventory(t, { count = 3, deny = false, observed } = {}) {
 }
 
 async function liquidBody(origin, variant, cookie) {
-  const params = new URLSearchParams({ variant, ...(cookie ? { cookie } : {}) });
-  const response = await fetch(`${origin}/?${params}`);
+  // The cookie is markup, which a hosted site refuses in a page address and accepts in a form post.
+  const post = cookie && { method: 'POST', body: new URLSearchParams({ cookie }) };
+  const response = await fetch(`${origin}/?variant=${variant}`, post);
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-type'), /^application\/json(?:;|$)/);
   return response.text();
@@ -97,6 +102,23 @@ test('deferred Liquid count zero obeys the default cap and continues on page two
   assert.match(cookie, /<cookie /);
   const second = JSON.parse(await liquidBody(origin, 'zeroTotal', cookie));
   assert.deepEqual([second.totalCount, second.moreRecords, second.firstId], [1, false, id(5001)]);
+});
+
+// @test-kind compatibility: FetchXML paging cookies carry the last returned order values independently of page size (Microsoft Learn, Page results by using FetchXML).
+test('Liquid resumes a distinct query from its paging cookie even when count changes', async (t) => {
+  const { url: origin } = await startInventory(t, { count: 4, distinct: true, observed: lazyNative });
+  const first = JSON.parse(await liquidBody(origin, 'two'));
+  assert.equal(first.firstId, id(1));
+  assert.equal(first.moreRecords, true);
+  const cookie = decodeURIComponent(first.cookie.replaceAll('+', ' '));
+  assert.match(cookie, /<cookie page="1">/);
+
+  const smallerPage = JSON.parse(await liquidBody(origin, 'one', cookie));
+  assert.deepEqual([smallerPage.firstId, smallerPage.totalCount, smallerPage.moreRecords], [id(3), 1, true]);
+  const sameSize = JSON.parse(await liquidBody(origin, 'two', cookie));
+  assert.deepEqual([sameSize.firstId, sameSize.totalCount, sameSize.moreRecords], [id(3), 2, false]);
+  const wrongPage = JSON.parse(await liquidBody(origin, 'one', cookie.replace('page="1"', 'page="2"')));
+  assert.deepEqual([wrongPage.firstId, wrongPage.totalCount, wrongPage.moreRecords], [id(2), 1, true]);
 });
 
 // @test-kind contract: deferred Liquid count zero grants no access beyond the role's table permissions.
@@ -145,36 +167,37 @@ test('observed Liquid top conversion drops the authored limit in eager and defer
   }
 });
 
-// @test-kind contract: opt-in Liquid top conversion retains invalid-attribute diagnostics and leaves Web API top applied.
-test('observed Liquid top conversion preserves invalid inputs and leaves Web API and positive counts independent', async (t) => {
+// @test-kind observation: hosted session F1 webapi-top-2 (two runs) and a second site answered every row for a valid top beside a selected order column on /_api; Liquid ignores a top above 5000 and fails on one that is no number (recorded live 2026-12-23, two equal runs)
+test('Liquid keeps positive counts and fails on a top that is no number, and the Web API drops a valid top', async (t) => {
   const { url: origin } = await startInventory(t, { observed: { ...lazyNative, liquidFetchTop: 'drop-valid' } });
   const one = JSON.parse(await liquidBody(origin, 'one'));
   assert.deepEqual([one.totalCount, one.moreRecords], [1, true]);
-  assert.match(
-    await liquidBody(origin, 'invalidTop'),
-    /Liquid error: The 'top' attribute value 'abc' is not a valid integer/,
-  );
-  assert.match(await liquidBody(origin, 'outOfRangeTop'), /Liquid error: The 'top' attribute can't exceed 5000/);
+  assert.match(await liquidBody(origin, 'invalidTop'), /Liquid error: Input string was not in a correct format\./);
+  const outOfRange = JSON.parse(await liquidBody(origin, 'outOfRangeTop'));
+  assert.deepEqual([outOfRange.totalCount, outOfRange.hasTop, outOfRange.hasZeroCount], [3, false, true]);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' top="1"'))}`);
   assert.equal(api.status, 200);
-  assert.equal((await api.json()).value.length, 1);
+  assert.equal((await api.json()).value.length, 3);
 });
 
-// @test-kind contract: accepting count zero in Liquid preserves separate query validation on other inputs and surfaces.
-test('negative and malformed Liquid counts and the portal Web API zero still fail validation', async (t) => {
+// @test-kind contract+observation: a malformed count fails in Liquid and a zero count answers every row on the portal Web API (recorded live 2026-12-23, two equal runs); the text for a negative count is Mirage's own
+test('negative and malformed Liquid counts still fail validation and the portal Web API reads count zero', async (t) => {
   const { url: origin } = await startInventory(t);
-  const omittedTop = JSON.parse(await liquidBody(origin, 'omittedTop'));
-  assert.deepEqual([omittedTop.totalCount, omittedTop.totalRecordCount, omittedTop.hasTop], [1, -1, true]);
-  assert.match(await liquidBody(origin, 'zeroTop'), /Liquid error: The FetchXML top attribute can't be combined/);
+  // A valid top is dropped without a setting too (the two developer fixture captures above, hosted session F1 liquid-top-2).
+  // The count is the one of the same query without top.
+  for (const variant of ['omitted', 'omittedTop', 'zeroTop']) {
+    const answer = JSON.parse(await liquidBody(origin, variant));
+    assert.deepEqual([answer.totalCount, answer.totalRecordCount, answer.hasTop], [3, -1, false], variant);
+  }
   assert.match(
     await liquidBody(origin, 'negative'),
-    /Liquid error: The 'count' attribute value '-1' is not a valid integer/,
+    /^\{"totalCount":Liquid error: Exception has been thrown by the target of an invocation\.,/,
   );
-  assert.match(
-    await liquidBody(origin, 'malformed'),
-    /Liquid error: The 'count' attribute value 'abc' is not a valid integer/,
-  );
+  const listed = await (await fetch(`${origin}/_sim/api/diagnostics`)).json();
+  const { message } = (listed.diagnostics ?? listed).find(({ code }) => code === 'liquid-fetchxml-error');
+  assert.match(message, /failed: The 'count' attribute value '-1' is not a valid integer/);
+  assert.match(await liquidBody(origin, 'malformed'), /Liquid error: Input string was not in a correct format\./);
   const api = await fetch(`${origin}/_api/x_items?fetchXml=${encodeURIComponent(fetchXml(' count="0"'))}`);
-  assert.equal(api.status, 400);
-  assert.equal((await api.json()).error.code, '9004010D');
+  assert.equal(api.status, 200);
+  assert.equal((await api.json()).value.length, 3);
 });

@@ -123,27 +123,67 @@ function popupGuards() {
   };
 }
 
+// Chromium 159 shares the debugger pause across clients. In 161 each client must release its own
+// pause. In the co-client fixtures, mirror the other client's immediate resume on this session
+// before the driver can guard the popup. The driver's own commands still meet the ordering gates.
+class EarlyPopupSocket extends WebSocket {
+  constructor(url) {
+    super(url);
+    let nextId = 1_100_000_000;
+    this.addEventListener('message', (event) => {
+      const { method, sessionId, params } = JSON.parse(event.data);
+      if (method !== 'Target.attachedToTarget' || sessionId || !params.waitingForDebugger) return;
+      if (params.targetInfo.type !== 'page' || !params.targetInfo.openerId) return;
+      super.send(
+        JSON.stringify({ id: nextId++, method: 'Runtime.runIfWaitingForDebugger', sessionId: params.sessionId }),
+      );
+    });
+  }
+}
+
 /**
  * The driver's WebSocket, unchanged except that it records the fate of each named write: the fate settles, naming the
  * session kind, when the driver fails a paused request whose path is that write's. The type of every attached target is
  * added to `targetTypes`, and the driver's decision on each popup to `guards`. A popup's auto-attach is sent only once
- * `holdAutoAttach` settles.
+ * `holdAutoAttach` settles. Each frame attached under a popup adds to `popupFrames` whether the driver's interception
+ * of it was in force (its Fetch.enable answered) before the driver resumed it. With `frameRunsFirst`, the test resumes
+ * such a frame itself, as another debugging client can, and lets the driver's Fetch.enable of it through only once
+ * `frameRunsFirst` settles: the frame runs before its own interception is in force.
  */
-function recordFailedWrites(fates, targetTypes = new Set(), { guards = popupGuards(), holdAutoAttach = null } = {}) {
+function recordFailedWrites(
+  fates,
+  targetTypes = new Set(),
+  { guards = popupGuards(), holdAutoAttach = null, popupFrames = [], frameRunsFirst = null } = {},
+) {
   const key = (sessionId, requestId) => `${sessionId ?? 'browser'}:${requestId}`;
-  return class FailedWrites extends WebSocket {
+  const Socket = holdAutoAttach ? EarlyPopupSocket : WebSocket;
+  return class FailedWrites extends Socket {
     #pausedPaths = new Map();
     #popupTargets = new Map();
     #attachedPopups = new Set();
     #popupSessions = new Map();
     #autoAttachCommands = new Map();
+    #popupFrames = new Map();
+    #frameEnables = new Map();
+    #ownId = 1_000_000_000;
     constructor(url) {
       super(url);
       // Registered before the driver's handler, so a paused request is recorded before the driver answers it.
       this.addEventListener('message', (event) => this.#observe(JSON.parse(event.data)));
     }
-    #observe({ id, method, params, sessionId }) {
+    #observe({ id, method, params, sessionId, error }) {
       if (method === 'Target.attachedToTarget') targetTypes.add(params.targetInfo.type);
+      // A frame of a popup the driver guards: attached under the popup's session, waiting for the driver.
+      if (
+        method === 'Target.attachedToTarget' &&
+        this.#popupSessions.has(sessionId) &&
+        params.targetInfo.type === 'iframe'
+      ) {
+        const frame = { intercepted: false, resumed: false, interceptedBeforeResume: false };
+        this.#popupFrames.set(params.sessionId, frame);
+        popupFrames.push(frame);
+      }
+      if (this.#frameEnables.has(id) && !error) this.#frameEnables.get(id).intercepted = true;
       // The browser announces a popup (discovered by the write net) before any client can attach or resume it.
       if (method === 'Target.targetCreated' && params.targetInfo.type === 'page' && params.targetInfo.openerId)
         this.#popupTargets.set(params.targetInfo.targetId, guards.created++);
@@ -170,6 +210,21 @@ function recordFailedWrites(fates, targetTypes = new Set(), { guards = popupGuar
         fates
           .get(this.#pausedPaths.get(key(sessionId, params.requestId)))
           ?.resolve(sessionId ? 'blocked by the page interception' : 'blocked by the write net');
+      const frame = this.#popupFrames.get(sessionId);
+      if (frame && method === 'Runtime.runIfWaitingForDebugger' && !frame.resumed) {
+        frame.resumed = true;
+        frame.interceptedBeforeResume = frame.intercepted;
+      }
+      if (frame && method === 'Fetch.enable') {
+        this.#frameEnables.set(id, frame);
+        if (frameRunsFirst) {
+          super.send(JSON.stringify({ id: this.#ownId++, method: 'Runtime.runIfWaitingForDebugger', sessionId }));
+          frameRunsFirst.then(() => {
+            if (this.readyState === WebSocket.OPEN) super.send(data);
+          });
+          return;
+        }
+      }
       // A popup the driver resumes or closes is decided, guarded or not.
       if (method === 'Runtime.runIfWaitingForDebugger') this.#decided(this.#popupSessions.get(sessionId));
       if (method === 'Target.closeTarget') this.#decided(this.#popupTargets.get(params.targetId));
@@ -380,21 +435,36 @@ window.open('/popup-frame', 'popup-frame');
 // sent only once the popup's document is held for it, or, when no fixture holds it, once the frame's write has met its
 // fate. A guarded popup's frame meets the driver's frame interception. A frame the popup created before its guard is the
 // order the browser-session write net exists for: the net stops its write and reports it under the opener tab.
+//
+// A guarded popup's frame waits for the driver, which enables the frame's interception and only then resumes it. The
+// browser applies that interception by handing the frame's renderer new request loaders, on another channel than the
+// resume, so on a loaded host the frame's first write can leave before its own interception is in force; the write net
+// stops it then (seen once in a local validation run, 2026-12-06). Which of the two stops the write is the browser's
+// ordering; that the frame was intercepted before the driver resumed it, and that its write is stopped and reported
+// either way, are the driver's. The third case makes the frame run first, as another debugging client can.
 const popupFrameCases = [
   {
     name: 'a cross-site frame inside a popup of the driver sends no write, and no interception route outlives the popup',
     guardedDocument: true,
-    fate: 'blocked by the page interception',
+    fates: ['blocked by the page interception', 'blocked by the write net'],
+    framesIntercepted: true,
   },
   {
     name: 'a cross-site frame a popup creates before the driver guards the popup is stopped by the write net and reported for the tab',
     guardedDocument: false,
-    fate: 'blocked by the write net',
+    fates: ['blocked by the write net'],
+  },
+  {
+    name: 'a frame of a guarded popup that runs before its own interception is in force is stopped by the write net and reported for the tab',
+    guardedDocument: true,
+    frameRunsFirst: true,
+    fates: ['blocked by the write net'],
+    framesIntercepted: true,
   },
 ];
 
-for (const { name, guardedDocument, fate } of popupFrameCases) {
-  // @test-kind security: a cross-site frame inside a popup of the driver sends no write, whether the popup is guarded before the frame exists or after, and its interception routes end with the popup
+for (const { name, guardedDocument, fates: expectedFates, framesIntercepted, frameRunsFirst } of popupFrameCases) {
+  // @test-kind security: a cross-site frame inside a popup of the driver sends no write, whether the popup is guarded before the frame exists or after and also when the frame runs before its own interception is in force, and its interception routes end with the popup
   test(name, async (t) => {
     const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-mirage-popup-frame-'));
     const posts = { reference: [], frame: [] };
@@ -415,11 +485,14 @@ for (const { name, guardedDocument, fate } of popupFrameCases) {
       }),
     );
     const targetTypes = new Set();
+    const popupFrames = [];
     const driver = await openDriver(t, directory, reference, frame, {
       coClient: true,
       WebSocketImpl: recordFailedWrites(fates, targetTypes, {
         guards,
         holdAutoAttach: Promise.race([popupHeld.promise, fates.get('/frame-save').promise]),
+        popupFrames,
+        frameRunsFirst: frameRunsFirst ? fates.get('/frame-save').promise : null,
       }),
     });
     const observation = await driver.page('/', {
@@ -433,11 +506,17 @@ for (const { name, guardedDocument, fate } of popupFrameCases) {
       'the frame inside the popup ran in its own process, under its own frame session',
     );
     assert.equal(observation.probeValue, 'done', 'the frame inside the popup reported after its write attempt settled');
-    assert.deepEqual(
-      await settledFates(fates),
-      { '/frame-save': fate },
-      'the write of the frame inside the popup was stopped by the driver',
+    const fate = (await settledFates(fates))['/frame-save'];
+    assert.ok(
+      expectedFates.includes(fate),
+      `the write of the frame inside the popup was stopped by the driver: ${fate}`,
     );
+    if (framesIntercepted)
+      assert.deepEqual(
+        popupFrames.map(({ resumed, interceptedBeforeResume }) => ({ resumed, interceptedBeforeResume })),
+        [{ resumed: true, interceptedBeforeResume: true }],
+        'the driver resumed the frame of the guarded popup only once its interception of the frame was in force',
+      );
     assert.deepEqual(posts, { reference: [], frame: [] }, 'no write of the framed popup reached a fixture server');
     assert.ok(
       observation.blockedWrites.some((item) => item.method === 'POST' && /frame-save/.test(item.url)),
@@ -484,7 +563,7 @@ test('the signed-in driver sends the If-None-Match header of a conditional read'
  */
 function holdPopupGuards(released, fates) {
   const key = (sessionId, requestId) => `${sessionId ?? 'browser'}:${requestId}`;
-  return class HeldPopupGuards extends WebSocket {
+  return class HeldPopupGuards extends EarlyPopupSocket {
     #popupSessions = new Set();
     #pausedPaths = new Map();
     constructor(url) {
@@ -600,48 +679,67 @@ window.open('/popup', 'popup');
  * paused request has reached the driver. The driver then reads that request before the response that registers its
  * handler, the order a late Fetch.enable response produces. No timer releases the response.
  */
-class PopupEnableAckAfterPause extends WebSocket {
-  #popupSessions = new Set();
-  #enableCommands = new Map();
-  #held = new Map();
-  #handler = null;
-  set onmessage(handler) {
-    this.#handler = handler;
-    super.onmessage = (event) => this.#incoming(event.data);
-  }
-  get onmessage() {
-    return this.#handler;
-  }
-  send(data) {
-    const { id, method, sessionId } = JSON.parse(data);
-    if (method === 'Fetch.enable' && this.#popupSessions.has(sessionId)) this.#enableCommands.set(id, sessionId);
-    super.send(data);
-  }
-  #incoming(data) {
-    const { id, method, params, sessionId } = JSON.parse(data);
-    if (method === 'Target.attachedToTarget' && !sessionId && params.waitingForDebugger && params.targetInfo.openerId)
-      this.#popupSessions.add(params.sessionId);
-    if (this.#enableCommands.has(id)) {
-      this.#held.set(this.#enableCommands.get(id), data);
-      return;
+function popupEnableAckAfterPause(gate) {
+  return class PopupEnableAckAfterPause extends EarlyPopupSocket {
+    #popupSessions = new Set();
+    #enableCommands = new Map();
+    #pending = new Set();
+    #held = new Map();
+    #handler = null;
+    set onmessage(handler) {
+      this.#handler = handler;
+      super.onmessage = (event) => this.#incoming(event.data);
     }
-    this.#deliver(data);
-    if (method === 'Fetch.requestPaused' && this.#held.has(sessionId)) {
-      this.#deliver(this.#held.get(sessionId));
-      this.#held.delete(sessionId);
+    get onmessage() {
+      return this.#handler;
     }
-  }
-  #deliver(data) {
-    this.#handler?.({ data });
-  }
+    send(data) {
+      const { id, method, sessionId } = JSON.parse(data);
+      if (method === 'Fetch.enable' && this.#popupSessions.has(sessionId)) {
+        this.#enableCommands.set(id, sessionId);
+        this.#pending.add(sessionId);
+      }
+      super.send(data);
+    }
+    #incoming(data) {
+      const { id, method, params, sessionId } = JSON.parse(data);
+      if (method === 'Target.attachedToTarget' && !sessionId && params.waitingForDebugger && params.targetInfo.openerId)
+        this.#popupSessions.add(params.sessionId);
+      if (this.#enableCommands.has(id)) {
+        gate.enabled.resolve();
+        const child = this.#enableCommands.get(id);
+        if (this.#pending.has(child)) {
+          this.#held.set(child, data);
+          return;
+        }
+      }
+      this.#deliver(data);
+      if (method === 'Fetch.requestPaused' && this.#pending.delete(sessionId)) {
+        gate.pausedBeforeAck = true;
+        if (this.#held.has(sessionId)) {
+          this.#deliver(this.#held.get(sessionId));
+          this.#held.delete(sessionId);
+        }
+      }
+    }
+    #deliver(data) {
+      this.#handler?.({ data });
+    }
+  };
 }
 
 // @test-kind security: a popup request paused before its interception is acknowledged is still refused, and the popup loads
 test('a popup request that is paused before its interception is acknowledged is still handled', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-mirage-paused-early-'));
   const posts = [];
+  const gate = { enabled: Promise.withResolvers(), pausedBeforeAck: false };
   const reference = await listen(
-    recordingHandler(posts, (url) => (url === '/popup' ? coClientPopupPage : popupOpenerPage)),
+    fateHandler({ writes: posts, fates: new Map(), reports: new Map() }, async (url) => {
+      if (url !== '/popup') return popupOpenerPage;
+      // If the document arrived before interception, its script still exercises the held acknowledgement.
+      await gate.enabled.promise;
+      return coClientPopupPage;
+    }),
   );
   const { context, cdpUrl } = await launchOwnedBrowser(path.join(directory, 'profile'));
   const resuming = await openResumingClient(cdpUrl);
@@ -657,7 +755,7 @@ test('a popup request that is paused before its interception is acknowledged is 
     cdpUrl,
     origin: `http://127.0.0.1:${reference.address().port}`,
     allowLoopbackReference: true,
-    WebSocketImpl: PopupEnableAckAfterPause,
+    WebSocketImpl: popupEnableAckAfterPause(gate),
   });
   const observation = await driver.page('/', {
     roots: ['main'],
@@ -666,6 +764,7 @@ test('a popup request that is paused before its interception is acknowledged is 
     probeExpression: 'window.popupDone.then(() => "done")',
   });
   assert.equal(observation.probeValue, 'done', 'the popup reported after its write attempt settled');
+  assert.ok(gate.pausedBeforeAck, 'the popup session delivered a paused request before the driver received its ack');
   assert.deepEqual(posts, [], 'no popup write reached the reference');
   assert.ok(
     observation.blockedWrites.some((item) => /popup-save/.test(item.url)),

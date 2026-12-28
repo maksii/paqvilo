@@ -2,16 +2,16 @@
 // installed tools to open, and where to find more.
 import { h } from '../tools/dom.mjs';
 import { ENVIRONMENT_LABELS } from '../tools/connection-shape.mjs';
-import { FEATURED_TOOLS, featuredTool } from '../tools/catalogue.mjs';
-import { badge, button, envChip, icon, statusPill } from '../tools/components.mjs';
+import { FEATURED_TOOLS, featuredTool, qualifiedTool } from '../tools/catalogue.mjs';
+import { writeBadge, button, envChip, icon, statusPill } from '../tools/components.mjs';
 import { folderName, pageHeading, section } from './common.mjs';
-import { newConnection } from './connections.mjs';
+import { newConnection, primaryAction } from './connections.mjs';
 
 export async function homeView(ctx) {
   const [connections, installed, found] = await Promise.all([
     ctx.loadConnections(),
     ctx.loadInstalled(),
-    ctx.loadTargets().catch(() => ({ targets: [] })),
+    ctx.loadTargets().catch((error) => ({ targets: [], error })),
   ]);
   const active = ctx.activeConnection();
   const waiting = found.targets.filter((target) => target.dataverse && !target.connectionId);
@@ -29,6 +29,9 @@ export async function homeView(ctx) {
       connectionCard(ctx, active, connections),
       setupCard(ctx, { connections, installed }),
     ),
+    found.error
+      ? h('p', { class: 'prism-callout', 'data-tone': 'bad', text: `Mirage discovery failed. ${found.error.message}` })
+      : null,
     waiting.length
       ? h(
           'div',
@@ -51,14 +54,7 @@ export async function homeView(ctx) {
           h('strong', { text: `${item.name}: ` }),
           item.health?.message ?? 'its last check did not succeed.',
         ),
-        button(
-          'Check now',
-          async () => {
-            await ctx.api('POST', `/api/prism/connections/${item.id}/check`, {});
-            await ctx.render();
-          },
-          { iconName: 'refresh', onError: ctx.failed },
-        ),
+        primaryAction(ctx, item, active?.id === item.id),
       ),
     ),
     installed.length
@@ -75,11 +71,11 @@ export async function homeView(ctx) {
           { actions: [h('a', { class: 'prism-link', href: '#tools', text: 'Browse all tools' })] },
           h(
             'div',
-            { class: 'prism-tool-grid' },
+            { class: 'prism-tool-grid prism-popular-grid' },
             ...FEATURED_TOOLS.slice(0, 4).map((tool) =>
               h(
                 'a',
-                { class: 'prism-tool-tile', href: '#tools' },
+                { class: 'prism-tool-tile', href: `#tools/${tool.id}` },
                 h('span', { class: 'prism-monogram', 'aria-hidden': 'true', text: monogram(tool.name) }),
                 h(
                   'span',
@@ -111,7 +107,7 @@ function connectionCard(ctx, active, connections) {
       h('h2', { text: 'Connect an organization' }),
       h('p', {
         class: 'prism-muted',
-        text: 'Tools need a Dataverse organization: a local Mirage simulator or an online environment.',
+        text: 'Choose a local Mirage simulator or sign in to an online Dataverse environment.',
       }),
       h(
         'div',
@@ -157,9 +153,17 @@ function connectionCard(ctx, active, connections) {
 
 function setupCard(ctx, { connections, installed }) {
   const steps = [
-    { done: connections.length > 0, text: 'Connect an organization', href: '#connections' },
+    {
+      done: connections.some((item) => item.health?.state === 'ready'),
+      text: 'Connect an organization',
+      href: '#connections',
+    },
     { done: installed.length > 0, text: 'Install a tool', href: '#tools' },
-    { done: installed.some((item) => item.approved), text: 'Open it in the workbench', href: '#workbench' },
+    {
+      done: ctx.state.tabs.some((tab) => tab.controller?.ready),
+      text: 'Open it in the workbench',
+      href: '#workbench',
+    },
   ];
   if (steps.every((item) => item.done))
     return h(
@@ -181,15 +185,20 @@ function setupCard(ctx, { connections, installed }) {
   return h(
     'article',
     { class: 'prism-card' },
-    h('span', { class: 'prism-eyebrow', text: 'Getting started' }),
+    h('span', { class: 'prism-eyebrow', text: 'Setup progress' }),
     h(
       'ol',
       { class: 'prism-steps' },
-      ...steps.map((item) =>
+      ...steps.map((item, index) =>
         h(
           'li',
           { 'data-done': String(item.done) },
-          icon(item.done ? 'check' : 'dot', { size: 16 }),
+          h(
+            'span',
+            { class: 'prism-step-index', 'aria-hidden': 'true' },
+            item.done ? icon('check', { size: 14 }) : String(index + 1),
+          ),
+          item.done ? h('span', { class: 'prism-sr-only', text: 'Complete' }) : null,
           h('a', { href: item.href, text: item.text }),
         ),
       ),
@@ -213,8 +222,12 @@ function installedCard(ctx, item) {
       { class: 'prism-tool-tile-text' },
       h('strong', { text: tool?.name ?? item.packageId }),
       h('span', { class: 'prism-muted', text: `v${item.version}` }),
-      tool?.writes ? badge('Changes data', 'warn') : null,
+      writeBadge(tool, qualifiedTool(item)),
     ),
-    button('Open', () => ctx.openTool(item.packageId), { variant: 'primary', onError: ctx.failed }),
+    button('Open', () => ctx.openTool(item.packageId), {
+      variant: 'primary',
+      'aria-label': `Open ${tool?.name ?? item.packageId}`,
+      onError: ctx.failed,
+    }),
   );
 }

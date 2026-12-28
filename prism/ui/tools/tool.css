@@ -53,8 +53,13 @@
   --live-backdrop: #000a;
 }
 body {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
   margin: 0;
-  padding: 12px 16px;
+}
+#tool {
+  flex: 1;
 }
 .button,
 .prism-confirm button {
@@ -97,6 +102,7 @@ body {
 }
 .prism-confirm dd {
   margin: 0 0 6px;
+  overflow-wrap: anywhere;
 }
 .prism-confirm button + button {
   margin-inline-start: 8px;

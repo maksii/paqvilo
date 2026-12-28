@@ -7,6 +7,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { makeTemporaryDirectorySync, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { endLaneTree, reapLanes, runSteps } from '../scripts/ci.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
@@ -30,15 +31,13 @@ function fixture(t) {
   return { directory, runs, run, write };
 }
 
-/** A lane that stays alive until the sentinel file exists. It watches the sentinel's folder, so it ends on the event. */
+/** A lane that stays alive until the sentinel file exists. It looks again and again: macOS can drop the event of a change
+ * made just after a watch opened, and a lane that waits for that event alone never ends. */
 function sentinelLane(sentinel) {
   return [
     "const fs = require('node:fs');",
-    "const path = require('node:path');",
     `const sentinel = ${JSON.stringify(sentinel)};`,
-    'const finish = () => process.exit(0);',
-    'fs.watch(path.dirname(sentinel), () => { if (fs.existsSync(sentinel)) finish(); });',
-    'if (fs.existsSync(sentinel)) finish();',
+    'setInterval(() => { if (fs.existsSync(sentinel)) process.exit(0); }, 20);',
   ].join('\n');
 }
 
@@ -60,20 +59,9 @@ function startLane(directory, runs, label, options = {}) {
   };
 }
 
-/** Resolves once `file` exists. The folder's change events wake the wait, so nothing polls. */
-function waitForFile(file) {
-  return new Promise((resolve) => {
-    if (fs.existsSync(file)) return resolve();
-    const watcher = fs.watch(path.dirname(file), () => {
-      if (!fs.existsSync(file)) return;
-      watcher.close();
-      resolve();
-    });
-    if (fs.existsSync(file)) {
-      watcher.close();
-      resolve();
-    }
-  });
+/** Resolves once `file` exists. */
+async function waitForFile(file) {
+  while (!fs.existsSync(file)) await delay(20);
 }
 
 test('a validation run ends the lane trees an interrupted earlier run left running', async (t) => {

@@ -65,6 +65,13 @@ async function hostPage(t, { timezoneId = 'America/New_York', locale = 'en-US' }
       response.setHeader('Content-Type', 'application/json');
       if (request.url.startsWith("/_api/EntityDefinitions(LogicalName='tst_row')"))
         return response.end(JSON.stringify(ENTITY_DEFINITION));
+      // A site that refuses the read (dec17-portal r10-spare-defs-page a and b).
+      if (request.url.startsWith("/_api/EntityDefinitions(LogicalName='tst_refused')")) {
+        response.statusCode = 403;
+        return response.end(
+          JSON.stringify({ error: { code: '9004010E', message: 'Configuration table {0} is not supported.' } }),
+        );
+      }
       // As the portal Web API: with pcf-entity-logical-name only a known table's logical name resolves; an entity set
       // name or an unknown table answers 400 9004010A (summary-A3 Q-R1, summary-F section 1).
       if (!/^\/_api\/tst_row(?=[(?]|$)/.test(request.url)) {
@@ -1001,7 +1008,7 @@ test('a subgrid control reports the parent form record, the control name and no 
   assert.deepEqual(errors, []);
 });
 
-// @test-kind observation: paqvilo-developer pcf-parity summary-A3 Q-R1, Q-R2 and Q-R3 (2026-11-26, metadata-raw-admin2-1795684424035.json, capture m1 metadata, capture na1 extras): the metadata request headers, the Attributes collection, every other navigation member and the device quirks
+// @test-kind observation: paqvilo-developer pcf-parity summary-A3 Q-R1, Q-R2 and Q-R3 (2026-11-26, metadata-raw-admin2-1795684424035.json, capture m1 metadata, capture na1 extras): the metadata request, the Attributes collection, every other navigation member and the device quirks; the request headers of today's host, with the anti-forgery token, from webapi-contract-parity r10-spare-defs-page-a-1797680950854 and -b-1797681012427 host-get-entity-metadata
 test('getEntityMetadata sends the host headers, its collection and the remaining navigation and device members behave as captured', async (t) => {
   const { page, errors, requests } = await hostPage(t);
   const result = await page.evaluate(async () => {
@@ -1097,7 +1104,7 @@ test('getEntityMetadata sends the host headers, its collection and the remaining
       'x-requested-with': 'XMLHttpRequest',
       'content-type': 'application/json',
       accept: '*/*',
-      token: undefined,
+      token: 'fixture-token',
     },
   );
   assert.deepEqual(errors, []);
@@ -1124,6 +1131,26 @@ test('an entity list control reports no record, the control name and no size', a
     sizes: [-1, -1],
     isControlDisabled: false,
   });
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: webapi-contract-parity r10-spare-defs-page-a-1797680950854 and -b-1797681012427 host-get-entity-metadata: the code component host's getEntityMetadata answered 403 9004010E rejects with undefined (no own property, no message); the detail in inspect().webApiErrors is Paqvilo's own diagnostic
+test('a refused metadata read rejects with undefined and keeps the detail', async (t) => {
+  const { page, errors, requests } = await hostPage(t);
+  const result = await page.evaluate(async () => {
+    await window.mountSurface('model');
+    const rejected = await window.contexts.model.utils.getEntityMetadata('tst_refused', ['tst_title']).then(
+      () => 'resolved',
+      (reason) => ({ reason: reason === undefined ? 'undefined' : String(reason) }),
+    );
+    const detail = window.__paqviloPcf.inspect('model-1')[0].webApiErrors.at(-1);
+    return { rejected, operation: detail.operation, status: detail.status };
+  });
+  assert.deepEqual(result, { rejected: { reason: 'undefined' }, operation: 'utils.getEntityMetadata', status: 403 });
+  assert.equal(
+    requests.filter((request) => request.url.startsWith("/_api/EntityDefinitions(LogicalName='tst_refused')")).length,
+    1,
+  );
   assert.deepEqual(errors, []);
 });
 
@@ -1416,6 +1443,11 @@ test('native form fields and a Liquid tag on the local portal report the capture
     solutionRoots: [path.join(root, 'solution')],
     port: 0,
     watch: false,
+    // The 2026-11-26 site answered the metadata read (portal-entity-definitions.mjs: refused by default since December).
+    observed: {
+      webApiEntityDefinitions: 'answered',
+      evidence: 'pcf-parity metadata-raw-admin2-1795684424035 (2026-11-26)',
+    },
     initial: {
       version: 1,
       mappings: { tst_row: { entitySet: 'tst_rows', idColumn: 'tst_rowid', nameColumn: 'tst_title' } },

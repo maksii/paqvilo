@@ -10,7 +10,7 @@ header that Mirage adds on its own. HSTS and CORS are described in [HTTP transpo
 ## Platform default policy
 
 Learn says that sites created after November 10, 2025 have CSP enabled by default. Hosted sites without an
-`HTTP/Content-Security-Policy` setting send this header (hosted sessions F5 and F3, two runs each):
+`HTTP/Content-Security-Policy` setting send this header (observed on two hosted sites):
 
 ```text
 script-src 'self' test.content.powerapps.com content.powerapps.com content.powerapps.us content.appsplatform.us content.powerapps.cn  'unsafe-eval' 'nonce-<base64>' 'sha256-YpBM7xPJQJfSSthwTVGpeXpUbzvd1XmAqvdlDUvm/QM=' 'unsafe-hashes' 'inject-hashes'; style-src 'unsafe-inline' https:;
@@ -24,7 +24,8 @@ each followed by a space, with one more space after them. Web files, redirects, 
 workers and manifests keep the literal `'inject-hashes'`.
 
 The header is Learn's policy (with `test.content.powerapps.com`) whose `'nonce'` placeholder the platform expands. A
-site's own `HTTP/Content-Security-Policy` with `'nonce'` expands the same way (hosted session F3, one run): the setting
+site's own `HTTP/Content-Security-Policy` with `'nonce'` expands the same way (observed once on a hosted site): the
+setting
 `script-src 'self' 'nonce' content.powerapps.com; object-src 'none'` is sent as
 `script-src 'self'  'unsafe-eval' 'nonce-<base64>' 'sha256-YpBM7xPJQJfSSthwTVGpeXpUbzvd1XmAqvdlDUvm/QM=' 'unsafe-hashes' 'inject-hashes' content.powerapps.com; object-src 'none'`,
 with the page's handler hashes in place of `'inject-hashes'` on rendered pages, and on every response. Mirage expands
@@ -38,7 +39,6 @@ PAC export carries no website creation date. A site that sends the default recor
 ```yaml
 observed:
   defaultContentSecurityPolicy: platform
-  evidence: <where the header was observed>
 ```
 
 Mirage then sends that text while the site has no `HTTP/Content-Security-Policy` setting, and the info diagnostic
@@ -81,6 +81,9 @@ the `<svg>`, so a record that prints `<select><svg>` turns the authored script a
 HTML namespace a script's content is raw text, where `&quot;` stays as written, so an authored script there that
 interpolates a value with `| escape` keeps its nonce.
 
+One page response carries at most 256 different inline handler hashes, with either `scriptNonceScope`. Handlers past
+that stay blocked, and `PORTAL_CSP_NONCE_WITHHELD` counts them.
+
 An inline event handler gets a hash only when its own start tag writes it. The parser moves the attributes of a later
 `<html>` or `<body>` tag, which a record value can print, onto the document's first such tag. Mirage withholds the hash
 from those handlers even when the first tag is source text.
@@ -96,16 +99,21 @@ uses the first text that looks like such a tag, which a record value in an attri
 says that Power Pages injects the nonce into Liquid output after rendering, and it does not say how such data is
 treated online. Hosted sites give the nonce to every script element of a rendered page, also one written from a
 record field, a snippet or a string built in Liquid, and an authored external script, and they hash every inline
-handler, also one a record writes (hosted session F3, two runs). By default Mirage keeps the safe treatment: the browser
+handler, also one a record writes (observed on a hosted site). By default Mirage keeps the safe treatment: the browser
 blocks these scripts locally and the page reports `PORTAL_CSP_NONCE_WITHHELD` with the number of scripts and handlers
 left without the nonce, and a message that states the hosted behaviour. Authored external scripts (`<script src>`) get
-no nonce by default. Their host must be listed in `script-src`, as Learn's troubleshooting section says. A site that
-relies on the hosted behaviour records it as an observation:
+no nonce by default. Their host must be listed in `script-src`, as Learn's troubleshooting section says.
+
+Mirage follows who wrote each piece of text for up to 500,000 pieces per rendered part of a page. An output and the
+markup between two outputs are one piece each, so a loop over 5000 rows with 40 outputs each stays below the limit.
+Mirage does not know who wrote the text after that: the scripts and handlers there get no nonce or hash, also those of
+the exported source, and the message names the limit. Render fewer rows or outputs on such a page.
+
+A site that relies on the hosted behaviour records it as an observation:
 
 ```yaml
 observed:
   scriptNonceScope: every-script
-  evidence: <where the scripts were observed running>
 ```
 
 Every script element whose start tag can carry the attribute then gets the nonce, and every inline handler its hash,

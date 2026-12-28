@@ -9,6 +9,7 @@ import { createSimulator } from '../server.mjs';
 import { fixture, initial } from './fixtures/platform-experiments.mjs';
 import { personaFixture, contactId } from './fixtures/persona-catalog.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
 
 test('warming the persona cache anonymously does not change reported defaults or leak browser sessions', async (t) => {
   const { app } = await personaFixture(t);
@@ -111,13 +112,14 @@ test('a bridge cleanup failure still releases the runtime HTTP listener', async 
     await close();
     if (fail) throw Error('Synthetic bridge cleanup failure');
   };
+  const instance = await mirageInstance(app.url);
   await assert.rejects(
     app.close(),
     (e) =>
       e instanceof AggregateError && e.errors.some((cause) => cause.message === 'Synthetic bridge cleanup failure'),
   );
   assert.equal(app.server.listening, false);
-  await assert.rejects(fetch(app.url));
+  await assertRuntimeClosed(app.url, instance);
   fail = false;
   await app.close();
 });

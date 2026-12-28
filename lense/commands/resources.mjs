@@ -1,4 +1,5 @@
 // Offline resource discovery for editors and agents. No source bodies, browser, or output files.
+import { sourceSelectionText } from '../source-reports.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PortalModel, isSourceFile, createSourceReader } from '../portal-model.mjs';
@@ -536,6 +537,7 @@ export function describeResources(
     environment: cfg.envName,
     origin: cfg.origin,
     sourceDir: cfg.sourceDir,
+    ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection } : {}),
     format: model.format,
     scope: cfg.site.scope,
     baseline: {
@@ -567,7 +569,7 @@ export function describeResources(
 export default async function resources(cfg, args) {
   const filters = resourceFilters(args);
   const model = await PortalModel.create(cfg.sourceDir);
-  const baseline = new GitBaseline(cfg.sourceDir, cfg.site.markup.baseline);
+  const baseline = new GitBaseline(cfg.sourceDir, cfg.site.markup.baseline, undefined, Boolean(cfg.sourceSelection));
   const changed = await baseline.changedFilesAsync({ refreshRef: false });
   // --page uses the same static page inspection as the Inspect report (offline: sources only, nothing rendered).
   const pageInspection = filters.page
@@ -575,19 +577,23 @@ export default async function resources(cfg, args) {
     : null;
   const report = describeResources(cfg, model, baseline, changed, filters, { pageInspection });
   if (args.json) console.log(JSON.stringify(report, null, 2));
-  else {
-    console.log(`${report.site} @ ${report.environment}: ${report.pagination.total} matching resources (offline)`);
-    for (const resource of report.resources) {
-      const fieldSuffix = resource.field ? ` #${resource.field}` : '';
-      console.log(
-        `${resource.kind.padEnd(22)} ${resource.url ?? resource.pattern ?? resource.relatedPageUrls.join(', ')}  ${resource.relativePath ?? resource.directory ?? ''}${fieldSuffix}\n  ${resource.id}`,
-      );
-    }
-    if (report.pagination.nextOffset !== null)
-      console.log(`More results: --offset ${report.pagination.nextOffset} --limit ${filters.limit}`);
-    if (!baseline.available) console.log(`WARNING: ${baseline.error}`);
-    for (const warning of report.diagnostics.warnings) console.log(`WARNING: ${warning}`);
-    console.log(report.relationshipScope);
-  }
+  else printResources(report);
   return 0;
+}
+
+function printResources(report) {
+  const { filters, baseline, sourceSelection } = report;
+  console.log(`${report.site} @ ${report.environment}: ${report.pagination.total} matching resources (offline)`);
+  if (sourceSelection) console.log(sourceSelectionText(sourceSelection, 'at launch'));
+  for (const resource of report.resources) {
+    const fieldSuffix = resource.field ? ` #${resource.field}` : '';
+    console.log(
+      `${resource.kind.padEnd(22)} ${resource.url ?? resource.pattern ?? resource.relatedPageUrls.join(', ')}  ${resource.relativePath ?? resource.directory ?? ''}${fieldSuffix}\n  ${resource.id}`,
+    );
+  }
+  if (report.pagination.nextOffset !== null)
+    console.log(`More results: --offset ${report.pagination.nextOffset} --limit ${filters.limit}`);
+  if (!baseline.available) console.log(`WARNING: ${baseline.error}`);
+  for (const warning of report.diagnostics.warnings) console.log(`WARNING: ${warning}`);
+  console.log(report.relationshipScope);
 }

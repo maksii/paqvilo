@@ -103,5 +103,5 @@ export async function startSecuredOrganization({ envPrefix, apps, tls, mappings 
       restoreEnvironment(previous);
     }
   };
-  return { store, call, soap, close, transport, tokens };
+  return { store, api: organization.api, call, soap, close, transport, tokens };
 }

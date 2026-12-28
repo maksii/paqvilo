@@ -48,6 +48,32 @@ const NAMED = {
 };
 
 test('X-ray identifies the elements Liquid generates from conditions, loops, includes and components, as the render binds them', async (t) => {
+  // A run that does not complete prints the steps it reached and what the page answered last; registered first, so it
+  // reads the page before the panel's cleanup closes it.
+  const steps = [];
+  const note = (line) => steps.push(`${new Date().toISOString()} ${line}`);
+  let completed = false;
+  let shown;
+  t.after(async () => {
+    if (completed) return;
+    const read = shown?.evaluate(() => {
+      const xray = globalThis.__paqviloXrayUi;
+      const main = document.querySelector('#dyn-main');
+      return {
+        url: location.href,
+        xray: typeof xray?.coverage === 'function',
+        main: Boolean(main),
+        status: main && xray ? xray.identify(main).evidence.source.status : null,
+      };
+    });
+    const state = await Promise.race([
+      Promise.resolve(read).catch((error) => `unreadable: ${error.message}`),
+      new Promise((resolve) => setTimeout(resolve, 5000, 'no answer within 5 s')),
+    ]);
+    console.error(
+      `X-ray dynamic Liquid run that did not complete:\n${steps.join('\n')}\nlast page state: ${JSON.stringify(state)}`,
+    );
+  });
   const fx = createFixture();
   writeDynamicPortal(fx.dir);
   fx.commit();
@@ -67,6 +93,8 @@ test('X-ray identifies the elements Liquid generates from conditions, loops, inc
     return undefined;
   });
   const { origin, context, page, panel, errors } = await overlayPanel(t, fx, () => listenOwnedServer(t, server));
+  shown = page;
+  note('overlay panel open');
 
   const relative = (file) => path.relative(fx.dir, file).split(path.sep).join('/');
   const lineAt = (text, at) => text.slice(0, at).split(/\r\n|\r|\n/).length;
@@ -119,10 +147,13 @@ test('X-ray identifies the elements Liquid generates from conditions, loops, inc
   // The page is identified once its inspection report is in and the proof of this document is published.
   const identified = async () => {
     await page.waitForFunction(() => typeof globalThis.__paqviloXrayUi?.coverage === 'function');
+    note('X-ray ready');
     const first = await panel.coverageFor(page);
+    note(`first coverage read: ${JSON.stringify({ available: first.available, inspection: first.inspection })}`);
     await page.waitForFunction(
       () => globalThis.__paqviloXrayUi.identify(document.querySelector('#dyn-main')).evidence.source.status === 'exact',
     );
+    note('#dyn-main identified exactly');
     return first.available ? panel.coverageFor(page, { samples: 8 }) : first;
   };
 
@@ -136,8 +167,11 @@ test('X-ray identifies the elements Liquid generates from conditions, loops, inc
       await context.addCookies([{ name, value, url: origin }]);
     }
     const oracle = await differential(renderer, route, persona ? structuredClone(EDITOR) : null);
+    note(`opening ${route}`);
     await page.goto(origin + route, { waitUntil: 'load' });
+    note(`${route} loaded`);
     const coverage = await identified();
+    note(`${route} coverage read`);
     const got = await answers(NAMED[route]);
     for (const [name, [selector, startOfTag]] of Object.entries(NAMED[route])) {
       const want = expected(oracle, selector, startOfTag);
@@ -157,4 +191,5 @@ test('X-ray identifies the elements Liquid generates from conditions, loops, inc
   assert.ok(alpha.plain.includes('dyn-greeting alpha') && gamma.plain.includes('dyn-greeting signed'));
   assert.ok(!alpha.plain.includes('id="dyn-form"') && gamma.plain.includes('id="dyn-form"'));
   assert.deepEqual(errors, []);
+  completed = true;
 });

@@ -66,6 +66,7 @@ test('data generate finds the catalogue site data packs, as serve registers them
     const state = path.join(dir, `state-${args.length}.json`);
     const result = await mirage(['data', 'generate', ...args, '--pack', 'fx-site', '--state', state], dir);
     assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.stderr, '');
     assert.equal(JSON.parse(result.stdout).rows.x_item.added, 1, args.join(' '));
   }
 });

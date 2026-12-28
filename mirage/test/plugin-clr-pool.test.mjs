@@ -1,6 +1,7 @@
 // @test-kind contract: Paqvilo CLR host lifecycle: parent PID handoff without a probe, explicit pooling opt-in, owned cache cleanup, worker protocol bounds
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,7 @@ import {
 } from '../lib/plugin-clr.mjs';
 import { CLR_SKIP, clrSdk, compileClr, hostCommand, toolchainPaths } from './fixtures/clr-sdk.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
+import { rewriteWithSameTimes } from './support/file-times.mjs';
 
 const user = '10000000-0000-0000-0000-000000000001',
   rowId = '20000000-0000-0000-0000-000000000001';
@@ -358,13 +360,8 @@ test(
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-clr-isolation-')));
     ownedFixture(t).add(() => closeClrHostPool());
     t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
-    const source = path.join(root, 'Protocol.cs'),
-      executable = path.join(root, 'Protocol.exe');
-    await fs.writeFile(
-      source,
-      String.raw`using System;using System.Diagnostics;public static class Protocol{public static void Main(string[] args){if(args.Length==2&&args[0]=="--process-start"){Console.Write(Process.GetProcessById(Int32.Parse(args[1])).StartTime.ToUniversalTime().Ticks);return;}while(Console.ReadLine()!=null)Console.WriteLine("{\"kind\":\"result\"}");}}`,
-    );
-    compileClr(source, executable, { target: 'exe' });
+    const executable = path.join(root, 'Protocol.exe');
+    await writeProtocolHost(root, executable);
     const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
     const hostSourceSha256 = hash(await fs.readFile(new URL('../lib/plugin-clr-host.cs', import.meta.url)));
     const makeRuntime = async (name) => {
@@ -411,6 +408,65 @@ test(
     assert.equal((await fs.readdir(root)).filter((name) => name.startsWith('clr-pool-')).length, 0);
     invoke(second);
     assert.equal(clrHostPoolStatus().length, 1, 'tampered host must be replaceable by a verified fresh snapshot');
+  },
+);
+
+test(
+  'a warm CLR call walks each folder once and reads a file in one go, and still refuses an edit that keeps size and time',
+  { skip: CLR_SKIP },
+  async (t) => {
+    const root = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-clr-warm-')));
+    ownedFixture(t).add(() => closeClrHostPool());
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+    const executable = path.join(root, 'Protocol.exe');
+    await writeProtocolHost(root, executable);
+    const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+    const sources = path.join(root, 'sources');
+    await fs.mkdir(sources);
+    const runtimeWith = async (dependencies) => {
+      const directory = path.join(root, 'with-' + dependencies);
+      await fs.mkdir(directory);
+      const staged = await stageProtocolFiles(directory, executable);
+      for (let n = 0; n < dependencies; n++) {
+        const file = { path: path.join(directory, `Ctso.${n}.dll`), sourcePath: path.join(sources, `Ctso.${n}.dll`) };
+        const bytes = Buffer.alloc(200_000, n + 1);
+        for (const copy of Object.values(file)) await fs.writeFile(copy, bytes);
+        staged.files.unshift({ ...file, sha256: hash(bytes) });
+        staged.allowedFiles.push(path.basename(file.path));
+      }
+      return {
+        ...staged,
+        descriptor: { persistentHost: true, typeName: 'Invented.Original' },
+        provenance: {
+          hostSourceSha256: hash(await fs.readFile(new URL('../lib/plugin-clr-host.cs', import.meta.url))),
+        },
+      };
+    };
+    const invoke = (runtime) => executeClrPlugin(runtime, {}, { store: {} });
+    const warmCall = (runtime) => {
+      invoke(runtime);
+      const calls = ['openSync', 'lstatSync', 'readSync'].map((name) => t.mock.method(syncFs, name));
+      invoke(runtime);
+      const [opened, looked, read] = calls.map((method) => method.mock.callCount());
+      t.mock.restoreAll();
+      // Every opened file is looked at once more by its name.
+      return { opened, folders: looked - opened, read };
+    };
+    const one = await runtimeWith(1),
+      many = await runtimeWith(9);
+    const [few, more] = [warmCall(one), warmCall(many)];
+    assert.equal(more.opened - few.opened, 8 * 3, 'the source, the runtime file and the copy of the host are checked');
+    assert.equal(more.folders, few.folders, 'more files in the same folders walk no folder again');
+    // A file whose state the file system reports as unchanged is not read again (clrDigestSync).
+    for (const { opened, read } of [few, more])
+      assert.ok(read % 2 === 0 && read <= opened * 2, 'one read for the bytes, one for the end');
+
+    for (const file of [many.files[0].sourcePath, many.files[0].path]) {
+      const original = await rewriteWithSameTimes(file, (bytes) => bytes.fill(99));
+      assert.throws(() => invoke(many), { code: 'LocalPluginSourceChanged' });
+      await fs.writeFile(file, original);
+      invoke(many);
+    }
   },
 );
 
@@ -954,6 +1010,15 @@ function watchStartedWorkers(t) {
   return { terminate, exit };
 }
 
+/** Compiles an invented host that answers every line with a result. */
+async function writeProtocolHost(root, executable) {
+  const source = path.join(root, 'Protocol.cs');
+  await fs.writeFile(
+    source,
+    String.raw`using System;using System.Diagnostics;public static class Protocol{public static void Main(string[] args){if(args.Length==2&&args[0]=="--process-start"){Console.Write(Process.GetProcessById(Int32.Parse(args[1])).StartTime.ToUniversalTime().Ticks);return;}while(Console.ReadLine()!=null)Console.WriteLine("{\"kind\":\"result\"}");}}`,
+  );
+  compileClr(source, executable, { target: 'exe' });
+}
 // Writes an invented assembly and a copy of the protocol host into a folder; returns the runtime fields that list them.
 async function stageProtocolFiles(directory, executable) {
   const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');

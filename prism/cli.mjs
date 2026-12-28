@@ -1,58 +1,17 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseOptions } from '../lense/cli-options.mjs';
 import { failureDocument } from '../lense/cli-envelope.mjs';
-import { endRecordedWindowsProcess, isAlive, processIdentity } from '../lense/process-identity.mjs';
+import { endRecordedWindowsProcess, isAlive, lockHost, processIdentity } from '../lense/process-identity.mjs';
+import { errorDetails, helpText, jsonRequested, reportResult, unknownNameError } from '../lense/cli-contract.mjs';
+import { endOnLostReader, onShutdownSignals, shutdownSignalCounter } from '../lense/signal-forwarding.mjs';
+import { PRISM_COMMAND_OPTIONS, PRISM_OPTIONS, prismHelp } from './cli-options.mjs';
 
-const PRISM_HELP = `Usage: paqvilo prism <command> [options]
-
-Run original XrmToolBox tools through Paqvilo Refract against Mirage and online organizations.
-
-  dev          Start Prism and the Refract daemon it owns; Ctrl+C stops both.
-  status       Show the Prism instance started from this state folder.
-  stop         Stop that instance.
-  doctor       Check the selected Refract build without starting it.
-  connections  List stored connections (credential sources only, never secrets).
-  pptb         Write a Power Platform ToolBox tool package for one featured tool (--tool, --out).
-
-Options:
-  --refract DIR       Refract checkout or publish folder (default: PAQVILO_REFRACT)
-  --refract-host DIR  Staged XrmToolBox host folder (default: PAQVILO_REFRACT_HOST, else the checkout's artifacts/local-ui/host)
-  --state DIR         Prism state folder (default: ./.paqvilo/prism)
-  --port N            Loopback port for dev (default 8797 when free, else any free port; 0 always picks one)
-  --mirage-dir DIR    Also discover Mirage runtimes started from DIR (repeatable; default: the working directory)
-  --open              Open Prism in your system browser (dev)
-  --tool ID           Featured tool for pptb, for example fetchxml-builder
-  --out DIR           Folder pptb writes the package to
-  --json              Print one JSON document
-`;
-
-const OPTIONS = {
-  refract: { type: 'string' },
-  'refract-host': { type: 'string' },
-  state: { type: 'string' },
-  port: { type: 'string' },
-  'mirage-dir': { type: 'string', multiple: true },
-  open: { type: 'boolean' },
-  tool: { type: 'string' },
-  out: { type: 'string' },
-  json: { type: 'boolean' },
-  help: { type: 'boolean', short: 'h' },
-};
-const COMMAND_OPTIONS = {
-  dev: ['refract', 'refract-host', 'state', 'port', 'mirage-dir', 'open', 'json'],
-  status: ['state', 'json'],
-  stop: ['state', 'json'],
-  doctor: ['refract', 'refract-host', 'json'],
-  connections: ['state', 'json'],
-  pptb: ['refract', 'refract-host', 'tool', 'out', 'json'],
-};
+endOnLostReader();
 
 const fail = (message, code = 'invalid_argument') => Object.assign(new Error(message), { code });
-const print = (json, value, text) =>
-  console.log(json ? JSON.stringify({ schemaVersion: 1, ok: true, ...value }) : text);
+const print = (json, value, text) => console.log(json ? JSON.stringify(reportResult(value)) : text);
 
 // A recorded PID names the recorded process only while its start identity is unchanged (lense/process-identity.mjs).
 const sameProcess = (pid, identity) =>
@@ -60,6 +19,7 @@ const sameProcess = (pid, identity) =>
 
 // A stable address keeps the browser's per-site state (default connection, theme, tool settings) across runs.
 const PREFERRED_PORT = 8797;
+const HOST_MISMATCH = 'Stage the XrmToolBox connector and SDK versions required by this Refract build.';
 async function freePort(port) {
   const net = await import('node:net');
   return new Promise((resolve) => {
@@ -72,15 +32,12 @@ async function freePort(port) {
 /** The preferred port when it is free, otherwise any free port. */
 const defaultPort = async () => ((await freePort(PREFERRED_PORT)) ? PREFERRED_PORT : 0);
 
-function stopMessage(session) {
-  if (!session) return 'Prism is not running.';
-  return isAlive(session.pid) ? `Prism (pid ${session.pid}) is still stopping.` : `Stopped Prism (pid ${session.pid}).`;
-}
-
 async function runningSession(paths) {
   const { readJson } = await import('./state.mjs');
   const session = await readJson(paths.session, null);
-  return session && sameProcess(session.pid, session.identity) ? session : null;
+  return session && (!session.host || session.host === lockHost()) && sameProcess(session.pid, session.identity)
+    ? session
+    : null;
 }
 
 async function waitForExit(pid, milliseconds) {
@@ -91,14 +48,16 @@ async function waitForExit(pid, milliseconds) {
 async function stopOrphanedDaemon(paths) {
   const { readJson } = await import('./state.mjs');
   const session = await readJson(paths.session, null);
-  if (!session || sameProcess(session.pid, session.identity)) return;
+  if (!session || (session.host && session.host !== lockHost()) || sameProcess(session.pid, session.identity)) return;
   if (!sameProcess(session.refractPid, session.refractIdentity)) return;
   await waitForExit(session.refractPid, 10_000);
-  if (sameProcess(session.refractPid, session.refractIdentity)) process.kill(session.refractPid, 'SIGKILL');
+  if (!sameProcess(session.refractPid, session.refractIdentity)) return;
+  if (process.platform === 'win32') await endRecordedWindowsProcess(session.refractPid, session.refractIdentity);
+  else process.kill(session.refractPid, 'SIGKILL');
+  await waitForExit(session.refractPid, 10_000);
+  if (sameProcess(session.refractPid, session.refractIdentity))
+    throw fail('The previous Refract daemon has not exited.', 'refract_stop_failed');
 }
-
-// SIGHUP is a closed terminal (on Windows a closed console window), SIGBREAK is Ctrl+Break.
-const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])];
 
 async function dev(values, paths) {
   const [{ resolveRefract }, { startPrism }, { openSetupUrl }] = await Promise.all([
@@ -111,6 +70,7 @@ async function dev(values, paths) {
   if (await runningSession(paths)) throw fail(`Prism already runs from ${paths.root}. Stop it first.`, 'prism_running');
   await stopOrphanedDaemon(paths);
   const refract = resolveRefract({ refract: values.refract, host: values['refract-host'] });
+  if (!refract.kitDirectory) throw fail('Publish Refract with its complete wwwroot renderer kit.', 'refract_not_built');
   if (!refract.hostStaged && !values.json)
     console.error(
       `prism: no staged XrmToolBox host in ${refract.hostDirectory}; tool sessions will fail until it is staged.`,
@@ -125,8 +85,7 @@ async function dev(values, paths) {
     starting.abort();
     stop(signal);
   };
-  for (const name of STOP_SIGNALS) process.once(name, interrupt);
-  const ignoreSignals = () => STOP_SIGNALS.forEach((name) => process.off(name, interrupt));
+  const ignoreSignals = onShutdownSignals(shutdownSignalCounter({ onFirst: interrupt }));
   let prism;
   try {
     prism = await startPrism({
@@ -145,6 +104,8 @@ async function dev(values, paths) {
   void prism.daemonExit.then(() => stop('refract-exited'));
   void prism.stopRequested.then(() => stop('requested'));
   try {
+    if (!values.json && refract.hostStaged && !prism.refract.status.stagedHostAbi?.legacyConcreteClientMatched)
+      console.error(`prism: ${HOST_MISMATCH}`);
     print(
       values.json,
       { url: prism.url, refract: { pid: prism.refract.pid, runtime: prism.refract.status.runtime }, state: paths.root },
@@ -157,8 +118,7 @@ async function dev(values, paths) {
       return 1;
     }
   } finally {
-    ignoreSignals();
-    await prism.close();
+    await prism.close().finally(ignoreSignals);
   }
   return 0;
 }
@@ -181,30 +141,42 @@ async function stop(values, paths) {
   const session = await runningSession(paths);
   if (session) {
     // Prism sees this file and stops its Refract daemon on the way out, so a following start finds a clean state.
-    await writeFile(paths.stop, '');
+    const { writeJson } = await import('./state.mjs');
+    await writeJson(paths.stop, session.startedAt);
     await waitForExit(session.pid, 30_000);
     // One that does not answer is ended, and its daemon with it.
-    if (process.platform === 'win32') await endRecordedWindowsProcess(session.pid, session.identity);
-    else if (sameProcess(session.pid, session.identity)) process.kill(session.pid, 'SIGTERM');
-    await waitForExit(session.pid, 10_000);
+    if (sameProcess(session.pid, session.identity)) {
+      if (process.platform === 'win32') await endRecordedWindowsProcess(session.pid, session.identity);
+      else process.kill(session.pid, 'SIGTERM');
+      await waitForExit(session.pid, 10_000);
+      if (sameProcess(session.pid, session.identity))
+        throw fail(`Prism (pid ${session.pid}) is still stopping.`, 'prism_stop_failed');
+    }
+    await stopOrphanedDaemon(paths);
   }
-  print(values.json, { stopped: Boolean(session) }, stopMessage(session));
+  print(
+    values.json,
+    { stopped: Boolean(session) },
+    session ? `Stopped Prism (pid ${session.pid}).` : 'Prism is not running.',
+  );
   return 0;
 }
 
 async function doctor(values) {
-  const { resolveRefract } = await import('./refract-runtime.mjs');
+  const { checkRefractIdentity, daemonEnvironment, resolveRefract, refractLaunchError } =
+    await import('./refract-runtime.mjs');
   const refract = resolveRefract({ refract: values.refract, host: values['refract-host'] });
   const [program, ...prefix] = refract.command;
-  const output = await new Promise((resolve, reject) => {
+  const { output, code } = await new Promise((resolve, reject) => {
     const child = spawn(program, [...prefix, '--host', refract.hostDirectory, '--json', 'doctor'], {
       stdio: ['ignore', 'pipe', 'ignore'],
+      env: daemonEnvironment(process.env),
       windowsHide: true,
     });
     let text = '';
-    child.stdout.on('data', (chunk) => (text += chunk));
-    child.on('error', reject);
-    child.on('exit', () => resolve(text));
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (text += chunk));
+    child.on('error', (error) => reject(refractLaunchError(program, error)));
+    child.on('close', (code) => resolve({ output: text, code }));
   });
   let report;
   try {
@@ -212,7 +184,11 @@ async function doctor(values) {
   } catch {
     throw fail('Refract doctor did not print JSON.', 'refract_doctor_failed');
   }
-  const result = report.result ?? {};
+  if (code !== 0 || report?.ok !== true || !report.result) {
+    const error = report?.errors?.[0];
+    throw fail(error?.message ?? 'Refract doctor failed.', error?.code ?? 'refract_doctor_failed');
+  }
+  const result = report.result;
   const facts = {
     refract: refract.root,
     command: refract.command,
@@ -225,16 +201,26 @@ async function doctor(values) {
     legacyConcreteClientMatched: result.stagedHostAbi?.legacyConcreteClientMatched ?? false,
     capabilities: result.capabilities ?? null,
   };
-  const ready = report.ok && facts.originalHostAvailable && facts.kit;
+  let issue;
+  try {
+    checkRefractIdentity(result);
+    if (!facts.kit) throw fail('Publish Refract with its complete wwwroot renderer kit.', 'refract_not_built');
+    if (!facts.originalHostAvailable)
+      throw fail('Stage the XrmToolBox host before running tools.', 'refract_host_missing');
+    if (!facts.legacyConcreteClientMatched) throw fail(HOST_MISMATCH, 'refract_host_incompatible');
+  } catch (error) {
+    issue = errorDetails(error);
+  }
+  const ready = !issue;
   print(
     values.json,
-    { ready, ...facts },
+    { ok: ready, ready, ...facts, error: issue },
     [
       `refract     ${facts.refract}`,
       `runtime     ${facts.runtime ?? 'unknown'} ${facts.platform ?? ''}`,
       `host        ${facts.hostDirectory} (${facts.originalHostAvailable ? 'staged' : 'missing'})`,
       `renderer    ${facts.kit ? 'available' : 'missing (publish Refract with its wwwroot)'}`,
-      ready ? 'Prism can run original tools with this build.' : 'Prism cannot run original tools with this build yet.',
+      ready ? 'Prism can run original tools with this build.' : issue.message,
     ].join('\n'),
   );
   return ready ? 0 : 1;
@@ -274,27 +260,37 @@ async function pptb(values) {
 }
 
 const COMMANDS = { dev, status, stop, doctor, connections, pptb };
+let phase = 'arguments';
 
 async function main() {
-  const [command, ...args] = process.argv.slice(2);
-  if (!command || ['--help', '-h', 'help'].includes(command)) {
-    console.log(PRISM_HELP);
-    return 0;
-  }
-  if (!Object.hasOwn(COMMANDS, command))
-    throw fail(
+  const args = process.argv.slice(2);
+  const [first] = args;
+  const overview = !first || first.startsWith('-') || first === 'help';
+  const command = overview ? undefined : first;
+  if (command && !Object.hasOwn(COMMANDS, command))
+    throw unknownNameError(
       `Unknown prism command ${JSON.stringify(command)}. Choose ${Object.keys(COMMANDS).join(', ')}.`,
-      'unknown_command',
+      {
+        kind: 'command',
+        name: command,
+        names: Object.keys(COMMANDS),
+        code: 'unknown_command',
+        next: ' Run paqvilo prism --help for options.',
+      },
     );
-  const { values, positionals } = parseOptions({ args, options: OPTIONS, allowPositionals: true });
-  if (values.help) {
-    console.log(PRISM_HELP);
+  const allowed = command ? PRISM_COMMAND_OPTIONS[command] : ['json'];
+  const { values } = parseOptions(
+    { args: overview && first !== 'help' ? args : args.slice(1), options: PRISM_OPTIONS },
+    { accepted: () => allowed },
+  );
+  for (const key of Object.keys(values))
+    if (key !== 'help' && !allowed.includes(key))
+      throw fail(`--${key} does not apply to prism ${command ?? 'help'}.`, 'unsupported_option');
+  if (overview || values.help) {
+    console.log(helpText(prismHelp(command), values.json));
     return 0;
   }
-  if (positionals.length) throw fail(`prism ${command} takes no positional arguments.`);
-  for (const key of Object.keys(values))
-    if (key !== 'help' && !COMMAND_OPTIONS[command].includes(key))
-      throw fail(`--${key} does not apply to prism ${command}.`, 'unsupported_option');
+  phase = 'execution';
   const { prismPaths } = await import('./state.mjs');
   return COMMANDS[command](values, prismPaths({ state: values.state }));
 }
@@ -303,10 +299,8 @@ try {
   process.exitCode = await main();
 } catch (error) {
   const args = process.argv.slice(2);
-  if (args.includes('--json'))
-    console.log(
-      JSON.stringify(failureDocument(error, { command: `prism ${args[0] ?? ''}`.trim(), phase: 'execution' })),
-    );
+  if (jsonRequested(args))
+    console.log(JSON.stringify(failureDocument(error, { command: `prism ${args[0] ?? ''}`.trim(), phase })));
   else console.error(`paqvilo prism: ${error.message.replace(/[\r\n]+/g, ' ')}`);
   process.exitCode = 1;
 }

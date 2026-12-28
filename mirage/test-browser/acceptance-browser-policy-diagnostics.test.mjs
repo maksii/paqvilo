@@ -253,6 +253,38 @@ test('a mapped captured script preserves native unload evidence across independe
     );
 });
 
+// The renderer logs the violation and the browser process reports the script's request finished: nothing orders the two
+// events, so here every 'Network.loadingFinished' reaches the observer only after the page has logged the violation.
+test('a violation logged before its script reports finishing is proven once the script finishes', async (t) => {
+  const { origin } = await loopbackServer(t, policyServer);
+  const page = await browser.page(t);
+  const context = page.context();
+  const newSession = context.newCDPSession.bind(context);
+  const logged = Promise.withResolvers();
+  context.newCDPSession = async (...args) => {
+    const session = await newSession(...args);
+    const on = session.on.bind(session);
+    const delivered = {
+      'Network.loadingFinished': (listener) => (event) => logged.promise.then(() => listener(event)),
+      'Log.entryAdded': (listener) => (event) => {
+        listener(event);
+        if (event.entry.text === MESSAGE) logged.resolve();
+      },
+    };
+    session.on = (type, listener) => on(type, delivered[type]?.(listener) ?? listener);
+    return session;
+  };
+  const observer = await observeBrowserPolicyDiagnostics(page, { origin });
+  ownedFixture(t).add(observer.dispose);
+  await page.goto(origin + '/policy');
+  await logged.promise;
+  const { diagnostics } = await observer.report();
+  assert.deepEqual(
+    diagnostics.map(({ feature, source, asset }) => ({ feature, source, path: asset.path })),
+    [{ feature: 'unload', source: 'violation', path: '/platform.js' }],
+  );
+});
+
 test('acceptance compares browser diagnostics to an independent page and retains raw failures and proofs', async (t) => {
   const outputRoot = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-policy-acceptance-'));
   ownedFixture(t).remove(() => fs.rm(outputRoot, { recursive: true, force: true }));
@@ -326,6 +358,7 @@ test('acceptance compares browser diagnostics to an independent page and retains
   const badWitnesses = {
     absent: undefined,
     stale: { ...baseline, report: { ...report, observedAt: '2000-01-01T00:00:00.000Z' } },
+    future: { ...baseline, report: { ...report, observedAt: new Date(Date.now() + 86_400_000).toISOString() } },
     staleDiagnostic: {
       ...baseline,
       report: { ...report, diagnostics: [{ ...report.diagnostics[0], observedAt: '2000-01-01T00:00:00.000Z' }] },
@@ -347,4 +380,20 @@ test('acceptance compares browser diagnostics to an independent page and retains
     assert.match(flow.error, /consoleErrors/);
     assert.ok(flow.unexpectedConsoleErrors.some((item) => item.text === MESSAGE));
   }
+
+  // This host's clock was set back after the reference was observed (Hyper-V steps a loaded WSL guest's clock back by
+  // seconds): a reference a minute ahead of the clock is still the reference's.
+  const ahead = (time) => new Date(Date.parse(time) + 60_000).toISOString();
+  const stepped = await run('clock set back', [policyFlow('clock set back')], {
+    ...baseline,
+    report: {
+      ...report,
+      observedAt: ahead(report.observedAt),
+      diagnostics: report.diagnostics.map((diagnostic) => ({
+        ...diagnostic,
+        observedAt: ahead(diagnostic.observedAt),
+      })),
+    },
+  });
+  assert.equal(stepped.flows[0].passed, true, JSON.stringify(stepped.flows[0]));
 });

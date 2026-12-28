@@ -117,6 +117,76 @@ describe('acceptance runner', { concurrency: TESTS_IN_PARALLEL }, () => {
     assert.ok(cancelled.every((row) => row.reason === 'frame-detached' && Number.isFinite(Date.parse(row.at))));
   });
 
+  // A waiting record step must not read the whole state while it waits: each full read serializes every table, and
+  // repeated ones starve the runtime whose pages the flow drives (their own requests then time out in the browser).
+  test('a waitRecord step polls only its table and never the full state', async (t) => {
+    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-wait-record-'));
+    ownAcceptanceFixture(t, root);
+    const local = { mode: 'local', pageMode: 'local', endpoints: [], mappings: [] };
+    const fingerprints = { sourceFingerprint: 'synthetic', implementationFingerprint: 'synthetic' };
+    const reads = { full: 0, records: 0 };
+    let written = null;
+    const rows = () => (written && Date.now() >= written + 500 ? [{ invoiceid: 'i-1', name: 'Paid', total: 3 }] : []);
+    const { origin } = await loopbackServer(t, (req, res) => {
+      const url = new URL(req.url, 'http://fixture');
+      if (url.pathname === '/__sim/api/state') {
+        const summary = url.searchParams.has('summary');
+        if (!summary) reads.full++;
+        res.setHeader('content-type', 'application/json');
+        return res.end(
+          JSON.stringify({ config: local, status: fingerprints, ...(summary ? {} : { data: { invoice: rows() } }) }),
+        );
+      }
+      if (url.pathname === '/__sim/api/records/invoice') {
+        reads.records++;
+        const items = rows();
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ items, total: items.length, page: 1, pageSize: 100, pageCount: 1 }));
+      }
+      if (url.pathname === '/__sim/api/records/absent') return res.writeHead(404).end();
+      if (url.pathname.startsWith('/__sim/api/')) {
+        res.setHeader('content-type', 'application/json');
+        return res.end(JSON.stringify({ events: [] }));
+      }
+      if (url.pathname === '/pay') {
+        written = Date.now();
+        return res.writeHead(204).end();
+      }
+      res.setHeader('content-type', 'text/html');
+      res.end(
+        `<button id="pay" onclick="fetch('/pay',{method:'POST'}).then(()=>document.querySelector('#sent').hidden=false)">Pay</button><p id="sent" hidden>Sent</p>`,
+      );
+    });
+    const result = await runAcceptance(t, {
+      timeout: ACTION_BUDGET_MS,
+      localUrl: origin,
+      outputDir: path.join(root, 'evidence'),
+      flows: [
+        {
+          name: 'Wait for a written record',
+          steps: [
+            { action: 'navigate', path: '/' },
+            { action: 'click', selector: '#pay', mutation: true },
+            { action: 'visible', selector: '#sent' },
+            {
+              action: 'waitRecord',
+              entity: 'invoice',
+              fields: { name: 'Paid' },
+              idColumn: 'invoiceid',
+              variable: 'paid',
+            },
+            { action: 'record', entity: 'invoice', fields: { invoiceid: '{{paid}}', total: 3 } },
+            { action: 'record', entity: 'absent', fields: { name: 'none' }, count: 0 },
+          ],
+        },
+      ],
+    });
+    assert.equal(result.passed, true, JSON.stringify(result.flows[0]));
+    assert.equal(result.flows[0].steps.find((step) => step.action === 'waitRecord').matchCount, 1);
+    assert.ok(reads.records > 1, 'the step polled the table until the record was written');
+    assert.equal(reads.full, 0, 'no record step read the full state');
+  });
+
   test('acceptance records old main-document reads as cancelled after navigation commits', async (t) => {
     const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-replaced-flow-'));
     ownAcceptanceFixture(t, root);

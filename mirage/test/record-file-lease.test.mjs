@@ -13,10 +13,12 @@ import {
   stateRecordOwner,
   openRecordReader,
   claimRecordDirectory,
+  waitOutSharingHold,
 } from '../lib/record-file-lease.mjs';
 import * as leaseModule from '../lib/record-file-lease.mjs';
 import { RecordPageSession } from '../lib/record-tables.mjs';
 import { encodeRecordReferences, decodeRecordReferences, restoreRecordReferences } from '../lib/record-state.mjs';
+import { withoutWaits } from './support/held-file.mjs';
 
 // The Windows short (8.3) name of a path. The path reaches cmd.exe through the environment, so `&`, `^` or `%` in a
 // user's temporary folder is not parsed as command syntax.
@@ -499,4 +501,41 @@ test('stale temporaries of exited processes are removed, and an unmarked directo
   ownedFixture(t).add(() => reader.close());
   assert.equal(reader.ownedDirectory, false);
   assert.equal(reader.info().ownership, 'missing-owner-marker');
+});
+
+// @test-kind contract: a refused file replacement is tried again only for the answers that a Windows program's hold gives (mirage/docs/state-storage.md "Write integrity")
+test('a refused replacement waits for a Windows program, also from Linux, and any other refusal is final', async (t) => {
+  withoutWaits(t);
+  const waits = { win32: ['EPERM', 'EACCES', 'EBUSY'], linux: ['EACCES'], darwin: [] };
+  for (const [platform, waited] of Object.entries(waits))
+    for (const code of ['EPERM', 'EACCES', 'EBUSY', 'ENOENT']) {
+      const refusal = Object.assign(new Error(`${code}: invented refusal`), { code });
+      const attempts = async (action) => {
+        let made = 0;
+        const answer = await waitOutSharingHold('state.json', () => action(++made), platform).catch((error) => error);
+        return { made, answer };
+      };
+      const label = `${code} on ${platform}`;
+      assert.deepEqual(await attempts(async () => 'replaced'), { made: 1, answer: 'replaced' });
+      const refused = await attempts(async () => {
+        throw refusal;
+      });
+      if (!waited.includes(code)) {
+        assert.deepEqual(refused, { made: 1, answer: refusal }, label);
+        continue;
+      }
+      const released = await attempts(async (attempt) => {
+        if (attempt < 3) throw refusal;
+        return 'replaced';
+      });
+      assert.deepEqual(released, { made: 3, answer: 'replaced' }, label);
+      assert.ok(refused.made > 3 && refused.made < 100, `${label}: ${refused.made} attempts`);
+      // Linux gives a missing permission the same answer, so the error stays the system's own there.
+      if (platform === 'linux') assert.equal(refused.answer, refusal);
+      else {
+        assert.match(refused.answer.message, /^state\.json cannot be written \([A-Z]+\): another program, /);
+        assert.equal(refused.answer.code, code);
+        assert.equal(refused.answer.cause, refusal);
+      }
+    }
 });

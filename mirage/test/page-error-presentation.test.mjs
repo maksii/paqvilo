@@ -54,21 +54,22 @@ test('the evidenced error structure uses a fresh local UUID and finite visible c
   assert.equal(first.body.includes(failure.message), false);
 });
 
-test('unobserved methods, statuses and the default retain diagnostics; every 500 exception class is presented', () => {
+test('other methods and statuses and the diagnostic mode retain diagnostics; every 500 exception class is presented', () => {
   for (const method of ['HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'])
     assert.equal(observedPageErrorResponse({ ...options, method }), null);
   for (const error of [{ ...failure, status: 400 }, {}, null])
     assert.equal(observedPageErrorResponse({ ...options, error }), null);
   assert.equal(observedPageErrorResponse({ ...options, error: { ...failure, code: 'OTHER_ERROR' } }).status, 500);
-  for (const observed of [undefined, {}, { pageErrorPresentation: 'diagnostic' }])
-    assert.equal(observedPageErrorResponse({ ...options, observed }), null);
+  assert.equal(observedPageErrorResponse({ ...options, observed: { pageErrorPresentation: 'diagnostic' } }), null);
+  // Every recorded site answers this page, so it is the default.
+  for (const observed of [undefined, {}]) assert.equal(observedPageErrorResponse({ ...options, observed }).status, 500);
   assert.equal(observedPageErrorResponse({ ...options, error: { statusCode: 500, code: failure.code } }).status, 500);
 });
 
 // @test-kind contract: the observed configuration schema accepts only evidenced, known choices.
-test('the presentation mode requires site evidence and a known choice', () => {
+test('the presentation mode requires a known choice', () => {
   assert.equal(observedConfig(observed).pageErrorPresentation, 'generic-error');
-  assert.throws(() => observedConfig({ pageErrorPresentation: 'generic-error' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ pageErrorPresentation: 'generic-error' }));
   assert.throws(() => observedConfig({ ...observed, pageErrorPresentation: 'all-errors' }), /pageErrorPresentation/);
   assert.equal(observedConfig({ ...observed, customErrors: 'disabled' }).customErrors, 'disabled');
   assert.throws(() => observedConfig({ ...observed, customErrors: 'off' }), /customErrors/);

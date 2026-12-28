@@ -15,8 +15,8 @@
     "paqvilo": "file:../.."
   },
   "devDependencies": {
-    "@microsoft/power-apps": "1.6.0",
+    "@microsoft/power-apps": "1.7.0",
     "yaml": "2.9.1",
-    "playwright-core": "1.65.1"
+    "playwright-core": "1.66.1"
   }
 }

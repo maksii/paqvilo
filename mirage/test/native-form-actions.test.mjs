@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
 import { submitPortalForm } from '../lib/form-service.mjs';
 import { renderComponent } from '../lib/platform.mjs';
-import { nativeFormActionApplies } from '../lib/native-form-actions.mjs';
+import { connectedCriterionFetchXml, nativeFormActionApplies } from '../lib/native-form-actions.mjs';
 
 const id = '00000000-0000-4000-8000-000000000001';
 const other = '00000000-0000-4000-8000-000000000002';
@@ -25,14 +25,21 @@ const fields = {
     ],
   },
 };
-async function fixture() {
+// A button that its criterion hides is in the page all the same (recorded 2026-12-24, two runs). The settings of the
+// form tell the page script to hide it.
+const HIDDEN_DEACTIVATE = /&quot;DeactivateActionLink&quot;:{&quot;Type&quot;:17,&quot;Enabled&quot;:false,/;
+const HIDDEN_ACTIVATE = /&quot;ActivateActionLink&quot;:{&quot;Type&quot;:18,&quot;Enabled&quot;:false,/;
+const ACTIVATE_BUTTON =
+  /<button class="activate-link [^"]*" data-url="\/_services\/action-activate\/[^>]*type="button">/;
+
+async function fixture(state = { statecode: 0, statuscode: 10 }) {
   const store = await new DataStore({
     state: {
       mappings: { sample: { entitySet: 'samples', idColumn: 'sampleid', nameColumn: 'title', fieldMetadata: fields } },
       tables: {
         sample: [
-          { sampleid: id, title: 'Original', statecode: 0, statuscode: 10 },
-          { sampleid: other, title: 'Other', statecode: 0, statuscode: 10 },
+          { sampleid: id, title: 'Original', ...state },
+          { sampleid: other, title: 'Other', ...state },
         ],
       },
       permissions: [
@@ -65,6 +72,7 @@ async function fixture() {
     identity: { id: 'editor', roles: ['Editor'] },
   };
 }
+const INACTIVE = { statecode: 1, statuscode: 30 };
 const body = (action, overrides = {}) => ({ action, recordId: id, values: {}, query: { row: id }, ...overrides });
 const submit = (options, input) => submitPortalForm('entityform', 'entry-form', input, options);
 
@@ -89,7 +97,7 @@ test('native actions derive default status, skip field validation and keep unrel
   );
 });
 
-// @test-kind security: native action requests cannot bypass resolved configuration, record source or permissions.
+// @test-kind security+observation: native action requests cannot bypass resolved configuration, record source or permissions. The criterion of Deactivate refuses no request: recorded 2026-12-24 on a Power Pages site, two runs
 test('native action requests re-resolve configured actions, record source, metadata and permissions', async () => {
   const options = await fixture();
   for (const [input, code] of [
@@ -108,11 +116,26 @@ test('native action requests re-resolve configured actions, record source, metad
   const config = JSON.parse(options.portal.forms[0].metadata.adx_settings);
   config.Actions[0].FilterCriteria = '<filter><condition attribute="title" operator="eq" value="Allowed"/></filter>';
   options.portal.forms[0].metadata.adx_settings = JSON.stringify(config);
-  // A bare filter fragment is evaluated on the form table: the record does not match it, so the action is refused.
+  // The configured action, the record source and the table permission protect the row under a criterion as without one.
+  for (const [input, code] of [
+    [body('deactivate', { values: { title: 'Forged action' } }), 'FormActionInvalid'],
+    [body('deactivate', { actionIndex: 1 }), 'FormActionNotEnabled'],
+    [body('deactivate', { recordId: other }), 'FormRecordMismatch'],
+  ])
+    await assert.rejects(submit(options, input), (error) => error.code === code);
   await assert.rejects(
-    submit(options, body('deactivate')),
-    (error) => error.code === 'FormActionNotEnabled' && error.status === 403,
+    submit({ ...options, identity: { id: 'reader', roles: ['Reader'] } }, body('deactivate')),
+    (error) => error.status === 403,
   );
+  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 0);
+  // The record does not match the criterion, and the action runs all the same.
+  assert.equal((await submit(options, body('deactivate'))).record.statecode, 1);
+  assert.equal((await options.store.get('sample', other, options.identity)).statecode, 0);
+  await options.store.update('sample', id, { statecode: 0, statuscode: 10 }, options.identity);
+  config.Actions = config.Actions.filter(({ Type }) => Type !== 'DeactivateAction');
+  options.portal.forms[0].metadata.adx_settings = JSON.stringify(config);
+  await assert.rejects(submit(options, body('deactivate')), (error) => error.code === 'FormActionNotEnabled');
+  config.Actions.unshift({ Type: 'DeactivateAction' });
   delete config.Actions[0].FilterCriteria;
   options.portal.forms[0].metadata.adx_settings = JSON.stringify(config);
   options.store.state.mappings.sample.fieldMetadata.statecode.states[1].defaultStatus = 999;
@@ -123,12 +146,12 @@ test('native action requests re-resolve configured actions, record source, metad
 
 // @test-kind contract: local basic form state actions re-evaluate the selected record against the exported FetchXML criterion.
 test('basic form state-action filters gate rendering and are rechecked before the update', async () => {
-  const options = await fixture();
+  const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
   const authored = JSON.parse(definition.metadata.adx_settings);
   const filter =
     '<fetch><entity name="sample"><attribute name="sampleid"/><filter><condition attribute="title" operator="eq" value="Original"/></filter></entity></fetch>';
-  authored.Actions[0].FilterCriteria = filter;
+  for (const action of authored.Actions) action.FilterCriteria = filter;
   definition.metadata.adx_settings = JSON.stringify(authored);
   const render = (row = id, renderOptions = {}) =>
     renderComponent(
@@ -142,12 +165,16 @@ test('basic form state-action filters gate rendering and are rechecked before th
     );
 
   const admitted = await render();
+  // Both post to their service with a criterion as without one.
+  assert.match(admitted, ACTIVATE_BUTTON);
   assert.match(
     admitted,
-    /data-url="\/__sim\/forms\/entityform\/entry-form\/submit"[^>]*data-pp-form-action="deactivate" data-pp-action-index="0"/,
+    /<button class="deactivate-link [^"]*" data-url="\/_services\/action-deactivate\/[^>]*type="button">/,
   );
-  assert.doesNotMatch(await render(other), /deactivate-link/);
-  assert.match(await render(other), /activate-link/);
+  for (const hidden of [HIDDEN_DEACTIVATE, HIDDEN_ACTIVATE]) {
+    assert.doesNotMatch(admitted, hidden);
+    assert.match(await render(other), hidden);
+  }
   // Live mode evaluates the criterion through the live read provider (the connected portal) as it reads every row.
   const liveQueries = [];
   const live = (rows) => ({
@@ -162,55 +189,56 @@ test('basic form state-action filters gate rendering and are rechecked before th
     await render(id, { config: { mode: 'live' }, readProvider: live([{ sampleid: id }]) }),
     /deactivate-link/,
   );
-  assert.doesNotMatch(await render(id, { config: { mode: 'live' }, readProvider: live([]) }), /deactivate-link/);
+  assert.match(await render(id, { config: { mode: 'live' }, readProvider: live([]) }), HIDDEN_DEACTIVATE);
   assert.equal(liveQueries.length, 2);
   assert.match(liveQueries[0], new RegExp(`<condition attribute="sampleid" operator="eq" value="${id}"`));
 
   await options.store.update('sample', id, { title: 'No longer eligible' }, options.identity);
   await assert.rejects(
-    submit(options, body('deactivate', { actionIndex: 0 })),
+    submit(options, body('activate', { actionIndex: 1 })),
     (error) => error.code === 'FormActionNotEnabled' && error.status === 403,
   );
-  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 0);
+  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 1);
   await options.store.update('sample', id, { title: 'Original' }, options.identity);
   await assert.rejects(
-    submit({ ...options, actionFiltersAvailable: false }, body('deactivate', { actionIndex: 0 })),
+    submit({ ...options, actionFiltersAvailable: false }, body('activate', { actionIndex: 1 })),
     (error) => error.code === 'FormActionFilterUnsupported',
   );
-  authored.Actions[0].FilterCriteria = filter.replace('name="sample"', 'name="account"');
+  authored.Actions[1].FilterCriteria = filter.replace('name="sample"', 'name="account"');
   definition.metadata.adx_settings = JSON.stringify(authored);
   await assert.rejects(
-    submit(options, body('deactivate', { actionIndex: 0 })),
+    submit(options, body('activate', { actionIndex: 1 })),
     (error) => error.code === 'FormActionFilterUnsupported',
   );
-  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 0);
-  authored.Actions[0].FilterCriteria = filter;
+  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 1);
+  authored.Actions[1].FilterCriteria = filter;
   definition.metadata.adx_settings = JSON.stringify(authored);
-  const done = await submit(options, body('deactivate', { actionIndex: 0 }));
-  assert.equal(done.record.statuscode, 30);
+  const done = await submit(options, body('activate', { actionIndex: 1 }));
+  assert.equal(done.record.statuscode, 10);
   assert.equal(done.record.title, 'Original');
 });
 
-// A deactivate action filtered by `filter`, a projection without the primary key, renders and saves on the record the
+// An activate action filtered by `filter`, a projection without the primary key, renders and saves on the record the
 // filter selects only (`id`), never on another one.
 async function assertProjectionSelectsRecord(filter) {
-  const options = await fixture();
+  const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
   const authored = JSON.parse(definition.metadata.adx_settings);
-  authored.Actions[0].FilterCriteria = filter;
+  authored.Actions[1].FilterCriteria = filter;
   definition.metadata.adx_settings = JSON.stringify(authored);
   const render = (row) =>
     renderComponent('entityform', 'Entry', { identity: options.identity, request: { params: { row } } }, options);
-  assert.equal((await render(id)).includes('data-pp-form-action="deactivate"'), true);
-  assert.equal((await render(other)).includes('data-pp-form-action="deactivate"'), false);
+  assert.match(await render(id), ACTIVATE_BUTTON);
+  assert.equal(HIDDEN_ACTIVATE.test(await render(id)), false);
+  assert.equal(HIDDEN_ACTIVATE.test(await render(other)), true);
   await assert.rejects(
-    submit(options, body('deactivate', { recordId: other, query: { row: other } })),
+    submit(options, body('activate', { recordId: other, query: { row: other } })),
     (error) => error.code === 'FormActionNotEnabled',
   );
-  const saved = await submit(options, body('deactivate'));
+  const saved = await submit(options, body('activate'));
   assert.equal(saved.recordId, id);
-  assert.equal(saved.record.statecode, 1);
-  assert.equal((await options.store.get('sample', other, options.identity)).statecode, 0);
+  assert.equal(saved.record.statecode, 0);
+  assert.equal((await options.store.get('sample', other, options.identity)).statecode, 1);
 }
 
 // @test-kind contract: a filtered state action binds the record before applying a distinct authored projection.
@@ -243,13 +271,13 @@ test('native state filters fail closed before evaluating unqualified query or ac
     );
 });
 
-// @test-kind unproven: local model (no hosted capture of a bare filter fragment or an aggregate criterion; the legacy FormConfiguration.DisableActionsBasedOnFilterCriteria parsed only a full fetch): a bare <filter> criterion is a filter on the form table, an aggregate criterion fails closed with a diagnostic
-test('a bare filter criterion filters the form table and an aggregate criterion hides the action with a diagnostic', async () => {
-  const options = await fixture();
+// @test-kind unproven: local model of Mirage's own form endpoint, which no button uses (the service of Activate asks no criterion): the request of an Activate action with a bare <filter> criterion reads it as a filter on the form table, one with an aggregate criterion is refused; the button is shown for both, with a diagnostic
+test('the request of Activate under a bare filter or an aggregate criterion stays refused although the button is shown', async () => {
+  const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
   const authored = JSON.parse(definition.metadata.adx_settings);
   const setCriterion = (criterion) => {
-    authored.Actions[0].FilterCriteria = criterion;
+    authored.Actions[1].FilterCriteria = criterion;
     definition.metadata.adx_settings = JSON.stringify(authored);
   };
   const diagnostics = [];
@@ -261,37 +289,53 @@ test('a bare filter criterion filters the form table and an aggregate criterion 
       { ...options, diagnostic: (entry) => diagnostics.push(entry) },
     );
   setCriterion(' <filter type="and"><condition attribute="title" operator="eq" value="Original"/></filter>');
-  assert.match(await render(id), /data-pp-form-action="deactivate"/);
-  assert.doesNotMatch(await render(other), /data-pp-form-action="deactivate"/);
+  for (const row of [id, other]) {
+    const html = await render(row);
+    assert.match(html, ACTIVATE_BUTTON);
+    assert.doesNotMatch(html, HIDDEN_ACTIVATE);
+  }
+  assert.match(diagnostics.at(-1).message, /a filter without a fetch.*The button is always shown\.$/);
+  diagnostics.length = 0;
   await assert.rejects(
-    submit(options, body('deactivate', { recordId: other, query: { row: other } })),
+    submit(options, body('activate', { recordId: other, query: { row: other } })),
     (error) => error.code === 'FormActionNotEnabled',
   );
-  assert.equal((await submit(options, body('deactivate'))).record.statecode, 1);
-  await options.store.update('sample', id, { statecode: 0, statuscode: 10 }, options.identity);
+  assert.equal((await submit(options, body('activate'))).record.statecode, 0);
+  await options.store.update('sample', id, INACTIVE, options.identity);
 
   setCriterion(
     '<fetch aggregate="true"><entity name="sample"><attribute name="sampleid" alias="rows" aggregate="count"/><filter><condition attribute="title" operator="eq" value="Original"/></filter></entity></fetch>',
   );
-  assert.doesNotMatch(await render(id), /data-pp-form-action="deactivate"/);
-  assert.deepEqual(
-    diagnostics.map(({ code, action }) => [code, action]),
-    [['FORM_ACTION_FILTER_UNRESOLVED', 'DeactivateAction']],
-  );
-  assert.match(diagnostics[0].message, /aggregate or grouped FetchXML criterion/);
+  const aggregated = await render(id);
+  assert.match(aggregated, ACTIVATE_BUTTON);
+  assert.doesNotMatch(aggregated, HIDDEN_ACTIVATE);
+  // The criterion was asked and has its effect: nothing to report.
+  assert.deepEqual(diagnostics, []);
   await assert.rejects(
-    submit(options, body('deactivate')),
+    submit(options, body('activate')),
     (error) => error.code === 'FormActionFilterUnsupported' && error.status === 403,
   );
-  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 0);
+  assert.equal((await options.store.get('sample', id, options.identity)).statecode, 1);
+});
+
+// @test-kind contract: a connected portal is asked for a criterion through its Web API, with the key as the only column and no aggregate
+test('the criterion query for a connected portal reads the key of the matching row', () => {
+  const filters = '<filter type="and"><condition attribute="title" operator="eq" value="Original" /></filter>';
+  assert.equal(
+    connectedCriterionFetchXml(
+      `<fetch mapping="logical" version="1.0" aggregate="true"><entity name="sample"><no-attrs />${filters}</entity></fetch>`,
+      'sampleid',
+    ),
+    `<fetch mapping="logical" version="1.0"><entity name="sample"><attribute name="sampleid" />${filters}</entity></fetch>`,
+  );
 });
 
 // @test-kind contract: in live mode a filtered action's request re-evaluates its criterion through the live read provider
 test('a filtered state action in live mode is rechecked through the live read provider before the update', async () => {
-  const options = await fixture();
+  const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
   const authored = JSON.parse(definition.metadata.adx_settings);
-  authored.Actions[0].FilterCriteria =
+  authored.Actions[1].FilterCriteria =
     '<fetch><entity name="sample"><filter><condition attribute="title" operator="eq" value="Original"/></filter></entity></fetch>';
   definition.metadata.adx_settings = JSON.stringify(authored);
   const queries = [];
@@ -304,25 +348,26 @@ test('a filtered state action in live mode is rechecked through the live read pr
     },
   });
   await assert.rejects(
-    submit({ ...options, readProvider: live([]) }, body('deactivate', { actionIndex: 0 })),
+    submit({ ...options, readProvider: live([]) }, body('activate', { actionIndex: 1 })),
     (error) => error.code === 'FormActionNotEnabled',
   );
   const done = await submit(
     { ...options, readProvider: live([{ sampleid: id }]) },
-    body('deactivate', { actionIndex: 0 }),
+    body('activate', { actionIndex: 1 }),
   );
-  assert.equal(done.record.statecode, 1);
+  assert.equal(done.record.statecode, 0);
   assert.ok(queries.length >= 2);
   for (const xml of queries) assert.match(xml, new RegExp(`attribute="sampleid" operator="eq" value="${id}"`));
 });
 
 // @test-kind security: a filtered form action fails closed without a read provider that can evaluate its criterion (live mode with no live FetchXML reads): it is hidden with a diagnostic, its request is refused and nothing is written
 test('a filtered state action without a FetchXML read provider is hidden and refused in live mode', async () => {
-  const options = await fixture();
+  const options = await fixture(INACTIVE);
   const definition = options.portal.forms[0];
   const authored = JSON.parse(definition.metadata.adx_settings);
-  authored.Actions[0].FilterCriteria =
+  const criterion =
     '<fetch><entity name="sample"><filter><condition attribute="title" operator="eq" value="Original"/></filter></entity></fetch>';
+  for (const action of authored.Actions) action.FilterCriteria = criterion;
   definition.metadata.adx_settings = JSON.stringify(authored);
   // A live read provider that reads records but cannot run FetchXML.
   const readProvider = {
@@ -336,17 +381,25 @@ test('a filtered state action without a FetchXML read provider is hidden and ref
     { identity: options.identity, request: { params: { row: id } } },
     { ...options, config: { mode: 'live' }, readProvider, diagnostic: (entry) => diagnostics.push(entry) },
   );
-  assert.doesNotMatch(html, /deactivate-link/);
+  assert.doesNotMatch(html, /activate-link/);
   assert.deepEqual(
     diagnostics.map(({ code, action }) => [code, action]),
-    [['FORM_ACTION_FILTER_UNRESOLVED', 'DeactivateAction']],
+    [
+      ['FORM_ACTION_FILTER_UNRESOLVED', 'DeactivateAction'],
+      ['FORM_ACTION_FILTER_UNRESOLVED', 'ActivateAction'],
+    ],
   );
   await assert.rejects(
-    submit({ ...options, readProvider }, body('deactivate', { actionIndex: 0 })),
+    submit({ ...options, readProvider }, body('activate', { actionIndex: 1 })),
     (error) => error.code === 'FormActionFilterUnsupported',
   );
   const stored = await options.store.get('sample', id, options.identity);
-  assert.deepEqual([stored.statecode, stored.statuscode, stored.title], [0, 10, 'Original']);
+  assert.deepEqual([stored.statecode, stored.statuscode, stored.title], [1, 30, 'Original']);
+  // The request of Deactivate asks no criterion; the table permission decides.
+  await assert.rejects(
+    submit({ ...options, readProvider, identity: { id: 'reader', roles: ['Reader'] } }, body('deactivate')),
+    (error) => error.status === 403,
+  );
 });
 
 // @test-kind security: a current-user action cannot replace its target with a different contact.

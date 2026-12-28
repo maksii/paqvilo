@@ -105,9 +105,14 @@ async function admissionEnds(t, settings, lifetime, siteObserved = observed) {
   clock.advance(lifetime - 1);
   assert.equal((await browser.request('/')).status, 200);
   clock.advance(1);
+  // Recorded 2026-12-24: without admission a page answers 302 to the sign-in, a script on the Web API 401; both empty.
   const expired = await browser.request('/');
-  assert.equal(expired.status, 401);
-  assert.equal((await expired.json()).error.code, 'PRIVATE_SITE_ACCESS_REQUIRED');
+  assert.equal(expired.status, 302);
+  assert.equal(new URL(expired.headers.get('location')).origin, idp.origin);
+  assert.equal(await expired.text(), '');
+  const scripted = await browser.request('/_api/contacts', { headers: { 'x-requested-with': 'XMLHttpRequest' } });
+  assert.equal(scripted.status, 401);
+  assert.equal(await scripted.text(), '');
   assert.equal((await browser.request('/', { headers: { accept: 'text/html' } })).status, 302);
   return { app, csrf };
 }
@@ -156,7 +161,10 @@ test('private-site admission is independent of portal sign-in and survives LogOf
   const home = await browser.request('/');
   assert.equal(home.status, 200, 'the admitted browser still reaches the site');
   assert.match(await home.text(), /id="user">anonymous</);
-  assert.equal((await client(app).request('/')).status, 401, 'another browser still needs admission');
+  const other = await client(app).request('/');
+  assert.equal(other.status, 302, 'another browser still needs admission');
+  assert.equal(new URL(other.headers.get('location')).origin, idp.origin);
+  assert.equal(await other.text(), '');
 });
 
 const PERSONA = '00000000-0000-4000-8000-0000000000a1';

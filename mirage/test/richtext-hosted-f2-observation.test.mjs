@@ -67,7 +67,7 @@ test('code component metadata on the rich text column renders the editor and nam
   assert.match(html, /<div id="PcfControl_x_story" data-sim-richtext-editor/);
   assert.match(
     html,
-    /<input type="hidden" id="x_story" name="[^"]*\$x_story" value="&quot;&quot;" data-sim-richtext-value>/,
+    /<input type="hidden" id="x_story" name="[^"]*\$x_story" data-sim-richtext-empty="absent" data-sim-richtext-value>/,
   );
   // The column beside it, without the editor binding, stays a textarea.
   assert.match(html, /<textarea name="[^"]*\$x_notes" rows="4" cols="20" maxlength="4000" id="x_notes"/);
@@ -219,7 +219,7 @@ test('shell capture asks for editor assets only for a rich text column the edito
   assert.equal(one.required, true);
 });
 
-// @test-kind unproven: inferred; the editor-bound input could not be posted on the hosted site (state-0 runs: setting input#pqf2_rich directly answers 500 for any value), so a field the editor renders follows the same rule as a plain field (hosted F2 state-0 s0g/s0h/s0r, s0i/s0j)
+// @test-kind unproven: inferred; the hosted editor posts its HTML as one JSON string (recorded 2026-12-24, two runs), but no markup that a rule refuses was posted through it, so that string follows the same rule as a plain field (hosted F2 state-0 s0g/s0h/s0r, s0i/s0j)
 test('a field the editor renders follows the same request validation rule as a plain field', async (t) => {
   const app = await site(t, { editor: true });
   const refused = await postStory(app, JSON.stringify('<p>Story</p><script>alert(1)</script>'));

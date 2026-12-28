@@ -1,5 +1,6 @@
 // @test-kind contract: Paqvilo's own Lense X-ray card (hover over own UI and the dev panel pill under the shield, compact enclosing-component actions, page-CSS isolation) on an invented loopback portal
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { lensePage } from '../test/helpers/browser-ui-coverage.mjs';
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -23,6 +24,82 @@ before(async () => {
   browser = await chromium.launch(browserLaunchOptions({ headless: true }));
 });
 after(() => browser?.close());
+
+test('X-ray taps pick once and swipes scroll the target without picking or activating it', async (t) => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true });
+  const page = await lensePage(t, context);
+  const origin = 'http://127.0.0.1:11951';
+  await context.route('**/*', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+        <body style="height:3000px"><main style="position:absolute;top:180px;height:220px;overflow:auto">
+          <button id="save" style="width:300px;height:650px">Save</button>
+        </main></body>`,
+    }),
+  );
+  await page.goto(origin);
+  const data = { origin, token: 'invented-touch', sourceRevision: 'touch-1' };
+  await page.evaluate(xrayUi, data);
+  await page.evaluate((data) => {
+    const host = document.getElementById('paqvilo-xray');
+    host.__px.update(data, { componentIndex: { forms: [] }, columns: [], sourceRefs: [] });
+    window.picks = [];
+    host.addEventListener('paqvilo-xray', ({ detail }) => {
+      if (['selected', 'pierce'].includes(detail.action)) window.picks.push(detail.action);
+    });
+    for (const type of ['touchstart', 'pointerdown', 'pointermove', 'touchmove', 'touchend', 'pointerup', 'click'])
+      document.addEventListener(type, () => window.picks.push(type), true);
+    host.__px.toggle(true);
+  }, data);
+  const picks = () => page.evaluate(() => window.picks);
+  const tap = async () => {
+    await page.touchscreen.tap(130, 340);
+    await painted(page);
+    assert.deepEqual(await picks(), ['selected', 'pierce']);
+    assert.equal(await page.evaluate(() => document.getElementById('paqvilo-xray').__px.selectedNode()?.id), 'save');
+  };
+  await tap();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => {
+    window.picks = [];
+    document.getElementById('paqvilo-xray').__px.pickOnce();
+  });
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: y ? [{ x: 130, y }] : [] });
+  await touch('touchStart', 340);
+  await touch('touchMove', 310);
+  await touch('touchMove', 230);
+  await touch('touchEnd');
+  await painted(page);
+  assert.deepEqual(await picks(), [], 'a swipe leaves the one-shot picker armed');
+  assert.ok(await page.evaluate(() => document.querySelector('main').scrollTop > 0 && scrollY === 0));
+  // Portal forms can have controls named after the scrolling methods or dimensions.
+  await page.evaluate(() => {
+    const main = document.querySelector('main');
+    const form = document.createElement('form');
+    form.style.cssText = main.style.cssText;
+    form.innerHTML = '<input type="hidden" name="scrollBy"><input type="hidden" name="scrollHeight">';
+    form.append(document.getElementById('save'));
+    main.replaceWith(form);
+  });
+  await touch('touchStart', 340);
+  await touch('touchMove', 230);
+  await touch('touchEnd');
+  await painted(page);
+  assert.ok(await page.evaluate(() => document.querySelector('form').scrollTop > 0 && scrollY === 0));
+  await touch('touchStart', 340);
+  await touch('touchCancel');
+  await touch('touchStart', 340);
+  await page.evaluate(() => {
+    const target = document.getElementById('save');
+    target.replaceWith(target.cloneNode(true));
+  });
+  await touch('touchEnd');
+  assert.deepEqual(await picks(), [], 'cancellation and replacement both abandon the original target');
+  await tap();
+  assert.ok(await page.locator('#paqvilo-xray .bar').isHidden());
+});
 
 // A hostile portal stylesheet: inherited text styles on body, an !important colour on every element and right-to-left
 // on every div (the X-ray host is a div; `all` does not reset direction).

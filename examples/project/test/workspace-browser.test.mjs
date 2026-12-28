@@ -103,7 +103,6 @@ test('custom workspaces search and page lookups, retain selections and edit rela
     observed: {
       sdkMessages,
       codeComponents: { [id]: 'exa_ExamplePages.ExampleAccountFields' },
-      evidence: 'Sample component tag and manifest',
     },
   });
   await signInContext(context, sim, 'a4300000-0000-4000-8000-000000002001');
@@ -186,6 +185,14 @@ test('custom workspaces search and page lookups, retain selections and edit rela
       'Cedar Commerce',
     );
     assert.ok(await page.getByRole('button', { name: 'Choose parent account', exact: true }).isDisabled());
+    // An emptied lookup is saved with a DELETE of its reference: the portal refuses a bind of null.
+    await page.goto(sim.url + '/approach/' + approach + '/account/?id=' + account + '&mode=edit');
+    await ready();
+    await page.getByRole('button', { name: 'Clear parent account', exact: true }).click();
+    await page.getByRole('button', { name: 'Save account', exact: true }).click();
+    await page.waitForURL((url) => !url.searchParams.has('mode'));
+    await ready();
+    assert.equal(await page.locator('[data-field=parentaccountid] .demo-lookup-display').inputValue(), '');
     await page.locator('[name=contact-search]').fill('Example');
     await page.locator('[data-contact-query]').getByRole('button', { name: 'Search', exact: true }).click();
     await page.waitForFunction(() => document.querySelectorAll('[data-contact-rows] tr').length === 1);
@@ -421,6 +428,8 @@ test('custom workspaces search and page lookups, retain selections and edit rela
     editFrame = page.frameLocator('.modal-form-edit iframe');
   await editFrame.locator('#jobtitle').waitFor();
   await editFrame.locator('#jobtitle').fill('Native reviewer');
+  assert.equal(await search.inputValue(), '', 'finishing the create dialog must not redirect typing into grid search');
+  assert.equal(await editFrame.locator('#jobtitle').inputValue(), 'Native reviewer');
   await editFrame.getByRole('button', { name: 'Save contact', exact: true }).click();
   await editModal.waitFor({ state: 'hidden' });
   await contact.getByText('Native reviewer', { exact: true }).waitFor();

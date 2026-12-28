@@ -9,6 +9,7 @@
 !/lense/
 !/mirage/
 !/prism/
+!/schemas/
 !/scripts/
 !/site/
 !/docs/
@@ -35,6 +36,7 @@
 **/obj/
 **/out/
 **/*.min.js
+/mirage/lib/bootstrap-5-2-2.css
 **/package-lock.json
 /paqvilo-lock.json
 /licenses/
@@ -44,6 +46,7 @@
 /examples/project/baseline/solution/
 /examples/project/baseline/site/
 /examples/project/portal/
+/examples/implicit-grant/portal/web-pages/home/content-pages/Home.en-US.webpage.copy.html
 /examples/project/solution/
 /examples/project/code-site/
 /examples/project/code-solution/

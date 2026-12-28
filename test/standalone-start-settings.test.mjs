@@ -34,6 +34,12 @@ async function standalone(t) {
         )
       ).stdout,
     );
+  // The commands that read the project file without starting a runtime.
+  const report = async (action) =>
+    JSON.parse(
+      (await execute(process.execPath, [cli, 'mirage', action, '--project', project, '--json'], { cwd: root, env }))
+        .stdout,
+    );
   // A start whose effective settings differ from the live runtime on the same state file is refused, naming it:
   // the settings are part of the launch identity (an identity without them would reuse that runtime instead).
   const refusedFor = async (owner) => {
@@ -73,7 +79,7 @@ async function standalone(t) {
     if (session.started) started.push(session.pid);
     return session;
   };
-  return { run, refusedFor, otherState, write, status, startOwned };
+  return { run, report, refusedFor, otherState, write, status, startOwned };
 }
 
 test('standalone reuse with unchanged effective settings returns the running runtime', START_GUARD, async (t) => {
@@ -84,6 +90,17 @@ test('standalone reuse with unchanged effective settings returns the running run
   assert.equal(first.started, true);
   assert.equal(reused.started, false);
   assert.equal(reused.pid, first.pid);
+});
+
+// @test-kind contract: one standalone project file without a portal serves preflight, bootstrap-report and start (mirage/docs/capabilities-and-preflight.md, mirage/docs/bootstrap-and-sources.md).
+test('preflight, bootstrap-report and start accept the same standalone project file', START_GUARD, async (t) => {
+  const { write, report, startOwned, status } = await standalone(t);
+  await write(1, 'imds');
+  assert.equal((await report('preflight')).summary.blocking, 0);
+  assert.equal((await report('bootstrap-report')).inputs.runtime.kind, 'dataverse-api');
+  const session = await startOwned();
+  assert.equal(session.started, true);
+  assert.equal((await status(session)).runtime.kind, 'dataverse-api');
 });
 
 test('a changed platform setting is part of the launch identity', START_GUARD, async (t) => {

@@ -10,7 +10,12 @@ import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-solution-assets.mjs';
 import { PCF_RESOURCE_LIMIT } from './pcf-sources.mjs';
 import { webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
-import { attributeMetadata, attributeTypeDisplayName, attributeTypeNumber } from './attribute-metadata.mjs';
+import {
+  attributeMetadata,
+  attributeTypeDisplayName,
+  attributeTypeNumber,
+  withColumnFacts,
+} from './attribute-metadata.mjs';
 import { nativeFieldAdmission, nativeFieldRefusal, nativeStaticValue } from './pcf-field-host.mjs';
 
 /** The one PCF admission rule of the Power Pages and model-driven hosts (control type, dataset, platform libraries). */
@@ -2165,6 +2170,12 @@ function codeComponentHost(nativeBinding, nativeDataset) {
   };
 }
 
+function addColumnFacts(datasets, columnFacts) {
+  for (const { columns = [], views = [] } of datasets)
+    for (const column of [...columns, ...views.flatMap((view) => view.columns)])
+      if (column.attributes) column.attributes = withColumnFacts(column.attributes, columnFacts);
+}
+
 export function renderCodeComponent({
   name,
   args = {},
@@ -2172,6 +2183,7 @@ export function renderCodeComponent({
   catalog,
   mappings = {},
   metadata = {},
+  columnFacts,
   language,
   nativeBinding: exportedBinding,
   nativeDataset,
@@ -2233,6 +2245,7 @@ export function renderCodeComponent({
     diagnostic: (entry) => diagnostic?.({ ...entry, name, schema }),
   });
   if (error) return unsupported(error);
+  addColumnFacts(datasets, columnFacts);
   const id = codeComponentId(schema, args, nativeDataset);
   const stateId = codeComponentStateId({ control, schema, args, nativeBinding, stateScope, nativeDataset });
   const defaultLanguage = (portal.websiteLanguages ?? []).find((language) => language.isDefault);

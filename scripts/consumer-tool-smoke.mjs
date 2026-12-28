@@ -17,7 +17,7 @@ export function verifyConsumerToolOwnership(bin, project, site = 'example') {
   const report = () => {
     const result = spawnSync(
       process.execPath,
-      [bin, 'mirage', 'bootstrap-report', '--config', config, '--site', site, '--json'],
+      [bin, 'mirage', 'bootstrap-report', '--config', config, '--site', site, '--json', '--timings'],
       {
         cwd: path.dirname(project),
         encoding: 'utf8',

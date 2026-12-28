@@ -3,6 +3,7 @@
 // The sources are copied to a temporary git repository, a real browser is opened on the online site
 // through the overlay, the copies are edited the way a developer would, and the page is checked for
 // each edit. Source changes stay in the copy and browser overlay; normal portal page code still runs.
+import { sourceSelectionText } from '../source-reports.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,7 @@ import { GIT_HANG_GUARD_MS, GitBaseline } from '../git.mjs';
 import { editSource } from '../source-edit.mjs';
 import { portalResourceUrl } from '../online.mjs';
 import { replaceDelimitedAlternatives } from '../../mirage/lib/text-scanning.mjs';
-import { shutdownSignalCounter } from '../signal-forwarding.mjs';
+import { onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startPath as validateStartPath } from '../config-schema.mjs';
 import { inspectionSources } from '../source-inspection.mjs';
 import { deploymentDiagnosticCode } from '../resource-audit.mjs';
@@ -121,6 +122,19 @@ export function redactedPageUrl(value) {
   } catch {
     return '[redacted URL]';
   }
+}
+
+/** Why a headless run ends at a page that needs a sign-in, with the command that allows for one. */
+export function signInNeeded(startPath, pageUrl, config, platform = process.platform) {
+  const command = paqviloCommand(['lense', 'verify'], {
+    script: 'verify',
+    config,
+    extra: ['--headed', '--signed-in', '--path', startPath],
+    platform,
+  });
+  // Git Bash turns an argument that starts with a slash into a file path (docs/cli.md).
+  const gitBash = platform === 'win32' ? '. In Git Bash, write MSYS_NO_PATHCONV=1 before the command.' : '';
+  return `${startPath} needs a sign-in (ended on ${redactedPageUrl(pageUrl)}). Run: ${command}  and sign in in the window that opens${gitBash}`;
 }
 
 /**
@@ -254,22 +268,17 @@ function git(cwd, ...args) {
   );
 }
 
-const INTERRUPT_SIGNALS = ['SIGINT', 'SIGTERM'];
-
 /**
  * Aborts the run's wait loops on the first interrupt; the second is absorbed and the third forces the exit.
- * The signals are read from `source`, which defaults to the process. The returned function removes the listeners again.
+ * A closed terminal counts as an interrupt. The signals are read from `source`, which defaults to the process. The
+ * returned function removes the listeners again.
  */
 export function abortOnInterrupt(controller, { source = process, ...options } = {}) {
   const onSignal = shutdownSignalCounter({
     onFirst: (signal) => controller.abort(new Error(`Verification was interrupted by ${signal}`)),
     ...options,
   });
-  const listeners = INTERRUPT_SIGNALS.map((signal) => [signal, () => onSignal(signal)]);
-  for (const [signal, listener] of listeners) source.on(signal, listener);
-  return () => {
-    for (const [signal, listener] of listeners) source.off(signal, listener);
-  };
+  return onShutdownSignals(onSignal, { source });
 }
 
 /**
@@ -307,10 +316,17 @@ export async function closeLateBrowser(launching, close) {
 }
 
 /** Polls `fn` until it returns something truthy; survives reloads that destroy the page context. */
-async function until(fn, timeout = 30_000, signal) {
-  const end = Date.now() + timeout;
+/**
+ * Polls `fn` until it answers truthy, for `timeout` ms. `progress()` (optional) names work the answer waits for: the
+ * time of its last progress, or Infinity while it is still under way. The timeout then counts from the later of the
+ * call and that progress, so a slow host that keeps progressing is waited for, and only silence ends the wait.
+ */
+export async function until(fn, timeout = 30_000, signal, progress = () => 0) {
+  const started = Date.now();
+  // Evaluate the first poll at entry. A clock tick before the loop must not consume a positive timeout.
+  let now = started;
   let last;
-  while (Date.now() < end) {
+  while (now < Math.max(started, progress()) + timeout) {
     signal?.throwIfAborted();
     try {
       last = await fn();
@@ -319,6 +335,7 @@ async function until(fn, timeout = 30_000, signal) {
       /* page is navigating */
     }
     await sleep(250, signal);
+    now = Date.now();
   }
   return last || null;
 }
@@ -363,6 +380,7 @@ export default async function verify(cfg, args, options) {
         schemaVersion: 1,
         site: cfg.siteName,
         environment: cfg.envName,
+        ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
         passed,
         paths: paths.map((path) => redactedPageUrl(cfg.origin + path)),
         reports,
@@ -428,6 +446,7 @@ export default async function verify(cfg, args, options) {
 
   try {
     log(`verifying ${cfg.siteName} @ ${cfg.envName}  ${redactedPageUrl(cfg.origin + startPath)}`);
+    if (cfg.sourceSelection) log(sourceSelectionText(cfg.sourceSelection, 'at launch'));
     log(`copying sources to ${tempSource} ...`);
     // The selected extract itself may be reached through a junction. Resolve that root once,
     // while still excluding nested links so verification never copies another directory's data.
@@ -438,7 +457,12 @@ export default async function verify(cfg, args, options) {
     // A current local block may already differ from the served page. Preserve the caller's
     // comparison baseline in the temporary Git repository, then test its working text below.
     // Otherwise committing nonempty new CSS here would erase its empty-baseline injection case.
-    const parentBaseline = new GitBaseline(cfg.sourceDir, cfg.site.markup.baseline);
+    const parentBaseline = new GitBaseline(
+      cfg.sourceDir,
+      cfg.site.markup.baseline,
+      undefined,
+      Boolean(cfg.sourceSelection),
+    );
     const parentChanged = await scope.until(parentBaseline.changedFilesAsync({ refreshRef: false }));
     inlineBaseline = {
       requested: parentBaseline.spec,
@@ -516,33 +540,85 @@ export default async function verify(cfg, args, options) {
     // client-side redirect) starts a new one, and the overlay routes it through this process before it can commit.
     let displayed = null;
     const documents = new WeakMap();
+    let nextMainRequest = Promise.withResolvers();
+    // The browser's request notification is not ordered before the commit of the document it reports: the overlay
+    // answers documents on a DevTools session of its own (lense/intercept.mjs), and the notification can trail that
+    // answer. The overlay announces each main-frame document before answering it (session 'document'), so the wait
+    // for its commit starts there, and is handed to the notification of the same address when that arrives. While
+    // an announced document is not reported yet (`held`), `displayed` is a document the page is already replacing.
+    const armNavigation = () => {
+      const loaded = page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS });
+      loaded.catch(() => {});
+      return loaded;
+    };
+    const held = new Map();
+    const notified = new Map();
+    const reportedWaits = new Set();
+    const documentKey = (url) => String(url).split('#')[0];
+    // The oldest entry of `key` not paired yet, removed; null when there is none.
+    const pair = (from, key) => {
+      const waiting = from.get(key);
+      if (!waiting?.length) return null;
+      if (waiting.length === 1) from.delete(key);
+      return waiting.shift();
+    };
+    const keep = (into, key, value) => {
+      if (into.size >= 64 && !into.has(key)) into.delete(into.keys().next().value);
+      into.set(key, [...(into.get(key) ?? []), value].slice(-16));
+    };
+    session.on('document', ({ page: owner, url }) => {
+      if (owner !== page) return;
+      const key = documentKey(url);
+      if (!pair(notified, key)) keep(held, key, armNavigation());
+    });
+    // Resolves once the browser has reported every document the overlay announced. One it never reports within the
+    // navigation guard is dropped, and `displayed` stays what the browser reported.
+    const reported = async () => {
+      if (!held.size) return;
+      const { promise, resolve } = Promise.withResolvers();
+      reportedWaits.add(resolve);
+      const guard = setTimeout(resolve, START_PAGE_NAVIGATION_GUARD_MS);
+      try {
+        await scope.until(promise);
+      } finally {
+        clearTimeout(guard);
+        reportedWaits.delete(resolve);
+      }
+      held.clear();
+    };
     page.on('request', (r) => {
       try {
         if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
+        // A response body can stay pending until its replacement commits. Let the
+        // display loop follow that request immediately, even during a body read.
+        nextMainRequest.resolve();
+        nextMainRequest = Promise.withResolvers();
         displayed = r;
         // Observe this navigation before its paused document can commit. A response's bytes may no longer be
         // readable after the page replaces it, so cache them as soon as they arrive, independently of DOM readiness.
-        const loaded = page.waitForNavigation({
-          waitUntil: 'domcontentloaded',
-          timeout: START_PAGE_NAVIGATION_GUARD_MS,
-        });
+        const key = documentKey(r.url());
+        let loaded = pair(held, key);
+        if (!loaded) {
+          loaded = armNavigation();
+          keep(notified, key, true);
+        }
+        if (!held.size) for (const resolve of reportedWaits) resolve();
         const content = r.response().then(async (response) => ({
           request: r,
           response,
           html: response ? await response.text().catch(() => null) : null,
         }));
-        documents.set(
-          r,
-          Promise.all([loaded, content]).then(
-            ([, document]) => document,
-            (error) => ({ request: r, response: null, html: null, error }),
-          ),
+        const reading = Promise.all([loaded, content]).then(
+          ([, document]) => document,
+          (error) => ({ request: r, response: null, html: null, error }),
         );
+        const superseded = nextMainRequest.promise.then(() => ({ request: r, response: null, html: null }));
+        documents.set(r, Promise.race([reading, superseded]));
       } catch {
         /* a service worker request has no frame */
       }
     });
-    const isDisplayed = (response) => displayed === response.request();
+    const isDisplayed = (response) => displayed === response.request() && !held.size;
     const onTarget = () => {
       const u = new URL(page.url());
       return (
@@ -563,14 +639,20 @@ export default async function verify(cfg, args, options) {
         page.goto(cfg.origin + startPath, { waitUntil: 'domcontentloaded', timeout: START_PAGE_NAVIGATION_GUARD_MS }),
       );
       const request = res?.request?.() ?? null;
-      const observed = request && documents.get(request);
-      const document = observed
-        ? await scope.until(observed)
-        : { request, response: res, html: res ? await res.text().catch(() => null) : null };
+      await reported();
+      // A document the page has already replaced is not read (its body can stay unreadable until the replacement
+      // commits): the loop below reads the replacement.
+      const replaced = request && displayed && request !== displayed;
+      const observed = !replaced && request && documents.get(request);
+      let document;
+      if (replaced) document = { request, response: res, html: null };
+      else if (observed) document = await scope.until(observed);
+      else document = { request, response: res, html: res ? await res.text().catch(() => null) : null };
       await waitForDocumentLoad();
       return document;
     };
     const readDisplayedDocument = async () => {
+      await reported();
       const observed = displayed && documents.get(displayed);
       if (!observed) throw new Error(`${startPath} has no observed document navigation to read`);
       onPhase('start-page-document-wait');
@@ -581,9 +663,7 @@ export default async function verify(cfg, args, options) {
     let started = await open();
     if (!onTarget()) {
       if (!args.headed) {
-        throw new Error(
-          `${startPath} needs a sign-in (ended on ${redactedPageUrl(page.url())}). Run: ${paqviloCommand(['lense', 'verify'], { script: 'verify', config: cfg.configFile, extra: ['--headed', '--signed-in', '--path', startPath] })}  and sign in in the window that opens`,
-        );
+        throw new Error(signInNeeded(startPath, page.url(), cfg.configFile));
       }
       log(
         `  ....  ${startPath} needs a sign-in: please sign in in the browser window (waiting up to ${signInTimeout} ms)`,
@@ -882,6 +962,9 @@ export default async function verify(cfg, args, options) {
     }
     if (snippet) editSource(snippet, () => `${snippet.text} [${token}]`);
     onPhase('edits-saved');
+    // The browser follows the edits through the source watcher (Git scans, reloads, swaps); each check below waits
+    // while the watcher still works on them and gives up only after its timeout of silence.
+    const followed = () => watcher.progress();
 
     const cssVar = (name) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n), name);
     const servedBy = (url) => hits.find((h) => h.type === 'file' && urlKey(h.url) === urlKey(url));
@@ -892,6 +975,7 @@ export default async function verify(cfg, args, options) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (CSS)  ${cssFile.url}  <-  ${session.rel(cssFile.file)}`,
@@ -905,6 +989,7 @@ export default async function verify(cfg, args, options) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web file (JS)   ${jsFile.url}  <-  ${session.rel(jsFile.file)}`,
@@ -932,6 +1017,7 @@ export default async function verify(cfg, args, options) {
         },
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `${label} ${asset.url}  <-  ${session.rel(asset.file)}`,
@@ -960,6 +1046,7 @@ export default async function verify(cfg, args, options) {
           )) && htmlHit(cssBlock.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom CSS  <-  ${cssBlock.rel}`,
@@ -977,6 +1064,7 @@ export default async function verify(cfg, args, options) {
           (await page.evaluate((t) => globalThis.__paqviloVerifyInlineJs === t, token)) && htmlHit(inlineJs.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `page custom JS   <-  ${inlineJs.rel}`,
@@ -994,6 +1082,7 @@ export default async function verify(cfg, args, options) {
           })) && htmlHit(form.rel),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `${form.kind}  <-  ${form.rel}`,
@@ -1012,6 +1101,7 @@ export default async function verify(cfg, args, options) {
         async () => (await page.content()).includes(`paqvilo-verify-template:${token}`),
         undefined,
         interrupt.signal,
+        followed,
       );
       check(
         `web template literal patch  <-  ${template.rel}`,
@@ -1025,7 +1115,12 @@ export default async function verify(cfg, args, options) {
       );
 
     if (snippet) {
-      const ok = await until(async () => (await page.content()).includes(`[${token}]`), undefined, interrupt.signal);
+      const ok = await until(
+        async () => (await page.content()).includes(`[${token}]`),
+        undefined,
+        interrupt.signal,
+        followed,
+      );
       check(
         `content snippet  <-  ${snippet.rel}`,
         ok && htmlHit(snippet.rel),
@@ -1054,6 +1149,7 @@ export default async function verify(cfg, args, options) {
         async () => (await cssVar('--paqvilo-verify-css')).includes(token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       const kept = await page.evaluate(() => globalThis.__paqviloNoReload === true).catch(() => false);
       check('second CSS edit is hot-swapped without a page reload', ok && kept);
@@ -1064,6 +1160,7 @@ export default async function verify(cfg, args, options) {
         () => page.evaluate((t) => globalThis.__paqviloVerifyJs === t, token2),
         undefined,
         interrupt.signal,
+        followed,
       );
       check('second JS edit reloads the page and runs', ok);
     }
@@ -1109,6 +1206,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,
@@ -1147,6 +1245,7 @@ export default async function verify(cfg, args, options) {
       schemaVersion: 1,
       site: cfg.siteName,
       environment: cfg.envName,
+      ...(cfg.sourceSelection ? { sourceSelection: cfg.sourceSelection, sourceDir: cfg.sourceDir } : {}),
       url: redactedPageUrl(cfg.origin + startPath),
       token,
       checks,

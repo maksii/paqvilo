@@ -3,7 +3,7 @@ import { h } from '../tools/dom.mjs';
 import { button, icon } from '../tools/components.mjs';
 import { pageHeading, section } from './common.mjs';
 
-const row = (term, value, { copy = false, mono = false } = {}) =>
+const row = (term, value, { copy, mono = false, onError } = {}) =>
   h(
     'div',
     { class: 'prism-kv-row' },
@@ -13,9 +13,10 @@ const row = (term, value, { copy = false, mono = false } = {}) =>
       { class: mono ? 'prism-mono' : null },
       h('span', { text: value }),
       copy
-        ? button('', () => navigator.clipboard.writeText(value), {
+        ? button('', () => copy(value, term), {
             variant: 'quiet',
-            iconName: 'file',
+            iconName: 'copy',
+            onError,
             'aria-label': `Copy ${term}`,
           })
         : null,
@@ -26,15 +27,23 @@ export async function settingsView(ctx) {
   const status = ctx.state.status;
   const refract = status.refract;
   const runtime = refract.status ?? {};
-  const found = await ctx.loadTargets().catch(() => ({ folders: [] }));
-  const diagnostics = [
-    `Prism ${status.version}`,
-    `Refract ${runtime.runtime ?? ''} ${runtime.platform ?? ''}`,
-    `XrmToolBox host ${runtime.stagedHostAbi?.referenceRelease ?? 'not staged'} (ABI matched: ${runtime.stagedHostAbi?.legacyConcreteClientMatched ?? false})`,
-    `Refract build ${refract.root}`,
-    `State ${status.state}`,
-    `Connections ${ctx.state.connections.length}, tools installed ${ctx.state.installed.length}, open ${ctx.state.tabs.length}`,
-  ].join('\n');
+  const host = runtime.originalHostAvailable
+    ? (runtime.stagedHostAbi?.referenceRelease ?? 'staged')
+    : 'Not staged: tools cannot open';
+  const copy = async (value, label) => {
+    await navigator.clipboard.writeText(value);
+    ctx.notify({ title: `${label} copied.`, type: 'success' });
+  };
+  const found = await ctx.loadTargets().catch((error) => ({ folders: [], error }));
+  const diagnostics = () =>
+    [
+      `Prism ${status.version}`,
+      `Refract ${runtime.runtime ?? ''} ${runtime.platform ?? ''}`,
+      `XrmToolBox host ${host} (ABI matched: ${runtime.stagedHostAbi?.legacyConcreteClientMatched ?? false})`,
+      `Refract build ${refract.root}`,
+      `State ${status.state}`,
+      `Connections ${ctx.state.connections.length}, tools installed ${ctx.state.installed.length}, open ${ctx.state.tabs.length}`,
+    ].join('\n');
   const theme = ctx.theme.get();
   const segmented = h(
     'div',
@@ -48,11 +57,25 @@ export async function settingsView(ctx) {
         type: 'button',
         role: 'radio',
         'aria-checked': String(theme === value),
+        tabindex: theme === value ? 0 : -1,
         text: label,
       });
       option.addEventListener('click', () => {
         ctx.theme.set(value);
-        for (const item of segmented.children) item.setAttribute('aria-checked', String(item === option));
+        for (const item of segmented.children) {
+          item.setAttribute('aria-checked', String(item === option));
+          item.tabIndex = item === option ? 0 : -1;
+        }
+      });
+      option.addEventListener('keydown', (event) => {
+        const next = ['ArrowRight', 'ArrowDown'].includes(event.key);
+        if (!next && !['ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+        event.preventDefault();
+        const target = next
+          ? (option.nextElementSibling ?? segmented.firstElementChild)
+          : (option.previousElementSibling ?? segmented.lastElementChild);
+        target.focus();
+        target.click();
       });
       return option;
     }),
@@ -67,10 +90,10 @@ export async function settingsView(ctx) {
       button(
         'Copy diagnostics',
         async () => {
-          await navigator.clipboard.writeText(diagnostics);
-          ctx.notify({ title: 'Diagnostics copied.', type: 'success' });
+          await ctx.loadInstalled();
+          await copy(diagnostics(), 'Diagnostics');
         },
-        { iconName: 'file', onError: ctx.failed },
+        { iconName: 'copy', onError: ctx.failed },
       ),
     ),
     section(
@@ -81,13 +104,8 @@ export async function settingsView(ctx) {
         { class: 'prism-kv prism-card' },
         row('Prism', status.version),
         row('Refract', `${runtime.runtime ?? 'unknown'} on ${runtime.platform ?? 'unknown'}`),
-        row(
-          'XrmToolBox host',
-          runtime.originalHostAvailable
-            ? `${runtime.stagedHostAbi?.referenceRelease ?? 'staged'}`
-            : 'Not staged: tools cannot open',
-        ),
-        row('State folder', status.state, { copy: true, mono: true }),
+        row('XrmToolBox host', host),
+        row('State folder', status.state, { copy, mono: true, onError: ctx.failed }),
       ),
     ),
     section('Appearance', {}, h('div', { class: 'prism-card prism-setting' }, h('span', { text: 'Theme' }), segmented)),
@@ -97,6 +115,13 @@ export async function settingsView(ctx) {
       h(
         'div',
         { class: 'prism-card' },
+        found.error
+          ? h('p', {
+              class: 'prism-callout',
+              'data-tone': 'bad',
+              text: `Mirage discovery failed. ${found.error.message}`,
+            })
+          : null,
         h(
           'ul',
           { class: 'prism-folder-list' },
@@ -106,19 +131,21 @@ export async function settingsView(ctx) {
               {},
               icon('folder'),
               h('span', { class: 'prism-mono', text: item }),
-              button(
-                '',
-                async () => {
-                  await ctx.api('POST', '/api/prism/mirage/folders', { folder: item, remove: true });
-                  return ctx.render();
-                },
-                {
-                  variant: 'quiet',
-                  iconName: 'x',
-                  'aria-label': `Stop watching ${item}`,
-                  onError: ctx.failed,
-                },
-              ),
+              found.fixedFolders?.includes(item)
+                ? h('span', { class: 'prism-muted', text: 'Automatic' })
+                : button(
+                    '',
+                    async () => {
+                      await ctx.api('POST', '/api/prism/mirage/folders', { folder: item, remove: true });
+                      return ctx.render();
+                    },
+                    {
+                      variant: 'quiet',
+                      iconName: 'x',
+                      'aria-label': `Stop watching ${item}`,
+                      onError: ctx.failed,
+                    },
+                  ),
             ),
           ),
         ),
@@ -146,7 +173,7 @@ export async function settingsView(ctx) {
         ),
         h('p', {
           class: 'prism-muted',
-          text: 'Also watched: the folder Prism started in, folders passed with --mirage-dir and the folders of runtimes you connected.',
+          text: 'Prism automatically watches its starting folder, folders passed with --mirage-dir and the folders of connected runtimes.',
         }),
       ),
     ),
@@ -157,7 +184,7 @@ export async function settingsView(ctx) {
       h(
         'dl',
         { class: 'prism-kv' },
-        row('Refract build', refract.root, { copy: true, mono: true }),
+        row('Refract build', refract.root, { copy, mono: true, onError: ctx.failed }),
         row('Renderer', refract.kit ? 'Served from the Refract build' : 'Missing: publish Refract with its wwwroot'),
         row('Host libraries match', runtime.stagedHostAbi?.legacyConcreteClientMatched ? 'Yes' : 'No'),
         row(

@@ -1,0 +1,968 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-grid-pages",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site",
+    "version": "enhanced",
+    "scope": "Pages of a list and a subgrid with three rows, those past the end included: an empty page is answered with the rows of the page before it, once, under the number that was asked for Recorded 2026-12-23 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-grid-pages-a",
+      "sha256": "5d4af2b6ff798c7e46e65547998b5ca01b4f2bc5631fc7420790d1235ec5ac6f",
+      "capturedAt": "2026-12-23"
+    },
+    {
+      "id": "upstream-grid-pages-b",
+      "sha256": "9263096056c8b80ca7c1114da4b3d1de713e8f773e3ac80aa644d27382e2c9ab",
+      "capturedAt": "2026-12-23"
+    }
+  ],
+  "cases": [
+    {
+      "id": "list:page-1-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 1,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:page-2-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 2,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:page-4-of-size-1",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 4,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 4,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:page-9-of-size-1",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 9,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 9,
+        "moreRecords": false,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:page-3-of-size-1-the-last",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 3,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 3,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:page-2-of-size-11-page-1-not-asked-before",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 2,
+          "pageSize": 11,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:search-F2-page-2-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "F2",
+          "page": 2,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 1,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:search-F2-page-2-of-size-1",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "F2",
+          "page": 2,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 1,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:search-without-a-hit-page-2-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "zz",
+          "page": 2,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 0,
+        "pageCount": 0,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "list:search-without-a-hit-page-1-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-list-caseouter",
+        "query": {},
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "zz",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 0,
+        "pageCount": 0,
+        "pageNumber": 1,
+        "moreRecords": false,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-1-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 1,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-2-of-size-10",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 2,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-4-of-size-1",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 4,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 4,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-9-of-size-1",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 9,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 9,
+        "moreRecords": false,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-3-of-size-1-the-last",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 3,
+          "pageSize": 1,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 3,
+        "pageNumber": 3,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "subgrid:page-2-of-size-11-page-1-not-asked-before",
+      "input": {
+        "lane": "grid",
+        "page": "ctso-up-item-grids",
+        "query": {
+          "id": "c5c5c5c5-0000-4000-8000-000000002601"
+        },
+        "grid": 0,
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 2,
+          "pageSize": 11,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": null,
+          "timezoneOffset": -120,
+          "customParameters": []
+        },
+        "family": "views",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 3,
+        "pageCount": 1,
+        "pageNumber": 2,
+        "moreRecords": false,
+        "rows": [
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F1"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X1"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F2"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["a_case.ctso_name", "System.String", "X3"]
+            ]
+          },
+          {
+            "entity": "ctso_upjref",
+            "columns": [
+              ["ctso_name", "System.String", "F3"],
+              ["ctso_upjrefid", "System.Guid", "<id>"],
+              ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+              ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"]
+            ]
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

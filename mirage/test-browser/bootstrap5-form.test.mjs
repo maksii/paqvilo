@@ -44,7 +44,8 @@ test('Bootstrap 5 forms: the runtime adopts its form marker, dashes empty read-o
   );
   await page.route('**/*', (route) => (route.request().url().startsWith(app.url) ? route.continue() : route.abort()));
   await page.goto(`${app.url}/`);
-  await page.waitForSelector('#parentcustomerid_lookupmodal .view-toolbar');
+  // Bootstrap hides the closed dialog.
+  await page.waitForSelector('#parentcustomerid_lookupmodal .view-toolbar', { state: 'attached' });
   const partnerButtons = page
     .locator('#managingpartnerid_lookupmodal section.modal-lookup > .modal-dialog > .modal-content > .modal-footer')
     .locator('button.primary, .remove-value');
@@ -158,6 +159,8 @@ test('Bootstrap 5 forms: the runtime adopts its form marker, dashes empty read-o
     ]),
     ['modal fade modal-lookup', 'true', false, 'none'],
   );
+  // The grid clears its chosen row on hidden.bs.modal, which a fading dialog announces after its transition.
+  await grid.locator('tbody tr').first().and(page.locator('tr:not(.selected)')).waitFor({ state: 'attached' });
   assert.deepEqual(
     await grid
       .locator('tbody tr')

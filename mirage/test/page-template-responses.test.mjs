@@ -1,3 +1,4 @@
+// @test-kind contract: which source a page template answers with; a page of a bare web template ends with the recorded CR LF of the default
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPortalRenderer } from '../lib/liquid.mjs';
@@ -58,7 +59,7 @@ test('explicit Rewrite selects the page copy and WebForms layout despite a popul
     resources.unresolved.some((row) => row.kind === 'web-template' && row.via === 'page-template'),
     false,
   );
-  assert.equal((await createPortalRenderer(portal(756150001)).renderPage('/')).html, 'WEB_TEMPLATE_SELECTED');
+  assert.equal((await createPortalRenderer(portal(756150001)).renderPage('/')).html, 'WEB_TEMPLATE_SELECTED\r\n');
   assert.equal(pageTemplateKind({ webTemplateId: 'template', metadata: {} }), 'web-template');
   assert.equal(pageTemplateKind({ rewriteUrl: '~/Pages/FullPage.aspx', metadata: {} }), 'rewrite');
 });
@@ -71,8 +72,9 @@ test('observed no-header response CRLF appends without trimming authored endings
   ]) {
     for (const ending of ['', '\n', '\r\n']) {
       const site = portal(756150001, source + ending, mime);
+      site.observed = { webTemplateResponseNewline: 'none' };
       assert.equal((await createPortalRenderer(site).renderPage('/')).html, source + ending);
-      site.observed = { webTemplateResponseNewline: 'crlf', evidence: 'invented/response-bytes.json' };
+      delete site.observed;
       const rendered = await createPortalRenderer(site).renderPage('/');
       assert.equal(rendered.html, source + ending + '\r\n');
       assert.equal(rendered.contentType, mime + '; charset=utf-8');
@@ -90,7 +92,7 @@ test('Rewrite expects a physical ASP.NET page rather than a populated portal rou
   assert.equal(rendered.diagnostics[0].code, 'INVALID_REWRITE_HANDLER');
   assert.doesNotMatch(rendered.html, /WEB_TEMPLATE_SELECTED|COPY_SELECTED/);
   site.pageTemplates[0].metadata.mspp_type = 756150001;
-  assert.equal((await createPortalRenderer(site).renderPage('/')).html, 'WEB_TEMPLATE_SELECTED');
+  assert.equal((await createPortalRenderer(site).renderPage('/')).html, 'WEB_TEMPLATE_SELECTED\r\n');
 });
 
 test('source MIME observation preserves text and binary media types and existing charset parameters', () => {

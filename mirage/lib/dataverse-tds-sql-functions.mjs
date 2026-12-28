@@ -1,5 +1,7 @@
 import { groupDigitRuns } from './group-digit-runs.mjs';
 import { likeTokens, likeTokensMatch, likeTokensSuffixStart } from './dataverse-values.mjs';
+import { checksumOf } from './dataverse-tds-sql-checksum.mjs';
+import { DEFAULT_LANGUAGE, dateFormatOf, dayName, monthName } from './dataverse-tds-sql-session.mjs';
 // Dataverse SQL scalar function library with T-SQL semantics for the TDS endpoint.
 // Independent of the parser: callers pass evaluated argument values. The parser maps
 // CAST(x AS t) to castValue(x, t); CONVERT and TRY_CONVERT are registered as functions.
@@ -16,7 +18,8 @@ import { likeTokens, likeTokensMatch, likeTokensSuffixStart } from './dataverse-
 //   uniqueidentifier          -> uppercase GUID string
 // ctx is one object per statement and is mutated (RAND keeps its seeded state there):
 //   now (Date | () => Date), random (() => number), newId (() => string), rowCount (number),
-//   version (string), caseSensitive (default false), ansiNulls (default true).
+//   version (string), caseSensitive (default false), ansiNulls (default true); dateFirst, dateOrder and language as the
+//   batch SET them (dataverse-tds-sql-session.mjs).
 // Errors are thrown as plain { number, message } objects.
 //
 // Guesses: error numbers other than 245 (documented for CAST/CONVERT) follow SQL Server from memory, including
@@ -45,7 +48,6 @@ const MONTHS = [
   'November',
   'December',
 ];
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const INT_RANGE = {
   tinyint: [0n, 255n],
   smallint: [-32768n, 32767n],
@@ -60,16 +62,21 @@ const TYPE_ALIAS = {
   nchar: 'nvarchar',
   smalldatetime: 'datetime',
 };
+// The other date and time types are held as a Date. A time is on the first day of the datetime type, and datetimeoffset
+// keeps its offset, in minutes, as `offset` of the Date.
+const DATE_KINDS = new Set(['date', 'time', 'datetime2', 'datetimeoffset']);
 function trimSqlTrailingSpaces(text) {
   let end = text.length;
   while (end > 0 && text[end - 1] === ' ') end--;
   return text.slice(0, end);
 }
 
-const TYPE_TEXT = /^\s*([a-z]+)(?:\s*\(([^)]*)\))?\s*$/i;
+const TYPE_TEXT = /^\s*([a-z]+2?)(?:\s*\(([^)]*)\))?\s*$/i;
 const DECIMAL_TEXT = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i;
 const FLOAT_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 const ISO_DATE = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,3}))?)?)?$/; // NOSONAR: regex kept: a rewrite would change matches or captures
+const TIME_ONLY = /^\d{1,2}:\d{1,2}(?::\d{1,2}(?:\.\d+)?)?$/;
+const TEXT_OFFSET = / ?(Z|[+-]\d{2}:\d{2})$/;
 const US_DATE = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
 const COMPACT_DATE = /^(\d{4})(\d{2})(\d{2})$/;
 const GUID_TEXT = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;
@@ -133,8 +140,6 @@ const UNSUPPORTED = new Set([
   'KEY_GUID',
   'KEY_ID',
   'KEY_NAME',
-  'CHECKSUM',
-  'BINARY_CHECKSUM',
   'DECOMPRESS',
   'OPENQUERY',
   'OPENROWSET',
@@ -206,6 +211,8 @@ const INT = () => ({ type: 'int' });
 const BIGINT = () => ({ type: 'bigint' });
 const FLOAT = () => ({ type: 'float' });
 const DATETIME = () => ({ type: 'datetime' });
+// The clock of the endpoint is a datetime2 (recorded); `precise` says so where the column is written.
+const CLOCK = () => ({ type: 'datetime', precise: true });
 const GUID = () => ({ type: 'uniqueidentifier' });
 const FIRST = ([a]) => ({ ...a });
 const NUMERIC = ([a]) => {
@@ -213,7 +220,7 @@ const NUMERIC = ([a]) => {
   if (NUMERIC_KINDS.has(a.type)) return { ...a };
   return { type: 'float' };
 };
-const ISNULL_TYPE = ([a, b]) => (a.type === 'null' ? { ...b } : { ...a });
+const ISNULL_TYPE = ([a, b]) => (a.type === 'null' || b.masked ? { ...b } : { ...a });
 const COMMON = (types) => commonType(types);
 
 const PRECEDENCE = [
@@ -236,11 +243,21 @@ const RANK = new Map(PRECEDENCE.map((t, i) => [t, i]));
 const aliasType = (t) =>
   ({ real: 'float', numeric: 'decimal', char: 'varchar', nchar: 'nvarchar', smalldatetime: 'datetime' })[t] ?? t;
 
-// Highest-precedence type among branch types; null when any branch type is unknown. A bare NULL takes no part.
+// Precision and scale that hold every decimal branch: decimal(10,2) beside decimal(9,4) gives decimal(12,4).
+function widestDecimal(metas) {
+  const parts = metas.filter((m) => m.type === 'decimal' && m.precision !== undefined);
+  if (!parts.length) return {};
+  const scale = Math.max(...parts.map((m) => m.scale ?? 0));
+  return { precision: Math.min(38, Math.max(...parts.map((m) => m.precision - (m.scale ?? 0))) + scale), scale };
+}
+
+// Highest-precedence type among branch types; null when any branch type is unknown. A bare NULL takes no part. A masked
+// column (masked: true) holds text that converts to nothing else, so beside it every branch is text.
 export function commonType(metas) {
   if (metas.some((m) => m === null || m === undefined)) return null;
   const real = metas.filter((m) => m.type !== 'null').map((m) => ({ ...m, type: aliasType(m.type) }));
   if (!real.length) return { type: 'null' };
+  if (real.some((m) => m.masked)) return { type: 'nvarchar', length: -1, masked: true };
   const best = real.reduce((a, b) => ((RANK.get(b.type) ?? 99) < (RANK.get(a.type) ?? 99) ? b : a));
   if (STRING_KINDS.has(best.type)) {
     const strings = real.filter((m) => STRING_KINDS.has(m.type));
@@ -250,7 +267,44 @@ export function commonType(metas) {
     );
     return { type: strings.some((m) => m.type === 'nvarchar') ? 'nvarchar' : 'varchar', length };
   }
+  if (best.type === 'decimal') return { ...best, ...widestDecimal(real) };
   return best;
+}
+
+const INTEGER_TYPES = new Set(['int', 'bigint', 'smallint', 'tinyint']);
+const isExactText = (value) => typeof value === 'object' && 'decimal' in value;
+// Whether a value already has the form of a static type (the value model above).
+function hasForm(value, type) {
+  if (type === 'bigint') return typeof value === 'bigint';
+  if (INTEGER_TYPES.has(type)) return Number.isInteger(value);
+  switch (type) {
+    case 'float':
+      return typeof value === 'number';
+    case 'decimal':
+    case 'money':
+      return isExactText(value);
+    case 'bit':
+      return typeof value === 'boolean';
+    case 'datetime':
+      return value instanceof Date;
+    case 'nvarchar':
+    case 'varchar':
+      return typeof value === 'string';
+    case 'uniqueidentifier':
+      return GUID_TEXT.test(value);
+    default:
+      return true;
+  }
+}
+
+// A value converted to its expression's static type, for expressions that take one of several operands (CASE, COALESCE,
+// UNION): the branches convert to the type they have in common. A type that isn't known leaves the value as it is.
+export function coerceValue(value, meta) {
+  if (value === null || value === undefined || !meta) return value;
+  const type = aliasType(meta.type);
+  if (hasForm(value, type)) return value;
+  if (type === 'decimal') return castValue(value, `decimal(38,${meta.scale ?? 0})`);
+  return castValue(value, STRING_KINDS.has(type) ? `${type}(max)` : type);
 }
 
 // Static return type of a scalar function, or null when the name is unknown.
@@ -341,7 +395,8 @@ const dtOf = (ms) => {
   if (!(ms >= DT_MIN && ms <= DT_MAX)) fail(517, "Adding a value to a 'datetime' column caused an overflow.");
   return new Date(ms);
 };
-const dateOf = (v) => (v instanceof Date ? v : toDatetime(v, undefined, 'nvarchar'));
+const dateOf = (v, ctx) => (v instanceof Date ? v : toDatetime(v, undefined, ctx?.dateOrder));
+export const isDatepart = (name) => PART_BY_NAME.has(String(name).toLowerCase());
 function datepart(name) {
   const part = PART_BY_NAME.get(String(name).toLowerCase());
   if (!part) fail(155, `'${name}' is not a recognized datepart option.`);
@@ -409,8 +464,10 @@ function boundary(part, d) {
       return ms;
   }
 }
-function datePartValue(part, d) {
+// dateFirst: the first day of the week, 1 for Monday to 7 for Sunday.
+function datePartValue(part, d, dateFirst = DEFAULT_LANGUAGE.dateFirst) {
   const { y, mo, day, h, mi, s, ms } = fields(d);
+  const first = dateFirst % 7;
   const days = Math.floor(d.getTime() / DAY);
   const jan1 = Date.UTC(y, 0, 1) / DAY;
   switch (part) {
@@ -425,9 +482,9 @@ function datePartValue(part, d) {
     case 'day':
       return day;
     case 'week':
-      return Math.floor((days + 4) / 7) - Math.floor((jan1 + 4) / 7) + 1;
+      return Math.floor((days + 4 - first) / 7) - Math.floor((jan1 + 4 - first) / 7) + 1;
     case 'weekday':
-      return weekdaySun0(d) + 1;
+      return ((weekdaySun0(d) - first + 7) % 7) + 1;
     case 'hour':
       return h;
     case 'minute':
@@ -463,6 +520,19 @@ function formatDate(d, style) {
       return fail(9809, `The style ${style} is not a valid style number for datetime.`);
   }
 }
+// The text of a date and time type without a style.
+const KIND_TEXT = {
+  date: (d) => formatDate(d, 121).slice(0, 10),
+  time: (d) => `${formatDate(d, 121).slice(11)}0000`,
+  datetime2: (d) => `${formatDate(d, 121)}0000`,
+  datetimeoffset: (d) => {
+    const offset = d.offset ?? 0;
+    const minutes = Math.abs(offset);
+    const sign = offset < 0 ? '-' : '+';
+    const local = formatDate(new Date(d.getTime() + offset * 60000), 121);
+    return `${local}0000 ${sign}${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+  },
+};
 function textOf(value, style) {
   if (typeof value === 'string') return value;
   if (typeof value === 'boolean') return value ? '1' : '0';
@@ -478,6 +548,7 @@ export function toFloat(value, fromType) {
   if (value instanceof Date) return (value.getTime() - EPOCH_1900) / DAY;
   if (typeof value === 'string') {
     const s = value.trim();
+    if (s === '') return 0;
     if (FLOAT_TEXT.test(s)) return Number(s);
     return fail(8114, `Error converting data type ${fromType} to float.`);
   }
@@ -494,7 +565,7 @@ function bytesToBigInt(buf) {
 function toInteger(value, t, fromType) {
   let n;
   if (typeof value === 'string') {
-    const s = value.trim();
+    const s = value.trim() || '0'; // blank text is 0
     if (!/^[+-]?\d+$/.test(s))
       fail(245, `Conversion failed when converting the ${fromType} value '${value}' to data type ${t.base}.`);
     n = BigInt(s);
@@ -531,7 +602,7 @@ function toBit(value, fromType) {
   if (typeof value === 'string') {
     const s = value.trim().toLowerCase();
     if (s === 'true') return true;
-    if (s === 'false') return false;
+    if (s === 'false' || s === '') return false;
     if (FLOAT_TEXT.test(s)) return Number(s) !== 0;
     return fail(245, `Conversion failed when converting the ${fromType} value '${value}' to data type bit.`);
   }
@@ -542,11 +613,13 @@ function toGuid(value) {
   if (!m) fail(8169, 'Conversion failed when converting from a character string to uniqueidentifier.');
   return m[1].toUpperCase();
 }
-// Parses text per style. Unknown style numbers raise 9809; text that does not match raises 241.
-function parseStyledDate(text, style) {
+// Parses text per style. Unknown style numbers raise 9809; text that does not match raises 241. order: how a date with
+// slashes reads without a style, the batch's SET DATEFORMAT (the forms that start with the year read as mdy).
+function parseStyledDate(text, style, order) {
   const s = Number(style ?? 0);
   if (s === 101 || s === 103) return parseUsStyleDate(text, s);
   if (s === 112) return parseCompactStyleDate(text);
+  if (s === 0 && US_DATE.test(text)) return parseUsStyleDate(text, order === 'dmy' ? 103 : 101);
   if (s === 0 || s === 120 || s === 121 || s === 126) return parseIsoStyleDate(text);
   return fail(9809, `The style ${style} is not a valid style number for datetime.`);
 }
@@ -561,7 +634,9 @@ function parseCompactStyleDate(text) {
   const m = COMPACT_DATE.exec(text);
   return m ? { m, year: m[1], month: m[2], day: m[3] } : { m: null };
 }
-function parseIsoStyleDate(text) {
+function parseIsoStyleDate(input) {
+  if (TIME_ONLY.test(input)) return parseIsoStyleDate(`1900-01-01 ${input}`);
+  const text = /T[\d:.]+Z$/.test(input) ? input.slice(0, -1) : input; // every datetime is UTC
   const m = ISO_DATE.exec(text) ?? COMPACT_DATE.exec(text);
   if (!m) return { m: null };
   const [year, month, day] = [m[1], m[2], m[3]];
@@ -586,20 +661,18 @@ function parseIsoStyleDate(text) {
     ms,
   };
 }
-function fromText(text, style) {
-  const { m, year, month, day, h = 0, mi = 0, sec = 0, ms = 0 } = parseStyledDate(text, style);
+function fromText(text, style, order) {
+  const { m, year, month, day, h = 0, mi = 0, sec = 0, ms = 0 } = parseStyledDate(text, style, order);
   if (!m) fail(241, 'Conversion failed when converting date and/or time from character string.');
   const [y, mo, d] = [Number(year), Number(month), Number(day)];
-  if (y < 1753 || y > 9999)
+  const outside = mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59 || sec > 59;
+  if (y < 1753 || y > 9999 || outside)
     fail(242, 'The conversion of a varchar data type to a datetime data type resulted in an out-of-range value.');
-  if (mo < 1 || mo > 12 || d < 1 || d > daysIn(y, mo) || h > 23 || mi > 59 || sec > 59) {
-    fail(241, 'Conversion failed when converting date and/or time from character string.');
-  }
   return new Date(Date.UTC(y, mo - 1, d, h, mi, sec, ms));
 }
-function toDatetime(value, style, _fromType) {
+function toDatetime(value, style, order) {
   if (value instanceof Date) return new Date(value.getTime()); // NOSONAR: Date subclass may override getTime
-  if (typeof value === 'string') return fromText(value.trim(), style);
+  if (typeof value === 'string') return value.trim() ? fromText(value.trim(), style, order) : new Date(EPOCH_1900);
   if (typeof value === 'boolean') fail(8114, 'Error converting data type bit to datetime.');
   // Numbers are days since 1900-01-01 with an optional fraction of a day.
   const days = typeof value === 'object' ? Number(value.decimal) : Number(value);
@@ -610,9 +683,34 @@ function toDatetime(value, style, _fromType) {
   return new Date(ms);
 }
 
+// The minutes of a zone such as `+02:00`.
+const zoneMinutes = (zone) => (zone.startsWith('-') ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4)));
+
+// A value as date, time, datetime2(n) or datetimeoffset(n), all held to the millisecond.
+function toDateKind(value, { base, length }, style, order) {
+  let offset = null;
+  let source = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    const [ending, zone] = TEXT_OFFSET.exec(text) ?? ['', 'Z'];
+    if (zone !== 'Z') offset = zoneMinutes(zone);
+    source = text.slice(0, text.length - ending.length).replace(/(\.\d{3})\d{1,4}$/, '$1');
+  }
+  const date = toDatetime(source, style, order);
+  const ms = date.getTime();
+  const day = Math.floor(ms / DAY) * DAY;
+  if (base === 'date') return new Date(day);
+  const unit = 10 ** Math.max(0, 3 - (length ?? 7));
+  const rounded = Math.round(ms / unit) * unit;
+  if (base === 'time') return new Date(EPOCH_1900 + (((rounded % DAY) + DAY) % DAY));
+  if (base === 'datetime2') return new Date(rounded);
+  return Object.assign(new Date(rounded - (offset ?? 0) * 60000), { offset: offset ?? value.offset ?? 0 });
+}
+
 // Static type of a CAST or CONVERT target spec such as 'varchar(10)' or 'decimal(10,2)'.
 function metaOfTypeText(spec) {
   const t = parseType(spec);
+  if (DATE_KINDS.has(t.base)) return { type: 'datetime', precise: true, kind: t.base };
   const meta = { type: t.base };
   if (t.length !== undefined) meta.length = t.length === Infinity ? -1 : t.length;
   if (t.precision !== undefined) Object.assign(meta, { precision: t.precision, scale: t.scale });
@@ -633,6 +731,7 @@ function parseType(spec) {
   if (base === 'binary' || base === 'varbinary') return parseBinaryType(base, args);
   if (['int', 'bigint', 'smallint', 'tinyint', 'bit', 'float', 'datetime', 'uniqueidentifier'].includes(base))
     return { base };
+  if (DATE_KINDS.has(base)) return { base, length: args[0] === undefined ? undefined : Number(args[0]) };
   return fail(2715, `Cannot find data type ${spec}.`);
 }
 function parseDecimalType(base, args) {
@@ -689,15 +788,22 @@ function integerToBytes(value) {
   return bytes;
 }
 
+// The text of a value; without a style a date and time type has its own.
+function kindText(value, style, kind) {
+  const own = value instanceof Date && (style ?? null) === null ? KIND_TEXT[kind] : null;
+  return own ? own(value) : textOf(value, style);
+}
+
 // CAST and CONVERT. Strings truncate to the target length; text-to-number failures raise 245 (int) or 8114.
-export function castValue(value, spec, { style, fromType = 'nvarchar' } = {}) {
+// kind: the date and time type a Date was cast to, whose text it takes; dateOrder: see parseStyledDate.
+export function castValue(value, spec, { style, fromType = 'nvarchar', kind = null, dateOrder } = {}) {
   const t = parseType(spec);
   if (value === null || value === undefined) return null;
   if (t.base === 'binary' || t.base === 'varbinary') return toBinary(value, t, fromType);
   if (Buffer.isBuffer(value)) {
     // varbinary: text reads bytes as characters (utf16le for nvarchar), integers read big-endian
     if (t.base === 'varchar' || t.base === 'nvarchar') {
-      return (t.base === 'nvarchar' ? value.toString('utf16le') : value.toString('latin1')).slice(0, t.length);
+      return value.toString(t.base === 'nvarchar' ? 'utf16le' : 'latin1').slice(0, t.length);
     }
     if (!['int', 'bigint', 'smallint', 'tinyint'].includes(t.base))
       fail(8114, `Error converting data type varbinary to ${t.base}.`);
@@ -716,9 +822,14 @@ export function castValue(value, spec, { style, fromType = 'nvarchar' } = {}) {
       return toFloat(value, fromType);
     case 'varchar':
     case 'nvarchar':
-      return textOf(value, style).slice(0, t.length);
+      return kindText(value, style, kind).slice(0, t.length);
     case 'datetime':
-      return toDatetime(value, style, fromType);
+      return toDatetime(value, style, dateOrder);
+    case 'date':
+    case 'time':
+    case 'datetime2':
+    case 'datetimeoffset':
+      return toDateKind(value, t, style, dateOrder);
     default:
       return toGuid(value);
   }
@@ -727,16 +838,17 @@ export function castValue(value, spec, { style, fromType = 'nvarchar' } = {}) {
 // Ordering used by NULLIF and comparisons. Strings compare with trailing spaces ignored.
 // Data type precedence: a string or varbinary operand converts to the type of the other operand.
 // int/bigint/decimal/float follow the other operand's type; datetime and binary likewise.
-function convertOperand(v, other) {
+function convertOperand(v, other, ctx) {
   if (typeof v === 'string' && !Buffer.isBuffer(other)) {
-    return convertStringOperand(v, other);
+    return convertStringOperand(v, other, ctx);
   }
   if (Buffer.isBuffer(v)) return convertBufferOperand(v, other);
   return v;
 }
-function convertStringOperand(value, other) {
+function convertStringOperand(value, other, ctx) {
   if (typeof other === 'string') return value;
-  if (other instanceof Date) return toDatetime(value, undefined, 'nvarchar');
+  if (other instanceof Date) return toDatetime(value, undefined, ctx?.dateOrder);
+  if (typeof other === 'boolean') return toBit(value, 'nvarchar');
   if (typeof other === 'bigint') return castValue(value, 'bigint');
   if (isDecimalValue(other)) {
     const p = parseDecimal(value);
@@ -773,8 +885,8 @@ export function compareValues(a, b, ctx, typeA = null, typeB = null) {
   if (Buffer.isBuffer(a) && typeof b === 'string') b = Buffer.from(b, typeB === 'nvarchar' ? 'utf16le' : 'latin1');
   else if (Buffer.isBuffer(b) && typeof a === 'string') a = Buffer.from(a, typeA === 'nvarchar' ? 'utf16le' : 'latin1');
   if (Buffer.isBuffer(a) && Buffer.isBuffer(b)) return Buffer.compare(a, b);
-  const x0 = convertOperand(a, b);
-  const y0 = convertOperand(b, a);
+  const x0 = convertOperand(a, b, ctx);
+  const y0 = convertOperand(b, a, ctx);
   if (typeof x0 === 'string' && typeof y0 === 'string') {
     let x = trimSqlTrailingSpaces(x0);
     let y = trimSqlTrailingSpaces(y0);
@@ -784,7 +896,7 @@ export function compareValues(a, b, ctx, typeA = null, typeB = null) {
     }
     return ord(x, y);
   }
-  if (x0 instanceof Date || y0 instanceof Date) return ord(dateOf(x0).getTime(), dateOf(y0).getTime());
+  if (x0 instanceof Date || y0 instanceof Date) return ord(dateOf(x0, ctx).getTime(), dateOf(y0, ctx).getTime());
   const numOf = (v) => (typeof v === 'boolean' ? Number(v) : v);
   const x = numericParts(numOf(x0));
   const y = numericParts(numOf(y0));
@@ -803,16 +915,24 @@ const dateFormatTokens = /yyyy|yy|MMMM|MMM|MM|M|dddd|ddd|dd|d|HH|H|hh|h|mm|m|ss|
 function dateFormat(d, pattern, locale) {
   const { y, mo, day, h, mi, s, ms } = fields(d);
   const h12 = h % 12 || 12;
-  const named = (opts) => new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...opts }).format(d);
+  const named = (opts) => dateFormatOf(locale, opts).format(d);
   const map = {
     yyyy: pad(y, 4),
     yy: pad(y % 100),
-    MMMM: named({ month: 'long' }),
-    MMM: named({ month: 'short' }),
+    get MMMM() {
+      return named({ month: 'long' });
+    },
+    get MMM() {
+      return named({ month: 'short' });
+    },
     MM: pad(mo),
     M: String(mo),
-    dddd: named({ weekday: 'long' }),
-    ddd: named({ weekday: 'short' }),
+    get dddd() {
+      return named({ weekday: 'long' });
+    },
+    get ddd() {
+      return named({ weekday: 'short' });
+    },
     dd: pad(day),
     d: String(day),
     HH: pad(h),
@@ -1012,7 +1132,7 @@ def('FORMAT', 2, 3, TEXT, ([v, fmt, culture]) => {
   const pattern = textOf(fmt);
   if (v instanceof Date) {
     return Object.hasOwn(DATE_STANDARD, pattern)
-      ? new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...DATE_STANDARD[pattern] }).format(v)
+      ? dateFormatOf(locale, DATE_STANDARD[pattern]).format(v)
       : dateFormat(v, pattern, locale);
   }
   if (typeof v === 'string' || typeof v === 'boolean') {
@@ -1116,19 +1236,26 @@ const nowOf = (ctx) => {
   const d = typeof src === 'function' ? src() : (src ?? new Date());
   return new Date(d.getTime()); // NOSONAR: Date subclass may override getTime
 };
-def('GETDATE', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('GETUTCDATE', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('SYSDATETIME', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('SYSUTCDATETIME', 0, 0, DATETIME, (_, ctx) => nowOf(ctx));
-def('DATEADD', 3, 3, DATETIME, ([part, n, d]) => {
+def('GETDATE', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('GETUTCDATE', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('SYSDATETIME', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def('SYSUTCDATETIME', 0, 0, CLOCK, (_, ctx) => nowOf(ctx));
+def(
+  'SYSDATETIMEOFFSET',
+  0,
+  0,
+  () => ({ ...CLOCK(), kind: 'datetimeoffset' }),
+  (_, ctx) => nowOf(ctx),
+);
+def('DATEADD', 3, 3, DATETIME, ([part, n, d], ctx) => {
   if (anyNull(part, n, d)) return null;
-  return addPart(datepart(part), Math.trunc(Number(n)), dateOf(d));
+  return addPart(datepart(part), Math.trunc(Number(n)), dateOf(d, ctx));
 });
 // DATEDIFF counts boundaries crossed, not elapsed time: 23:59 and 00:01 the next day is one day.
-def('DATEDIFF', 3, 3, INT, ([part, a, b]) => {
+def('DATEDIFF', 3, 3, INT, ([part, a, b], ctx) => {
   if (anyNull(part, a, b)) return null;
   const p = datepart(part);
-  const diff = boundary(p, dateOf(b)) - boundary(p, dateOf(a));
+  const diff = boundary(p, dateOf(b, ctx)) - boundary(p, dateOf(a, ctx));
   if (Math.abs(diff) > 2147483647) {
     fail(
       535,
@@ -1137,21 +1264,23 @@ def('DATEDIFF', 3, 3, INT, ([part, a, b]) => {
   }
   return diff;
 });
-def('DATEPART', 2, 2, INT, ([part, d]) => (anyNull(part, d) ? null : datePartValue(datepart(part), dateOf(d))));
-def('DATENAME', 2, 2, TEXT, ([part, d]) => {
+def('DATEPART', 2, 2, INT, ([part, d], ctx) =>
+  anyNull(part, d) ? null : datePartValue(datepart(part), dateOf(d, ctx), ctx.dateFirst),
+);
+def('DATENAME', 2, 2, TEXT, ([part, d], ctx) => {
   if (anyNull(part, d)) return null;
   const p = datepart(part);
-  const date = dateOf(d);
-  if (p === 'month') return MONTHS[date.getUTCMonth()];
-  if (p === 'weekday') return DAYS[weekdaySun0(date)];
-  return String(datePartValue(p, date));
+  const date = dateOf(d, ctx);
+  if (p === 'month') return monthName(date, ctx.language);
+  if (p === 'weekday') return dayName(date, ctx.language);
+  return String(datePartValue(p, date, ctx.dateFirst));
 });
-def('YEAR', 1, 1, INT, ([d]) => (d === null ? null : datePartValue('year', dateOf(d))));
-def('MONTH', 1, 1, INT, ([d]) => (d === null ? null : datePartValue('month', dateOf(d))));
-def('DAY', 1, 1, INT, ([d]) => (d === null ? null : datePartValue('day', dateOf(d))));
-def('EOMONTH', 1, 2, DATETIME, ([d, offset]) => {
+def('YEAR', 1, 1, INT, ([d], ctx) => (d === null ? null : datePartValue('year', dateOf(d, ctx))));
+def('MONTH', 1, 1, INT, ([d], ctx) => (d === null ? null : datePartValue('month', dateOf(d, ctx))));
+def('DAY', 1, 1, INT, ([d], ctx) => (d === null ? null : datePartValue('day', dateOf(d, ctx))));
+def('EOMONTH', 1, 2, DATETIME, ([d, offset], ctx) => {
   if (d === null || offset === null) return null;
-  const base = addMonths(dateOf(d), offset === undefined ? 0 : Number(offset));
+  const base = addMonths(dateOf(d, ctx), offset === undefined ? 0 : Number(offset));
   return new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + 1, 0));
 });
 def('DATEFROMPARTS', 3, 3, DATETIME, ([y, m, d]) => {
@@ -1163,7 +1292,7 @@ def('DATEFROMPARTS', 3, 3, DATETIME, ([y, m, d]) => {
   return new Date(Date.UTC(yy, mm - 1, dd));
 });
 def('ISDATE', 1, 1, INT, ([v]) => {
-  if (v === null) return 0;
+  if (v === null || (typeof v === 'string' && !v.trim())) return 0;
   try {
     castValue(v, 'datetime');
     return 1;
@@ -1309,6 +1438,21 @@ def('ISNUMERIC', 1, 1, INT, ([v]) => {
   return 1;
 });
 
+const checksum = (values, { collation, argumentTypes }, binary = false) =>
+  checksumOf(values, {
+    binary,
+    collation,
+    types: argumentTypes,
+    textOf: (value) => trimSqlTrailingSpaces(textOf(value)),
+  });
+def('CHECKSUM', 1, 254, INT, (values, ctx) => checksum(values, ctx));
+def('BINARY_CHECKSUM', 1, 254, INT, (values, ctx) => checksum(values, ctx, true));
+// The caller and the organization, as the endpoint names them. No object has an ID here (recorded for a table's name).
+const NAME = () => ({ type: 'nvarchar', length: 128 });
+def('CURRENT_USER', 0, 0, NAME, (_, ctx) => (ctx.userId ? `{${ctx.userId}}` : null));
+def('DB_NAME', 0, 0, NAME, (_, ctx) => ctx.organizationName ?? null);
+def('OBJECT_ID', 1, 2, INT, () => null);
+
 // CONVERT(type, value, style) and TRY_CONVERT. The first argument is the type text.
 def(
   'CONVERT',
@@ -1335,27 +1479,35 @@ def(
 // Keys are uppercase names; each entry is { minArgs, maxArgs, returns(argTypes, extra), fn(args, ctx) }.
 export { FUNCTIONS };
 
-// Calls a scalar function by name with evaluated arguments. Names are case-insensitive.
-export function callFunction(name, args = [], ctx = {}) {
+// The scalar function a call names, or error 195 for an unknown one and 174 for a wrong number of arguments.
+export function scalarFunction(name, count) {
   const key = String(name).toUpperCase();
   const fn = FUNCTIONS.get(key);
   if (!fn) {
     if (UNSUPPORTED.has(key) || UNSUPPORTED_FAMILY.test(key)) fail(195, `'${key}' is not supported in Dataverse SQL.`);
     fail(195, `'${name}' is not a recognized built-in function name.`);
   }
-  if (args.length < fn.minArgs || args.length > fn.maxArgs) {
+  if (count < fn.minArgs || count > fn.maxArgs) {
     const expected = fn.minArgs === fn.maxArgs ? fn.minArgs : `between ${fn.minArgs} and ${fn.maxArgs}`;
     fail(174, `The ${key.toLowerCase()} function requires ${expected} argument(s).`);
   }
-  return fn.fn(args, ctx);
+  return fn;
 }
 
+// Calls a scalar function by name with evaluated arguments. Names are case-insensitive.
+export const callFunction = (name, args = [], ctx = {}) => scalarFunction(name, args.length).fn(args, ctx);
+
+// The text of a live organization (recorded 2026-12).
+const VERSION =
+  'Microsoft SQL Azure (RTM) - 12.0.2000.8 \n\tNov  6 2026 19:14:33 \n\tCopyright (C) 2026 Microsoft Corporation\n';
 // @@-variables. Unknown variables and the unsupported ones raise 195.
 const UNSUPPORTED_VARIABLES = new Set(['@@ERROR', '@@IDENTITY', '@@PACK_RECEIVED', '@@TRANCOUNT']);
 export function systemVariable(name, ctx = {}) {
   const key = String(name).toUpperCase();
-  if (key === '@@VERSION') return ctx.version ?? 'Microsoft SQL Azure (RTM) - 12.0.2000.8';
+  if (key === '@@VERSION') return ctx.version ?? VERSION;
   if (key === '@@ROWCOUNT') return ctx.rowCount ?? 0;
+  if (key === '@@DATEFIRST') return ctx.dateFirst ?? DEFAULT_LANGUAGE.dateFirst;
+  if (key === '@@LANGUAGE') return ctx.language ?? DEFAULT_LANGUAGE.name;
   if (UNSUPPORTED_VARIABLES.has(key)) fail(195, `'${key}' is not supported in Dataverse SQL.`);
   return fail(195, `'${name}' is not a recognized system variable.`);
 }

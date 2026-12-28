@@ -466,7 +466,7 @@ export const DATA_CONTRACTS = {
 // DataContract error ("Expecting state 'Element' ... Text"). The name is the one attribute-metadata.mjs reports.
 // The member list is the SDK's (Microsoft.Xrm.Sdk 9.0.0.0). The AttributeMetadata and EntityMetadata logical names are the
 // ones in Learn's Web API metadata samples (web-api-metadata-operations-sample, create-update-entity-definitions-using-web-api);
-// canmodifydatetimebehavior is a guess. Shared with attribute-metadata.mjs and dataverse-metadata.mjs.
+// canmodifybehavior is the name live DateTimeAttributeMetadata reads report. Shared with attribute-metadata.mjs and dataverse-metadata.mjs.
 export const MANAGED_MEMBERS = {
   AttributeMetadata: {
     CanModifyAdditionalSettings: 'canmodifyadditionalsettings',
@@ -478,7 +478,7 @@ export const MANAGED_MEMBERS = {
     IsValidForAdvancedFind: 'canmodifysearchsettings',
     RequiredLevel: 'canmodifyrequirementlevelsettings',
   },
-  DateTimeAttributeMetadata: { CanChangeDateTimeBehavior: 'canmodifydatetimebehavior' },
+  DateTimeAttributeMetadata: { CanChangeDateTimeBehavior: 'canmodifybehavior' },
   EntityKeyMetadata: { IsCustomizable: 'iscustomizable' },
   EntityMetadata: {
     CanBeInCustomEntityAssociation: 'canbeincustomentityassociation',

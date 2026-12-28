@@ -25,6 +25,26 @@ export const pluginStepsXml = [
   stepXml(11, { entity: 'fx_other' }),
 ];
 // `simulator: false` writes the portal and Solution sources only, for tests that read them without a running host.
+/**
+ * Write `files` (paths relative to `dir`) and start a simulator over dir/portal and dir/solution whose trusted data pack
+ * `packId` is dir/pack.mjs; `options` add to or replace the simulator options.
+ */
+export async function packSiteSimulator(dir, files, packId, options = {}) {
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(dir, name);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, body);
+  }
+  return createSimulator({
+    sourceDir: path.join(dir, 'portal'),
+    solutionRoots: [path.join(dir, 'solution')],
+    stateFile: path.join(dir, 'state.json'),
+    watch: false,
+    dataPacks: [{ id: packId, module: path.join(dir, 'pack.mjs') }],
+    ...options,
+  });
+}
+
 export async function pluginFixture(t, { simulator = true } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-plugins-')));
   const portal = path.join(dir, 'portal'),
@@ -88,6 +108,20 @@ export async function pluginFixture(t, { simulator = true } = {}) {
   ownedFixture(t).add(() => app.close());
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   return { dir, portal, solution, app };
+}
+
+/** Exports `bytes` as the registered assembly's DLL, so its steps run them. */
+export async function registerAssemblyFile(solution, bytes) {
+  const folder = path.join(solution, 'PluginAssemblies/Invented.WidgetRules');
+  const registration = path.join(folder, 'Invented.WidgetRules.xml');
+  await fs.writeFile(path.join(folder, 'Invented.WidgetRules.dll'), bytes);
+  await fs.writeFile(
+    registration,
+    (await fs.readFile(registration, 'utf8')).replace(
+      '<PluginTypes>',
+      '<FileName>/PluginAssemblies/Invented.WidgetRules/Invented.WidgetRules.dll</FileName><PluginTypes>',
+    ),
+  );
 }
 
 /** Disables the fixture's exported steps from..to, so only the remaining registrations run. */

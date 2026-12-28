@@ -771,13 +771,20 @@ function readComponentAttribute(attributes, offset, attribute) {
 }
 
 /** Classify the record payload independently from XML-envelope validity, without diagnostic source values. */
-export function componentPayload(xml) {
+export function componentPayload(xml, file) {
   const span = componentContentSpan(xml);
   if (!span) return { status: 'absent' };
   if (componentContentSpan(xml, span.closeEnd)) return { status: 'unsupported' };
   try {
     const text = xmlText(xml.slice(span.contentStart, span.contentEnd));
-    if (!text.trim()) return { status: 'empty' };
+    if (!text.trim()) {
+      // Only a PAC export in its component folder supplies the identity of a benign empty envelope.
+      // A loose document with a missing payload still needs investigation.
+      const id = file && enhancedSolutionRoot(file) != null ? path.basename(path.dirname(file)).toLowerCase() : null;
+      if (id && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id) && componentIdentity(xml) === id)
+        return { status: 'placeholder' };
+      return { status: 'empty' };
+    }
     const value = JSON.parse(text);
     return value && typeof value === 'object' && !Array.isArray(value)
       ? { status: 'record', value }
@@ -1353,12 +1360,16 @@ export class PortalModel {
       return;
     }
     siteIds.push(envelope.powerpagesiteid || envelope.websiteid);
+    const payload = componentPayload(xml, file);
+    if (payload.status === 'placeholder') return;
     const type = Number(envelope.powerpagecomponenttype);
     const inactive = Number(envelope.statecode) === 1;
     // Site setting (component type 9): name and content.value; only read for local web file response headers.
     if (type === ENHANCED_SITE_SETTING) {
       const name = envelope.name?.trim();
-      const value = componentContent(xml)?.value;
+      if (payload.status === 'invalid')
+        this.warnings.push(`powerpagecomponents/${entry.name}/powerpagecomponent.xml: <content> is not a JSON object`);
+      const value = payload.value?.value;
       if (!inactive && name && value != null) this.siteSettings[name] = String(value);
       return;
     }
@@ -1369,7 +1380,7 @@ export class PortalModel {
       this.#markInactiveEnhancedComponent(type, entry.name, xml);
       return;
     }
-    this.#appendEnhancedComponent(entry, dir, file, xml, type, components);
+    this.#appendEnhancedComponent(entry, dir, file, xml, type, components, payload.value);
   }
 
   #markInactiveEnhancedComponent(type, name, xml) {
@@ -1379,9 +1390,8 @@ export class PortalModel {
     if (type === COMPONENT.ADVANCED_FORM_STEP) this.inactiveSteps.add((componentIdentity(xml) ?? name).toLowerCase());
   }
 
-  #appendEnhancedComponent(entry, dir, file, xml, type, components) {
+  #appendEnhancedComponent(entry, dir, file, xml, type, components, content) {
     const attachment = /<filecontent\b([^>]*)>([\s\S]*?)<\/filecontent>/.exec(xml);
-    const content = componentContent(xml);
     if (!content)
       this.warnings.push(`powerpagecomponents/${entry.name}/powerpagecomponent.xml: <content> is not a JSON object`);
     const decode = (value) => {

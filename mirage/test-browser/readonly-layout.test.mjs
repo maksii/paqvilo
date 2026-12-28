@@ -48,6 +48,9 @@ test('source-filled spacer and readonly controls preserve native two-column form
       store: {
         resolveMapping: () => ({ idColumn: 'itemid', relationships: {} }),
         get: async () => ({ owner: { id: 'account', name: 'Example account', logical_name: 'account' } }),
+        // The visitor may read every row of the store.
+        tableRows: () => [{ itemid: 'account' }],
+        rows: (name, identity, rows) => rows,
       },
     },
   );

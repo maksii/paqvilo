@@ -16,7 +16,7 @@
 const CHILD_COMMAND_HANG_MS = 30_000;
 
 /** A non-flat DevTools session of a child target, reached through `parent` (a CDP session or another child). */
-function childSession(parent, sessionId, { clock = globalThis } = {}) {
+function childSession(parent, sessionId, clock, unregister) {
   const listeners = new Map();
   const pending = new Map();
   let next = 0,
@@ -31,8 +31,7 @@ function childSession(parent, sessionId, { clock = globalThis } = {}) {
       }
     }
   };
-  const received = ({ sessionId: from, message }) => {
-    if (from !== sessionId || closed) return;
+  const received = (message) => {
     let data;
     try {
       data = JSON.parse(message);
@@ -51,14 +50,10 @@ function childSession(parent, sessionId, { clock = globalThis } = {}) {
     }
     if (typeof data.method === 'string') emit(data.method, data.params ?? {});
   };
-  const ended = ({ sessionId: from }) => {
-    if (from === sessionId) close('The frame target was detached');
-  };
-  const close = (reason) => {
+  const close = (reason = 'The frame target was detached') => {
     if (closed) return;
     closed = true;
-    parent.off('Target.receivedMessageFromTarget', received);
-    parent.off('Target.detachedFromTarget', ended);
+    unregister(sessionId);
     for (const waiting of pending.values()) {
       clock.clearTimeout(waiting.timer);
       waiting.reject(new Error(reason));
@@ -67,9 +62,7 @@ function childSession(parent, sessionId, { clock = globalThis } = {}) {
     emit('paqvilo.closed', {});
     listeners.clear();
   };
-  parent.on('Target.receivedMessageFromTarget', received);
-  parent.on('Target.detachedFromTarget', ended);
-  return {
+  const session = {
     sessionId,
     get closed() {
       return closed;
@@ -115,25 +108,39 @@ function childSession(parent, sessionId, { clock = globalThis } = {}) {
       close('The frame target session was detached');
     },
   };
+  return { session, received, close };
 }
 
 /**
  * Attaches to each out-of-process frame target below `session` (the tab's session or a child) and holds it until
  * `instrument(child, targetInfo)` settled, then lets it run; the same is asked of each child, recursively, by
- * `instrument` calling this function on it. Returns a function that stops watching.
+ * `instrument` calling this function on it. Stopping disables auto-attach on this session only. Existing children
+ * still receive replies until detached or the disable succeeds. If refused, their own release can still run.
  * @param {object} session a CDP session (send, on, off)
  * @param {(child: object, targetInfo: object) => Promise<void>} instrument
  */
 export async function watchFrameTargets(session, instrument, { clock = globalThis, onError = () => {} } = {}) {
+  // Non-flat session IDs are local to the parent. Route each message once, even with many sibling frames.
+  const children = new Map();
+  const received = ({ sessionId, message }) => children.get(sessionId)?.received(message);
+  const detached = ({ sessionId }) => children.get(sessionId)?.close();
+  let phase = 'watching';
+  const unregister = (sessionId) => {
+    children.delete(sessionId);
+    if (phase === 'stopped' && !children.size) removeListeners();
+  };
   const attached = async ({ sessionId, targetInfo, waitingForDebugger }) => {
-    if (targetInfo?.type !== 'iframe') {
-      // Only a browser that ignores the filter below announces another target: it runs as it would, and Lense leaves it.
-      const other = childSession(session, sessionId, { clock });
-      if (waitingForDebugger) await other.send('Runtime.runIfWaitingForDebugger').catch(() => {});
-      await other.detach();
+    if (phase === 'stopped' || children.has(sessionId)) return;
+    const entry = childSession(session, sessionId, clock, unregister);
+    children.set(sessionId, entry);
+    const child = entry.session;
+    if (phase === 'disabling' || targetInfo?.type !== 'iframe') {
+      // A frame may still arrive paused until disabling auto-attach is acknowledged. Let it run even if the
+      // disable fails, just as for a target that slipped through the browser's iframe filter.
+      if (waitingForDebugger) await child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
+      await child.detach();
       return;
     }
-    const child = childSession(session, sessionId, { clock });
     try {
       await instrument(child, targetInfo);
     } catch (error) {
@@ -146,19 +153,44 @@ export async function watchFrameTargets(session, instrument, { clock = globalThi
   const listener = (event) => {
     attached(event).catch(() => {});
   };
+  const stopWatching = () => {
+    phase = 'stopped';
+    session.off('Target.attachedToTarget', listener);
+    if (!children.size) removeListeners();
+  };
+  const closed = () => {
+    if (phase !== 'stopped') stopWatching();
+    for (const child of children.values()) child.close();
+  };
+  const removeListeners = () => {
+    session.off('Target.receivedMessageFromTarget', received);
+    session.off('Target.detachedFromTarget', detached);
+    session.off('close', closed);
+    session.off('paqvilo.closed', closed);
+  };
+  session.on('Target.receivedMessageFromTarget', received);
+  session.on('Target.detachedFromTarget', detached);
+  session.on('close', closed); // Playwright's tab session
+  session.on('paqvilo.closed', closed); // A nested frame session
   session.on('Target.attachedToTarget', listener);
   // Frames only. A worker runs as soon as one attached client says so: if Lense attached to workers and let them go, one
   // could run before Playwright's session to it watches the network, and its requests would never be reported.
-  await session.send('Target.setAutoAttach', {
-    autoAttach: true,
-    waitForDebuggerOnStart: true,
-    flatten: false,
-    filter: [{ type: 'iframe' }],
-  });
+  try {
+    await session.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: false,
+      filter: [{ type: 'iframe' }],
+    });
+  } catch (error) {
+    stopWatching();
+    throw error;
+  }
   return async () => {
-    session.off('Target.attachedToTarget', listener);
+    if (phase !== 'watching') return;
+    phase = 'disabling';
     await session
       .send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: false })
-      .catch(() => {});
+      .then(closed, stopWatching);
   };
 }

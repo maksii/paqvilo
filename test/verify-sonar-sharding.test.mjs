@@ -17,12 +17,14 @@ const ciModule = await import(pathToFileURL(path.join(root, 'scripts/ci.mjs')));
 const { shardFiles } = ciModule;
 const artifactName = ({ suite, lane, shard = '' }) =>
   `${suite}-${lane}${shard ? `-${shard.replace('/', '-of-')}` : ''}`;
+const LENSE_UNIT_COVERAGE = ['1/2', '2/2'];
 const expected = [
-  ...ciLanes('unit', ['lense']).map((row) => [
-    row.suite,
+  // The CI lane is whole. Its coverage reports are too many for one c8 merge.
+  ...LENSE_UNIT_COVERAGE.map((shard) => [
+    'lense',
     'unit',
-    row.shard ?? '',
-    artifactName({ ...row, lane: 'unit' }),
+    shard,
+    artifactName({ suite: 'lense', lane: 'unit', shard }),
   ]),
   ...ciLanes('browser', ['lense']).map((row) => [
     row.suite,
@@ -53,10 +55,9 @@ function scriptGlob(directory, name) {
   const words = pkg.scripts[name].split(' ');
   return { flags: words.slice(2, -1), files: fs.globSync(words.at(-1), { cwd: path.join(root, directory) }).sort() };
 }
-function assertPartition(directory, script, kind, suite) {
+function assertPartition(directory, script, lanes) {
   const { files } = scriptGlob(directory, script);
-  const lanes = ciLanes(kind, [suite]);
-  const shards = lanes.map((lane) => (lane.shard ? shardFiles(files, lane.shard) : files));
+  const shards = lanes.map((shard) => (shard ? shardFiles(files, shard) : files));
   assert.ok(
     shards.every((filesForShard) => filesForShard.length > 0),
     `${directory} ${script} has a nonempty shard`,
@@ -65,14 +66,14 @@ function assertPartition(directory, script, kind, suite) {
   assert.deepEqual(shards.flat().sort(), files, `${directory} ${script} shards cover the complete real glob`);
 }
 
-test('Sonar workflow maps nine physical jobs to the unchanged six logical suite/lane pairs', async () => {
+test('Sonar workflow maps ten physical jobs to the unchanged six logical suite/lane pairs', async () => {
   const workflow = parse(fs.readFileSync(workflowFile, 'utf8'));
   const jobs = matrix(workflow);
   assert.deepEqual(
     jobs.map(({ suite, lane, shard, artifact }) => [suite, lane, shard, artifact]),
     expected,
   );
-  assert.equal(new Set(jobs.map((job) => job.artifact)).size, 9);
+  assert.equal(new Set(jobs.map((job) => job.artifact)).size, 10);
   assert.ok(jobs.every((job) => !job.artifact.includes('/')));
   const logical = new Set(jobs.map(({ suite, lane }) => `${suite}/${lane}`));
   assert.deepEqual([...logical].sort(), [
@@ -91,10 +92,10 @@ test('Sonar workflow maps nine physical jobs to the unchanged six logical suite/
   assert.equal(coverage.strategy['fail-fast'], false);
 });
 
-test('both scanners require exactly the nine nonempty artifact reports', async () => {
+test('both scanners require exactly the ten nonempty artifact reports', async () => {
   const workflow = parse(fs.readFileSync(workflowFile, 'utf8'));
   const analysis = workflow.jobs.analysis;
-  assert.equal(analysis.needs, 'coverage');
+  assert.deepEqual(analysis.needs, ['changes', 'coverage']);
   const scans = analysis.steps.filter((step) => step.uses?.startsWith('SonarSource/sonarqube-scan-action@'));
   assert.equal(scans.length, 2);
   const expectedPaths = expected.map((row) => reportPath(row[3])).sort();
@@ -111,9 +112,58 @@ test('both scanners require exactly the nine nonempty artifact reports', async (
   assert.ok(branchGate > analysis.steps.indexOf(scans[0]) && branchGate < analysis.steps.indexOf(scans[1]));
 });
 
-test('Mirage unit and browser shards are nonempty, disjoint, and cover their actual package globs', () => {
-  assertPartition('mirage', 'test', 'unit', 'mirage');
-  assertPartition('mirage', 'test:browser', 'browser', 'mirage');
+test('Sonar requires a trusted scope decision before starting any coverage or analysis', () => {
+  const workflow = parse(fs.readFileSync(workflowFile, 'utf8'));
+  const { changes, coverage, analysis } = workflow.jobs;
+  const trusted =
+    "github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')";
+  const applicable = "needs.changes.outputs.sonar == 'true'";
+  assert.equal(changes.if, trusted);
+  assert.equal(changes.steps[0].with.ref, '${{ github.event.pull_request.head.sha || github.sha }}');
+  assert.equal(changes.steps[0].with['fetch-depth'], 0);
+  assert.equal(changes.steps[0].with['persist-credentials'], false);
+  assert.equal(changes.outputs.sonar, '${{ steps.scope.outputs.sonar }}');
+  assert.equal(changes.steps.find((step) => step.id === 'scope').run, 'node .github/scripts/change-scope.mjs');
+  assert.equal(coverage.needs, 'changes');
+  assert.equal(coverage.if, applicable);
+  assert.equal(analysis.if, `${applicable} && (${trusted})`);
+  assert.equal(workflow.jobs.gate.if, `always() && (${trusted})`);
+});
+
+test('the Sonar gate rejects missing scope and skipped or failed applicable checks', () => {
+  const workflow = parse(fs.readFileSync(workflowFile, 'utf8'));
+  const { gate } = workflow.jobs;
+  assert.equal(gate.name, 'Sonar gate');
+  assert.deepEqual(gate.needs, ['changes', 'coverage', 'analysis']);
+  assert.deepEqual(gate.steps[0].env, {
+    SCOPE_RESULT: '${{ needs.changes.result }}',
+    SONAR: '${{ needs.changes.outputs.sonar }}',
+    COVERAGE: '${{ needs.coverage.result }}',
+    ANALYSIS: '${{ needs.analysis.result }}',
+  });
+  const script = /^node -e "(.*)"$/.exec(gate.steps[0].run)?.[1];
+  assert.ok(script);
+  for (const [SCOPE_RESULT, SONAR, COVERAGE, ANALYSIS, status] of [
+    ['success', 'true', 'success', 'success', 0],
+    ['success', 'false', 'skipped', 'skipped', 0],
+    ['success', '', 'skipped', 'skipped', 1],
+    ['failure', 'false', 'skipped', 'skipped', 1],
+    ['success', 'true', 'failure', 'skipped', 1],
+    ['success', 'true', 'skipped', 'skipped', 1],
+    ['success', 'true', 'success', 'cancelled', 1],
+    ['success', 'false', 'success', 'skipped', 1],
+  ]) {
+    const env = { ...process.env, SCOPE_RESULT, SONAR, COVERAGE, ANALYSIS };
+    const result = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8' });
+    assert.equal(result.status, status, JSON.stringify({ SCOPE_RESULT, SONAR, COVERAGE, ANALYSIS }));
+  }
+});
+
+test('Mirage unit and browser shards and Lense coverage shards are nonempty, disjoint, and cover their actual package globs', () => {
+  const mirageShards = (kind) => ciLanes(kind, ['mirage']).map(({ shard }) => shard);
+  assertPartition('mirage', 'test', mirageShards('unit'));
+  assertPartition('mirage', 'test:browser', mirageShards('browser'));
+  assertPartition('', 'test', LENSE_UNIT_COVERAGE);
 });
 
 test('the real Mirage verify lane executes volume and toolkit files once on shard one', (t) => {
@@ -134,11 +184,18 @@ test('the real Mirage verify lane executes volume and toolkit files once on shar
     'scripts/verified-download.mjs',
     'scripts/ci-workspace-lease.mjs',
     'scripts/npm-cli.mjs',
+    'scripts/release-version.mjs',
+    'scripts/script-help.mjs',
     '.github/scripts/change-scope.mjs',
     // The lense leaves scripts/ci.mjs imports.
     'lense/process-identity.mjs',
+    'lense/child-output.cjs',
+    'lense/child-output.mjs',
+    'lense/process-tree.mjs',
+    'lense/child-groups.mjs',
     'lense/code-app-dev-stop.mjs',
     'lense/signal-forwarding.mjs',
+    'lense/cli-contract.mjs',
     'lense/cli-options.mjs',
     'lense/entry-point.mjs',
   ]) {

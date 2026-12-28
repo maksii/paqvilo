@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { watchFrameTargets } from '../lense/frame-targets.mjs';
+import { liveTimers } from './helpers/live-timers.mjs';
 
 // A parent session that records what it is sent and answers each child command through receivedMessageFromTarget.
 function parentSession({ answer = () => ({}) } = {}) {
@@ -119,4 +120,160 @@ test('a target that is not a frame is resumed and left; a detached frame session
   parent.emit('Target.detachedFromTarget', { sessionId: 'child-3' });
   assert.equal(child.closed, true);
   await assert.rejects(child.send('Page.enable'), /detached/);
+});
+
+const attachFrame = (parent, sessionId) =>
+  parent.emit('Target.attachedToTarget', { sessionId, targetInfo: frameInfo, waitingForDebugger: false });
+const deliver = (parent, sessionId, data) =>
+  parent.emit('Target.receivedMessageFromTarget', { sessionId, message: JSON.stringify(data) });
+
+test('sibling frames share one dispatch listener and isolate events and overlapping command IDs', async () => {
+  const parent = new EventEmitter();
+  const commands = [];
+  parent.send = async (method, params) => {
+    if (method === 'Target.sendMessageToTarget') commands.push(params);
+  };
+  const children = [];
+  const seen = [];
+  const stop = await watchFrameTargets(parent, async (child) => {
+    children.push(child);
+    child.on('Network.dataReceived', ({ requestId }) => seen.push([child.sessionId, requestId]));
+  });
+  for (let i = 0; i < 8; i++) attachFrame(parent, 'frame-' + i);
+  assert.equal(parent.listenerCount('Target.receivedMessageFromTarget'), 1);
+  assert.equal(parent.listenerCount('Target.detachedFromTarget'), 1);
+  const replies = children.map((child) => child.send('Page.getFrameTree'));
+  for (const { sessionId, message } of commands.reverse()) {
+    deliver(parent, sessionId, { id: JSON.parse(message).id, result: { frame: sessionId } });
+  }
+  assert.deepEqual(
+    await Promise.all(replies),
+    children.map((child) => ({ frame: child.sessionId })),
+  );
+  parent.emit('Target.detachedFromTarget', { sessionId: 'frame-3' });
+  for (const id of ['frame-3', 'frame-4', 'unknown'])
+    deliver(parent, id, { method: 'Network.dataReceived', params: { requestId: 'request' } });
+  assert.deepEqual(seen, [['frame-4', 'request']]);
+  assert.equal(children[3].closed, true);
+  assert.equal(children[4].closed, false);
+  await stop();
+});
+
+test('disabling the watch keeps replies flowing until acknowledged, then ends outstanding child commands locally', async (t) => {
+  const timers = liveTimers(t, import.meta.resolve('../lense/frame-targets.mjs'));
+  const parent = new EventEmitter();
+  const disabled = Promise.withResolvers();
+  parent.send = async (method, params) => {
+    if (method === 'Target.setAutoAttach' && !params.autoAttach) await disabled.promise;
+  };
+  let child;
+  const stop = await watchFrameTargets(parent, async (session) => {
+    child = session;
+  });
+  attachFrame(parent, 'child');
+  const answered = child.send('Page.enable');
+  const abandoned = child.send('Network.enable');
+  assert.equal(timers.size, 2);
+  const stopping = stop();
+  deliver(parent, 'child', { id: 1, result: { ok: true } });
+  assert.deepEqual(await answered, { ok: true });
+  assert.equal(timers.size, 1);
+  disabled.resolve();
+  await stopping;
+  assert.equal(child.closed, true);
+  await assert.rejects(abandoned, /detached/);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(parent.eventNames(), []);
+});
+
+test('a refused watch leaves no listeners and a refused disable keeps the live child reachable until detach', async () => {
+  const parent = new EventEmitter();
+  parent.send = async () => {
+    throw new Error('refused');
+  };
+  await assert.rejects(
+    watchFrameTargets(parent, async () => {}),
+    /refused/,
+  );
+  assert.deepEqual(parent.eventNames(), []);
+  parent.send = async (method, params) => {
+    if (method === 'Target.setAutoAttach' && !params.autoAttach) throw new Error('refused');
+  };
+  let child;
+  const stop = await watchFrameTargets(parent, async (session) => {
+    child = session;
+  });
+  attachFrame(parent, 'child');
+  const reply = child.send('Page.enable');
+  await stop();
+  assert.equal(child.closed, false);
+  deliver(parent, 'child', { id: 1, result: { enabled: true } });
+  assert.deepEqual(await reply, { enabled: true });
+  parent.emit('Target.detachedFromTarget', { sessionId: 'child' });
+  assert.equal(child.closed, true);
+  assert.deepEqual(parent.eventNames(), []);
+});
+
+test('a parent session closing ends even nested watches without detaching the browser or another session', async () => {
+  const parent = parentSession();
+  const nested = Promise.withResolvers();
+  await watchFrameTargets(parent, async (child) => {
+    await watchFrameTargets(child, async (grandchild) => nested.resolve(grandchild));
+  });
+  attachFrame(parent, 'child');
+  deliver(parent, 'child', {
+    method: 'Target.attachedToTarget',
+    params: { sessionId: 'grandchild', targetInfo: frameInfo, waitingForDebugger: false },
+  });
+  const grandchild = await nested.promise;
+  const sent = parent.sent.length;
+  parent.emit('close');
+  assert.equal(grandchild.closed, true);
+  assert.equal(parent.sent.length, sent);
+  assert.deepEqual(parent.eventNames(), []);
+});
+
+test('a frame arriving during a refused disable is resumed and released without instrumentation', async () => {
+  const parent = parentSession();
+  const disabled = Promise.withResolvers();
+  const send = parent.send;
+  parent.send = async (method, params) => {
+    if (method === 'Target.setAutoAttach' && !params.autoAttach) await disabled.promise;
+    return send(method, params);
+  };
+  const seen = [];
+  const stop = await watchFrameTargets(parent, async (child) => seen.push(child.sessionId));
+  const stopping = stop();
+  parent.emit('Target.attachedToTarget', { sessionId: 'late', targetInfo: frameInfo, waitingForDebugger: true });
+  disabled.reject(new Error('refused'));
+  await stopping;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, []);
+  assert.deepEqual(childCommands(parent, 'late'), ['Runtime.runIfWaitingForDebugger']);
+  assert.deepEqual(
+    parent.sent.filter(({ method }) => method === 'Target.detachFromTarget').map(({ params }) => params.sessionId),
+    ['late'],
+  );
+  assert.deepEqual(parent.eventNames(), []);
+});
+
+test('parent detach during disable clears a late frame resume without awaiting a protocol reply', async (t) => {
+  const timers = liveTimers(t, import.meta.resolve('../lense/frame-targets.mjs'));
+  const parent = new EventEmitter();
+  const disabled = Promise.withResolvers();
+  const sent = [];
+  parent.send = async (method, params) => {
+    sent.push(method);
+    if (method === 'Target.setAutoAttach' && !params.autoAttach) await disabled.promise;
+  };
+  const stop = await watchFrameTargets(parent, async () => {});
+  const stopping = stop();
+  parent.emit('Target.attachedToTarget', { sessionId: 'late', targetInfo: frameInfo, waitingForDebugger: true });
+  assert.equal(timers.size, 1);
+  parent.emit('close');
+  assert.equal(timers.size, 0);
+  assert.deepEqual(parent.eventNames(), []);
+  disabled.reject(new Error('detached'));
+  await stopping;
+  assert.deepEqual(sent, ['Target.setAutoAttach', 'Target.setAutoAttach', 'Target.sendMessageToTarget']);
 });

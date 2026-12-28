@@ -134,9 +134,11 @@ export const withoutSourceMapComments = (text) =>
     .filter((line) => !SOURCE_MAP_LINE.test(line))
     .join('\n');
 
-function sameContent(file, local, online) {
+// A web file is text by its own name or by the address it is served at: an exported web file can be saved without an
+// extension (`Name-JS`) while its partial URL ends in .js.
+function sameContent(names, local, online) {
   if (local.equals(online)) return true;
-  if (!TEXT_EXT.test(file)) return false;
+  if (!names.some((name) => TEXT_EXT.test(String(name ?? '')))) return false;
   // line endings change on checkout (core.autocrlf), and a served source-map comment is no real difference
   const norm = (b) =>
     withoutSourceMapComments(
@@ -184,7 +186,9 @@ export async function compareWebFile(origin, webFile, options = {}) {
   const online = await fetchOnline(origin, webFile.url, 3, { ...options, readBody: true });
   if (online.status !== 200)
     return { state: describeStatus(online.status), ...(online.error ? { detail: online.error } : {}) };
-  if (sameContent(webFile.file, local, online.body)) return { state: 'same' };
+  // A file name may hold '#' or '?'; only the address has a query or fragment to drop.
+  if (sameContent([webFile.file, String(webFile.url ?? '').split(/[?#]/)[0]], local, online.body))
+    return { state: 'same' };
   return { state: 'different', detail: `local ${local.length} bytes, online ${online.body.length} bytes` };
 }
 

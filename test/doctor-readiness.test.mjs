@@ -221,3 +221,25 @@ test('deployment-profile diagnostics use forward slashes for project-relative pa
   assert.deepEqual(active.diagnostics[0].files, ['profiles/external.json']);
   assert.doesNotMatch(JSON.stringify(active.diagnostics), /\\\\/);
 });
+
+// @test-kind contract: a setting without effect is an information line of the report, which --min-severity leaves out
+test('an unused evidence text is an information line that --min-severity leaves out', async (t) => {
+  const fx = createFixture();
+  t.after(fx.cleanup);
+  const config = fx.file('evidence.json');
+  const mirage = { port: 0, solutionRoots: [], platform: { QueryLinkEntityLimit: 75, evidence: 'Contoso note' } };
+  const invented = { source: '.', environments: { local: 'http://127.0.0.1:8787' }, mirage };
+  fs.writeFileSync(config, JSON.stringify({ sourceRoot: fx.dir, sites: { invented } }));
+  const run = (...args) => doctor(fx.dir, '--config', config, '--mirage', ...args);
+  const [text, warnings, json] = await Promise.all([
+    run(),
+    run('--min-severity', 'warning'),
+    run('--min-severity', 'warning', '--json'),
+  ]);
+  assert.deepEqual([text.status, warnings.status, json.status], [0, 0, 0], text.stdout + text.stderr);
+  const line = 'MIRAGE INFO: sites.invented.mirage: The evidence text has no effect in platform.';
+  assert.ok(text.stdout.replace(/\s+/g, ' ').includes(line), text.stdout);
+  assert.doesNotMatch(text.stdout, /Contoso note/);
+  assert.doesNotMatch(warnings.stdout, /MIRAGE INFO/);
+  assert.deepEqual(JSON.parse(json.stdout).reports[0].mirage.findings, []);
+});

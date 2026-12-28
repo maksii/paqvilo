@@ -151,6 +151,41 @@ async function unloadableSolutionRoot(t) {
   }
 }
 
+// @test-kind contract: a configured Solution folder that does not exist blocks the plain command, with the path in its output.
+test(
+  'mirage preflight exits 1 without --strict when a catalogue or project Solution folder does not exist',
+  commandBatch(3),
+  missingSolutionFolder,
+);
+async function missingSolutionFolder(t) {
+  const { root, run } = await fixture(t);
+  await write(root, {
+    'paqvilo.config.yml': [
+      'sites:',
+      '  portal:',
+      '    source: ./portal',
+      '    environments: { local: "http://127.0.0.1:8787" }',
+      '    mirage: { solutionRoots: [./contoso-gone] }',
+      '  api:',
+      '    mirage: { runtime: { kind: dataverse-api }, solutionRoots: [./contoso-gone] }',
+    ].join('\n'),
+    'api.project.json': JSON.stringify({
+      version: 2,
+      runtime: { kind: 'dataverse-api' },
+      solutions: [{ id: 'gone', path: './contoso-gone' }],
+    }),
+  });
+  const catalogue = path.join(root, 'paqvilo.config.yml');
+  for (const result of await Promise.all([
+    run('--config', catalogue, '--site', 'portal'),
+    run('--config', catalogue, '--site', 'api'),
+    run('--project', path.join(root, 'api.project.json')),
+  ])) {
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /1 blocking\.\n {2}BLOCKING missing solution-source:.*contoso-gone/);
+  }
+}
+
 test('mirage preflight exits 2 on an invocation error', commandBatch(3), async (t) => {
   const { root, solution, stateDir, run } = await fixture(t);
   const scenario = path.join(root, 'broken.json');
@@ -167,4 +202,24 @@ test('mirage preflight exits 2 on an invocation error', commandBatch(3), async (
   // Only the preflight command answers 2; the word as another command's option value does not.
   assert.equal(serve.status, 1, serve.stdout + serve.stderr);
   assert.deepEqual(await fs.readdir(stateDir), []);
+});
+
+// serve runs every portal of a project and gives each its own folder below that of --state (docs/cli.md).
+test('preflight reads the state file that serve uses for --state', commandBatch(3), async (t) => {
+  const { root, portal, run } = await fixture(t);
+  const project = path.join(root, 'project.json');
+  const portals = ['side', 'main'].map((id) => ({ id, path: portal }));
+  await write(root, {
+    'project.json': JSON.stringify({ version: 2, defaultPortal: 'main', portals }),
+    'given/main/state.json': '{broken',
+  });
+  const state = path.join(root, 'given', 'state.json');
+  const [every, side, main] = await Promise.all([
+    run('--project', project, '--state', state),
+    run('--project', project, '--state', state, '--portal', 'side'),
+    run('--project', project, '--state', state, '--portal', 'main'),
+  ]);
+  assert.equal(every.status, 2, every.stdout + every.stderr);
+  assert.ok(every.stderr.includes(path.join('given', 'main', 'state.json')), every.stderr);
+  assert.deepEqual([side.status, main.status], [0, 0], 'a selected portal uses the file as given');
 });

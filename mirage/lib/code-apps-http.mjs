@@ -6,6 +6,7 @@ import { tracedFetch } from './trace-hosts.mjs';
 import { codeAppShownUrl, pinnedLocalFetch } from './code-apps-config.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { STAFF_UNAVAILABLE_MESSAGE } from './dataverse-principal-context.mjs';
+import { requestChunks } from './http-body.mjs';
 
 /*
  * Local bridge for Power Apps code apps under /_apps/code/<name>/.
@@ -120,7 +121,7 @@ const writeJson = (res, status, body, headers = {}) => {
 async function readBytes(req) {
   const chunks = [];
   let size = 0;
-  for await (const chunk of req) {
+  for await (const chunk of requestChunks(req)) {
     size += chunk.length;
     if (size > MAX_BODY) throw fail(413, 'RequestTooLarge', 'The request body is too large.');
     chunks.push(chunk);

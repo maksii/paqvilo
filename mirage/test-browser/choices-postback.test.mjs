@@ -16,7 +16,7 @@ const OPTIONS = [
   { value: 100000002, label: 'Moss', labels: { 1031: 'Moos', 1033: 'Moss' } },
 ];
 
-test('the choices control posts its JSON selection and the form saves the option values', async (t) => {
+async function choicesFixture(t) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'choices-postback-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const files = {
@@ -64,6 +64,11 @@ test('the choices control posts its JSON selection and the form saves the option
   ownedFixture(t).add(() => app.close());
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   ownedFixture(t).add(() => browser.close());
+  return { app, browser };
+}
+
+test('the choices control posts its JSON selection and the form saves the option values', async (t) => {
+  const { app, browser } = await choicesFixture(t);
   const page = await browser.newPage(),
     errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -99,4 +104,21 @@ test('the choices control posts its JSON selection and the form saves the option
     assert.equal(stored(), expected);
   }
   assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: a modal form decorates the invented choices column with the same control stylesheet as a full page.
+test('the modal choices stylesheet hides the closed menu and keeps help available to screen readers', async (t) => {
+  const { app, browser } = await choicesFixture(t);
+  const page = await browser.newPage();
+  const response = await page.goto(
+    `${app.url}/_portal/modal-form-template-path/choices-site?entityformid=gadget&id=gadget-1`,
+  );
+  assert.equal(response.status(), 200);
+  const widget = page.locator('#hues_i');
+  await widget.locator('.msos-selected-display-item').filter({ hasText: 'Cobalt' }).waitFor();
+  assert.equal(await page.locator('head link[href*="/controlsAssets/msos."]').count(), 1);
+  const instructions = widget.locator('.msos-a11y').first();
+  assert.equal(await instructions.evaluate((element) => getComputedStyle(element).position), 'absolute');
+  assert.deepEqual(await instructions.evaluate((element) => [element.offsetWidth, element.offsetHeight]), [1, 1]);
+  assert.equal(await widget.locator('.msos-selection-container').isVisible(), false);
 });

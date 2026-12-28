@@ -8,10 +8,14 @@
 // recorded button as the postback target, multipart (with empty file inputs) when the form declares it. The recorded
 // files are the ones offered to the control; a selection over the rendered MaxFile uploads none, as the control does. A fixture record is named by its
 // key in examples/project/baseline/data.mjs (`ids`), never by a live id. A page under /pqf2- belongs to the invented
-// schema of hosted session F2 (../hosted-f2-fixture-site.mjs), with its own record keys and persona.
+// schema of hosted session F2 (../hosted-f2-fixture-site.mjs), with its own record keys and persona; a page under
+// /ctso-up- belongs to the upstream suites' site (../upstream-fixture-site.mjs).
 // Projection (projectPostback and projectAttachments, shared with capture-portal-form-postback.mjs): the HTTP status, a
 // redirect's target (site path or external origin and path, query values with record ids replaced), the form's message
 // panel (kind and text), the validation summary entries and, with files, the attachments the created record lists.
+// `readBack` ({ table, match, columns }) adds the rows the post left: the recorded columns of the table's rows whose
+// `match` columns hold the posted values. `family` names the table permissions of an upstream page. `cookies` are the
+// visitor's time zone cookies, as the text of a Cookie header, sent beside the session's from the first request on.
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'parse5';
@@ -26,6 +30,13 @@ import {
   hostedF2Ids,
   writeHostedF2FixtureSite,
 } from '../hosted-f2-fixture-site.mjs';
+import {
+  UPSTREAM_CONTACT,
+  UPSTREAM_ROLE,
+  upstreamFixtureOptions,
+  upstreamRows,
+  writeUpstreamFixtureSite,
+} from '../upstream-fixture-site.mjs';
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -112,8 +123,17 @@ function servedFields(html) {
   };
 }
 
-// The site a case was recorded on: the hosted F2 session's pages are under /pqf2-, every other case is the baseline's.
-const siteOf = (page) =>
+const UPSTREAM_SITE = {
+  ids: upstreamRows,
+  write: writeUpstreamFixtureSite,
+  options: upstreamFixtureOptions,
+  contact: UPSTREAM_CONTACT,
+  roles: [UPSTREAM_ROLE],
+};
+// The site a case was recorded on: the hosted F2 session's pages are under /pqf2-, the upstream suites' under /ctso-up-,
+// every other case is the baseline's.
+const siteOf = (page) => (String(page).startsWith('/ctso-up-') ? UPSTREAM_SITE : hostedOrBaselineSite(page));
+const hostedOrBaselineSite = (page) =>
   String(page).startsWith('/pqf2-')
     ? {
         ids: hostedF2Ids,
@@ -229,15 +249,36 @@ export function projectAttachments(notes) {
     }));
 }
 
-export default async function run({ page, query = {}, fields, action, files = null }) {
+// A stored time as the Web API writes it: without a fraction of zeros.
+const readable = (value) => (typeof value === 'string' ? value.replace(/(T\d\d:\d\d:\d\d)\.0+Z$/, '$1Z') : value);
+/** The recorded columns of the rows a post left, with a lookup as the id of its row. */
+function readRows(app, { table, match, columns }) {
+  const value = (row, column) => row[column]?.id ?? readable(row[column]) ?? null;
+  return app.store
+    .tableRows(table)
+    .filter((row) => Object.entries(match).every(([column, wanted]) => row[column] === wanted))
+    .map((row) => Object.fromEntries(columns.map((column) => [column, value(row, column)])));
+}
+
+export default async function run({
+  page,
+  query = {},
+  fields,
+  action,
+  files = null,
+  readBack = null,
+  family,
+  cookies = '',
+}) {
   const sourceDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-form-postback-'));
   let app;
   try {
     const site = siteOf(page);
     const fixtureValue = fixtureValueOf(site);
     await site.write(sourceDir);
-    app = await createSimulator(site.options(sourceDir));
-    const send = cookieJar(signInHeaders(app, site.contact, { roles: site.roles }).cookie);
+    app = await createSimulator(family ? site.options(sourceDir, undefined, family) : site.options(sourceDir));
+    const session = signInHeaders(app, site.contact, { roles: site.roles }).cookie;
+    const send = cookieJar([session, cookies].filter(Boolean).join('; '));
     const address = new URL(page, app.url);
     for (const [key, value] of Object.entries(query)) address.searchParams.set(key, fixtureValue(value));
     const served = await send(address);
@@ -270,11 +311,14 @@ export default async function run({ page, query = {}, fields, action, files = nu
       body,
     });
     const location = response.headers.get('location');
-    const outcome = projectPostback({
-      status: response.status,
-      location,
-      html: response.status === 200 ? await response.text() : '',
-    });
+    const outcome = {
+      ...projectPostback({
+        status: response.status,
+        location,
+        html: response.status === 200 ? await response.text() : '',
+      }),
+      ...(readBack ? { rows: readRows(app, readBack) } : {}),
+    };
     // The attachments are read from the record a create redirected to; a form that stays on the page reports none.
     if (!files || !location) return outcome;
     return { ...outcome, attachments: await recordAttachments(app, send, location) };

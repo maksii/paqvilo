@@ -1,0 +1,488 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-markup-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert postbacks of a basic form whose text column holds each text a query value or path is refused for: every one is saved as posted. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-markup-values-a",
+      "sha256": "99d7ec64e47142fb58ed2405519c11f76e1d462fa22dfbd8af52552d858d41e1",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-markup-values-b",
+      "sha256": "69cf731f0c8c5d3c4f08c03431e5346d83f738c9340ba6943442a09fd9b675ca",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "amp",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "&x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "&x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "&x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "amp-hash",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "&#x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "&#x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "&#x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "amp-hash-x",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "&#xx"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "&#xx"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "&#xx"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "amp-letter",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "&ax"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "&ax"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "&ax"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "control",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "ax"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "ax"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "ax"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "gt",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": ">x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": ">x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": ">x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "letter-lt-letter",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "a<bx"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "a<bx"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "a<bx"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "<x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "<x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "<x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-bang",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "<!x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "<!x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "<!x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-digit",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "<1x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "<1x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "<1x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-letter",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "<ax"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "<ax"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "<ax"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-question",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "<?x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "<?x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "<?x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-slash",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "</x"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "</x"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "</x"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "lt-space-letter",
+      "input": {
+        "page": "/ctso-up-markup/",
+        "query": {},
+        "fields": {
+          "ctso_name": "< ax"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upparent",
+          "match": {
+            "ctso_name": "< ax"
+          },
+          "columns": ["ctso_name"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Parent Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_name": "< ax"
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

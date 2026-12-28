@@ -1,10 +1,11 @@
 // GET /_sim/api/packs: the registered data packs of this runtime: what each exports, its presets and personas, which
-// DATA files it owns in the current simulation, its export diagnostics and whether it matches the portal. Read-only; module
+// DATA files it owns in the current simulation, the diagnostics of its exports and rules, and whether it matches the portal. Read-only; module
 // and data file paths are relative to the project root, never absolute.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPack, packMatches, packModules, packDiagnostics } from './preset-registry.mjs';
 import { packProvides } from './pack-exports.mjs';
+import { stateRuleKeys } from './pack-rules.mjs';
 import { listPresets } from './presets.mjs';
 
 const ROUTE = /^\/(?:_sim|__sim)\/api\/packs$/;
@@ -114,7 +115,7 @@ export function createPackRoutes({
           ownedTables: target?.tables ?? [],
         };
       }),
-      diagnostics: packDiagnostics(pack),
+      diagnostics: [...packDiagnostics(pack), ...stateRuleKeys(state()).filter((finding) => finding.pack === pack.id)],
     };
   };
 

@@ -9,9 +9,12 @@
 //   Steps 2 and 3 run at the main operation, on the row PreOperation left (the PostOperation Target shows them):
 //   2. exchangerate: the currency's exchangerate. The base currency is 1, whatever its stored value.
 //   3. <column>_base = <column> / exchangerate, for each money column that holds a value, rounded to the digits of the column's
-//      PrecisionSource (MoneyAttributeMetadata): 2 the currency's currencyprecision, 1 the organization's pricingdecimalprecision,
-//      0 or absent the column's precision; each falls back to the column's precision, then 2. The <column>_base definition is
-//      used when the table defines one.
+//      PrecisionSource (money-digits.mjs). PrecisionSource 2 takes the precision of the organization's base currency, whatever the
+//      currency of the row (recorded 2026-12-24, two runs: two digits for currencies of precision 0, 1 and 4). The recording cannot
+//      tell the base currency's precision from pricingdecimalprecision, which were both 2. The <column>_base definition is used
+//      when the table defines one.
+// The money value itself is rounded before this, when the store converts it (data.mjs coerceRecord): PrecisionSource 2 takes the
+// precision of the row's currency there. The base amount is computed from the rounded value (same recording).
 // A payload naming a currency that does not exist fails the write with 400 and innerCode 0x80040217.
 // Tables without a money column are not touched. The transactioncurrency table is the one dataverse-security.mjs seeds (with the
 // organization base currency); RetrieveExchangeRate is registered by dataverse-predefined.mjs and reused here, not registered again.
@@ -19,18 +22,17 @@
 // already stored. Upgrade: a re-base pass over the rows that hold the currency.
 // ponytail: money values are converted as JavaScript numbers; a decimal with more digits than a double keeps loses them. Upgrade:
 // the exact-numeric helpers in dataverse-values.mjs.
-// Assumptions, not confirmed against the platform: the rate direction (base = value / exchangerate), the rounding mode
-// (half away from zero), the PrecisionSource 1 digits (pricingdecimalprecision; Learn's enum, not captured), the 400 status for
-// an unknown transactioncurrency on write (other lookup misses answer 404), and the messages for a non-positive exchange rate
-// and a currency binding that names no id.
+// Recorded in the same runs: the rate direction (base = value / exchangerate) and the rounding mode (half away from zero).
+// Assumptions, not confirmed against the platform: the PrecisionSource 1 digits (pricingdecimalprecision; Learn's enum, two digits
+// in the recording, as the base currency), and this module's own refusals of a stored currency without a positive rate, of an
+// unknown currency and of a binding that names no id (a Web API write is refused before it reaches them).
 import { DataError } from './data-error.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
-import { organizationRecord } from './organization-context.mjs';
+import { currencyRow, moneyDigits, organizationCurrency } from './money-digits.mjs';
 import { runRetrieveExchangeRate } from './plugin-platform-messages.mjs';
 
 const CURRENCY_TABLE = 'transactioncurrency';
-const ORGANIZATION_TABLE = 'organization';
 const NOT_FOUND_CODE = '0x80040217';
 const BIND = 'transactioncurrencyid@odata.bind';
 const currencyBindings = (data) => Object.keys(data).filter((name) => name.toLowerCase() === BIND);
@@ -42,13 +44,15 @@ const bare = (value) =>
     .toLowerCase();
 const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value);
 const empty = (value) => value === null || value === undefined || value === '';
-const isCount = (value) => !empty(value) && Number.isInteger(Number(value)) && Number(value) >= 0;
 
 const notFound = (id) =>
   new DataError(`transactioncurrency With Id = ${id} Does Not Exist`, 400, 'InvalidRequest', {
     id,
     innerCode: NOT_FOUND_CODE,
   }); // status assumed (see header)
+// A currency always has a rate (recorded 2026-12-24 for create and update, two runs).
+const rateRefused = () =>
+  new DataError('Attribute: exchangerate cannot be set to NULL', 400, 'InvalidRequest', { innerCode: '0x80040203' });
 const bindId = (value) => {
   const match = /\(([^()]+)\)\s*$/.exec(String(value ?? ''));
   if (!match)
@@ -90,17 +94,6 @@ function currencyOfPayload(data) {
   return empty(plain) ? bindId(bound) : bare(plain);
 }
 
-const currencyById = (api, id) =>
-  api.store.tableRows(CURRENCY_TABLE).find((row) => bare(row.transactioncurrencyid) === id) ?? null;
-
-// The organization's base currency row, or null when there is none to stamp.
-function baseCurrencyOf(api) {
-  const organization = api.store.tableRows(ORGANIZATION_TABLE)[0];
-  const held = refId(organization?.basecurrencyid);
-  if (!empty(held)) return currencyById(api, bare(held));
-  return api.store.tableRows(CURRENCY_TABLE)[0] ?? null;
-}
-
 // The exchange rate of a currency row: the base currency is 1; any other must hold a positive rate (no guessed rate).
 function rateOf(row, base) {
   if (base && bare(row.transactioncurrencyid) === bare(base.transactioncurrencyid)) return 1;
@@ -122,7 +115,8 @@ function moneyColumnsOf(api, logical) {
 }
 
 // Stamps the currency, its exchange rate and each money column's base amount onto the payload (data).
-function stamp(api, state, mapping, { operation: _operation, data, existing }) {
+function stamp(api, state, mapping, info) {
+  const { data, existing } = info;
   const money = moneyColumnsOf(api, mapping.logicalName);
   if (!money.length) return;
   const explicit = currencyOfPayload(data);
@@ -130,11 +124,11 @@ function stamp(api, state, mapping, { operation: _operation, data, existing }) {
   if (explicit === null && !moneyGiven) return;
 
   const held = existing ? bare(refId(existing.transactioncurrencyid)) : '';
-  const base = baseCurrencyOf(api);
+  const base = organizationCurrency(api.store);
   const id = explicit ?? (empty(held) ? null : held);
   let row;
   if (id !== null) {
-    row = currencyById(api, id);
+    row = currencyRow(api.store, id);
     if (!row) throw notFound(id);
   } else {
     if (!base) {
@@ -154,29 +148,29 @@ function stamp(api, state, mapping, { operation: _operation, data, existing }) {
   // consume its binding before emitting the plain lookup value.
   for (const binding of currencyBindings(data)) delete data[binding];
   data.transactioncurrencyid = row.transactioncurrencyid;
+  // A currency the platform chose is no association the caller made: the portal checks no Append for it
+  // (dec17-portal r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: a money value without a currency on
+  // a table whose permissions grant no Append on transactioncurrency answered 204).
+  if (explicit === null) info.platformLookups = [...(info.platformLookups ?? []), 'transactioncurrencyid'];
 }
 
-// Digits of a <money>_base amount, by the column's PrecisionSource (see the header, item 3).
-function baseDigits(api, definitions, name, definition, currency) {
-  const column = definitions[`${name}_base`] ?? definition;
-  const source = Number(column.precisionSource);
-  let sourced = null;
-  if (source === 2) sourced = currency.currencyprecision;
-  else if (source === 1) sourced = organizationRecord(api.store)?.pricingdecimalprecision;
-  if (isCount(sourced)) return Number(sourced);
-  return isCount(column.precision) ? Number(column.precision) : 2;
-}
-
-function updateBaseAmounts(api, mapping, money, currency, rate, row) {
+function updateBaseAmounts(api, mapping, money, rate, row) {
   const definitions = api.store.fieldDefinitions(mapping.logicalName, api.metadataFields);
+  const base = () => organizationCurrency(api.store);
   for (const [name, definition] of money) {
     if (empty(row[name])) continue;
     const amount = Number(isExactNumeric(row[name]) ? row[name].value : row[name]);
     // The shared payload validator owns invalid decimal values and their OData
     // error envelope. A derived amount must not replace that validation error.
     if (!Number.isFinite(amount)) continue;
-    row[`${name}_base`] = roundTo(amount / rate, baseDigits(api, definitions, name, definition, currency));
+    const digits = moneyDigits(api.store, definitions[`${name}_base`] ?? definition, base);
+    row[`${name}_base`] = roundTo(amount / rate, digits);
   }
+}
+
+/** The rate a CreateMultiple request already retrieved for currency `id` (bulkRates), or null. */
+function presetRate(options, id) {
+  return options?.currencyRates && Object.hasOwn(options.currencyRates, id) ? options.currencyRates[id] : null;
 }
 
 // The main operation derives the exchange rate and base amounts from the row as PreOperation left it (native Create:
@@ -189,12 +183,14 @@ function settle(api, mapping, { operation, row, previous, target, identity, opti
   for (const [name] of money)
     if (touched?.has(name) && empty(row[name]) && row[`${name}_base`] != null) row[`${name}_base`] = null;
   const id = bare(refId(row.transactioncurrencyid));
+  // A row without a currency has no rate (live open27 putHeader.000).
+  if (!id && touched?.has('transactioncurrencyid') && row.exchangerate != null) row.exchangerate = null;
   if (!id || (touched && !touched.has('transactioncurrencyid') && !money.some(([name]) => touched.has(name)))) return;
-  const currency = currencyById(api, id);
+  const currency = currencyRow(api.store, id);
   if (!currency) throw notFound(id);
-  let rate = rateOf(currency, baseCurrencyOf(api));
+  let rate = rateOf(currency, organizationCurrency(api.store));
   // A CreateMultiple record's rate: the request's one RetrieveExchangeRate already ran (bulkRates).
-  const preset = options?.currencyRates && Object.hasOwn(options.currencyRates, id) ? options.currencyRates[id] : null;
+  const preset = presetRate(options, id);
   // The platform's RetrieveExchangeRate sub-operation (internal stage 25) runs with its own plug-in pipeline; its
   // ExchangeRate output prices the base amounts (recorded native crud and currency). An Update that writes a money column
   // runs it also when the value is null (native nullSemantics: an all-null PATCH on a row holding a currency runs it under
@@ -214,7 +210,7 @@ function settle(api, mapping, { operation, row, previous, target, identity, opti
       options,
     });
   row.exchangerate = rate;
-  updateBaseAmounts(api, mapping, money, currency, rate, row);
+  updateBaseAmounts(api, mapping, money, rate, row);
 }
 
 // A CreateMultiple (Web API or SDK) runs RetrieveExchangeRate once per request before its first record's main operation,
@@ -224,12 +220,12 @@ function settle(api, mapping, { operation, row, previous, target, identity, opti
 function bulkRates(api, mapping, values, { identity, options, issuer }) {
   const money = moneyColumnsOf(api, mapping.logicalName);
   if (!money.length) return null;
-  const base = baseCurrencyOf(api),
+  const base = organizationCurrency(api.store),
     rates = {};
   for (const record of values) {
     if (!money.some(([name]) => !empty(record[name]))) continue;
     const held = bare(refId(record.transactioncurrencyid));
-    const currency = held ? currencyById(api, held) : base;
+    const currency = held ? currencyRow(api.store, held) : base;
     if (!currency) {
       if (held) throw notFound(held);
       continue;
@@ -262,6 +258,7 @@ function install(api, { diagnostic } = {}) {
   };
   api.recordHooks.add('beforeWrite', (c, mapping, info) => {
     if (info.operation === 'delete' || !info.data) return;
+    if (mapping.logicalName === CURRENCY_TABLE && info.data.exchangerate === null) throw rateRefused();
     stamp(api, state, mapping, info);
   });
   api.recordHooks.add('mainOperation', (c, mapping, info) => settle(api, mapping, info));

@@ -1,0 +1,236 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-update-multiple-columns",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "UpdateMultiple whose Targets hold one new row two or three times with different columns, with one column in both entries, and with a state change in the first, middle or last entry, with single-entry controls: the columns of every entry are written, the first value of a repeated column stays, a deactivation in the first or middle entry is not applied and one in the last entry is refused. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-update-multiple-columns-c",
+      "sha256": "07c9c6efb0cedee7a610da629085e5d8c85574d81953b235d4d1d8464ddcdde3",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-update-multiple-columns-d",
+      "sha256": "abaae3c12b28516077264ba2b3decedb5000c96fc0597a36fa1a5b77479d0797",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "control-single",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "only name",
+            "ctso_code": "only code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "only name",
+          "code": "only code"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "control-state",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statecode": 1,
+            "statuscode": 2
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 1,
+          "statuscode": 2
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "different-columns",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "ctso_code": "second code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first name",
+          "code": "second code"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "overlapping-columns",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name",
+            "ctso_code": "first code"
+          },
+          {
+            "ctso_code": "second code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first name",
+          "code": "first code"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "state-between-columns",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "ctso_code": "third code"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "first name",
+          "code": "third code",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "state-first",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "statecode": 1,
+            "statuscode": 2
+          },
+          {
+            "ctso_name": "second name"
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "row": {
+          "name": "second name",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "state-last",
+      "input": {
+        "lane": "update-child",
+        "before": {
+          "ctso_name": "before",
+          "ctso_code": "before"
+        },
+        "targets": [
+          {
+            "ctso_name": "first name"
+          },
+          {
+            "statecode": 1,
+            "statuscode": 2
+          }
+        ],
+        "columns": "ctso_name,ctso_code,statecode,statuscode"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80048408",
+          "message": "-1 is not a valid state code on ctso_upchild with Id <row>."
+        },
+        "row": {
+          "name": "before",
+          "code": "before",
+          "statecode": 0,
+          "statuscode": 1
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

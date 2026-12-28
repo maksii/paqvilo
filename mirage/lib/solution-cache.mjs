@@ -3,10 +3,13 @@ import { orderedMap } from '../../lense/async-map.mjs';
 import { directoryFiles } from '../../lense/directory-files.mjs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
 import fs from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { runInSteps } from './cooperative.mjs';
+import { everyFile } from './source-changes.mjs';
 import { assertProjectOutput } from './project-output.mjs';
+import { keepOriginal } from './start-writes.mjs';
 import { types } from 'node:util';
 
 // One header line, then one line per entry: `[file, entry]` JSON, or `D<key>\t<json>` for one
@@ -15,11 +18,13 @@ import { types } from 'node:util';
 const FORMAT = 3;
 const HEADER = JSON.stringify({ format: FORMAT });
 const DERIVED = 'D';
+// Large blocks: each read or write waits for a turn of a runtime that also answers requests while it reloads.
+const BLOCK_BYTES = 8 * 1024 * 1024;
 
 /** The lines of a cache file; nothing when it does not start with this format's header. */
 async function* cacheLines(file) {
   let rest = null;
-  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: 1024 * 1024 })) {
+  for await (const chunk of createReadStream(file, { encoding: 'utf8', highWaterMark: BLOCK_BYTES })) {
     let start = 0,
       end;
     const text = rest === null ? chunk : rest + chunk;
@@ -86,35 +91,173 @@ const digestCache = new Map();
  * node_modules/.paqvilo skipped), with directories and files read concurrently. The
  * digest is recomputed only when a file's size, mtime, ctime or identity changed, or
  * when a file changed too recently for its stat to prove it unchanged (recordedStamp).
+ * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
+ * needs far fewer turns for that than for many small asynchronous reads. `bytes` (a SourceBytes)
+ * keeps the small files for the next digest, which then opens only the ones that changed. When it follows a file
+ * watcher, the next digest also lists no folder and checks only the reported files.
  */
-export async function sourceDirectoryDigest(dir) {
-  const root = path.resolve(dir);
-  const files = await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 32 });
-  const stamps = await mapLimit(files, 64, async (file) => {
+export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null } = {}) {
+  const pass = bytes?.begin();
+  let digest = null;
+  try {
+    digest = await digestPass(path.resolve(dir), pass, inSteps);
+  } finally {
+    if (digest === null) pass?.fail();
+  }
+  return digest;
+}
+
+async function digestPass(root, pass, inSteps) {
+  const listed = pass?.listed(root);
+  const files = listed?.files ?? (await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 }));
+  const stampOf = async (file) => {
     const stat = await fs.stat(file, { bigint: true });
     return recordedStamp(
       stat,
       `${path.relative(root, file)}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}\0${stat.ino}`,
     );
-  });
+  };
+  const stamps = listed ? [...listed.stamps] : await mapLimit(files, 1024, stampOf);
+  for (const index of listed?.changed ?? []) stamps[index] = await stampOf(files[index]);
+  pass?.list(root, files, stamps);
   const signature = createHash('sha256').update(stamps.join('\n')).digest('hex');
   const cached = digestCache.get(root);
-  if (cached?.signature === signature) return cached.digest;
+  if (cached?.signature === signature) {
+    pass?.keepAll();
+    return cached.digest;
+  }
+  const digest = inSteps
+    ? await runInSteps(digestSteps(root, files, stamps, pass))
+    : await digestFiles(root, files, stamps, pass);
+  pass?.finish();
+  digestCache.set(root, { signature, digest });
+  return digest;
+}
+
+// Files hashed as one block, which is kept while none of them changes.
+const DIGEST_BLOCK = 128;
+const KEPT_FILE_BYTES = 64 * 1024;
+const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
+/**
+ * The bytes of the small files of one source folder, kept between the digests of one runtime. An export has thousands
+ * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same. Digests
+ * can overlap: each fills its own pass (`begin()`), and a finished one replaces what was kept.
+ */
+export class SourceBytes {
+  #kept = new Map();
+  #listing = null;
+  #blocks = new Map();
+  #changes;
+
+  constructor({ changes = everyFile } = {}) {
+    this.#changes = changes;
+  }
+
+  begin() {
+    const pass = this.#changes.begin(),
+      known = this.#kept,
+      knownBlocks = this.#blocks,
+      current = new Map(),
+      blocks = new Map();
+    let total = 0,
+      listing = null;
+    /** `stamp` has to be taken before the bytes were read. */
+    const keep = (file, stamp, body) => {
+      if (body.length > KEPT_FILE_BYTES || total + body.length > KEPT_TOTAL_BYTES) return;
+      total += body.length;
+      current.set(file, { stamp, body });
+    };
+    return {
+      keep,
+      /** The bytes kept for `file` with this stamp, or undefined. */
+      recall(file, stamp) {
+        const found = known.get(file);
+        if (found?.stamp !== stamp) return undefined;
+        keep(file, stamp, found.body);
+        return found.body;
+      },
+      /** The files and stamps of the last digest, and which to check again; null when the folder has to be listed. */
+      listed: (root) => {
+        const last = this.#listing;
+        if (last?.root !== root || !pass.sameListing(last.files)) return null;
+        const changed = last.files.keys().filter((index) => !pass.unchanged(last.files[index], last.stamps[index]));
+        return { ...last, changed: [...changed] };
+      },
+      list(root, files, stamps) {
+        listing = { root, files, stamps };
+      },
+      /** The digest input of a run of files: what the last digest composed for the same stamps, or `compose()`. */
+      block(key, compose) {
+        const block = knownBlocks.get(key) ?? compose();
+        blocks.set(key, block);
+        return block;
+      },
+      finish: () => {
+        this.#kept = current;
+        this.#blocks = blocks;
+        this.#listing = listing;
+        pass.end(true);
+      },
+      /** For a digest that is known without the bytes. */
+      keepAll: () => {
+        this.#listing = listing;
+        pass.end(true);
+      },
+      fail: () => pass.end(false),
+    };
+  }
+}
+
+const NUL = Buffer.from('\0');
+const digestInput = (root, file, bytes) => [
+  Buffer.from(path.relative(root, file).replaceAll('\\', '/')),
+  NUL,
+  bytes,
+  NUL,
+];
+function digestFile(hash, root, file, bytes) {
+  for (const part of digestInput(root, file, bytes)) hash.update(part);
+}
+
+function* digestSteps(root, files, stamps, bytes) {
+  const hash = createHash('sha256');
+  const bodyOf = (file, stamp) => {
+    let body = bytes?.recall(file, stamp);
+    if (!body) {
+      body = readFileSync(file);
+      bytes?.keep(file, stamp, body);
+    }
+    return body;
+  };
+  for (let start = 0; start < files.length; start += DIGEST_BLOCK) {
+    const run = files.slice(start, start + DIGEST_BLOCK),
+      runStamps = stamps.slice(start, start + DIGEST_BLOCK),
+      bodies = [];
+    for (const [index, file] of run.entries()) {
+      bodies.push(bodyOf(file, runStamps[index]));
+      yield;
+    }
+    const compose = () => Buffer.concat(run.flatMap((file, index) => digestInput(root, file, bodies[index])));
+    // Hashing one block costs far less than four calls for each file in it.
+    if (bytes && bodies.every((body) => body.length <= KEPT_FILE_BYTES))
+      hash.update(bytes.block(runStamps.join('\n'), compose));
+    else for (const [index, file] of run.entries()) digestFile(hash, root, file, bodies[index]);
+  }
+  return hash.digest('hex');
+}
+
+async function digestFiles(root, files, stamps, bytes) {
   const hash = createHash('sha256');
   const window = 256;
   for (let start = 0; start < files.length; start += window) {
     const slice = files.slice(start, start + window);
     const contents = await mapLimit(slice, 32, (file) => fs.readFile(file));
     slice.forEach((file, index) => {
-      hash.update(path.relative(root, file).replaceAll('\\', '/'));
-      hash.update('\0');
-      hash.update(contents[index]);
-      hash.update('\0');
+      bytes?.keep(file, stamps[start + index], contents[index]);
+      digestFile(hash, root, file, contents[index]);
     });
   }
-  const digest = hash.digest('hex');
-  digestCache.set(root, { signature, digest });
-  return digest;
+  return hash.digest('hex');
 }
 
 // Parsed results shared by every SolutionFileCache of this process while a share is open
@@ -125,10 +268,11 @@ let processEntries = null;
 /**
  * Share parsed results between caches until `close()`; nested shares use the outer one.
  * Outside a share every cache parses for itself, so no parsed copy outlives startup.
+ * A new share starts with the results `stored` (a SolutionFileCache) holds.
  */
-export function shareSolutionParses() {
+export function shareSolutionParses(stored = null) {
   const opened = !processEntries;
-  if (opened) processEntries = new Map();
+  if (opened) processEntries = new Map(stored?.entries);
   return {
     close() {
       if (opened) processEntries = null;
@@ -161,6 +305,12 @@ export async function fileStamp(file) {
   };
 }
 
+async function readHashed(file, size) {
+  const bytes = await fs.readFile(file);
+  if (!bytes.length && size) throw new Error(`The file came back empty, although its size is ${size} bytes.`);
+  return { bytes, hash: createHash('sha256').update(bytes).digest('hex') };
+}
+
 /**
  * Parsed-file cache for solution sources. A matching file identity enables reuse
  * without a read. Otherwise the bytes are hashed and the parse is reused only if
@@ -181,12 +331,13 @@ export class SolutionFileCache {
     // Hits served from another cache of this process (shareSolutionParses).
     this.processHits = 0;
   }
-  static async open(file) {
-    const cache = new SolutionFileCache(file);
-    if (!cache.file) return cache;
+  /** With `readOnly` the stored results are used, and `file` is never written. */
+  static async open(file, { readOnly = false } = {}) {
+    const cache = new SolutionFileCache(readOnly ? null : file);
+    if (!file) return cache;
     try {
       const retainText = createJsonTextCoalescer();
-      for await (const line of cacheLines(cache.file)) {
+      for await (const line of cacheLines(path.resolve(file))) {
         if (line.startsWith(DERIVED)) {
           const tab = line.indexOf('\t');
           if (tab < 0) throw new SyntaxError('Invalid derived cache line');
@@ -211,13 +362,13 @@ export class SolutionFileCache {
   }
   /**
    * Parse `file` with `parser(text, file)` unless this cache has a matching stamp
-   * or content hash, or another cache has a matching stamp during shareSolutionParses:
+   * or content hash, or another cache has one during shareSolutionParses:
    * the portals of `serve --project` parse a common file once. A shared result is handed
    * out as a copy, so no consumer sees another's changes. Returns { value, hash, cached }.
    * The SHA-256 covers the file bytes.
    */
   async parse(file, parserId, parser, known, { binary = false } = {}) {
-    const { stamp } = known?.stamp ? known : await fileStamp(file);
+    const { stamp, size } = known?.stamp ? known : await fileStamp(file);
     this.used.add(file);
     const entry = this.entries.get(file);
     if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
@@ -228,21 +379,9 @@ export class SolutionFileCache {
       return { value: entry.results[parserId], hash: entry.hash, cached: true };
     }
     const shared = processEntries?.get(file);
-    if (shared?.stamp === stamp && Object.hasOwn(shared.results, parserId)) {
-      this.stats.hits++;
-      this.processHits++;
-      const value = structuredClone(shared.results[parserId]);
-      this.entries.set(
-        file,
-        entry?.stamp === stamp && entry.hash === shared.hash
-          ? { ...entry, results: { ...entry.results, [parserId]: value } }
-          : { stamp, hash: shared.hash, results: { [parserId]: value } },
-      );
-      this.dirty = true;
-      return { value, hash: shared.hash, cached: true };
-    }
-    const bytes = await fs.readFile(file);
-    const hash = createHash('sha256').update(bytes).digest('hex');
+    const isShared = shared !== undefined && Object.hasOwn(shared.results, parserId);
+    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared);
+    const { bytes, hash } = await readHashed(file, size);
     const matchesContent = entry?.hash === hash;
     if (matchesContent && Object.hasOwn(entry.results, parserId)) {
       const current = { ...entry, stamp };
@@ -252,6 +391,12 @@ export class SolutionFileCache {
       this.stats.hits++;
       return { value: current.results[parserId], hash, cached: true };
     }
+    // A stored result carries the stamp of its own time: the same bytes written again, or read just after they were written.
+    if (isShared && shared.hash === hash) {
+      const taken = this.#takeShared(file, parserId, stamp, shared);
+      shareEntry(file, this.entries.get(file), parserId);
+      return taken;
+    }
     this.stats.misses++;
     const value = await parser(binary ? bytes : bytes.toString('utf8'), file);
     const next = { stamp, hash, results: { ...(matchesContent ? entry.results : {}), [parserId]: value } };
@@ -260,6 +405,20 @@ export class SolutionFileCache {
     shareEntry(file, next, parserId);
     this.dirty = true;
     return { value, hash, cached: false };
+  }
+  /** Takes over a copy of the result another cache of this process shares for the same content. */
+  #takeShared(file, parserId, stamp, { hash, results }) {
+    const entry = this.entries.get(file),
+      value = structuredClone(results[parserId]);
+    this.stats.hits++;
+    this.processHits++;
+    this.entries.set(file, {
+      stamp,
+      hash,
+      results: { ...(entry?.hash === hash ? entry.results : {}), [parserId]: value },
+    });
+    this.dirty = true;
+    return { value, hash, cached: true };
   }
   /**
    * A value derived from `file` by `compute()` (for example its last commit time), cached
@@ -329,6 +488,20 @@ export class SolutionFileCache {
     return value;
   }
   /**
+   * Takes the parsed results another cache of this process holds for files this one has none of, so that saving this
+   * cache keeps them for the next load.
+   */
+  adopt(other) {
+    for (const [file, entry] of other?.entries ?? []) {
+      this.used.add(file);
+      const own = this.entries.get(file);
+      const results = own?.stamp === entry.stamp ? own.results : {};
+      if (Object.keys(entry.results).every((name) => Object.hasOwn(results, name))) continue;
+      this.entries.set(file, { ...entry, results: { ...results, ...entry.results } });
+      this.dirty = true;
+    }
+  }
+  /**
    * A plain-JSON value computed from inputs that `key` identifies completely (a content
    * fingerprint). It is stored as the JSON text of `split(value)` parts and rebuilt by
    * `join(parts)`, so no single string holds the whole value; every call returns its own value.
@@ -381,22 +554,24 @@ export class SolutionFileCache {
     const temp = `${this.file}.${randomUUID()}.tmp`;
     let handle;
     try {
+      await keepOriginal(this.file);
       await fs.mkdir(path.dirname(this.file), { recursive: true });
       handle = await fs.open(temp, 'wx', 0o600);
       let batch = HEADER + '\n';
       const flush = async (limit) => {
         if (batch.length < limit) return;
-        await handle.writeFile(batch);
+        const bytes = Buffer.from(batch);
         batch = '';
+        for (let offset = 0; offset < bytes.length;) offset += (await handle.write(bytes, offset)).bytesWritten;
       };
       for (const name of names) {
         batch += JSON.stringify([name, this.entries.get(name)]) + '\n';
-        await flush(1024 * 1024);
+        await flush(BLOCK_BYTES);
       }
       for (const key of derived)
         for (const part of this.derived.get(key)) {
           batch += DERIVED + key + '\t' + part + '\n';
-          await flush(1024 * 1024);
+          await flush(BLOCK_BYTES);
         }
       await flush(0);
       await handle.sync();

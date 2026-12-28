@@ -8,12 +8,15 @@ import { guidKey } from './dataverse-values.mjs';
 import { packDirectory } from './preset-registry.mjs';
 import { validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
-import { jsonChunks } from './state-stream.mjs';
+import { jsonChunks, stateDigest } from './state-stream.mjs';
 import { readStateFile } from './state-storage.mjs';
 import { INTERNAL_TABLES } from './dataverse-organization.mjs';
 import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
-import { publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
+import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { keepFolder, keepOriginal } from './start-writes.mjs';
+import { INVITE_REDEMPTION, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
 // business dataset. These are platform contracts, never project table prefixes.
@@ -37,6 +40,9 @@ const runtimeTables = new Set([
   'teamprofiles',
   'transactioncurrency',
   'usersettings',
+  // The working hours of the organization and its users come with the installation.
+  'calendar',
+  'calendarrule',
   'audit',
   'plugintracelog',
   'asyncoperation',
@@ -77,6 +83,7 @@ const runtimeTables = new Set([
   'importmap',
   'solution',
   'solutioncomponent',
+  'solutioncomponentdefinition',
   'publisher',
   'dependency',
   'dependencynode',
@@ -89,10 +96,22 @@ const runtimeTables = new Set([
   ...WEBAPI_UNSUPPORTED_TABLES,
   ...POWER_PAGES_TABLES.values(),
 ]);
+// More tables whose rows the runtime writes itself: the time zones of the organization, the activity a redeemed invitation
+// leaves and the web role memberships of both data models. Like the tables above they need no pack DATA owner; a pack that
+// declares one, or whose new tables hold them, keeps it.
+const ownedUnlessDeclared = new Set([
+  'timezonedefinition',
+  'timezonelocalizedname',
+  INVITE_REDEMPTION,
+  ...SITE_MEMBERSHIPS,
+]);
+/** Whether the runtime writes the rows of a table itself: they are platform data, never the data of a project. */
+export const runtimeRows = (table) => runtimeTables.has(table) || ownedUnlessDeclared.has(table);
 const metadataKeys = Object.freeze([
   'globalOptionSets',
   'deletedChoices',
   'customColumns',
+  'tableFacts',
   'editedOptions',
   'metadataLog',
   'solutionComponents',
@@ -111,6 +130,8 @@ const hash = (value) => {
   for (const chunk of jsonChunks(value)) output.update(chunk);
   return output.digest('hex');
 };
+// Schema is compared by what it declares: the order of its members is no part of it (an import may bring another one).
+const schemaDigest = (value) => stateDigest(value, { sortKeys: true });
 const bytesHash = (value) => createHash('sha256').update(value).digest('hex');
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const UNSAFE_TABLE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
@@ -138,9 +159,16 @@ const schemaOf = (state) => ({
 });
 // The schema's table mappings and the rest of it hashed apart: a preset's mappings are declared schema, every other
 // schema difference keeps the level's rule.
-const schemaHashes = (state) => {
+const schemaHashes = (state, platformMappings) => {
   const { mappings, ...rest } = schemaOf(state);
-  return { mappings: hash(mappings), rest: hash(rest) };
+  // A mapping the runtime declared is left out as long as it is the declared one: adding it is no schema change.
+  const declared = [...platformMappings]
+    .filter(([table, digest]) => Object.hasOwn(mappings, table) && schemaDigest(mappings[table]) === digest)
+    .map(([table]) => table);
+  const compared = declared.length
+    ? Object.fromEntries(Object.entries(mappings).filter(([table]) => !declared.includes(table)))
+    : mappings;
+  return { mappings: schemaDigest(compared), rest: schemaDigest(rest) };
 };
 const rowHashes = (state) => new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, hash(rows)]));
 // The table hashes after a transaction that names its written tables (DataStore passes the row
@@ -219,8 +247,8 @@ function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
   }
 }
 
-function assertWritableTable(table, ownerFor, runtimeTables, schemaOwner, schemaTables) {
-  if (!ownerFor(table) && !runtimeTables.has(table) && !(schemaOwner && schemaTables.includes(table)))
+function assertWritableTable(table, ownerFor, schemaOwner, schemaTables, starting) {
+  if (!starting && !ownerFor(table) && !runtimeRows(table) && !(schemaOwner && schemaTables.includes(table)))
     throw fail(
       `Table ${table} has no declared writable pack DATA file. Declare its owner or use dry run.`,
       'SimulationDataTargetRequired',
@@ -242,7 +270,7 @@ function updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, 
   const value = state.tables?.[table] ?? [];
   validateRows(table, value, owner, state);
   const document = documentOf(owner.entry);
-  documents.set(owner.entry, put(document, owner.path, structuredClone(value)));
+  documents.set(owner.entry, put(document, owner.path, cloneStateData(value)));
 }
 
 function assertInsidePack(root, file, message) {
@@ -305,10 +333,13 @@ function rowsForSave(tables, active, sourcePublication, state, baselineRows) {
     : rowHashes(state);
 }
 
-function changedRows(active, sourcePublication, baselineRows, rows) {
+const EMPTY_TABLE = hash([]);
+// Without a schema change, a table that has no rows yet and one that does not exist are the same.
+function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffers) {
+  const absent = schemaDiffers ? undefined : EMPTY_TABLE;
   return active && !sourcePublication
     ? [...new Set([...baselineRows.keys(), ...rows.keys()])].filter(
-        (table) => rows.get(table) !== baselineRows.get(table),
+        (table) => (rows.get(table) ?? absent) !== (baselineRows.get(table) ?? absent),
       )
     : [];
 }
@@ -359,10 +390,12 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   const runtimeFile = stateFile ? path.resolve(stateFile) : null;
   if (runtimeFile && descriptors.some((entry) => entry.file === runtimeFile))
     throw fail('Pack data and private runtime state must be different files.');
-  const journalFile = runtimeFile && `${runtimeFile}.pack-transaction.json`;
+  const journalFile = runtimeFile && packJournalOf(runtimeFile);
   const allFiles = [...descriptors.map((entry) => entry.file), ...(runtimeFile ? [runtimeFile] : [])];
   let active = false,
     blocked = null,
+    // The publication that runs or ran last: until it settles, a DATA file can be newer than its recorded digest.
+    publishing = null,
     schemaHash,
     baselineRows = new Map(),
     initialRows = new Map(),
@@ -374,8 +407,19 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   // the level's rule, and its rows are still written to the DATA owners of the tables they change. The store is
   // { active } and turned off when the application ends, so work it scheduled saves under the normal check.
   const presetApplications = new AsyncLocalStorage();
+  // What a start changes in the rows it has loaded. A DATA file gets it for its tables; other tables need no file for it, as
+  // they need none for what their source stored. The store is { active }, as above.
+  const starts = new AsyncLocalStorage();
   const initialRecords = new Map();
   const authoritativeSchemaRecords = new Set();
+  /** Whether `file` still has the content this runtime last read or wrote. */
+  const holds = async (file, digest) =>
+    io.readFile(file).then(
+      (bytes) => bytesHash(bytes) === digest(),
+      () => false,
+    );
+  // Table -> hash of the mapping that the runtime declares for it.
+  const platformMappings = new Map();
   const verifyFiles = async () => {
     for (const entry of descriptors) {
       if ((await io.realpath(entry.candidate)) !== entry.file || !inside(entry.root, await io.realpath(entry.file)))
@@ -388,14 +432,14 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         );
     }
   };
-  const capture = (state, rows = rowHashes(state), schema = schemaHashes(state)) => {
+  const capture = (state, rows = rowHashes(state), schema = schemaHashes(state, platformMappings)) => {
     schemaHash = schema;
     baselineRows = rows;
     reportCache = null;
   };
   const ownerFor = (table) =>
     owners.get(table) ??
-    (newTablesOwner && !runtimeTables.has(table) && !schemaTables.includes(table) && !initialRows.has(table)
+    (newTablesOwner && !runtimeRows(table) && !schemaTables.includes(table) && !initialRows.has(table)
       ? { entry: newTablesOwner, path: [...newTablesOwner.newTablesPath, table], idColumn: null }
       : null);
   const validateRows = (table, rows, owner, state) => {
@@ -415,8 +459,25 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
   };
   return {
     schemaRecordsAuthoritative: (table) => authoritativeSchemaRecords.has(table),
+    /** The declared pack DATA files, which only this runtime may change while it runs. */
+    dataFiles: descriptors.map((entry) => entry.file),
+    /** Whether `file` is a declared pack DATA file with the content that this runtime read or wrote last. */
+    async holdsOwnData(file) {
+      const real = await io.realpath(file).catch(() => null);
+      const entry = descriptors.find((item) => item.file === real);
+      if (!entry) return false;
+      for (;;) {
+        const settled = publishing;
+        await settled?.catch(() => {});
+        const content = await io.readFile(entry.file).catch(() => null);
+        // Another save that began meanwhile can have written what was just read.
+        if (publishing === settled) return content !== null && bytesHash(content) === entry.digest;
+      }
+    },
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
+    /** Names a mapping that the runtime itself declares (DataStore.ensurePlatformTable, declarePlatformTables). */
+    platformMapping: (table, mapping) => platformMappings.set(table, schemaDigest(mapping)),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */
     presetApplication: (fn) => {
       const application = { active: true };
@@ -436,7 +497,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         !blocked &&
         (schemaTable
           ? settings.level === 'deep' && Boolean(schemaOwner)
-          : memory || owners.has(table) || runtimeTables.has(table));
+          : memory || owners.has(table) || runtimeRows(table));
       return {
         create: writable,
         update: writable,
@@ -455,6 +516,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
     async load(initial) {
       let state = initial;
       if (!memory) {
+        keepFolder(path.dirname(runtimeFile));
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
         // Recovery rewrites the files its journal names: the state of a newer release is refused before it.
         const pending = await fs.access(journalFile).then(
@@ -476,8 +538,9 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
       state = cloneStateData(state);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);
+        const text = savedText(raw.toString('utf8'), entry.file);
         try {
-          entry.document = JSON.parse(raw.toString('utf8'));
+          entry.document = JSON.parse(text);
         } catch {
           throw fail(`Pack DATA file is not valid JSON: ${entry.file}.`);
         }
@@ -503,24 +566,35 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         });
       }
     },
-    async bootstrap(fn, stateOf) {
+    /** Runs fn, a publication of sources, without the pack checks. `tables` names the only tables it can write. */
+    async bootstrap(fn, stateOf, { tables } = {}) {
       if (sourcePublications.getStore()?.active) return fn();
       const publication = { active: true };
       return sourcePublications.run(publication, async () => {
         try {
           const result = await fn();
-          if (stateOf) capture(stateOf());
+          if (stateOf && tables) capture(stateOf(), dirtyRowHashes(stateOf(), baselineRows, tables), schemaHash);
+          else if (stateOf) capture(stateOf());
           return result;
         } finally {
           publication.active = false;
         }
       });
     },
+    /** Runs fn, which changes the rows of a state that has just been loaded. */
+    async starting(fn) {
+      const start = { active: true };
+      try {
+        return await starts.run(start, fn);
+      } finally {
+        start.active = false;
+      }
+    },
     async save(state, { tables } = {}) {
       if (blocked) throw fail(blocked, 'PersistenceRecoveryRequired', 500);
       const sourcePublication = sourcePublications.getStore()?.active === true;
       const presetSchema = presetApplications.getStore()?.active === true;
-      const currentSchema = schemaHashes(state),
+      const currentSchema = schemaHashes(state, platformMappings),
         checked = active && !sourcePublication,
         restChanged = checked && currentSchema.rest !== schemaHash.rest,
         schemaDiffers = restChanged || (checked && currentSchema.mappings !== schemaHash.mappings);
@@ -535,8 +609,9 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
       // ponytail: the schema hash above stays whole-state (schema changes are refused below deep simulation even in
       // dry run, and sections have no row journal); only row hashing is limited to the transaction's tables.
       const rows = rowsForSave(tables, active, sourcePublication, state, baselineRows);
-      const changed = changedRows(active, sourcePublication, baselineRows, rows);
-      for (const table of changed) assertWritableTable(table, ownerFor, runtimeTables, schemaOwner, schemaTables);
+      const changed = changedRows(active, sourcePublication, baselineRows, rows, schemaDiffers);
+      const starting = starts.getStore()?.active;
+      for (const table of changed) assertWritableTable(table, ownerFor, schemaOwner, schemaTables, starting);
       const documents = new Map();
       const documentOf = (entry) => {
         if (!documents.has(entry)) documents.set(entry, structuredClone(entry.document));
@@ -550,7 +625,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
           original = at(document, schemaOwner.schemaPath);
         documents.set(
           schemaOwner,
-          put(document, schemaOwner.schemaPath, { ...original, ...structuredClone(schemaOf(state)) }),
+          put(document, schemaOwner.schemaPath, { ...original, ...cloneStateData(schemaOf(state)) }),
         );
       }
       const entries = [...documents].map(([entry, value]) => ({
@@ -559,9 +634,12 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
         expectedDigest: entry.digest,
         existingOnly: true,
       }));
+      for (const entry of documents.keys())
+        await keepOriginal(entry.file, { inMemory: true, ours: () => holds(entry.file, () => entry.digest) });
+      await keepOriginal(runtimeFile, { ours: () => holds(runtimeFile, () => runtimeDigest) });
       entries.push({ file: runtimeFile, value: state, expectedDigest: runtimeDigest });
       try {
-        const published = await publishTransactionalFiles({
+        publishing = publishTransactionalFiles({
           entries,
           journalFile,
           io,
@@ -569,6 +647,7 @@ function changedRows(active, sourcePublication, baselineRows, rows) {
           allowedFiles: allFiles,
           onReclaim: diagnostic,
         });
+        const published = await publishing;
         runtimeDigest = updatePublishedFiles(published, runtimeFile, runtimeDigest, descriptors, documents);
         capture(state, rows, currentSchema);
         markAuthoritativeSchema(schemaChanged, schemaTables, authoritativeSchemaRecords);

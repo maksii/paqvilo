@@ -1,6 +1,10 @@
 // The `connections` settings contract: validation only, no connector runtime. connector-runtime.mjs re-exports
 // connectionSettings; settings-contracts.mjs registers the parser on the config-load path.
 
+import { validBlobContainer } from './storage-settings.mjs';
+import { expectedKeys } from './close-matches.mjs';
+import { withoutEvidence } from './merge-settings.mjs';
+
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const CREDENTIAL = /secret|password|key|token/i;
 /** A credential reference: `env:NAME` or `variable:NAME`, never a literal. */
@@ -15,12 +19,20 @@ function credentialFree(value, label, depth = 0) {
     credentialFree(item, `${label}.${key}`, depth + 1);
   }
 }
-const PROVIDER = /^(?:dataverse|http|fixture|memory-queue|approvals|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
+const PROVIDER =
+  /^(?:dataverse|http|fixture|memory-queue|azure-blob|azure-queues|azure-tables|approvals|outbox|pack:[\w.-]+|custom-connector:[\w.-]+)$/;
 const AUTH_KEYS = ['apiKey', 'username', 'password', 'token', 'clientId', 'clientSecret'];
-function validateConnectionPrincipalAndEvidence(entry, at) {
+function validateConnectionPrincipal(entry, at) {
   const principal = entry.principal;
   if (
     principal !== undefined &&
+    !(
+      entry.provider === 'dataverse' &&
+      isMap(principal) &&
+      Object.keys(principal).length === 1 &&
+      typeof principal.objectId === 'string' &&
+      /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(principal.objectId)
+    ) &&
     !(typeof principal === 'string' && principal.trim()) &&
     !(
       isMap(principal) &&
@@ -30,9 +42,9 @@ function validateConnectionPrincipalAndEvidence(entry, at) {
       (principal.pack === undefined || typeof principal.pack === 'string')
     )
   )
-    throw new Error(`${at}.principal must name a pack connection principal ({ pack, identity } or a name)`);
-  if (entry.evidence !== undefined && typeof entry.evidence !== 'string')
-    throw new Error(`${at}.evidence must be text`);
+    throw new Error(
+      `${at}.principal must name a pack connection principal ({ pack, identity } or a name) or a Dataverse user ({ objectId })`,
+    );
 }
 
 function validateConnectionAuth(at, auth) {
@@ -81,13 +93,59 @@ function validateConnectionRewrites(at, rewrites) {
 function validateConnectionSettings(entry, at) {
   const settings = entry.settings ?? {};
   if (!isMap(settings)) throw new Error(`${at}.settings must be an object`);
+  const keys = ['rewrites', 'auth', 'parameters'];
   for (const key of Object.keys(settings))
-    if (!['rewrites', 'auth', 'parameters'].includes(key)) throw new Error(`Unknown ${at}.settings key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`Unknown ${at}.settings key '${key}'${expectedKeys(keys)}`);
   validateConnectionAuth(at, settings.auth);
   validateConnectionParameters(at, settings.parameters);
   validateConnectionRewrites(at, settings.rewrites ?? {});
   return settings;
 }
+
+function storageParameters(entry, names) {
+  const p = entry.settings?.parameters;
+  if (
+    !isMap(p) ||
+    Object.keys(entry.settings).some((key) => key !== 'parameters') ||
+    Object.keys(p).some((key) => key !== 'account' && !names.includes(key)) ||
+    typeof p.account !== 'string' ||
+    !/^[a-z0-9]{3,24}$/.test(p.account)
+  )
+    return null;
+  return p;
+}
+
+export function validateTableConnection(entry, at) {
+  const p = storageParameters(entry, ['table']);
+  if (
+    entry.connector !== 'shared_azuretables' ||
+    typeof p?.table !== 'string' ||
+    !/^[a-z][a-z0-9]{2,62}$/i.test(p.table) ||
+    p.table.toLowerCase() === 'tables'
+  )
+    throw new Error(at + ' requires shared_azuretables and only account and table parameters for azure-tables.');
+}
+
+export function validateQueueConnection(entry, at) {
+  const p = storageParameters(entry, ['queue']);
+  if (entry.connector !== 'shared_azurequeues' || !validBlobContainer(p?.queue))
+    throw new Error(at + ' requires shared_azurequeues and only account and queue parameters for azure-queues.');
+}
+
+export function validateBlobConnection(entry, at) {
+  const p = storageParameters(entry, ['container', 'storage']);
+  if (
+    entry.connector !== 'shared_azureblob' ||
+    !validBlobContainer(p?.container) ||
+    typeof p.storage !== 'string' ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(p.storage)
+  )
+    throw new Error(
+      at + ' requires shared_azureblob and only account, container and storage parameters for azure-blob.',
+    );
+}
+
+const CONNECTION_KEYS = ['connector', 'provider', 'principal', 'settings'];
 
 /** Validates the project `connections` map; returns a plain copy. Credentials are never accepted as literals. */
 /* NOSONAR */ export function connectionSettings(value, label = 'connections') {
@@ -99,9 +157,9 @@ function validateConnectionSettings(entry, at) {
     if (!id.trim() || id.length > 250 || ['__proto__', 'constructor', 'prototype'].includes(id))
       throw new Error(`${label} has an invalid connection id`);
     if (!isMap(entry)) throw new Error(`${at} must be an object`);
-    for (const key of Object.keys(entry))
-      if (!['connector', 'provider', 'principal', 'evidence', 'settings'].includes(key))
-        throw new Error(`Unknown ${at} key '${key}'`);
+    // An `evidence` text has no effect and is reported once (config-evidence.mjs).
+    for (const key of Object.keys(withoutEvidence(entry)))
+      if (!CONNECTION_KEYS.includes(key)) throw new Error(`Unknown ${at} key '${key}'${expectedKeys(CONNECTION_KEYS)}`);
     if (
       entry.connector !== undefined &&
       (typeof entry.connector !== 'string' || !/^[\w.-]{1,250}$/.test(entry.connector))
@@ -109,9 +167,12 @@ function validateConnectionSettings(entry, at) {
       throw new Error(`${at}.connector must be a connector id`);
     if (entry.provider !== undefined && (typeof entry.provider !== 'string' || !PROVIDER.test(entry.provider)))
       throw new Error(
-        `${at}.provider must be dataverse, http, fixture, memory-queue, approvals, pack:<id> or custom-connector:<name>`,
+        `${at}.provider must be dataverse, http, fixture, memory-queue, azure-blob, azure-queues, azure-tables, approvals, outbox, pack:<id> or custom-connector:<name>`,
       );
-    validateConnectionPrincipalAndEvidence(entry, at);
+    validateConnectionPrincipal(entry, at);
+    if (entry.provider === 'azure-queues') validateQueueConnection(entry, at);
+    if (entry.provider === 'azure-tables') validateTableConnection(entry, at);
+    if (entry.provider === 'azure-blob') validateBlobConnection(entry, at);
     const settings = validateConnectionSettings(entry, at);
     credentialFree({ principal: entry.principal, evidence: entry.evidence }, at);
     credentialFree(settings.parameters, `${at}.settings.parameters`);

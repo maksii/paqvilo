@@ -8,6 +8,7 @@ import { DataStore } from '../lib/data.mjs';
 import { createSimulator } from '../server.mjs';
 import { runPluginPhase, pluginPhaseRequiresCheckpoint } from '../lib/exported-plugins.mjs';
 import { pluginFixture, pluginId } from './plugin-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
 import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -311,8 +312,9 @@ test('only matching executable phases promote a row transaction, and arbitrary h
   await store.update('projects', 'p1', { note: 'unfiltered write' });
   assert.equal(store.lastSave.mode, 'journal', 'a filtered-out trusted handler does not copy the state');
   await store.update('projects', 'p1', { title: 'committed' });
-  assert.equal(store.lastSave.mode, 'checkpoint');
+  assert.equal(store.lastSave.mode, 'journal');
   assert.equal(store.state.tables.unrelated[0].note, 'committed');
+  assert.deepEqual(await readStateFile(file), store.snapshot());
   const before = store.snapshot(),
     digest = store.persistedDigest;
   await assert.rejects(store.update('projects', 'p1', { title: 'reject' }), /Rollback both tables/);

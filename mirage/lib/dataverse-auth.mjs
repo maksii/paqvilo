@@ -29,7 +29,10 @@ const NON_INTERACTIVE = 4; // systemuser accessmode NonInteractive
 const NO_ERROR_URI = new Set([70003, 7000014, 50059]);
 const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const SKEW_SECONDS = 300;
-const REFRESH_LIFETIME_MS = 24 * 60 * 60 * 1000;
+// Learn, "Refresh tokens in the Microsoft identity platform", token lifetime of member users.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REFRESH_LIFETIME_MS = 90 * DAY_MS;
+const SPA_REFRESH_LIFETIME_MS = DAY_MS;
 const CODE_LIFETIME_MS = 10 * 60 * 1000;
 const DEVICE_LIFETIME_SECONDS = 900;
 const DEVICE_INTERVAL_SECONDS = 5;
@@ -39,7 +42,7 @@ const PUBLIC_GRANTS = new Set([AUTH_CODE, DEVICE_GRANT, GRANT_TYPES.refresh_toke
 // code and its refresh token. Device code, password and on-behalf-of are not listed, since each needs a human approval,
 // a password or a signed assertion, and no browser-origin rule applies to them.
 const CROSS_ORIGIN_REDEMPTION = new Set([AUTH_CODE, GRANT_TYPES.refresh_token]);
-const OIDC_SCOPES = new Set(['openid', 'profile', 'offline_access']);
+const OIDC_SCOPES = new Set(['openid', 'profile', 'email', 'offline_access']);
 const TOKEN_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
@@ -56,6 +59,7 @@ const AUTHORIZE_FIELDS = [
   'client_id',
   'redirect_uri',
   'scope',
+  'resource',
   'state',
   'nonce',
   'response_type',
@@ -71,6 +75,8 @@ const NATIVE_CLIENT_REDIRECT = 'https://login.microsoftonline.com/common/oauth2/
 const MALFORMED = 'Invalid request. Request is malformed or invalid.';
 const INVALID_SCOPE =
   "The provided value for the input parameter 'scope' isn't valid. The scope must name exactly one resource (the organization URL with /user_impersonation or /.default).";
+const UNKNOWN_CONSENT_SCOPE =
+  "The provided value for the input parameter 'scope' isn't valid. Each scope must name a resource of this directory.";
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 // AADSTS code -> [error, HTTP status]. Every code answers 400 except a wrong client secret (401).
 const AAD_ERRORS = {
@@ -213,27 +219,85 @@ const carriesClientCredential = (form, basic) =>
 // A registered application's own API resource (its app id or api://<appId>), for tokens it exposes to its clients.
 const apiResource = (value, apps) =>
   apps.some((app) => [app.appId, `api://${app.appId}`].some((id) => id.toLowerCase() === String(value).toLowerCase()));
-const acceptedResource = (value, origin, apps = []) =>
-  [origin, `${origin}/`].includes(value) ||
+/** The flow service as a token's resource and audience, per cloud, exactly as written
+ * (https://learn.microsoft.com/power-automate/oauth-authentication#audience-values). */
+export const FLOW_SERVICE_AUDIENCES = Object.freeze([
+  'https://service.flow.microsoft.com/',
+  'https://gov.service.flow.microsoft.us/',
+  'https://high.service.flow.microsoft.us/',
+  'https://service.powerautomate.cn/',
+  'https://service.flow.appsplatform.us/',
+]);
+/** Microsoft Graph as a token's resource and audience: its URI and its application id. Tokens for it are issued only
+ * while the Graph user lookups (dataverse.graphUsers) are on. */
+export const GRAPH_AUDIENCES = Object.freeze([
+  'https://graph.microsoft.com',
+  'https://graph.microsoft.com/',
+  '00000003-0000-0000-c000-000000000000',
+]);
+// A scope name without a resource is a Microsoft Graph permission to Entra; recognized here by its dot (User.Read).
+const BARE_GRAPH_PERMISSION = /^[A-Za-z]+(?:[.-][A-Za-z]+)+$/;
+const scopeItems = (scope) =>
+  String(scope ?? '')
+    .split(/\s+/)
+    .filter(Boolean);
+// The [resource, permission] one scope item names; null when it names no resource.
+const scopeParts = (item, graph) => {
+  const match = /^(.+)\/([^/\s]+)$/.exec(item);
+  if (match) return [match[1], match[2]];
+  return graph && BARE_GRAPH_PERMISSION.test(item) ? [GRAPH_AUDIENCES[0], item] : null;
+};
+const namesResource = (scope) => scopeItems(scope).some((item) => !OIDC_SCOPES.has(item));
+// A refresh request that names several resources counts for the first one (Learn, authorization code flow, "Refresh the
+// access token"); so does a sign-in whose code redemption names none.
+const firstResourceScope = (scope, graph) => {
+  const items = scopeItems(scope);
+  const first = items.find((item) => !OIDC_SCOPES.has(item));
+  const resource = first && scopeParts(first, graph)?.[0];
+  if (!resource) return scope;
+  return items.filter((item) => OIDC_SCOPES.has(item) || scopeParts(item, graph)?.[0] === resource).join(' ');
+};
+// The permissions a scope string names for one resource, for the token's scp claim; `.default` names none. A sign-in with
+// only OpenID scopes has those (not recorded), without the one that only asks for a refresh token.
+const permissionsOf = (scope, resource, graph) => {
+  if (!namesResource(scope))
+    return scopeItems(scope)
+      .filter((item) => item !== 'offline_access')
+      .join(' ');
+  return scopeItems(scope)
+    .map((item) => scopeParts(item, graph))
+    .filter((parts) => parts && parts[0] === resource && parts[1] !== '.default')
+    .map((parts) => parts[1])
+    .join(' ');
+};
+// `origins`: the organization's origin, or the list of those the authority issues for (resourcesAt).
+const acceptedResource = (value, origins, apps = [], graph = false) =>
+  (graph && GRAPH_AUDIENCES.includes(value)) ||
+  [origins].flat().some((item) => value === item || value === `${item}/`) ||
+  FLOW_SERVICE_AUDIENCES.includes(value) ||
   String(value).toLowerCase() === DATAVERSE_APP_ID ||
   apiResource(value, apps);
 // The one resource named by a scope string (OIDC scopes ignored); null when empty, mixed, or not accepted.
-// An API resource of a registered application takes any scope name; the Dataverse resource takes .default and user_impersonation.
-const scopeResource = (scope, origin, defaultOnly, apps = []) => {
+// An API resource of a registered application takes any scope name, and so does Microsoft Graph while it is on; the
+// Dataverse resource takes .default and user_impersonation. A user's request with only OpenID scopes is for the UserInfo
+// endpoint, which Microsoft Graph hosts (https://learn.microsoft.com/entra/identity-platform/scopes-oidc#openid-connect-scopes),
+// also while the Graph fixture is off: then nothing here accepts the access token.
+const scopeResource = (scope, origin, defaultOnly, apps = [], graph = false) => {
   let resource = null;
-  for (const item of String(scope).split(/\s+/).filter(Boolean)) {
+  for (const item of scopeItems(scope)) {
     if (OIDC_SCOPES.has(item)) continue;
-    const match = /^(.+)\/([^/\s]+)$/.exec(item);
-    if (!match) return null;
-    const [, name, scopeName] = match;
-    const allowed = apiResource(name, apps)
-      ? !defaultOnly || scopeName === '.default'
-      : acceptedResource(name, origin) &&
-        (scopeName === '.default' || (!defaultOnly && scopeName === 'user_impersonation'));
+    const parts = scopeParts(item, graph);
+    if (!parts) return null;
+    const [name, scopeName] = parts;
+    const allowed =
+      apiResource(name, apps) || (graph && GRAPH_AUDIENCES.includes(name))
+        ? !defaultOnly || scopeName === '.default'
+        : acceptedResource(name, origin) &&
+          (scopeName === '.default' || (!defaultOnly && scopeName === 'user_impersonation'));
     if (!allowed || (resource && resource !== name)) return null;
     resource = name;
   }
-  return resource;
+  return resource ?? (!defaultOnly && scopeItems(scope).length ? GRAPH_AUDIENCES[0] : null);
 };
 // Lifetime window shared by bearer tokens and user assertions: exp must be a numeric date not past (with skew), nbf not in the future.
 const lifetimeProblem = (claims, nowMs) => {
@@ -243,6 +307,81 @@ const lifetimeProblem = (claims, nowMs) => {
   if (claims.nbf !== undefined && !(numeric(claims.nbf) - SKEW_SECONDS <= nowMs / 1000)) return 'not-yet-valid'; // NOSONAR: operand can be NaN or undefined, the negated test differs
   return null;
 };
+// The en-US general date the token handler writes in its messages: 11/14/2023 10:23:20 PM.
+const handlerDate = (ms) => {
+  const at = new Date(ms);
+  const hours = at.getUTCHours() % 12 || 12;
+  const two = (value) => String(value).padStart(2, '0');
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${hours}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${at.getUTCHours() < 12 ? 'AM' : 'PM'}`;
+};
+const PII = (type) => `'[PII of type '${type}' is hidden. For more details, see https://aka.ms/IdentityModel/PII.]'`;
+const JWT_PII = PII('System.IdentityModel.Tokens.Jwt.JwtSecurityToken');
+const AUDIENCE_REASON = 'IDX10214: Audience validation failed. See https://aka.ms/identitymodel/app-context-switches';
+// The handler's lifetime texts (live cov2-cross auth-expired-unsigned-jwt, cov7-cross
+// cross.auth-malformed-token-reasons.no-exp-invented-kid); undefined when the lifetime passes or for a token not yet valid,
+// whose text was not recorded.
+const lifetimeReason = (claims, nowMs) => {
+  const problem = lifetimeProblem(claims, nowMs);
+  if (problem === 'malformed')
+    return "IDX10225: Lifetime validation failed. The token is missing an Expiration Time. Tokentype: 'System.IdentityModel.Tokens.Jwt.JwtSecurityToken'.";
+  if (problem !== 'expired') return undefined;
+  return `IDX10223: Lifetime validation failed. The token is expired. ValidTo (UTC): '${handlerDate(numeric(claims.exp) * 1000)}', Current time (UTC): '${handlerDate(nowMs)}'.`;
+};
+// A token without kid is checked against every signing key; the handler lists the keys it tried (a key whose thumbprint
+// is the header's x5t, else all of them), each as KeyId the hex SHA-1 and InternalId its base64url, here the authority's
+// one key. Newlines are sent as %0a; the caught exception is a StringBuilder for HS256 and a String otherwise (live
+// cov6-cross cross.auth-forged-signature-environment-audience.hs256, cov7-cross cross.auth-known-kid-bad-signature.no-kid
+// and .x5t-only).
+const keysTriedReason = (head, internal) => {
+  const keyId = Buffer.from(internal, 'base64url').toString('hex').toUpperCase();
+  const caught = head.alg === 'HS256' ? 'System.Text.StringBuilder' : 'System.String';
+  return `IDX10517: Signature validation failed. The token's kid is missing. Keys tried: 'Microsoft.IdentityModel.Tokens.X509SecurityKey, KeyId: '${keyId}', InternalId: '${internal}'.'.%0aNumber of keys in TokenValidationParameters: '1'. %0aNumber of keys in Configuration: '0'.%0aExceptions caught:%0a ${PII(caught)}.%0atoken: ${JWT_PII}. See https://aka.ms/IDX10503 for details.`;
+};
+// The token handler's reason, in its own order, for a token refused by the verdict (live cov6-cross and cov7-cross
+// auth tokens): an unsigned token names its missing signature; a token without kid is tried against every key; a token
+// whose x5t names the authority's key has its signature checked first (IDX10511 for a bad one, whatever its lifetime or
+// algorithm); a token whose key is unknown (a kid matches no key by itself: the handler's KeyId is the hex thumbprint) has
+// its lifetime checked and is then refused with the audience text, whatever its audience. undefined: the handler's own
+// checks pass, or a reason that was not recorded; null: the signature is the authority's, keep to the verdict.
+function keyReason({ token, head, claims }, nowMs, internal, signed) {
+  if (head.alg === 'none' && token.endsWith('.'))
+    return `IDX10504: Unable to validate signature, token does not have a signature: ${JWT_PII}.`;
+  const valid = typeof signed === 'function' && signed(token);
+  if (head.kid === undefined) return valid ? null : keysTriedReason(head, internal);
+  if (head.x5t === internal)
+    return valid ? null : 'IDX10511: Signature validation failed. Ensure valid token is passed.';
+  if (lifetimeProblem(claims, nowMs) === 'not-yet-valid') return undefined;
+  return lifetimeReason(claims, nowMs) ?? AUDIENCE_REASON;
+}
+/**
+ * The 401_Error_Reason the service's front end names for a refused bearer, or undefined where none was recorded (live
+ * cov2-cross auth-missing-*, auth-malformed-bearer, auth-wrong-scheme-basic, auth-empty-bearer, auth-bad-signature-jwt,
+ * auth-expired-unsigned-jwt; cov6-cross and cov7-cross made-up tokens). Read from the header the verdict refused, so it
+ * never decides whether a token is taken: `kid` names the authority's key id and `signed` tells whether its key signed the
+ * token.
+ */
+export function bearerRefusalReason(header, reason, nowMs, { kid, signed } = {}) {
+  if (reason === 'missing') return 'Authorization header is missing.';
+  if (!/^Bearer\s+[^.\s]+\.[^.\s]*\.[^.\s]*$/i.test(String(header ?? '')))
+    return 'Authorization header value format is incorrect (Expected Format:Bearer access_token).';
+  const token = String(header).trim().split(/\s+/)[1];
+  let head;
+  let claims;
+  try {
+    [head, claims] = token.split('.').slice(0, 2).map(fromB64json);
+  } catch {
+    head = null;
+  }
+  if (!head || typeof head !== 'object' || !claims || typeof claims !== 'object') {
+    // Live cov7-cross cross.auth-malformed-token-reasons.header-not-json ('abc.def.ghi').
+    return 'Unable to decode a part of the JWT token.';
+  }
+  if (typeof kid === 'function') {
+    const byKey = keyReason({ token, head, claims }, nowMs, kid(), signed);
+    if (byKey !== null) return byKey;
+  }
+  return lifetimeReason(claims, nowMs) ?? (reason === 'audience' ? AUDIENCE_REASON : undefined);
+}
 const hasToken = (value, token) =>
   String(value ?? '')
     .split(/\s+/)
@@ -336,8 +475,10 @@ function aadError(
 
 // federatedIssuers() returns [{ issuer, jwks: { keys } }] for verifying federated client assertions.
 // signingKey: the token signing pair { privateKey, publicKey } (RSA KeyObjects); by default every authority generates its own.
-// onUnknownClient({ clientId, grant }): a diagnostic log hook called when a request names no registered application; its
-// errors are ignored, so the answer never depends on it.
+// resourcesAt(origin): the organizations that the authority issues tokens for when it is asked under that origin.
+// onUnknownClient({ clientId, grant }): a diagnostic log hook called when a request names no registered application.
+// onRefusedClient({ clientId, grant, error }): the same for any other refused token or device-code request, with its AADSTS
+// code; a device sign-in that is still pending is none. The errors of both are ignored, so the answer never depends on them.
 export function createAuthority({
   tenantId,
   applications,
@@ -346,7 +487,10 @@ export function createAuthority({
   clock = () => Date.now(),
   accessTokenLifetimeSeconds = 3600,
   signingKey = null,
+  resourcesAt = (origin) => [origin],
+  graphEnabled = () => false,
   onUnknownClient = () => {},
+  onRefusedClient = () => {},
 }) {
   // A generated pair is created on first use: a 2048-bit key pair blocks the event loop, and many runtimes never issue
   // a token. A supplied pair is used as given.
@@ -372,6 +516,7 @@ export function createAuthority({
   // ponytail: a flood of unredeemed codes (or client assertions) can evict a slow client's entry, and an evicted live
   // assertion id can be replayed; raise AUTH_STORE_LIMIT or move these to the state store if that happens.
   const AUTH_STORE_LIMIT = 1000;
+  const REFRESH_TOKENS_PER_SIGN_IN = 20;
   const remember = (map, key, entry) => {
     if (map.size >= AUTH_STORE_LIMIT) {
       const now = clock();
@@ -384,12 +529,45 @@ export function createAuthority({
     ['common', 'organizations', 'consumers', tenantId.toLowerCase()].includes(String(segment).toLowerCase());
   const findApp = (clientId) =>
     applications().find((item) => item.appId.toLowerCase() === String(clientId).toLowerCase());
-  const reportUnknownClient = (clientId, grant) => {
+  const resourceOf = (scope, origin, defaultOnly) =>
+    scopeResource(scope, resourcesAt(origin), defaultOnly, applications(), graphEnabled());
+  const knownResource = (value, origin) => acceptedResource(value, resourcesAt(origin), applications(), graphEnabled());
+  // An authorization request may name scopes of several resources to consent to them at once (Learn, authorization code
+  // flow, "Request an authorization code"); each must be one this authority knows.
+  const consentable = (scope, origin) => {
+    const items = scopeItems(scope);
+    return items.length > 0 && items.every((item) => resourceOf(item, origin, false));
+  };
+  // What a delegated token request asks for: its v2 `scope` or its v1 `resource` (v1 ignores scope). A request that
+  // names no resource keeps the sign-in's (`original`); password and on-behalf-of requests have none to keep.
+  const requestedGrant = ({ form, version, origin, original, refresh = false }) => {
+    if (version === 'v1.0' && form.resource) {
+      if (knownResource(form.resource, origin))
+        return { resource: form.resource, scope: original?.scope ?? form.scope };
+      return {
+        code: 500011,
+        description: `The resource '${form.resource}' was not found in the directory '${tenantId}'.`,
+      };
+    }
+    if (original && (version === 'v1.0' || !namesResource(form.scope))) return original;
+    const scope = refresh ? firstResourceScope(form.scope, graphEnabled()) : form.scope;
+    const resource = resourceOf(scope, origin, false);
+    return resource ? { resource, scope } : { code: 70011, description: INVALID_SCOPE };
+  };
+  const reportTo = (hook, detail) => {
     try {
-      onUnknownClient({ clientId, grant });
+      hook(detail);
     } catch {
       // A failing diagnostic hook never changes the answer.
     }
+  };
+  const reportUnknownClient = (clientId, grant) => reportTo(onUnknownClient, { clientId, grant });
+  // `answer(code, description)` with every refusal reported first, except the poll of a pending device sign-in.
+  const reported = (answer, { clientId, grant }) => {
+    return (code, description) => {
+      if (code !== 70016) reportTo(onRefusedClient, { clientId, grant, error: `AADSTS${code}` });
+      return answer(code, description);
+    };
   };
   // Interactive users only: application users, non-interactive, disabled and oid-less rows cannot sign in or be picked.
   const interactive = (row) =>
@@ -412,7 +590,7 @@ export function createAuthority({
   };
 
   // Access tokens are always v1.0 format, which Dataverse accepts regardless of the endpoint version.
-  const issueAccessToken = ({ origin, appId, audience, user, appidacr = '1', now = clock() }) => {
+  const issueAccessToken = ({ origin, appId, audience, user, appidacr = '1', now = clock(), permissions = '' }) => {
     const iat = Math.floor(now / 1000);
     const oid = user ? user.azureactivedirectoryobjectid : guid(`sp:${appId.toLowerCase()}`);
     return signJwt({
@@ -436,7 +614,7 @@ export function createAuthority({
             unique_name: user.domainname,
             given_name: user.firstname,
             family_name: user.lastname,
-            scp: 'user_impersonation',
+            scp: permissions || (GRAPH_AUDIENCES.includes(audience) ? 'User.Read' : 'user_impersonation'),
             amr: ['pwd'],
           }
         : {}),
@@ -463,9 +641,10 @@ export function createAuthority({
     });
   };
 
-  // Managed identity token (IMDS or App Service): app-only, appid = the identity's client id. Null when the resource is not this directory's.
+  // Managed identity token (IMDS or App Service): app-only, appid = the identity's client id. The resource is
+  // Dataverse, a registered application's API or Graph, as for client_credentials. Null when it is not this directory's.
   const issueManagedIdentityToken = ({ origin, clientId, resource, now = clock() }) => {
-    if (!acceptedResource(resource, origin)) return null;
+    if (!knownResource(resource, origin)) return null;
     const iat = Math.floor(now / 1000);
     const appId = String(clientId).toLowerCase();
     return {
@@ -481,15 +660,26 @@ export function createAuthority({
 
   // userOid is null for application-only refresh tokens; those rebuild app tokens.
   // spa binds the token to a single-page origin and sets its expiry; a rotation keeps the sign-in's expiry.
-  const issueRefreshToken = ({ appId, userOid = null, resource, scope, now = clock(), spa = null }) => {
+  // A used token stays valid, so every refresh adds one: a sign-in keeps its newest REFRESH_TOKENS_PER_SIGN_IN, the
+  // presented token counting as new, and one busy application cannot push out the only token of another.
+  const issueRefreshToken = ({ appId, userOid = null, resource, scope, now = clock(), spa = null, used = null }) => {
     const token = randomBytes(36).toString('base64url');
+    const presented = refreshTokens.get(used);
+    const signIn = presented?.signIn ?? token;
+    if (presented) {
+      refreshTokens.delete(used);
+      refreshTokens.set(used, presented);
+      const own = [...refreshTokens].filter(([, entry]) => entry.signIn === signIn);
+      for (const [oldest] of own.slice(0, 1 - REFRESH_TOKENS_PER_SIGN_IN)) refreshTokens.delete(oldest);
+    }
     remember(refreshTokens, token, {
+      signIn,
       appId: appId.toLowerCase(),
       userOid,
       resource,
       scope,
       spaOrigin: spa?.origin ?? null,
-      expiresAt: spa?.expiresAt ?? now + REFRESH_LIFETIME_MS,
+      expiresAt: spa?.expiresAt ?? now + (spa ? SPA_REFRESH_LIFETIME_MS : REFRESH_LIFETIME_MS),
     });
     return token;
   };
@@ -535,18 +725,24 @@ export function createAuthority({
     reply,
     form = {},
     spa = null,
+    used = null,
+    // The refresh token keeps the sign-in's resource and scope, whatever this request asked for.
+    keep = { resource, scope },
+    openid = hasToken(scope, 'openid'),
   }) => {
-    const access = issueAccessToken({ origin, appId: app.appId, audience: resource, user, appidacr, now });
+    const permissions = permissionsOf(scope, resource, graphEnabled());
+    const access = issueAccessToken({ origin, appId: app.appId, audience: resource, user, appidacr, now, permissions });
     const refresh = issueRefreshToken({
       appId: app.appId,
       userOid: user?.azureactivedirectoryobjectid ?? null,
-      resource,
-      scope,
+      resource: keep.resource,
+      scope: keep.scope,
       now,
       spa,
+      used,
     });
     const body = tokenBody({ version, access, now, audience: resource, scope, refresh });
-    if (user && hasToken(scope, 'openid')) body.id_token = issueIdToken({ origin, app, user, nonce, now });
+    if (user && openid) body.id_token = issueIdToken({ origin, app, user, nonce, now });
     if (user && String(form.client_info) === '1')
       body.client_info = b64json({ uid: user.azureactivedirectoryobjectid, utid: tenantId });
     return reply({ status: 200, body });
@@ -709,8 +905,9 @@ export function createAuthority({
   const errorPage = (origin, now, code, description) =>
     htmlPage(400, 'Sign-in error', esc(aadError(code, { description, origin, now }).body.error_description));
 
-  // Shared by GET and POST of /authorize: the client, redirect_uri, response_type and scope must all check out.
-  const checkAuthorize = (origin, now, input) => {
+  // Shared by GET and POST of /authorize: the client, redirect_uri, response_type and resource must all check out. The v1
+  // endpoint names its resource with `resource` and then ignores `scope` for it.
+  const checkAuthorize = (origin, now, input, resource) => {
     const app = findApp(input.client_id);
     if (!app) {
       reportUnknownClient(input.client_id, GRANT_TYPES.authorization_code);
@@ -736,8 +933,17 @@ export function createAuthority({
       return { page: htmlPage(400, 'Sign-in error', 'unsupported_response_type: response_type must include code.') };
     if (input.code_challenge_method !== undefined && !['S256', 'plain'].includes(input.code_challenge_method))
       return { page: htmlPage(400, 'Sign-in error', 'invalid_request: code_challenge_method must be S256 or plain.') };
-    if (!scopeResource(input.scope, origin, false, applications()))
-      return { page: errorPage(origin, now, 70011, INVALID_SCOPE) };
+    if (resource && !knownResource(resource, origin))
+      return {
+        page: errorPage(
+          origin,
+          now,
+          500011,
+          `The resource '${resource}' was not found in the directory '${tenantId}'.`,
+        ),
+      };
+    if (!resource && !consentable(input.scope, origin))
+      return { page: errorPage(origin, now, 70011, UNKNOWN_CONSENT_SCOPE) };
     if (app.publicClient && !input.code_challenge)
       return {
         page: errorPage(
@@ -759,7 +965,7 @@ export function createAuthority({
     return { app };
   };
 
-  const handleAuthorize = ({ origin, tenantSegment, url, query, form = {}, method = 'GET' }) => {
+  const handleAuthorize = ({ origin, tenantSegment, url, query, form = {}, method = 'GET', version = 'v2.0' }) => {
     const now = clock();
     if (!knownTenant(tenantSegment))
       return errorPage(
@@ -769,7 +975,8 @@ export function createAuthority({
         `Tenant '${tenantSegment}' not found. Check to make sure you have the correct tenant ID and are signing into the correct cloud.`,
       );
     const input = fieldsOf({ url, query, form });
-    const checked = checkAuthorize(origin, now, input);
+    const resource = version === 'v1.0' ? input.resource : undefined;
+    const checked = checkAuthorize(origin, now, input, resource);
     if (checked.page) return checked.page;
     if (String(method).toUpperCase() !== 'POST') {
       const hidden = AUTHORIZE_FIELDS.filter((name) => input[name] !== undefined)
@@ -794,6 +1001,7 @@ export function createAuthority({
       clientId: checked.app.appId.toLowerCase(),
       redirectUri: input.redirect_uri,
       scope: input.scope,
+      resource,
       oid: user.azureactivedirectoryobjectid,
       nonce: input.nonce,
       challenge: input.code_challenge,
@@ -812,7 +1020,8 @@ export function createAuthority({
   const handleDeviceCode = ({ origin, tenantSegment, form = {} }) => {
     const now = clock();
     const json = (result) => ({ ...result, headers: { ...TOKEN_HEADERS } });
-    const fail = (code, description) => json(aadError(code, { description, origin, now }));
+    const answer = (code, description) => json(aadError(code, { description, origin, now }));
+    const fail = reported(answer, { clientId: form.client_id, grant: DEVICE_GRANT });
     if (!knownTenant(tenantSegment))
       return fail(
         90002,
@@ -822,14 +1031,14 @@ export function createAuthority({
     const app = findApp(form.client_id);
     if (!app) {
       reportUnknownClient(form.client_id, DEVICE_GRANT);
-      return fail(
+      return answer(
         700016,
         `Application with identifier '${form.client_id}' was not found in the directory '${tenantId}'.`,
       );
     }
     if (!grantAllowed(app, DEVICE_GRANT))
       return fail(700016, `The client is not permitted to use the grant type '${DEVICE_GRANT}'.`);
-    if (!scopeResource(form.scope, origin, false, applications())) return fail(70011, INVALID_SCOPE);
+    if (!resourceOf(form.scope, origin, false)) return fail(70011, INVALID_SCOPE);
     const userCode = Array.from(randomBytes(9), (byte) => USER_CODE_ALPHABET[byte % USER_CODE_ALPHABET.length]).join(
       '',
     );
@@ -886,22 +1095,29 @@ export function createAuthority({
       return failure(900144, "The request body must contain the following parameter: 'refresh_token'.");
     const entry = refreshTokens.get(form.refresh_token);
     if (!entry || entry.appId !== app.appId.toLowerCase()) return failure(9002313, MALFORMED);
-    refreshTokens.delete(form.refresh_token);
     // AADSTS700082 follows the Entra error code list; the native response for an expired refresh token is not captured.
     if (entry.expiresAt <= now) return failure(700082, 'The refresh token has expired due to inactivity.');
     const user = entry.userOid ? interactiveUser(entry.userOid) : null;
     if (entry.userOid && !user) return failure(9002313, MALFORMED);
+    const original = { resource: entry.resource, scope: entry.scope };
+    // An application-only refresh token (no user) keeps its resource.
+    const asked = user ? requestedGrant({ form, version, origin, original, refresh: true }) : original;
+    if (asked.code) return failure(asked.code, asked.description);
+    // The presented token is not revoked (Learn, "Refresh tokens in the Microsoft identity platform"): it stays until its
+    // own expiry, so requests that use it at the same time all succeed. issueRefreshToken bounds the kept tokens.
     return delegatedReply({
       origin,
       app,
       user,
-      resource: entry.resource,
-      scope: entry.scope,
+      resource: asked.resource,
+      scope: asked.scope,
+      keep: original,
       appidacr: auth.appidacr,
       version,
       now,
       reply,
       form,
+      used: form.refresh_token,
       spa: entry.spaOrigin ? { origin: entry.spaOrigin, expiresAt: entry.expiresAt } : null,
     });
   };
@@ -926,12 +1142,24 @@ export function createAuthority({
       );
     const user = interactiveUser(entry.oid);
     if (!user) return failure(9002313, MALFORMED);
+    // The sign-in's resource is the v1 `resource`, else the first one its scope names; the others were consented to only.
+    const scope = entry.resource ? entry.scope : firstResourceScope(entry.scope, graphEnabled());
+    const original = { resource: entry.resource ?? resourceOf(scope, origin, false), scope };
+    // "If in both the authorization request and the token request, the resource parameters must match" (Learn, v1.0 code
+    // grant flow). Learn names no code for a mismatch.
+    if (entry.resource && version === 'v1.0' && form.resource && form.resource !== entry.resource)
+      return failure(9002313, 'The resource does not match the resource of the authorization request.');
+    const asked = requestedGrant({ form, version, origin, original });
+    if (asked.code) return failure(asked.code, asked.description);
     return delegatedReply({
       origin,
       app,
       user,
-      resource: scopeResource(entry.scope, origin, false, applications()),
-      scope: entry.scope,
+      resource: asked.resource,
+      scope: asked.scope,
+      keep: original,
+      // A v1 sign-in for a `resource` gets an id token without the openid scope, as the v1.0 token response lists one.
+      openid: Boolean(entry.resource) || hasToken(entry.scope, 'openid') || hasToken(asked.scope, 'openid'),
       nonce: entry.nonce,
       appidacr: auth.appidacr,
       version,
@@ -971,7 +1199,7 @@ export function createAuthority({
       origin,
       app,
       user,
-      resource: scopeResource(entry.scope, origin, false, applications()),
+      resource: resourceOf(entry.scope, origin, false),
       scope: entry.scope,
       appidacr: auth.appidacr,
       version,
@@ -986,8 +1214,8 @@ export function createAuthority({
       return failure(900144, "The request body must contain the following parameter: 'username'.");
     if (form.password === undefined)
       return failure(900144, "The request body must contain the following parameter: 'password'.");
-    const resource = scopeResource(form.scope, origin, false, applications());
-    if (!resource) return failure(70011, INVALID_SCOPE);
+    const asked = requestedGrant({ form, version, origin });
+    if (asked.code) return failure(asked.code, asked.description);
     const user = interactive(users.byDomainName(form.username));
     if (!user)
       return failure(50034, `The user account '${form.username}' does not exist in the directory '${tenantId}'.`);
@@ -997,8 +1225,8 @@ export function createAuthority({
       origin,
       app,
       user,
-      resource,
-      scope: form.scope,
+      resource: asked.resource,
+      scope: asked.scope,
       appidacr: auth.appidacr,
       version,
       now,
@@ -1048,14 +1276,14 @@ export function createAuthority({
     if (!form.assertion) return failure(900144, "The request body must contain the following parameter: 'assertion'.");
     const verdict = userFromAssertion(form.assertion, now, app);
     if (!verdict.user) return failure(verdict.code, verdict.description);
-    const resource = scopeResource(form.scope, origin, false, applications());
-    if (!resource) return failure(70011, INVALID_SCOPE);
+    const asked = requestedGrant({ form, version, origin });
+    if (asked.code) return failure(asked.code, asked.description);
     return delegatedReply({
       origin,
       app,
       user: verdict.user,
-      resource,
-      scope: form.scope,
+      resource: asked.resource,
+      scope: asked.scope,
       appidacr: auth.appidacr,
       version,
       now,
@@ -1085,8 +1313,8 @@ export function createAuthority({
     return null;
   };
 
-  const resolveTokenClient = (form, headers, failure) => {
-    const basic = parseBasic(headers.authorization);
+  // `failure` reports a refusal; `answer` only answers, for the unknown application that has a report of its own.
+  const resolveTokenClient = (form, basic, { failure, answer }) => {
     const clientId = form.client_id ?? basic?.clientId;
     if (!clientId)
       return { result: failure(900144, "The request body must contain the following parameter: 'client_id'.") };
@@ -1095,13 +1323,13 @@ export function createAuthority({
       reportUnknownClient(clientId, form.grant_type);
       if (form.grant_type === JWT_BEARER)
         return {
-          result: failure(
+          result: answer(
             65001,
             `The user or administrator has not consented to use the application with ID '${clientId}'. Send an interactive authorization request for this user and resource.`,
           ),
         };
       return {
-        result: failure(
+        result: answer(
           700016,
           `Application with identifier '${clientId}' was not found in the directory '${tenantId}'. This can happen if the application has not been installed by the administrator of the tenant or consented to by any user in the tenant. You may have sent your authentication request to the wrong tenant.`,
         ),
@@ -1109,14 +1337,14 @@ export function createAuthority({
     }
     if (!grantAllowed(app, form.grant_type))
       return { result: failure(700016, `The client is not permitted to use the grant type '${form.grant_type}'.`) };
-    return { basic, clientId, app };
+    return { app };
   };
 
   const tokenResource = (form, version, origin, failure) => {
     if (version === 'v1.0') {
       if (!form.resource)
         return { result: failure(900144, "The request body must contain the following parameter: 'resource'.") };
-      if (!acceptedResource(form.resource, origin, applications()))
+      if (!knownResource(form.resource, origin))
         return {
           result: failure(500011, `The resource '${form.resource}' was not found in the directory '${tenantId}'.`),
         };
@@ -1124,7 +1352,7 @@ export function createAuthority({
     }
     if (!form.scope)
       return { result: failure(900144, "The request body must contain the following parameter: 'scope'.") };
-    const resource = scopeResource(form.scope, origin, true, applications());
+    const resource = resourceOf(form.scope, origin, true);
     if (!resource)
       return {
         result: failure(
@@ -1162,12 +1390,14 @@ export function createAuthority({
   const handleToken = ({ origin, tenantSegment, form = {}, headers = {}, version = 'v2.0', browserOrigin = null }) => {
     const now = clock();
     const reply = (result) => ({ ...result, headers: { ...TOKEN_HEADERS } });
-    const failure = (code, description) => reply(aadError(code, { description, origin, now }));
+    const basic = parseBasic(headers.authorization);
+    const answer = (code, description) => reply(aadError(code, { description, origin, now }));
+    const failure = reported(answer, { clientId: form.client_id ?? basic?.clientId, grant: form.grant_type });
     const grantFailure = validateTokenGrant(tenantSegment, form, failure);
     if (grantFailure) return grantFailure;
-    const client = resolveTokenClient(form, headers, failure);
+    const client = resolveTokenClient(form, basic, { failure, answer });
     if (client.result) return client.result;
-    const { basic, app } = client;
+    const { app } = client;
     const crossOrigin = crossOriginRefusal(browserOrigin, form, basic, app);
     if (crossOrigin) return failure(9002326, crossOrigin);
     const auth = authenticateClient(app, form, basic, { origin, tenantSegment, now });
@@ -1195,7 +1425,16 @@ export function createAuthority({
     return reply({ status: 200, body: tokenBody({ version, access, now, audience: resource }) });
   };
 
-  const verifyBearer = (header, { origin, tenantId: tenant = tenantId } = {}) => {
+  // origin: the issuer's; keyOf(kid): the public key of a trusted authority of another runtime, in place of this one's.
+  const verifyBearer = (
+    header,
+    {
+      origin,
+      tenantId: tenant = tenantId,
+      audiences = [origin, `${origin}/`],
+      keyOf = () => signingKeys().publicKey,
+    } = {},
+  ) => {
     if (!header) return { ok: false, reason: 'missing' };
     const match = /^Bearer\s+(\S+)$/i.exec(header);
     const parts = match ? match[1].split('.') : [];
@@ -1209,14 +1448,16 @@ export function createAuthority({
       return { ok: false, reason: 'malformed' };
     }
     if (jwtHeader.alg !== 'RS256') return { ok: false, reason: 'malformed' };
-    if (!verifies(`${parts[0]}.${parts[1]}`, parts[2], signingKeys().publicKey))
-      return { ok: false, reason: 'signature' };
+    // Every check runs before a token is taken; the first that fails names the refusal, in the service's order: the lifetime
+    // and the audience before the signature (live cov2-cross auth-expired-unsigned-jwt, auth-bad-signature-jwt). The audience
+    // is the environment URL; the Dataverse application id is refused as another audience (live cov3-cross
+    // auth-forged-signature-right-audience, IDX10214).
     const problem = lifetimeProblem(claims, clock());
     if (problem) return { ok: false, reason: problem };
-    const audienceOk = [claims.aud]
-      .flat()
-      .some((item) => item === origin || item === `${origin}/` || String(item).toLowerCase() === DATAVERSE_APP_ID);
+    const audienceOk = [claims.aud].flat().some((item) => audiences.includes(item));
     if (!audienceOk) return { ok: false, reason: 'audience' };
+    const key = keyOf(jwtHeader.kid);
+    if (!key || !verifies(`${parts[0]}.${parts[1]}`, parts[2], key)) return { ok: false, reason: 'signature' };
     if (claims.iss !== `${origin}/${tenant}/`) return { ok: false, reason: 'issuer' };
     if (claims.tid !== tenant) return { ok: false, reason: 'tenant' };
     return { ok: true, claims };
@@ -1264,6 +1505,11 @@ export function createAuthority({
   return {
     get kid() {
       return signingKeys().kid;
+    },
+    // Whether the authority's own key signed a compact token (RS256); used only to name a refusal's reason.
+    signs: (token, key = signingKeys().publicKey) => {
+      const [head, body, signature] = String(token).split('.');
+      return signature !== undefined && verifies(`${head}.${body}`, signature, key); // NOSONAR: a token of fewer than three parts leaves signature undefined; the rule types every element of split as a string
     },
     jwks: () => {
       const { kty, kid, n, e } = signingKeys();

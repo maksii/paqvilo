@@ -89,3 +89,26 @@ test('alert gate rejects findings, unavailable/malformed responses and missing r
   assert.notEqual(run('0', 0, '').status, 0, 'an empty ref must not query the default branch');
   assert.notEqual(run('0', 0, null).status, 0, 'a missing ref cannot pass');
 });
+
+test('the report writes of the parity tools keep the text by which their reviewed alerts are matched', () => {
+  const start = '\n\nif (process.argv[1] && isEntryPoint(import.meta.url)) {';
+  for (const [file, write] of [
+    [
+      'mirage/verify.mjs',
+      '    await fs.writeFile(result.artifacts.report, JSON.stringify(result, null, 2));\n  }\n  return result;\n}',
+    ],
+    [
+      'mirage/reference-parity.mjs',
+      '  await fs.writeFile(report.report, JSON.stringify(report, null, 2));\n  return report;\n}',
+    ],
+  ]) {
+    const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+    assert.ok(text.includes(write + start), `${file}: GitHub reports a dismissed alert again when this text changes`);
+  }
+  const acceptance = fs.readFileSync(new URL('../mirage/acceptance.mjs', import.meta.url), 'utf8');
+  assert.match(
+    acceptance,
+    /await fs\.writeFile\(observation\.auditFile, JSON\.stringify\(await response\.json\(\), null, 2\)\);\s+\}\s+observation\.browserNetworkFile = path\.join\(/,
+    'mirage/acceptance.mjs: GitHub reports a dismissed alert again when this text changes',
+  );
+});

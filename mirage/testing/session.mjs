@@ -1,4 +1,6 @@
+import { assertKnownOptions } from '../lib/known-options.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
+import { runtimeFailure } from './transport-failure.mjs';
 // Shared sign-in helpers for tests and tools that request portal routes as a persona.
 // Portal routes take their identity from the paqvilo-mirage-auth session cookie only (anonymous
 // without it); see mirage/docs/sim-administration.md, "Sign-in and sessions".
@@ -12,6 +14,7 @@ export function signInHeaders(
   contactId,
   options = {},
 ) {
+  assertKnownOptions('signInHeaders(simulator, contactId, options)', options, ['roles', 'browserSession']);
   return { cookie: simulator.signIn(contactId, options).cookieHeader };
 }
 
@@ -26,10 +29,16 @@ export async function signInContext(
   contactId,
   options = {},
 ) {
-  const response = await context.request.post(`${simulator.url}/_sim/api/session/sign-in`, {
-    headers: { 'x-sim-csrf': simulator.state().csrf },
-    data: { contactId, ...(options.roles ? { roles: options.roles } : {}) },
-  });
+  assertKnownOptions('signInContext(context, simulator, contactId, options)', options, ['roles']);
+  let response;
+  try {
+    response = await context.request.post(`${simulator.url}/_sim/api/session/sign-in`, {
+      headers: { 'x-sim-csrf': simulator.state().csrf },
+      data: { contactId, ...(options.roles ? { roles: options.roles } : {}) },
+    });
+  } catch (error) {
+    throw runtimeFailure(error, { origin: simulator.url });
+  }
   if (!response.ok())
     throw new Error(`Sign-in as ${contactId} failed with HTTP ${response.status()}: ${await response.text()}`);
   return response.json();

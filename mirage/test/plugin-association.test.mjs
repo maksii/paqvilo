@@ -436,15 +436,13 @@ test('1001 N:N related references reach a loopback step and a later refusal roll
     name: null,
   }));
   store.state.tables.tag = references.map((reference) => ({ tagid: reference.id }));
-  let refuse = false,
-    received = 0;
-  const server = createServer((request, response) => {
-    request.resume();
-    request.on('end', () => {
-      received++;
-      assert.equal(store.tableRows('edge').length, refuse ? 0 : 1001);
-      response.writeHead(refuse ? 500 : 200).end();
-    });
+  const deliveries = [];
+  let refuse = false;
+  const server = createServer(async (request, response) => {
+    const posted = await new Response(request).text();
+    // The hook gets every reference. A reader outside the write sees the committed rows, not the pending ones.
+    deliveries.push([posted.match(/70000000-0000-0000-0000-\d{12}/g).length, store.tableRows('edge').length]);
+    response.writeHead(refuse ? 500 : 200).end();
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(
@@ -511,7 +509,10 @@ test('1001 N:N related references reach a loopback step and a later refusal roll
   );
   assert.equal(store.tableRows('edge').length, 1001);
   assert.deepEqual(seen, [1001, 1001]);
-  assert.equal(received, 2);
+  assert.deepEqual(deliveries, [
+    [1001, 0],
+    [1001, 1001],
+  ]);
 });
 
 test('HTTP and SDK association handlers roll back arbitrary trusted-handler mutations with the rejected request', async (t) => {

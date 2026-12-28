@@ -65,10 +65,10 @@ const RUNTIME_MODULES = [
   'mirage/lib/organization-host',
 ];
 // The toolkit modules (lense/ and mirage/ source files) a process may load to import lense/config.mjs and resolve
-// catalogue settings. It counts module files, not time: 37 on the day of writing (the configuration reader, the settings
+// catalogue settings. It counts module files, not time: 62 on the day of writing (the configuration reader, the settings
 // table and one validation module per setting), against 217 while the same import registered the parsers by loading the
 // provider runtimes. The headroom allows new settings modules; a runtime graph is several times larger.
-const CONFIG_MODULE_BOUND = 60;
+const CONFIG_MODULE_BOUND = 80;
 
 // The Markdown files under `folder` (relative to `root`). Installed packages (node_modules, whose paqvilo entry links
 // back to this checkout), dot folders (.paqvilo, .git, .vscode: local state other tests create and remove) and links
@@ -172,6 +172,9 @@ const CONTRACT_SAMPLES = [
   { providers: { messaging: { queue: { kind: 'smtp' } } } },
   { providers: { messaging: { queue: { kind: 'local-queue', retry: { maxAttempts: 0 } } } } },
   { providers: { messaging: {} } },
+  { providers: { azureEndpoints: true } },
+  { providers: { azureEndpoints: { key: 'development', storage: { account: 'contosofiles' }, serviceBus: false } } },
+  { providers: { azureEndpoints: { storage: { host: '0.0.0.0' } } } },
   { providers: { outbox: { retention: 10 } } },
   { providers: { outbox: { kind: 'pack:x-pack' } } },
   { providers: { outbox: { kind: 'smtp' } } },
@@ -427,7 +430,7 @@ test('mirage status and stop read a catalogue whose site sets contract settings 
   assert.equal(refused.code, 1);
   assert.equal(
     JSON.parse(refused.stdout).error.message,
-    "Unknown sites.invented.mirage.connections.x_conn key 'password'",
+    "paqvilo.config.yml: Unknown sites.invented.mirage.connections.x_conn key 'password'; expected connector, provider, principal, settings",
   );
   assert.deepEqual(runtimes(refused.modules), []);
 });

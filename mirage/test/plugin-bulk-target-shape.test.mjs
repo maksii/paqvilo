@@ -109,8 +109,9 @@ test('CreateMultiple Targets at 20 and 40 carry the platform stamps without vers
       ['Create', [10, 20, 40]],
     ]),
   );
+  // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, create and update succeeded with @odata.type, create.untyped and update.untyped returned 400 0x80048d19.
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-    Targets: [{ x_name: 'One' }],
+    Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'One' }],
   });
   assert.equal(response.status, 200, await response.text());
   await f.backend.settle();
@@ -204,7 +205,9 @@ public sealed class Create40:IPlugin{public void Execute(IServiceProvider s){}}}
       overrides: Object.fromEntries(steps.map((s) => [`plugin-step:${s.id}`, { mode: 'clr' }])),
     });
     const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-      Targets: [{ x_name: 'One', x_flag: true, x_when: '2026-10-30T14:55:48Z' }],
+      Targets: [
+        { '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'One', x_flag: true, x_when: '2026-10-30T14:55:48Z' },
+      ],
     });
     assert.equal(response.status, 200, await response.text());
   },
@@ -219,7 +222,7 @@ test('UpdateMultiple Targets and the bridged Update Targets carry the table prim
     ]),
   );
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-    Targets: [{ x_itemid: id, x_name: 'Changed' }],
+    Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: id, x_name: 'Changed' }],
   });
   assert.equal(response.status, 204, await response.text());
   await f.backend.settle();

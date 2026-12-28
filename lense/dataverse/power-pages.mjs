@@ -2,9 +2,13 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
 import { pacExecutable } from './connection.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const execute = promisify(execFile);
+// What starts PAC: `run` replaces the process, for a test.
+const PAC_OPTIONS = ['environment', 'executable', 'timeout', 'run'];
+const SITE_OPTIONS = [...PAC_OPTIONS, 'id'];
 const ACCEPTED_EXECUTABLES = new Set(['pac', 'pac.exe', 'pac.launcher.exe']);
 const guid = (value) => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 function environmentArgument(value) {
@@ -169,6 +173,7 @@ function dataModelName(value) {
 export async function readPowerPagesSites(
   options = requiredArgument('readPowerPagesSites({ environment })', 'an options object with the environment'),
 ) {
+  assertKnownOptions('readPowerPagesSites(options)', options, PAC_OPTIONS);
   const data = jsonResponse(await command('get-websites', [], options)),
     rows = Array.isArray(data) ? data : data.value;
   if (!Array.isArray(rows)) throw new Error('Power Pages management inventory is not a collection.');
@@ -184,6 +189,7 @@ export async function readPowerPagesSite(
     'an options object with the management site id',
   ),
 ) {
+  assertKnownOptions('readPowerPagesSite(options)', options, SITE_OPTIONS);
   if (!guid(options.id)) throw new Error('Power Pages management requires an explicit management site GUID.');
   const data = jsonResponse(await command('get-website-by-id', ['--id', options.id], options));
   let rows;
@@ -204,6 +210,7 @@ export async function setPowerPagesSiteVisibility(
     'an options object with the management site id and visibility',
   ),
 ) {
+  assertKnownOptions('setPowerPagesSiteVisibility(options)', options, [...SITE_OPTIONS, 'visibility']);
   if (!guid(options.id) || !['private', 'public'].includes(options.visibility))
     throw new Error('Power Pages visibility requires an explicit management GUID and private/public value.');
   try {
@@ -357,6 +364,7 @@ export async function readPowerPagesEdge(
     'an options object with the management site id',
   ),
 ) {
+  assertKnownOptions('readPowerPagesEdge(options)', options, SITE_OPTIONS);
   const site = await readPowerPagesSite(options);
   const args = ['--id', site.id];
   const read =

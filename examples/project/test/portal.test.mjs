@@ -25,7 +25,6 @@ test('account demo renders source metadata, enforces sign-in and supports relate
     observed: {
       sdkMessages,
       codeComponents: { [component]: 'exa_ExamplePages.ExampleAccountFields' },
-      evidence: 'Sample PCF tag and solution manifest',
     },
     dataPacks: [{ module }],
     initial: store.snapshot(),

@@ -12,6 +12,7 @@ import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, drainFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 
 /**
  * Hang guard only: runAcceptance's `timeout` for a run whose test asserts no deadline. The runner's 15 s default is a
@@ -57,6 +58,18 @@ export function appsOrigin(sim, origin) {
 /** The origins an app's own requests may use: the portal origin, where a navigation starts, and the apps origin. */
 export function appOrigins(sim, origin) {
   return sim.appsUrl ? [origin, new URL(sim.appsUrl).origin] : [origin];
+}
+
+/** A fresh admin page per test. Drain coverage before sharedBrowser closes its context. */
+export function sharedAdminBrowser() {
+  const browser = sharedBrowser({ headless: true });
+  return async (t, origin, options) => {
+    let stop;
+    ownedFixture(t).add(() => stop?.());
+    const page = await browser.page(t, options);
+    stop = await captureBrowserUiCoverage(page, origin);
+    return page;
+  };
 }
 
 const MODULE_BASE = 'http://served.invalid';
@@ -114,6 +127,19 @@ export async function loopbackServer(t, handler) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(() => closeServer(server));
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
+}
+
+/**
+ * Answers the /__sim/api/ reads runAcceptance makes of a local runtime with a fixed local-mode state, for a fixture
+ * server that stands in for Mirage; true when it answered.
+ */
+export function answerAcceptanceStateStub(pathname, res) {
+  if (!pathname.startsWith('/__sim/api/')) return false;
+  const local = { mode: 'local', pageMode: 'local', endpoints: [] },
+    fingerprints = { sourceFingerprint: 'fixture', implementationFingerprint: 'fixture' };
+  const body = pathname.endsWith('/state') ? { config: local, status: fingerprints } : {};
+  res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  return true;
 }
 
 // Modules of the admin app that live in mirage/lib instead of mirage/admin.
@@ -178,6 +204,22 @@ export async function openPortalPage(page, url, options) {
   await readyHandlersRan(page);
   return response;
 }
+
+/** Loads the page again for a visitor who is not signed in and holds the rights of the signed-in contact. */
+export async function reloadAsVisitor(page, app) {
+  await app.store.transact(() => {
+    for (const permission of app.store.state.permissions) permission.roles.push('Anonymous Users');
+  });
+  await page.context().clearCookies();
+  await page.reload();
+}
+
+/** Takes the right to delete off every permission. */
+export const takeDeleteOff = (app) =>
+  app.store.transact(() => {
+    for (const permission of app.store.state.permissions)
+      permission.operations = permission.operations?.filter((operation) => operation !== 'delete');
+  });
 
 /** Waits until the ready handlers the page's scripts have registered so far have run (see `openPortalPage`). */
 export async function readyHandlersRan(page) {
@@ -282,12 +324,11 @@ export async function observedPage(origin, own) {
 }
 
 /**
- * The permissions, settings and simulator of an invented account-list site: the Member contact reads accounts, which the
- * list shows by name. A caller spreads it into its initial state beside its own mappings and tables.
+ * The Member contact can read accounts by default. A list can override the granted operations and displayed fields.
  */
-export function accountListAccess(contact) {
+export function accountListAccess(contact, { operations = ['read'], fields = [{ name: 'name', label: 'Name' }] } = {}) {
   return {
-    permissions: [{ id: 'account', entity: 'account', scope: 'global', roles: ['Member'], operations: ['read'] }],
+    permissions: [{ id: 'account', entity: 'account', scope: 'global', roles: ['Member'], operations }],
     settings: { permissionMode: 'enforce' },
     simulator: {
       mode: 'local',
@@ -296,7 +337,7 @@ export function accountListAccess(contact) {
       live: { origin: null },
       endpoints: [],
       componentSchemas: {
-        Accounts: { entity: 'account', fields: [{ name: 'name', label: 'Name' }] },
+        Accounts: { entity: 'account', fields },
       },
     },
   };
@@ -306,23 +347,58 @@ export function accountListAccess(contact) {
  * A simulator over `initial`, whose state file lives in `dir`, and a page in a fresh context signed in as the Member
  * `contact`. The simulator and the context close with the test; `errors` collects the page's errors.
  */
-export async function signedInSimulatorPage(t, browser, { dir, initial, contact, identityProvider }) {
+export async function signedInSimulatorPage(
+  t,
+  browser,
+  { dir, initial, contact, identityProvider, contextOptions, compat },
+) {
   const app = await createSimulator({
     sourceDir: dir,
     stateFile: path.join(dir, 'state.json'),
     initial,
     watch: false,
     ...(identityProvider ? { identityProvider } : {}),
+    ...(compat ? { compat } : {}),
   });
   let context;
   ownedFixture(t).add(() => context?.close());
   ownedFixture(t).add(() => app.close());
-  context = await browser.newContext();
+  context = await browser.newContext(contextOptions);
   if (contact) await signInContext(context, app, contact, { roles: ['Member'] });
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { app, page, errors };
+}
+
+/**
+ * A simulator over the portal sources in `root` and the state `state` (written to root/state.json), with `options`, and
+ * a page of its own browser. The simulator and the browser close with the test; `errors` collects the page's errors.
+ */
+export async function statefulSimulatorPage(t, { root, state, ...options }) {
+  const stateFile = path.join(root, 'state.json');
+  await fs.writeFile(stateFile, JSON.stringify(state));
+  const app = await createSimulator({ sourceDir: root, stateFile, watch: false, ...options });
+  ownedFixture(t).add(() => app.close());
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  return { app, page, errors };
+}
+
+/** Click `selector` for a native postback and wait for the new document: its response alone does not replace it. */
+export async function postBack(page, selector) {
+  const posted = page.waitForResponse(
+    (response) => response.request().isNavigationRequest() && response.request().method() === 'POST',
+  );
+  const committed = page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame());
+  await page.locator(selector).click();
+  const response = await posted;
+  await committed;
+  await page.waitForLoadState('domcontentloaded');
+  return response;
 }
 
 /** The port in a DevToolsActivePort file once Chromium has written both of its lines, otherwise null. */
@@ -368,7 +444,8 @@ export function devToolsActivePort(profile) {
 
 /**
  * A second debugging client of the browser at `cdpUrl` that resumes every target the moment it is attached, as the
- * toolkit's own client does. Its page sessions run ahead of any guard the caller attaches later. `close()` ends the socket.
+ * toolkit's own client does. On browsers with a shared pause, this can resume pages before the caller's guard.
+ * `close()` ends the socket.
  */
 export async function openResumingClient(cdpUrl) {
   const { webSocketDebuggerUrl } = await (await fetch(new URL('/json/version', cdpUrl))).json();

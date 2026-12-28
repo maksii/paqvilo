@@ -2,6 +2,7 @@ import { DataError } from './data-error.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { sdkValueToRecord as sdkRecordValue } from './local-organization-service.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { fiscalGroupLabel } from './fiscal-calendar.mjs';
 import { CRM_FUNCTIONS, nullMessage } from './dataverse-conditions.mjs';
 const sdkValueToRecord = (value) => {
   const decoded = sdkRecordValue(value);
@@ -101,7 +102,10 @@ function sdkCondition(c) {
   // CRM_FUNCTIONS.Contains), as a FetchXML or Web API query does.
   if (['Contains', 'DoesNotContain'].includes(c.operatorName)) {
     const { status, code, innerCode, message } = CRM_FUNCTIONS.Contains.rejection;
-    throw new DataError(message.replace('Contains', c.operatorName), status, code, { innerCode });
+    // DoesNotContain with a value answers without the reason (live 2026-12-22, a plug-in QueryExpression).
+    const text =
+      c.operatorName === 'DoesNotContain' && c.values?.length ? 'Unknown Condition Operator: DoesNotContain' : null;
+    throw new DataError(text ?? message.replace('Contains', c.operatorName), status, code, { innerCode });
   }
   const ops = sdkConditionOperators();
   const op = ops[c.operatorName];
@@ -300,27 +304,37 @@ export function prepareFetchForSdk(xml, store) {
   return { xml: hiddenId ? serialize(root) : xml, hiddenId, idColumn: mapping.idColumn };
 }
 
+const COUNTS = new Set(['count', 'countcolumn']);
+// The value of an aliased column and its text, where the query itself decides them.
+function sdkAliasedValue(store, logical, attribute, { value, spec, convert }) {
+  // The count of a column the caller reads masked is the text of its mask (recorded 2026-12-24, two runs).
+  if (COUNTS.has(spec?.aggregate) && typeof value === 'string') return { typed: value };
+  if (COUNTS.has(spec?.aggregate)) {
+    const typed = Number(isExactNumeric(value) ? value.value : value);
+    if (!Number.isInteger(typed) || typed < 0 || typed > 2147483647)
+      fail('SDK Fetch aggregate count exceeds Int32 bounds.');
+    return { typed, text: String(typed) };
+  }
+  // The part of the date a query grouped by: an Int32 (Learn, "Aggregate data using FetchXML"), a fiscal period the text
+  // of its year and number; a fiscal period and a fiscal year are named as on the Web API.
+  if (spec?.dategrouping)
+    return {
+      typed: value,
+      text: fiscalGroupLabel(store, spec.dategrouping, value),
+    };
+  const converted = convert(store, logical, { [attribute]: value }, { allColumns: true });
+  return { typed: converted.attributes[attribute], text: converted.formattedValues?.[attribute] };
+}
+
 function applySdkAliasedValue(result, store, logical, attribute, { key, value, spec, convert }) {
   if (value == null) {
     delete result.attributes[key];
     return;
   }
-  let typed;
-  if (['count', 'countcolumn'].includes(spec?.aggregate)) {
-    typed = Number(isExactNumeric(value) ? value.value : value);
-    if (!Number.isInteger(typed) || typed < 0 || typed > 2147483647)
-      fail('SDK Fetch aggregate count exceeds Int32 bounds.');
-  } else {
-    const converted = convert(store, logical, { [attribute]: value }, { allColumns: true });
-    typed = converted.attributes[attribute];
-    if (converted.formattedValues?.[attribute] !== undefined) {
-      result.formattedValues ??= {};
-      result.formattedValues[key] = converted.formattedValues[attribute];
-    }
-  }
-  if (['count', 'countcolumn'].includes(spec?.aggregate)) {
+  const { typed, text } = sdkAliasedValue(store, logical, attribute, { value, spec, convert });
+  if (text !== undefined) {
     result.formattedValues ??= {};
-    result.formattedValues[key] = String(typed);
+    result.formattedValues[key] = text;
   }
   result.attributes[key] = {
     $type: 'AliasedValue',

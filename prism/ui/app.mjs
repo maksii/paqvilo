@@ -2,11 +2,20 @@
 // page lives in views/; this module owns the state they share.
 import { prismApi, prismHost } from './adapters/prism-host.mjs';
 import { featuredTool } from './tools/catalogue.mjs';
-import { ENVIRONMENT_LABELS } from './tools/connection-shape.mjs';
+import { ENVIRONMENT_LABELS, toolConnection } from './tools/connection-shape.mjs';
 import { mountOriginalTool } from './tools/original-tool.mjs';
 import { h } from './tools/dom.mjs';
 import { loadRefractKit } from './tools/kit.mjs';
-import { button, closePopover, envChip, fill, icon, popover, statusPill } from './tools/components.mjs';
+import {
+  button,
+  closePopover,
+  envChip,
+  fill,
+  icon,
+  popover,
+  refreshStatusAges,
+  statusPill,
+} from './tools/components.mjs';
 import { homeView } from './views/home.mjs';
 import { toolsView } from './views/tools.mjs';
 import { connectionsView } from './views/connections.mjs';
@@ -79,9 +88,27 @@ function ask({ title, body = '', details = [], confirm: label = 'Continue', dang
   $('confirm-body').textContent = body;
   fill(
     $('confirm-details'),
-    details.map(([term, value]) =>
-      h('div', { class: 'prism-kv-row' }, h('dt', { text: term }), h('dd', { text: value })),
-    ),
+    details.map(([term, value]) => {
+      const link = term === 'Licence' && URL.canParse(value) && new URL(value).protocol === 'https:';
+      return h(
+        'div',
+        { class: 'prism-kv-row' },
+        h('dt', { text: term }),
+        link
+          ? h(
+              'dd',
+              {},
+              h('a', {
+                class: 'prism-link',
+                href: value,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+                text: `Read the licence on ${new URL(value).hostname}`,
+              }),
+            )
+          : h('dd', { text: value }),
+      );
+    }),
   );
   $('confirm-details').hidden = details.length === 0;
   const accept = $('confirm-accept');
@@ -116,7 +143,12 @@ function editor(title, body, { wide = true, onClose } = {}) {
     onClose?.();
   };
   return {
-    close: () => dialog.close(),
+    close: () => {
+      if (!controller.signal.aborted) dialog.close();
+    },
+    get active() {
+      return dialog.open && !controller.signal.aborted;
+    },
     dialog,
     signal: controller.signal,
     setTitle: (text) => ($('editor-title').textContent = text),
@@ -128,8 +160,18 @@ $('editor-close').addEventListener('click', () => $('editor').close());
 const api = (method, path, body) => state.request(method, path, body);
 const rpc = async (method, params = {}) => (await api('POST', '/api/refract/rpc', { method, params })).result;
 
+// An earlier poll must never overwrite a later save or refresh.
+let connectionSequence = 0;
+let appliedConnections = 0;
 async function loadConnections() {
-  state.connections = await api('GET', '/api/prism/connections');
+  const sequence = ++connectionSequence;
+  const connections = await api('GET', '/api/prism/connections');
+  if (sequence < appliedConnections) return state.connections;
+  appliedConnections = sequence;
+  const choices = connections.map(toolConnection);
+  const changed = JSON.stringify(choices) !== JSON.stringify(state.connections.map(toolConnection));
+  state.connections = connections;
+  if (changed) for (const tab of state.tabs) tab.controller?.syncConnections(choices);
   renderChrome();
   return state.connections;
 }
@@ -147,19 +189,28 @@ const installedPackage = (packageId) => state.installed.find((item) => sameId(it
 /** The default connection for new tools: the one the user chose, never a silent fallback. */
 const activeConnection = () => state.connections.find((item) => item.id === localStorage.getItem(ACTIVE_KEY)) ?? null;
 function setActive(id) {
-  if (id) localStorage.setItem(ACTIVE_KEY, id);
-  else localStorage.removeItem(ACTIVE_KEY);
+  // An empty value is an explicit choice to ask each time, including after a reload.
+  localStorage.setItem(ACTIVE_KEY, id ?? '');
   renderChrome();
+}
+function defaultFirstConnection(id) {
+  if (localStorage.getItem(ACTIVE_KEY) === null && !state.connections.some((item) => item.id !== id)) setActive(id);
+}
+
+function refreshDefault() {
+  renderChrome();
+  if (['home', 'connections'].includes(currentView())) void render();
 }
 
 // ---------------------------------------------------------------- chrome: navigation, connection chip, runtime
 function currentView() {
   const view = location.hash.slice(1);
+  if (view.startsWith('tools/')) return 'tools';
   return Object.hasOwn(VIEWS, view) ? view : 'home';
 }
 
 /** Connections to pick from; `askLabel` adds a first choice that picks none (Prism then asks each time). */
-function connectionList(onPick, { current, askLabel } = {}) {
+function connectionList(onPick, { current, askLabel, onManage } = {}) {
   const check = (selected) =>
     selected
       ? h('span', { class: 'prism-option-check', title: 'Current' }, icon('check'))
@@ -203,7 +254,18 @@ function connectionList(onPick, { current, askLabel } = {}) {
     options.length
       ? h('ul', { role: 'listbox', 'aria-label': 'Connections' }, ...options)
       : h('p', { class: 'prism-muted', text: 'No connections yet.' }),
-    h('a', { href: '#connections', class: 'prism-link', onclick: () => closePopover() }, 'Manage connections'),
+    h(
+      'a',
+      {
+        href: '#connections',
+        class: 'prism-link',
+        onclick: () => {
+          closePopover();
+          onManage?.();
+        },
+      },
+      'Manage connections',
+    ),
   );
 }
 
@@ -270,17 +332,36 @@ $('connection-chip').addEventListener('click', () => {
       { class: 'prism-popover-body' },
       h('strong', { text: 'Default connection for new tools' }),
       h('p', { class: 'prism-muted', text: 'Open tools keep their own connection; switch one from its tool bar.' }),
-      connectionList((item) => setActive(item?.id ?? null), {
-        current: activeConnection()?.id,
-        askLabel: 'None: ask when a tool opens',
-      }),
+      connectionList(
+        (item) => {
+          setActive(item?.id ?? null);
+          refreshDefault();
+        },
+        {
+          current: activeConnection()?.id,
+          askLabel: 'None: ask when a tool opens',
+        },
+      ),
     ),
     { label: 'Default connection', align: 'end', className: 'prism-popover-wide' },
   );
 });
 
+function focusReplacement(node, focused) {
+  const { focusKey } = focused.dataset;
+  if (focusKey)
+    return [...node.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey);
+  if (focused.id) return $(focused.id);
+  const key = focused.getAttribute('aria-label');
+  return [...node.querySelectorAll('button, a')].find((item) =>
+    key ? item.getAttribute('aria-label') === key : item.textContent === focused.textContent,
+  );
+}
+
 // Each render has a sequence number: a slow page that finishes after the user moved on is dropped.
 let renderSequence = 0;
+let renderedHealth;
+let renderedHash;
 async function render() {
   closePopover();
   const sequence = ++renderSequence;
@@ -293,44 +374,97 @@ async function render() {
   const content = $('content');
   try {
     const node = await RENDERERS[view](context);
-    if (sequence === renderSequence) fill(content, node);
+    if (sequence === renderSequence) {
+      const navigating = renderedHash !== location.hash;
+      const focused = !navigating && content.contains(document.activeElement) ? document.activeElement : null;
+      fill(content, node);
+      renderedHash = location.hash;
+      renderedHealth = healthKey();
+      if (navigating && location.hash.startsWith('#tools/')) {
+        const card = $(`featured-${location.hash.slice('#tools/'.length)}`);
+        card?.focus();
+        card?.scrollIntoView({ block: 'center' });
+      } else if (focused) {
+        (focusReplacement(node, focused) ?? $('main')).focus({ preventScroll: true });
+      }
+    }
   } catch (error) {
     if (sequence === renderSequence)
       fill(
         content,
-        h('div', { class: 'prism-callout', 'data-tone': 'bad' }, icon('alert'), h('span', { text: message(error) })),
+        h(
+          'div',
+          { class: 'prism-callout', 'data-tone': 'bad', role: 'alert' },
+          icon('alert'),
+          h('span', { text: message(error) }),
+          button('Retry', render, { onError: failed }),
+        ),
       );
   }
 }
-globalThis.addEventListener('hashchange', () => void render());
+document.querySelector('.skip-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  $('main').focus();
+});
 
 // Connection health and Mirage runtimes change on their own (sign-in, restarts); the visible page follows them.
 const healthKey = () =>
-  JSON.stringify(state.connections.map((item) => [item.id, item.health?.state, item.url, item.name]));
+  JSON.stringify([
+    state.connections.map((item) => [
+      item.id,
+      item.health?.state,
+      item.health?.message,
+      item.health?.checkedAt,
+      item.url,
+      item.name,
+      item.environment,
+      item.auth,
+      item.refract?.connectionId,
+    ]),
+    state.targets,
+    state.folders,
+  ]);
+let refreshing = false;
 async function refreshLive() {
-  if (state.stopped || document.hidden || !state.request) return;
+  if (refreshing || state.stopped || document.hidden || !state.request) return;
+  refreshing = true;
   try {
-    const before = healthKey();
-    await loadConnections();
+    const view = currentView();
+    const live = ['home', 'connections'].includes(view);
+    if (live) refreshStatusAges();
+    await Promise.all([loadConnections(), live && loadTargets()]);
     const quiet = !$('editor').open && !$('confirm').open && !document.querySelector('.prism-popover');
-    if (before !== healthKey() && ['home', 'connections'].includes(currentView()) && quiet) await render();
+    if (live && view === currentView() && quiet && renderedHealth !== healthKey()) await render();
   } catch {
     // The runtime watch reports a stopped Prism.
+  } finally {
+    refreshing = false;
   }
 }
 
-async function watchRuntime() {
+$('stopped').addEventListener('cancel', (event) => event.preventDefault());
+$('retry-runtime').addEventListener('click', () => void watchRuntime(true));
+async function watchRuntime(manual = false) {
+  if (manual) $('retry-result').textContent = 'Checking…';
   try {
-    const response = await fetch('/api/prism/status', { cache: 'no-store' });
-    // A restarted Prism does not know this page's cookie: the reloaded page says how to open it.
-    if (response.status === 401 || (response.ok && state.stopped)) location.reload();
-    else if (!response.ok) throw new Error(String(response.status));
+    const response = await fetch('/api/prism/status', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (response.status === 401) {
+      $('stopped-detail').textContent = 'Prism restarted. Open the link printed by paqvilo prism status to reconnect.';
+      throw new Error('New session');
+    }
+    if (!response.ok) throw new Error(String(response.status));
+    const status = await response.json();
+    if (!status.refract?.ready) throw new Error('Refract unavailable');
+    // A replacement session may already have set a new cookie in another tab.
+    if (state.stopped || status.csrf !== state.status.csrf) location.reload();
   } catch {
+    if (manual) $('retry-result').textContent = 'Still disconnected';
     if (state.stopped) return;
     state.stopped = true;
+    closePopover();
     $('runtime-dot').className = 'status-dot';
-    $('runtime-label').textContent = 'Prism stopped';
-    $('stopped').hidden = false;
+    $('runtime-label').textContent = 'Prism disconnected';
+    $('stopped').showModal();
   }
 }
 
@@ -362,17 +496,23 @@ const theme = (() => {
 function pickConnection(title) {
   return new Promise((resolve) => {
     let picked = null;
-    const remember = h('input', { type: 'checkbox', checked: true });
+    const remember = h('input', { type: 'checkbox', checked: localStorage.getItem(ACTIVE_KEY) !== '' });
     const dialog = editor(
       `Open ${title} on`,
       h(
         'div',
         { class: 'prism-form' },
-        connectionList((item) => {
-          picked = item;
-          if (remember.checked) setActive(item.id);
-          dialog.close();
-        }),
+        connectionList(
+          (item) => {
+            picked = item;
+            if (remember.checked) {
+              setActive(item.id);
+              refreshDefault();
+            }
+            dialog.close();
+          },
+          { onManage: () => dialog.close() },
+        ),
         h('label', { class: 'prism-check' }, remember, h('span', { text: 'Use it for new tools from now on' })),
       ),
       { wide: false, onClose: () => resolve(picked) },
@@ -418,8 +558,21 @@ async function connectionForNewTab(packageId, chosen) {
     location.hash = '#connections';
     return null;
   }
-  const connection = chosen ?? activeConnection() ?? (await pickConnection(featuredTool(packageId)?.name ?? packageId));
-  if (!connection || connection.health?.state === 'ready') return connection;
+  const picked = chosen ?? activeConnection() ?? (await pickConnection(featuredTool(packageId)?.name ?? packageId));
+  if (!picked) return null;
+  // Another page may have changed the connection since the picker opened.
+  const connection = (await loadConnections()).find((item) => item.id === picked.id);
+  if (
+    !connection ||
+    picked.url !== connection.url ||
+    picked.environment !== connection.environment ||
+    picked.refract?.connectionId !== connection.refract?.connectionId ||
+    picked.name !== connection.name
+  )
+    throw new Error('The selected connection changed. Review it in Connections and open the tool again.');
+  if (!connection.refract?.connectionId)
+    throw new Error('This connection has no Refract profile yet. Check it in Connections before opening a tool.');
+  if (connection.health?.state === 'ready') return connection;
   const go = await confirm({
     title: `${connection.name} is not connected`,
     body: `${connection.health?.message ?? 'Its last check did not succeed.'} Open the tool anyway?`,
@@ -428,12 +581,22 @@ async function connectionForNewTab(packageId, chosen) {
   return go ? connection : null;
 }
 
-async function openTool(packageId, { attach = null, connection: chosen = null } = {}) {
-  // An attached session keeps the connection it runs with; it never takes the default.
-  const connection = attach
-    ? (state.connections.find((item) => item.refract?.connectionId === attach.connectionId) ?? null)
-    : await connectionForNewTab(packageId, chosen);
-  if (!connection && !attach) return;
+// An attached session keeps the connection it runs with; it never takes the default.
+function attachedConnection({ connectionId }) {
+  if (!connectionId) return { id: 'none', name: 'No connection', environment: 'none' };
+  return (
+    state.connections.find((item) => item.refract?.connectionId === connectionId) ?? {
+      id: 'unknown',
+      name: 'Unknown connection',
+      environment: 'none',
+      refractConnectionId: connectionId,
+    }
+  );
+}
+
+async function openTool(packageId, { attach = null, connection: chosen = null, restoring = false } = {}) {
+  const connection = attach ? attachedConnection(attach) : await connectionForNewTab(packageId, chosen);
+  if (!connection) return;
   const tool = featuredTool(packageId);
   const id = crypto.randomUUID();
   const panel = h('div', {
@@ -442,20 +605,24 @@ async function openTool(packageId, { attach = null, connection: chosen = null } 
     id: `panel-${id}`,
     'aria-labelledby': `tab-${id}`,
   });
-  const none = { id: 'none', name: 'No connection', environment: 'none' };
   const tab = {
     id,
     packageId,
-    connection: connection ?? none,
+    ordinal:
+      1 + Math.max(0, ...state.tabs.filter((item) => sameId(item.packageId, packageId)).map((item) => item.ordinal)),
+    connection,
     panel,
+    start: new AbortController(),
     controller: null,
     title: tool?.name ?? packageId,
   };
   state.tabs.push(tab);
   $('workbench-panels').append(panel);
   selectTab(id);
-  if (currentView() !== 'workbench') location.hash = '#workbench';
+  if (!restoring && currentView() !== 'workbench') location.hash = '#workbench';
   const host = prismHost({
+    attach,
+    methods: state.status.methods,
     request: state.request,
     kit: state.kit,
     ui: {
@@ -463,7 +630,7 @@ async function openTool(packageId, { attach = null, connection: chosen = null } 
       confirm,
       sessionOpened: (snapshot) => openTool(snapshot.session.packageId, { attach: snapshot.session }),
     },
-    connections: () => state.connections,
+    connections: ({ refresh } = {}) => (refresh ? loadConnections() : state.connections),
     getConnection: () => (tab.connection.id === 'none' ? null : tab.connection),
     onConnectionChange: () => () => {},
     theme,
@@ -474,6 +641,7 @@ async function openTool(packageId, { attach = null, connection: chosen = null } 
       packageId,
       title: tab.title,
       attach,
+      signal: tab.start.signal,
       chooseConnection: chooseConnectionFor,
       onConnectionChanged: (next) => {
         tab.connection = next;
@@ -485,22 +653,38 @@ async function openTool(packageId, { attach = null, connection: chosen = null } 
       ],
     });
     // The tab was closed while the tool was starting: end the session that just opened.
-    if (!state.tabs.includes(tab)) await tab.controller.close({ force: true });
-    void loadInstalled();
+    if (!state.tabs.includes(tab)) {
+      try {
+        await tab.controller.close({ force: true });
+      } finally {
+        tab.controller.destroy();
+      }
+    } else tab.controller.syncConnections(state.connections.map(toolConnection));
+    void loadInstalled().catch(failed);
+    return state.tabs.includes(tab) && tab.controller.ready;
   } catch (error) {
-    if (error?.code === 'declined') return removeTab(tab);
-    failed(error);
+    if (state.tabs.includes(tab)) removeTab(tab);
+    if (error?.code !== 'declined' && error?.name !== 'AbortError') failed(error);
   }
+}
+
+function tabTitle(tab) {
+  const numbered = tab.ordinal > 1 || state.tabs.some((item) => item !== tab && sameId(item.packageId, tab.packageId));
+  return numbered ? `${tab.ordinal} · ${tab.title}` : tab.title;
 }
 
 function renderTabs() {
   renderChrome();
+  const tabs = $('workbench-tabs');
+  const focused = tabs.contains(document.activeElement);
+  tabs.setAttribute('role', state.tabs.length ? 'tablist' : 'group');
   // The tab names its connection only when open tools use different ones.
   const mixed = new Set(state.tabs.map((tab) => tab.connection.id)).size > 1;
   fill(
-    $('workbench-tabs'),
+    tabs,
     state.tabs.map((tab) => {
       const selected = tab.id === state.selectedTab;
+      const title = tabTitle(tab);
       return h(
         'div',
         { class: 'prism-tab', 'data-selected': String(selected), 'data-environment': tab.connection.environment },
@@ -513,21 +697,29 @@ function renderTabs() {
             id: `tab-${tab.id}`,
             tabindex: selected ? 0 : -1,
             'aria-selected': String(selected),
+            'aria-label': `${title} · ${tab.connection.name}`,
             'aria-controls': `panel-${tab.id}`,
-            title: `${tab.title} · ${tab.connection.name}`,
-            onclick: () => selectTab(tab.id),
+            title: `${title} · ${tab.connection.name}`,
+            onclick: () => selectTab(tab.id, true),
             onkeydown: (event) => {
               const index = state.tabs.indexOf(tab);
               if (event.key === 'ArrowRight') selectTab(state.tabs[(index + 1) % state.tabs.length].id, true);
               else if (event.key === 'ArrowLeft')
                 selectTab(state.tabs[(index - 1 + state.tabs.length) % state.tabs.length].id, true);
+              else if (event.key === 'Home') selectTab(state.tabs[0].id, true);
+              else if (event.key === 'End') selectTab(state.tabs.at(-1).id, true);
               else if (event.key === 'Delete') void closeTab(tab).catch(failed);
               else return;
               event.preventDefault();
             },
             onauxclick: (event) => event.button === 1 && void closeTab(tab).catch(failed),
           },
-          h('span', { class: 'prism-tab-label', text: tab.title }),
+          h(
+            'span',
+            { class: 'prism-tab-label' },
+            title !== tab.title ? h('span', { class: 'prism-tab-number', text: `${tab.ordinal} · ` }) : null,
+            h('span', { class: 'prism-tab-name', text: tab.title }),
+          ),
           mixed ? h('span', { class: 'prism-tab-connection', text: tab.connection.name }) : null,
         ),
         h(
@@ -535,8 +727,8 @@ function renderTabs() {
           {
             type: 'button',
             class: 'prism-tab-close',
-            'aria-label': `Close ${tab.title}`,
-            title: `Close ${tab.title}`,
+            'aria-label': `Close ${title}`,
+            title: `Close ${title}`,
             onclick: () => void closeTab(tab).catch(failed),
           },
           icon('x', { size: 14 }),
@@ -545,6 +737,9 @@ function renderTabs() {
     }),
     openToolButton(),
   );
+  const selected = tabs.querySelector('[aria-selected=true]') ?? tabs.querySelector('.prism-tab-add');
+  if (focused) selected.focus();
+  (selected.closest('.prism-tab') ?? selected).scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function openToolButton() {
@@ -560,7 +755,12 @@ function openToolButton() {
     icon('plus'),
   );
   trigger.addEventListener('click', async () => {
-    await loadInstalled().catch(() => {});
+    try {
+      await loadInstalled();
+    } catch (error) {
+      return failed(error);
+    }
+    if (!trigger.isConnected || currentView() !== 'workbench') return;
     popover(
       trigger,
       h(
@@ -584,6 +784,7 @@ function openToolButton() {
                     {
                       variant: 'quiet',
                       iconName: 'window',
+                      onError: failed,
                     },
                   ),
                 ),
@@ -607,6 +808,16 @@ function selectTab(id, focus = false) {
 }
 
 async function closeTab(tab, { force = false } = {}) {
+  if (
+    force &&
+    !(await confirm({
+      title: `Force close ${tabTitle(tab)}?`,
+      body: `This ends the tool session on ${tab.connection.name}. Unsaved changes in the tool will be lost.`,
+      confirm: 'Force close',
+      danger: true,
+    }))
+  )
+    return;
   if (tab.controller) {
     const closed = await tab.controller.close({ force });
     if (!closed)
@@ -619,17 +830,20 @@ async function closeTab(tab, { force = false } = {}) {
 }
 
 function removeTab(tab) {
+  tab.start.abort();
   tab.controller?.destroy();
   tab.panel.remove();
-  state.tabs = state.tabs.filter((item) => item !== tab);
-  if (state.selectedTab === tab.id) state.selectedTab = state.tabs.at(-1)?.id ?? null;
+  const index = state.tabs.indexOf(tab);
+  if (index < 0) return;
+  state.tabs.splice(index, 1);
+  if (state.selectedTab === tab.id) state.selectedTab = (state.tabs[index] ?? state.tabs.at(-1))?.id ?? null;
   if (state.selectedTab) selectTab(state.selectedTab);
   else void renderWorkbench();
 }
 
-/** Closes the tabs of a package whose sessions Refract ended (after its approval was revoked). */
-function closeTabsOf(packageId) {
-  for (const tab of state.tabs.filter((item) => sameId(item.packageId, packageId))) removeTab(tab);
+/** Other versions of the same package may still be running. */
+function closeTabsOf(sessionIds) {
+  for (const tab of state.tabs.filter((item) => sessionIds.includes(item.controller?.sessionId))) removeTab(tab);
 }
 
 async function renderWorkbench() {
@@ -637,7 +851,7 @@ async function renderWorkbench() {
   const empty = $('workbench-empty');
   empty.hidden = state.tabs.length > 0;
   if (state.tabs.length) return;
-  await loadInstalled().catch(() => {});
+  await loadInstalled().catch(failed);
   fill(
     empty,
     icon('window', { size: 40 }),
@@ -669,11 +883,15 @@ async function renderWorkbench() {
 
 // Tools keep running in Refract when this page reloads; they come back as tabs.
 async function restoreSessions() {
-  const running = (await rpc('refract/sessions/list').catch(() => [])).filter(
-    (session) => session.status === 'running',
+  // A starting session may be waiting for a dialog answer. Reattach to restart dialog polling.
+  const running = (await rpc('refract/sessions/list')).filter((session) =>
+    ['starting', 'running'].includes(session.status),
   );
-  for (const session of running) await openTool(session.packageId, { attach: session });
-  if (running.length)
+  let reopened = 0;
+  for (const session of running)
+    if (await openTool(session.packageId, { attach: session, restoring: true })) reopened++;
+  if (reopened && currentView() === 'home') await render();
+  if (reopened && reopened === running.length)
     notify({ title: `Reopened ${running.length} running tool${running.length === 1 ? '' : 's'}.`, type: 'success' });
 }
 
@@ -695,6 +913,7 @@ const context = {
   installedPackage,
   activeConnection,
   setActive,
+  defaultFirstConnection,
   theme: {
     set: (value) => {
       localStorage.setItem(THEME_KEY, value);
@@ -716,7 +935,7 @@ async function start() {
   for (;;) {
     const response = await fetch('/api/prism/status', { cache: 'no-store' });
     state.status = await response.json();
-    if (response.status === 401) throw new Error(state.status.message);
+    if (!response.ok) throw new Error(state.status.message ?? `Prism answered HTTP ${response.status}.`);
     if (state.status.refract?.ready) break;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -728,21 +947,35 @@ async function start() {
     throw new Error('The Refract build has no renderer kit (wwwroot). Publish Refract again.');
   state.kit = await loadRefractKit(new URL('/kit/', location.origin));
   await loadConnections();
-  if (!activeConnection() && state.connections.length === 1) setActive(state.connections[0].id);
+  if (state.connections.length === 1) defaultFirstConnection(state.connections[0].id);
+  globalThis.addEventListener('hashchange', () => void render());
+  globalThis.addEventListener('storage', (event) => {
+    if (event.key === ACTIVE_KEY || event.key === null) refreshDefault();
+  });
   await render();
   setInterval(() => void refreshLive(), 4_000);
   setInterval(() => void watchRuntime(), 10_000);
   globalThis.addEventListener('focus', () => void refreshLive());
   // Last: a tool that left a dialog open comes back only when the person answers it.
-  await restoreSessions();
+  await restoreSessions().catch(failed);
 }
 
 try {
   await start();
 } catch (error) {
+  $('runtime-dot').className = 'status-dot error';
   $('runtime-label').textContent = 'Prism could not start';
+  $('runtime-detail').textContent = '';
+  $('navigation').inert = true;
+  $('connection-chip').disabled = true;
   fill(
     $('content'),
-    h('div', { class: 'prism-callout', 'data-tone': 'bad' }, icon('alert'), h('span', { text: message(error) })),
+    h(
+      'div',
+      { class: 'prism-callout', 'data-tone': 'bad', role: 'alert' },
+      icon('alert'),
+      h('span', { text: `Prism could not start. ${message(error)}` }),
+      button('Retry', () => location.reload()),
+    ),
   );
 }

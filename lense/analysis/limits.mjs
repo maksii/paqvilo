@@ -4,10 +4,11 @@
 /** Default ceilings, shared by all roots of one analysis. */
 export const ANALYSIS_LIMITS = Object.freeze({
   roots: 128,
-  files: 10000,
-  directories: 10000,
+  files: 50000,
+  directories: 50000,
   entries: 100000,
   fileBytes: 2 * 1024 * 1024,
+  archiveBytes: 2 * 1024 * 1024,
   totalBytes: 64 * 1024 * 1024,
 });
 
@@ -20,7 +21,8 @@ export const ANALYSIS_LIMIT_MAXIMUMS = Object.freeze({
   files: 500000,
   directories: 500000,
   entries: 5000000,
-  fileBytes: 16 * 1024 * 1024,
+  fileBytes: 64 * 1024 * 1024,
+  archiveBytes: 128 * 1024 * 1024,
   totalBytes: 1024 * 1024 * 1024,
 });
 
@@ -70,6 +72,7 @@ export const LIMIT_REASONS = Object.freeze({
   'directory-limit': 'directories',
   'entry-count-limit': 'entries',
   'file-size-limit': 'fileBytes',
+  'archive-size-limit': 'archiveBytes',
   'total-size-limit': 'totalBytes',
   'root-count-limit': 'roots',
 });

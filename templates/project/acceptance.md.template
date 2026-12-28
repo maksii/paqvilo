@@ -105,6 +105,34 @@ acceptanceTest(site, 'invented content, authenticated data and anonymous denial'
 });
 ```
 
+A flow whose page script changes the URL of a quick-view frame while it loads needs
+`allowQuickViewReloads: true`: the abandoned load then passes only when the same control
+completes in the same frame, and the flow lists it in `quickViewReplacements`.
+
+A test that drives the page with its own Playwright script applies the same rules with
+`observeContext` instead of `runAcceptance`:
+
+```js
+import { observeContext } from 'paqvilo/mirage/acceptance';
+
+const observation = await observeContext(context, { origin, busySelectors: ['.loading-indicator'] });
+try {
+  const page = await context.newPage();
+  await observation.ready();
+  await page.goto(origin + '/orders');
+  assert.ok((await observation.settle()).settled, 'the page must finish its work');
+  const report = await observation.result();
+  assert.ok(report.passed, JSON.stringify(report, null, 2));
+} finally {
+  await observation.close();
+}
+```
+
+A runner of your own can use the guards of the toolkit: `assertLocalRuntime(state, origin)`
+before it trusts a runtime, `assertReportOutput(file, { sourceRoots, inputFiles })` before it
+writes a report, and `runBoundedStage({ command, args, timeoutMs })` to run a stage that ends
+with its browsers at the time limit. The public API page of the toolkit describes them.
+
 Hermetic browser tests must reject unexpected external requests, including exported
 scripts, styles, images, frames and fetches. `confinePortalPages` is useful for local
 navigation but is not a promise that every authored asset stays offline. Keep live

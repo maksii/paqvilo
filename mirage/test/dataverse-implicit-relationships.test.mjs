@@ -1,3 +1,4 @@
+// @test-kind unproven: Local metadata models; assertions with captured native proof declare their own scoped kind.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { implicitRelationships } from '../lib/dataverse-implicit-relationships.mjs';
@@ -62,12 +63,26 @@ test('an explicit source SchemaName suppresses its inferred template without ded
   );
 });
 
-test('unproven table categories do not inherit the ordinary custom user-owned profile', () => {
+// @test-kind observation: Dataverse Web API v9.2 OneToManyRelationships of an unmanaged organization-owned custom table captured 2026-12-17 (private evidence dec17-metadata) list the seven platform back-references; that table reports IsDuplicateDetectionEnabled false and has no duplicate-record relationships, while the user-owned table with it true has both.
+test('organization-owned custom tables get the platform back-references; duplicate detection support decides the duplicate records', () => {
+  const owned = implicitRelationships({ ...source(), ownership: 'org', ownershipType: 'OrganizationOwned' });
+  assert.equal(owned.length, 10);
+  const unsupported = implicitRelationships({
+    ...source(),
+    m: { dataverseMetadata: { IsDuplicateDetectionEnabled: { Value: false } } },
+  });
+  assert.deepEqual(
+    unsupported.filter((relationship) => relationship.referencingEntity === 'duplicaterecord'),
+    [],
+  );
+  assert.equal(unsupported.length, 8);
+});
+
+test('unproven table categories do not inherit the ordinary custom profile', () => {
   for (const change of [
     { s: null },
     { def: {} },
     { logical: 'account' },
-    { ownership: 'org', ownershipType: 'OrganizationOwned' },
     { isVirtual: true },
     { s: { tableType: 'Virtual' } },
     { s: { tableType: 'Elastic' } },

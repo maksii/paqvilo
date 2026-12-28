@@ -809,6 +809,32 @@ test('UserInfo problems are warnings and sign-in continues: unreachable, unautho
   });
 });
 
+// @test-kind contract: mirage/docs/sim-administration.md: a finding quotes only so much of what a request gives, and the requests that repeat it are one entry
+test('a sign-in finding quotes what the request gives in short, in one entry for all requests', async (t) => {
+  const site = await portal(t, CODE_PROVIDER);
+  const long = 'n'.repeat(2000);
+  const many = Array.from({ length: 20 }, (_, index) => `p${index}=1`).join('&');
+  for (let ask = 0; ask < 3; ask++) await site.startSignIn(`&prompt=${long}&${long}${ask}=1&${many}`);
+  const token = /value="([^"]+)"/.exec(await (await site.request('/_layout/tokenhtml')).text())[1];
+  for (let ask = 0; ask < 2; ask++)
+    await site.request(
+      '/Account/Login/ExternalLogin?returnUrl=%2F',
+      formBody({ __RequestVerificationToken: token, provider: `${long}${ask}` }),
+    );
+  const { diagnostics } = await (await site.request('/__sim/api/diagnostics')).json();
+  const entries = (code) => diagnostics.filter((finding) => finding.code === code);
+  const [ignored, ...more] = entries('EXTERNAL_LOGIN_PARAMETER_IGNORED');
+  assert.deepEqual([more.length, ignored.count], [0, 3]);
+  const cut = `${'n'.repeat(100)}… [cut, `;
+  assert.ok(
+    ignored.message.startsWith(`ExternalLogin ignored prompt=${cut}2000 characters], ${cut}2001 characters], p0, `),
+  );
+  assert.match(ignored.message, /, p8, and 11 more: prompt must be one of /);
+  const [unknown, ...others] = entries('EXTERNAL_LOGIN_PROVIDER_UNKNOWN');
+  assert.deepEqual([others.length, unknown.count], [0, 2]);
+  assert.equal(unknown.message, `The provider "${cut}2001 characters]" is not an identity provider of this site.`);
+});
+
 test("Prompt, AcrValues and the ExternalLogin request's prompt, login_hint and allowed parameters reach the authorize request", async (t) => {
   const settings = [
     ...CODE_PROVIDER,

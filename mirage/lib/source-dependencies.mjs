@@ -1,7 +1,8 @@
-import fs from 'node:fs/promises';
+import { PortalSourceCache } from './portal-source-cache.mjs';
 import { adapterEnabled } from './local-overrides.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
+import { hasWebFileSource } from './web-file-source.mjs';
 
 function strings(value, output = []) {
   if (typeof value === 'string') output.push(value);
@@ -25,6 +26,14 @@ export const JQUERY_CORE_SCRIPT = Object.freeze({ test: (value) => coreScript(va
 export const BOOTSTRAP_CORE_SCRIPT = Object.freeze({
   test: (value) => coreScript(value, 'bootstrap', ['bundle', 'min']),
 });
+/** The legacy jQuery UI include of portal templates (/xrm-adx/js/jquery-ui[-<version>][.min].js). The platform answers
+ * it 200 with an empty body and no content type (hosted observation), so it provides no jQuery UI. */
+export const LEGACY_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui(?:-[\d.]+)?(?:\.min)?\.js(?:[?#]|$)/i;
+/** The one name of that pattern the platform serves as a file: three hosted sites answered it with jQuery UI 1.13.2
+ * (application/javascript), while the unversioned, 1.12.1 and unminified 1.13.2 names answered empty. */
+const HOSTED_JQUERY_UI_SCRIPT = /(?:^|\/\/[^/]+)\/xrm-adx\/js\/jquery-ui-1\.13\.2\.min\.js(?:[?#]|$)/i;
+/** Whether observed.legacyJqueryUiScript empty covers this include: a legacy name the platform serves no file for. */
+export const emptyLegacyJqueryUi = (src) => LEGACY_JQUERY_UI_SCRIPT.test(src) && !HOSTED_JQUERY_UI_SCRIPT.test(src);
 
 // Scan the basename once. Version components may contain dots, so a repeated
 // regular expression with a dot-containing version alternative backtracks exponentially.
@@ -70,28 +79,33 @@ const scriptSources = (html) =>
   [...String(html).matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)].map((match) => match[1]);
 
 /** Find browser globals used by exported code so clean local runs can supply
- * small, named compatibility assets only when the source needs them. */
-export async function discoverSourceDependencies(portal) {
+ * small, named compatibility assets only when the source needs them. `sources` (a PortalSourceCache)
+ * keeps the scripts' texts for the next call. */
+export async function discoverSourceDependencies(portal, { sources = new PortalSourceCache() } = {}) {
   const files = (portal.webFiles ?? []).filter(
     (file) => /\.m?js(?:$|\?)/i.test(file.url ?? '') || /javascript/i.test(file.mimeType ?? ''),
   );
-  const authored = [];
-  for (const file of files) {
-    if (
-      /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
-      /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
-      /datetimepicker/i.test(file.url ?? '')
-    )
-      continue;
-    try {
-      const body = await fs.readFile(file.file, 'utf8');
-      authored.push(body);
-    } catch {
-      // The normal resource index reports missing files. A missing optional
-      // source file must not prevent the rest of the portal from starting.
-    }
-  }
+  const scripts = files.filter(
+    (file) =>
+      hasWebFileSource(file) &&
+      !(
+        /(?:^|\/)jquery(?:[-.]|$)/i.test(file.url ?? '') ||
+        /(?:^|\/)moment(?:[-.]|$)/i.test(file.url ?? '') ||
+        /datetimepicker/i.test(file.url ?? '')
+      ),
+  );
+  // The normal resource index reports missing files. A missing optional
+  // source file (an empty text here) must not prevent the rest of the portal from starting.
+  const authored = [
+    ...(
+      await sources.texts(
+        scripts.filter((script) => script.file).map((script) => script.file),
+        { optional: true },
+      )
+    ).values(),
+  ];
   authored.push(
+    ...scripts.filter((script) => script.content).map((script) => script.content.toString('utf8')),
     ...strings(portal.templates),
     ...strings(portal.snippets),
     ...strings(portal.snippetTranslations),
@@ -201,8 +215,15 @@ export function runtimeCompatibilityPaths(dependencies, configuredScripts = []) 
     paths.push(dependencies.bootstrapSourcePath);
   else if (dependencies.bootstrapPlugins && !hasConfigured(BOOTSTRAP_CORE_SCRIPT))
     paths.push('/__sim-static/vendor/bootstrap-plugins-compat.js');
-  // A document that includes jQuery UI keeps its own dialog widget.
-  if (dependencies.jqueryUiDialog && !hasConfigured(/(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i))
+  // A document that includes jQuery UI keeps its own dialog widget. The legacy platform path counts only while it serves
+  // the dialog adapter (observed.legacyJqueryUiScript dialog-adapter): otherwise it answers empty and does not count,
+  // except under the name the platform serves as a file.
+  const jqueryUi = /(?:^|\/)jquery[.-]?ui(?:[.-][\w.]*)?\.js(?:[?#]|$)/i;
+  const legacyEmpty = dependencies.legacyJqueryUiScript !== 'dialog-adapter';
+  if (
+    dependencies.jqueryUiDialog &&
+    !hasConfigured({ test: (src) => jqueryUi.test(src) && !(legacyEmpty && emptyLegacyJqueryUi(src)) })
+  )
     paths.push('/__sim-static/vendor/jqueryui-dialog-compat.js');
   return paths.filter((src) => adapterEnabled(src.slice(src.lastIndexOf('/') + 1), dependencies.compat));
 }
@@ -256,10 +277,13 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
   }
   // Inline page templates can contain a semantic footer even when source
   // dependency scanning only sees external files and shared metadata.
+  const footerScript = ['footer-overlap-check.js', 'footer-spacing-compat.js'].find((name) =>
+    adapterEnabled(name, dependencies.compat),
+  );
   if (
-    dependencies.compat?.footerSpacing !== false &&
+    footerScript &&
     (dependencies.footerSpacing || /<footer\b|\brole\s*=\s*["']contentinfo["']/i.test(html)) &&
-    !present.has('/__sim-static/vendor/footer-spacing-compat.js')
+    !present.has('/__sim-static/vendor/' + footerScript)
   ) {
     // The inserted adapters contain no closing body tag: the body end tag of the document is the same.
     const closingBody = documentAnchorsOnce().bodyEnd;
@@ -267,7 +291,7 @@ export function runtimeCompatibilityEdits(html, dependencies, configuredScripts 
       edits.push({
         start: closingBody,
         end: closingBody,
-        text: `<script${mark} src="/__sim-static/vendor/footer-spacing-compat.js"></script>`,
+        text: `<script${mark} src="/__sim-static/vendor/${footerScript}"></script>`,
       });
   }
   return edits.sort((a, b) => a.start - b.start);

@@ -81,6 +81,6 @@ for (const [label, keys] of [
     await scheduler.advance(60000);
     const run = runs.get(answer.runId);
     assert.equal(run.status, 'Succeeded');
-    assert.deepEqual(run.journal.a_wait, { status: 'Succeeded', outputs: {} });
+    assert.deepEqual(run.journal.a_wait, { status: 'Succeeded', outputs: null });
   });
 }

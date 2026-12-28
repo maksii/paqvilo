@@ -40,7 +40,7 @@ flowchart LR
     View -- transport --> Server
     Server --> Store
     Server --> Runtime
-    Runtime -- spawn, readiness, SIGTERM --> Refract[Refract daemon<br/>serve --api-only]
+    Runtime -- spawn, readiness, stdin close --> Refract[Refract daemon<br/>serve --api-only]
     Refract -- client_credentials --> Broker
     Broker -- client_credentials --> Mirage[Mirage authority]
     Broker -.-> Online[Entra ID]
@@ -58,7 +58,7 @@ flowchart LR
 | `prism/mirage-targets.mjs`     | Discovers running Mirage runtimes that serve the Dataverse API                                          |
 | `prism/token-broker.mjs`       | The loopback OAuth endpoint Refract uses for Prism-owned credentials                                    |
 | `prism/rpc.mjs`                | Maps Refract worker method names to HTTP calls, so the browser speaks one protocol everywhere           |
-| `prism/server.mjs`             | Loopback web server: UI assets, Prism API, RPC facade, origin and CSRF checks                           |
+| `prism/server.mjs`             | Loopback web server with the UI, API, RPC facade, one-use frame documents, origin and CSRF checks       |
 | `prism/pptb-package.mjs`       | Writes a PPTB tool folder for one featured tool                                                         |
 | `prism/ui/app.mjs`             | Prism-only UI: navigation, connection manager, tool library, workbench tabs                             |
 | `prism/ui/tools/`              | Portable UI: host contract, original-tool view, kit loader, connection shapes, top-ten catalogue        |
@@ -68,14 +68,15 @@ flowchart LR
 ## Refract boundary
 
 Refract owns the catalogue, installed packages, original sessions and the live control model. Prism owns the UI,
-prompts, connection definitions and credentials. Prism starts its own daemon with `serve --api-only --port 0
---ready-file <new file>`, keeps the daemon's data under `.paqvilo/prism/refract/` and stops only the daemon it started.
+prompts, connection definitions and credentials. Prism locks its state folder before starting its daemon with
+`serve --api-only --stop-with-stdin --no-message-auto-start --port 0 --ready-file <new file>`. It keeps Refract's data
+under `.paqvilo/prism/refract/` and stops the daemon by closing its standard input. Startup requires the
+`expectedPackageIdentity` and `expectedLegacyConnection` capabilities so Refract can enforce the package version,
+digest and shortcut target at activation.
 
-The renderer for original controls already lives in Refract (`wwwroot/live-controls.js`, `live-dialogs.js`,
-`live-affordances.js`) and takes its data through injected callbacks rather than calling `fetch`. Prism serves those
-three modules from the selected Refract build instead of copying them, so the renderer always matches the control
-contract of the daemon it talks to. The Refract change needed for reuse is to split the renderer's styles out of the
-reference app stylesheet and drive their colours through CSS custom properties, so Prism and PPTB can theme them.
+The renderer for original controls lives in Refract and takes its data through injected callbacks. Prism serves
+`live-controls.js`, `live-dialogs.js`, `live-affordances.js` and `live-controls.css` from the selected build's `wwwroot`
+so the renderer matches the daemon's control contract. Prism and PPTB theme those controls with CSS custom properties.
 
 ### One protocol for every host
 
@@ -128,7 +129,7 @@ does not restart the daemon when a connection is added. Instead every Prism-cred
 Refract's existing `oauth` mode with:
 
 - `tokenEndpoint`: `http://127.0.0.1:<prism>/_prism/oauth/<connection id>/token`,
-- `clientId`: the Prism connection id,
+- `clientId`: initially the Prism connection id, rotated when the credential binding changes,
 - `clientSecretEnvironmentVariable`: `PAQVILO_PRISM_BROKER_KEY`, a random key Prism puts in the daemon's environment.
 
 The broker checks the key in constant time, then obtains a token from the connection's real authority (the Mirage token
@@ -140,21 +141,20 @@ upstream secret.
 
 `connection-service.mjs` owns the connection lifecycle. Every five seconds it reads Mirage's discovery files in the
 watched folders (the working folder, each `--mirage-dir`, the project folder of every connected runtime and folders
-added in the UI, kept in `.paqvilo/prism/watch.json`) and the `dataverse` section of `GET /_sim/api/state?summary=1`
-(the dedicated `GET /_sim/api/dataverse` would spend the once-shown managed identity header that belongs to the
-administration page). A connection is matched to its runtime by state file and site, not by address, so a runtime that
-restarts on new ports is followed: Prism updates the address, issues a secret for this run and patches the Refract
-profile. A connection whose runtime is outside the watched folders is probed at its own administration address.
+added in the UI, kept in `.paqvilo/prism/watch.json`). It reads the state file identity, site and Dataverse
+configuration through `GET /_sim/api/status`. Prism follows a runtime across port changes only when its identity
+matches. It does not attach to a different runtime reusing an old administration address.
 
-Connecting to a runtime registers a `Paqvilo Prism` application through `POST /_sim/api/dataverse/applications`, learns
-the registration secret's id through an unchanged `PATCH` of the application, keeps the secret in memory and deletes it
-on `prism stop`. A runtime whose state was reset gets a new registration.
+For a local authority, Prism registers a `Paqvilo Prism` application through `POST /_sim/api/dataverse/applications`.
+It uses the returned `secretId` or an unchanged application `PATCH` on older hosts to identify the secret for cleanup.
+Prism holds the secret in memory and requests deletion on stop. A reset runtime gets a new registration.
+Linked organizations use an existing application on their shared local sign-in server.
 
 Status is observed, never assumed: `ready` after a WhoAmI through Refract, `signin` for an interactive connection not
 signed in during this run, `offline` for a stopped runtime, `error` with a readable reason (an unset secret variable is
 caught before any request), `unchecked` before the first check. One lock per connection serializes checks, polls,
-edits and removal, so a connection has exactly one Refract profile and one issued secret; a definition or edit Refract
-refuses is rolled back.
+edits and removal. A change to the organization or credentials replaces the Refract profile so a pending operation
+cannot inherit a new target. Prism rolls back rejected changes.
 
 ### Projections
 
@@ -169,11 +169,11 @@ refuses is rolled back.
 
 | Area        | Purpose                                                                                                       |
 | ----------- | ------------------------------------------------------------------------------------------------------------- |
-| Home        | Runtime health (Refract build, host ABI, capabilities), active connection, recent tools                       |
+| Home        | Getting started, default connection, discovered runtimes and installed tools                                  |
 | Tools       | Featured top-ten tools with qualification notes, then the full XrmToolBox catalogue; install, update, consent |
 | Connections | Add, test, edit and remove connections; discover Mirage runtimes; environments of an online organization      |
 | Workbench   | Open tool tabs, each bound to a connection, with switch, close and force close                                |
-| Settings    | Refract location, data directory, theme                                                                       |
+| Settings    | Refract health, location, data directory, watched folders, diagnostics and theme                              |
 
 The shell reuses Paqvilo's workspace UI kit (`mirage/admin/ui-kit.css`, `shell.css`) so Prism looks like the
 simulator and setup workspaces.
@@ -217,9 +217,9 @@ Reviewed against PPTB Desktop 1.2.8 (`@pptb/types` 1.2.8) and its sample tools.
 
 | PPTB contract                                                                                                                                                                                                     | Prism decision                                                                                                                                                                             |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| A tool is a folder with `package.json` (`displayName`, `description`, `license`, `contributors`, `configurations.repository` and `readmeUrl`) and `dist/index.html`, loaded in a `BrowserView` with a strict CSP. | `paqvilo prism pptb` writes that layout. The page is the portable view at its Prism-relative paths, so no build step or rewrite is needed.                                                 |
+| A tool is a folder with `package.json` (`displayName`, `description`, `license`, `contributors`, `configurations.repository` and `readmeUrl`) and `dist/index.html`, loaded in a `BrowserView` with a strict CSP. | `paqvilo prism pptb` writes that layout. The generator writes JavaScript modules with .js extensions and updates their imports for PPTB’s MIME handling.                                   |
 | Hosts reach tools only through `window.toolboxAPI` (Electron `contextBridge`); tools see a credential-free connection (`id`, `name`, `url`, `environment`).                                                       | `pptb-host.mjs` maps `toolboxAPI` to the host contract; `connection-shape.mjs` maps PPTB's connection to a tool connection and back.                                                       |
-| .NET workers are NuGet tools declared in `pptb.config.json` (`kind: dotnet-tool`, `net8.0`–`net10.0`), started with JSON-RPC over stdio and reached with `toolboxAPI.workers.connect`.                            | The package declares a `Paqvilo.Refract` worker. Refract targets .NET 11, so a .NET 10 launcher with a bundled Refract payload is still needed (Refract docs/pptb-integration.md).         |
+| .NET workers are NuGet tools declared in `pptb.config.json` (`kind: dotnet-tool`, `net8.0`–`net10.0`), started with JSON-RPC over stdio and reached with `toolboxAPI.workers.connect`.                            | The package references the native `Paqvilo.Refract` tool. Its .NET 10 launcher runs a bundled self-contained .NET 11 worker.                                                               |
 | PPTB never gives a tool its tokens.                                                                                                                                                                               | Refract signs in itself: the adapter matches the PPTB connection to a Refract profile by organization URL. A PPTB-owned credential would need the request broker Refract's plan describes. |
 | Native execution needs consent per tool and worker package.                                                                                                                                                       | The view asks for Refract's second, per-package consent (`plugins/approve`) before the first open, exactly as in Prism.                                                                    |
 
@@ -227,9 +227,9 @@ Prism could also host PPTB web tools itself later: PPTB's VS Code extension show
 (`pptb:request` / `pptb:response` / `pptb:event`), which a Prism page could serve over Prism connections. That is not
 built.
 
-Verified: the packaged Metadata Browser page ran against Refract's real `rpc-stdio` worker through a stand-in for PPTB's
-worker manager and `toolboxAPI` (consent, install check, open, Load and an original command). Not verified: PPTB Desktop
-itself, its worker package admission and its CSP for the page.
+Local checks cover the packaged worker through the PPTB 1.2.8 worker manager on macOS ARM64. The packaged
+Metadata Browser page also ran against the real `rpc-stdio` worker with a simulated host. Browser tests exercise
+changes to both connection slots. Full Electron installation, the desktop page policy and hosted sign-in remain open.
 
 ## Security
 
@@ -249,19 +249,19 @@ itself, its worker package admission and its CSP for the page.
   authority, checked both when a connection is saved and where the token request leaves (a Mirage connection's own
   address must be loopback, since it is its authority). Mirage administration requests, including application
   registration and secrets, go only to loopback addresses. The Refract daemon gets an allowlisted environment (paths, locale, display, proxy, .NET), not Prism's.
-- The page policy allows scripts from Prism only. Scripted original documents (srcdoc frames that run inline scripts)
-  inherit it and are blocked; no featured tool uses them. Ribbon Workbench's page runs on Refract's own loopback origin,
-  which `frame-src` allows.
+- The main page allows scripts from Prism only. The Refract kit requests a short-lived URL for each scripted
+  document. Prism serves it once to a sandboxed frame with an opaque origin. Ribbon Workbench's page runs on
+  Refract's own loopback origin, which `frame-src` allows.
 
 ## Delivery plan
 
-| Step                                                                                                                         | State                                                    |
-| ---------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| 1. Foundation: runtime owner, Refract client, connection store, token broker, Mirage discovery, server, CLI                  | Built; synthetic regressions in `test/prism-*.test.mjs`  |
-| 2. Shell UI: navigation, connection manager, tool library with consent and licence steps                                     | Built; checked by hand against Mirage                    |
-| 3. Workbench: portable view on Refract's kit, Prism chrome, top-ten catalogue                                                | Built; Metadata Browser exercised against Mirage         |
-| 4. Refract: themable kit stylesheet, worker methods for the renderer                                                         | Built in paqvilo-refract                                 |
-| 5. PPTB adapter and package                                                                                                  | Built; checked with a stand-in host, not in PPTB Desktop |
-| 6. Qualification of each top-ten tool from Prism against Mirage, then online                                                 | Open: Metadata Browser only so far                       |
-| 7. Per-tool surfaces: Prism-native panes over the original controls (for example a FetchXML editor beside the original tree) | Open                                                     |
-| 8. .NET 10 Refract launcher for PPTB                                                                                         | Open (Refract)                                           |
+| Step                                                                                                                         | State                                                                                     |
+| ---------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| 1. Foundation: runtime owner, Refract client, connection store, token broker, Mirage discovery, server, CLI                  | Built; synthetic regressions in `test/prism-*.test.mjs`                                   |
+| 2. Shell UI: navigation, connection manager, tool library with consent and licence steps                                     | Built; checked by hand against Mirage                                                     |
+| 3. Workbench: portable view on Refract's kit, Prism chrome, top-ten catalogue                                                | Built; Metadata Browser exercised against Mirage                                          |
+| 4. Refract: themable kit stylesheet, worker methods for the renderer                                                         | Built in paqvilo-refract                                                                  |
+| 5. PPTB adapter and package                                                                                                  | Built and checked with a worker manager and simulated host                                |
+| 6. Qualification of each top-ten tool from Prism against Mirage, then online                                                 | Local Metadata Browser and FetchXML Builder checks passed. Broader coverage remains open. |
+| 7. Per-tool surfaces: Prism-native panes over the original controls (for example a FetchXML editor beside the original tree) | Open                                                                                      |
+| 8. .NET 10 Refract launcher for PPTB                                                                                         | Built and checked locally in Refract                                                      |

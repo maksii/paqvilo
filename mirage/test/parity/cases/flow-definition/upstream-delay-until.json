@@ -1,0 +1,556 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-delay-until",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with an HTTP request trigger",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "Delay until with a time in the definition (in the past with Z, without a zone, with a space, and a word) and with a time of the trigger body (40 seconds ahead with Z and with +02:00, minutes only and a date): the outcome of the action, the seconds it took and the status the caller received. The times of the trigger body are moved so that every request is sent at noon; the time without seconds was a minute ahead and is a day ahead here. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-delay-until-a",
+      "sha256": "79ef40c94d921685ce9fd6771d6fa748f38fce0c81408b3cf41b2a780caa5897",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-delay-until-b",
+      "sha256": "ad96e76b4392e61f35570d691140f4a8deb7b2d243e08c0ed918d22f64063709",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "definition:zone",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "2026-01-01T00:00:00Z"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {},
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Succeeded",
+          "outputs": null,
+          "error": null
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "definition:no-zone",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "2026-01-01T00:00:00"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {},
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "BadRequest",
+            "message": "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern (for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net framework."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "definition:space",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "2026-01-01 00:00:00"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {},
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "BadRequest",
+            "message": "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern (for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net framework."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "definition:word",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "tomorrow"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {},
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "InvalidTemplate",
+            "message": "Unable to process template language expressions in action 'D' inputs at line '0' and column '0': 'The string 'tomorrow' was not recognized as a valid DateTime. There is an unknown word starting at index '0'.'."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "body:zone",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "@triggerBody()?['until']"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "until": "2026-12-22T12:00:40.000Z"
+        },
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Succeeded",
+          "outputs": null,
+          "error": null
+        },
+        "waited": 40
+      },
+      "volatile": []
+    },
+    {
+      "id": "body:offset",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "@triggerBody()?['until']"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "until": "2026-12-22T14:00:40+02:00"
+        },
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "BadRequest",
+            "message": "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern (for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net framework."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "body:minutes",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "@triggerBody()?['until']"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "until": "2026-12-23T12:01"
+        },
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "BadRequest",
+            "message": "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern (for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net framework."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    },
+    {
+      "id": "body:date",
+      "input": {
+        "lane": "delay",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "D": {
+              "type": "Wait",
+              "inputs": {
+                "until": {
+                  "timestamp": "@triggerBody()?['until']"
+                }
+              },
+              "runAfter": {}
+            },
+            "R_delay": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@actions('D')"
+              },
+              "runAfter": {
+                "D": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "until": "2026-12-21"
+        },
+        "now": "2026-12-22T12:00:00.000Z"
+      },
+      "output": {
+        "status": 200,
+        "action": {
+          "status": "Failed",
+          "outputs": null,
+          "error": {
+            "code": "BadRequest",
+            "message": "The 'timestamp' value of the 'Wait' action 'until' inputs must be specified in UTC using the round-trip date/time pattern (for example, '2015-10-22T10:00:00Z'). For details please review the Standard Date and Time Format Strings of the .Net framework."
+          }
+        },
+        "waited": 0
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

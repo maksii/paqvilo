@@ -4,9 +4,10 @@
 // dependency manifest (clr-dotnet.mjs) lists each compatible assembly with its version, so one above the shared framework's
 // facade (System.Web) is chosen over it, and one named like a package assembly (ProtectedData) replaces the package's copy.
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runSync } from '../../lense/child-output.mjs';
 import { dotnetCompile } from './clr-dotnet.mjs';
+import { buildFailure } from './clr-toolchain.mjs';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 
 // hang guard only: the compiler runs synchronously
@@ -40,7 +41,7 @@ const compatSource = (name) =>
 export function buildClrCompatAssemblies(
   toolchain,
   inputs,
-  { into, run = spawnSync, timeout = COMPILE_GUARD_MS, cacheRoot } = {},
+  { into, run = runSync, timeout = COMPILE_GUARD_MS, cacheRoot } = {},
 ) {
   return CLR_COMPAT_ASSEMBLIES.map((name) => {
     const source = compatSource(name),
@@ -49,11 +50,13 @@ export function buildClrCompatAssemblies(
         ...inputs,
         compile: inputs.compile
           .filter((reference) => path.basename(reference) !== file)
-          .map((reference) => (path.basename(reference) === REPLACED_HTTP_UTILITY ? 'Modern=' + reference : reference)),
+          .map((reference) =>
+            path.basename(reference) === REPLACED_HTTP_UTILITY ? { alias: 'Modern', path: reference } : reference,
+          ),
       };
     compileCached({
       ...(cacheRoot === undefined ? {} : { root: cacheRoot }),
-      key: compileCacheKey(['clr-compat/2', name, toolchain.sdkVersion, ...references.compile, fileDigest(source)]),
+      key: compileCacheKey(['clr-compat/2', name, toolchain.sdkVersion, ...inputs.compile, fileDigest(source)]),
       files: [file],
       into,
       build: (folder) => {
@@ -64,11 +67,10 @@ export function buildClrCompatAssemblies(
           run,
           timeout,
         });
-        if (build.error || build.status !== 0)
-          throw new Error(
-            `The ${name} compatibility assembly failed to compile: ` +
-              String(build.error?.message ?? build.stdout + build.stderr).slice(0, 4000),
-          );
+        if (build.error || build.status !== 0) {
+          const { text, cause } = buildFailure(build, toolchain.dotnet);
+          throw new Error(`The ${name} compatibility assembly failed to compile: ${text.slice(0, 4000)}`, { cause });
+        }
         return null;
       },
     });

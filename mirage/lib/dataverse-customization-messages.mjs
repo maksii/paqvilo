@@ -2,9 +2,8 @@
 // QueueUpdateRibbonClientMetadata, RetrieveFilteredForms, CopySystemForm, RetrieveUnpublished, RetrieveUnpublishedMultiple and
 // PublishTheme. Registered as extension operations (dataverse-operations.mjs).
 //
-// Publishing: Mirage keeps no unpublished layer. Every write applies at once (PublishXml does nothing, dataverse-metadata-tables.mjs),
-// so RetrieveUnpublished and RetrieveUnpublishedMultiple return the current rows, as the platform does for components with no
-// pending changes.
+// Publishing: RetrieveUnpublished and RetrieveUnpublishedMultiple show the changes of apps, views and forms that wait to be
+// published (dataverse-unpublished.mjs), and a new app. Every other write applies at once, so they return its current rows.
 //
 // Ribbons: Mirage has no ribbon model and does not read RibbonDiffXml from Solutions. Every ribbon answer is the documented
 // default (empty) RibbonDiffXml, zipped and base64 encoded.
@@ -13,10 +12,11 @@
 // too, with assumed answers. RemoveActiveCustomization* live in dataverse-solution-messages.mjs.
 import { DataError } from './data-error.mjs';
 import { randomUUID } from 'node:crypto';
-import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
+import { contextUrl, decodeEscapes, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName } from './dataverse-security.mjs';
 import { zipOf } from './dataverse-solutions.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
+import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 
 // SubstitutionResult and its enum: declared once, with SubstituteForAttribute (SubstituteForComponent reuses them).
 const SUBSTITUTION_TYPES = `<ComplexType Name="SubstitutionResult"><Property Name="Message" Type="Edm.String" Unicode="false" /><Property Name="Status" Type="mscrm.SubstitutionStatus" /></ComplexType>
@@ -50,6 +50,17 @@ const UNPUBLISHED_ENTITIES = [
   'aipluginoperationparameter',
   'computeruseagent',
 ];
+// The bound tables the platform has no processor for (the MessageProcessor.Empty refusal), per message.
+const NO_PROCESSOR = {
+  RetrieveUnpublished: new Set([
+    'customcontroldefaultconfig',
+    'sitemap',
+    'appconfig',
+    'appconfiginstance',
+    'navigationsetting',
+  ]),
+  RetrieveUnpublishedMultiple: new Set(['customcontroldefaultconfig']),
+};
 // The documented default RibbonDiffXml (not a live capture); the zip entry name is ours.
 const RIBBON_XML =
   '<RibbonDiffXml><CustomActions /><Templates><RibbonTemplates Id="Mscrm.Templates"></RibbonTemplates></Templates>' +
@@ -76,12 +87,28 @@ function ribbonFilterOf(value) {
   return found[1];
 }
 
-// systemform id from a Target entity reference or a bare id; null when the parameter is absent.
-function destinationOf(target) {
-  if (target === undefined || target === null) return null;
-  const match = GUID.exec(String(target?.formid ?? target?.systemformid ?? target?.['@odata.id'] ?? target));
-  if (!match) throw invalid('Target must be a systemform reference.'); // native message text not known
-  return match[1];
+// What the Target of CopySystemForm says of the new form: its id and its name. A link to a form (@odata.id) says nothing.
+function copyTargetOf(target) {
+  if (target === undefined || target === null) return {};
+  if (typeof target !== 'object') throw invalid('Target must be a systemform.'); // native message text not known
+  const { formid, name } = target;
+  const id = GUID.exec(String(formid ?? ''))?.[1];
+  if (formid != null && !id) throw invalid('Target must be a systemform.');
+  return { ...(id && { formid: id }), ...(name != null && { name }) };
+}
+
+// The id of an entity reference given as an object, as its JSON text or as a bare id.
+function referenceIdOf(value, idColumn) {
+  let reference = value;
+  if (typeof value === 'string' && value.trim().startsWith('{')) {
+    try {
+      reference = JSON.parse(value);
+    } catch {
+      return value;
+    }
+  }
+  if (reference && typeof reference === 'object') return reference[idColumn] ?? reference['@odata.id'] ?? null;
+  return reference;
 }
 
 // mobileofflineprofile id of a Target reference (ValidateUnpublished); any other entity or no id is the request error.
@@ -131,21 +158,38 @@ function operations(api) {
     body: { '@odata.context': contextUrl(c.origin, c.version, `Microsoft.Dynamics.CRM.${name}Response`), ...body },
   });
   // Reads go through the record handlers as the caller, so row privileges, $select and formatting apply as for a GET.
-  const read = (c, path, query = c.url.searchParams) => {
+  // The unpublished rows leave out every column without a value, also a selected one (live open27 bound.022 and .044).
+  const withoutEmpty = (row) => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null));
+  const read = (c, path, { top = null, query = {} } = {}) => {
     const url = new URL(`${c.origin}${path}`);
-    for (const [name, value] of query) url.searchParams.set(name, value);
+    for (const [name, value] of c.url.searchParams) url.searchParams.set(name, value);
+    for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
+    if (top) url.searchParams.delete('$top');
+    const prefer = c.prefer ?? parsePrefer(undefined);
     return api.records.handle({
       method: 'GET',
       route: parseDataverseRoute(path),
       url,
       origin: c.origin,
       version: c.version,
-      prefer: parsePrefer(undefined),
-      headers: {},
+      prefer: top ? { ...prefer, maxPageSize: top } : prefer,
+      headers: c.headers ?? {},
       user: c.user,
       caller: c.caller,
       identity: c.identity,
       requestId: c.requestId,
+      // The service does not read the $select of a function as the selection of its rows: each links everything.
+      wholeRows: true,
+      unpublished: true,
+      collectionActions: c.collectionActions,
+      collectionFunctions: c.collectionFunctions,
+      propertyOrder: c.propertyOrder,
+      metadataOrders: c.metadataOrders,
+      navigationOrder: c.navigationOrder,
+      linkedNavigations: c.linkedNavigations,
+      linkedCollections: c.linkedCollections,
+      rowOperations: c.rowOperations,
+      dataverseHttpReader: c.dataverseHttpReader,
     });
   };
   const ribbonOp = (name, responseField) => ({
@@ -217,7 +261,9 @@ function operations(api) {
       kind: 'function',
       binding: 'unbound',
       handle: async (c) => {
-        tableNamed(c.params?.EntityName, 'EntityName');
+        const name = c.params?.EntityName;
+        if (typeof name !== 'string' || name === '') throw invalid('EntityName is required.');
+        if (!store.state.mappings[key(name)]?.logicalName) throw metadataCacheMiss(store, name);
         ribbonFilterOf(c.params?.RibbonLocationFilter);
         return respond(c, 'RetrieveEntityRibbon', { CompressedEntityXml: compressedRibbon() });
       },
@@ -230,11 +276,14 @@ function operations(api) {
       }),
     },
     {
-      // Undocumented action; Mirage keeps no ribbon cache, so nothing changes.
+      // Undocumented action. Called directly it fails: the platform runs it only inside its jobs workload, whose context a
+      // Web API request has not (QueueUpdateRibbonClientMetadata queues it there).
       name: 'UpdateRibbonClientMetadata',
       kind: 'action',
       binding: 'unbound',
-      handle: async () => ({ status: 204 }),
+      handle: async () => {
+        throw invalid('jobsWorkloadHandlerContext');
+      },
       csdl: csdlOf('action', 'UpdateRibbonClientMetadata', {}), // parameterless in the native metadata.xml (self-closing Action)
     },
     {
@@ -255,11 +304,14 @@ function operations(api) {
         const logical = tableNamed(c.params?.EntityLogicalName, 'EntityLogicalName').logicalName;
         const formType = Number(c.params?.FormType);
         if (!Number.isInteger(formType)) throw invalid('FormType must be an integer.');
-        const userId = GUID.exec(String(c.params?.User ?? ''))?.[1];
+        const userId = GUID.exec(String(referenceIdOf(c.params?.User, 'systemuserid') ?? ''))?.[1];
         if (!userId) throw invalid('User is required.');
         if (!store.get('systemuser', userId, c.identity)) throw notFound('systemuser', userId);
-        const query = new URLSearchParams({ $filter: `objecttypecode eq '${logical}' and type eq ${formType}` });
-        return read(c, `/api/data/${c.version}/systemforms`, query);
+        const query = { $filter: `objecttypecode eq '${logical}' and type eq ${formType}` };
+        const res = await read(c, `/api/data/${c.version}/systemforms`, { query });
+        // The service answers each form by its id alone, without an etag (operations-functions RetrieveFilteredForms).
+        if (Array.isArray(res?.body?.value)) res.body.value = res.body.value.map((row) => ({ formid: row.formid }));
+        return res;
       },
       csdl: csdlOf('function', 'RetrieveFilteredForms', {
         bound: 'systemform',
@@ -272,36 +324,20 @@ function operations(api) {
       }),
     },
     {
-      // Copies a systemform. Target is the form the copy is written to; absent, a new row is created.
-      // Assumption: the copy's name and formid (undocumented).
+      // Copies a systemform. Target describes the new form, so the id of a form that exists is refused as a duplicate key, and
+      // a copy without a name is called like its source with a 1. The copy is published at once (recorded 2026-12-24, two runs).
+      // Not recorded: other columns of Target. They are not read.
       name: 'CopySystemForm',
       kind: 'action',
       binding: 'entity',
       entity: 'systemform',
       handle: async (c) => {
-        const destination = destinationOf(c.body?.Target);
+        const wanted = copyTargetOf(c.body?.Target);
         need(c, 'create', 'SystemForm', 'systemform');
-        const content = formContentOf(c.target.row);
+        const content = { ...formContentOf(c.target.row), name: `${c.target.row.name ?? ''}1`, ...wanted };
         // The primary id of systemform is formid (standard tables file), so every lookup and write uses the mapping's id column.
-        const idColumn = c.target.mapping.idColumn;
-        const newId = await write(async () => {
-          if (!destination) {
-            const created = await api.records.createInternal(c, 'systemform', content, { authorized: true });
-            return created[idColumn];
-          }
-          const row = tableOf(store, 'systemform').find((r) => sameId(r[idColumn], destination));
-          if (!row) throw notFound('systemform', destination);
-          api.principals.authorize({
-            user: c.user,
-            entity: 'systemform',
-            operation: 'write',
-            row,
-            mapping: c.target.mapping,
-          });
-          await api.records.updateInternal(c, 'systemform', row[idColumn], content, { authorized: true });
-          return row[idColumn];
-        });
-        return read(c, `/api/data/${c.version}/systemforms(${newId})`);
+        const created = await write(() => api.records.createInternal(c, 'systemform', content, { authorized: true }));
+        return read(c, `/api/data/${c.version}/systemforms(${created[c.target.mapping.idColumn]})`);
       },
       csdl: csdlOf('action', 'CopySystemForm', { bound: 'systemform', returns: 'mscrm.systemform' }),
     },
@@ -312,6 +348,8 @@ function operations(api) {
       kind: 'action',
       binding: 'unbound',
       handle: async (c) => {
+        const type = String(c.body?.Target?.['@odata.type'] ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
+        if (type && type !== 'mobileofflineprofile') throw unsupportedTable('Validate', type);
         const profile = profileIdOf(c.body?.Target);
         if (!store.get('mobileofflineprofile', profile, c.identity)) throw notFound('mobileofflineprofile', profile);
         need(c, 'read', 'MobileOfflineProfile', 'mobileofflineprofile');
@@ -328,6 +366,8 @@ function operations(api) {
       handle: async (c) => {
         const id = key(GUID.exec(String(c.params?.ComponentId ?? ''))?.[1]);
         const type = Number(c.params?.ComponentType);
+        if (!Number.isInteger(type) || type <= 0)
+          throw invalid(`Invalid component type provided ${c.params?.ComponentType}`, '0x80040216');
         const component = componentsOf(store.state).find((x) => x.id === id && x.type === type);
         if (!component)
           throw new DataError(`The solution component ${c.params?.ComponentId} does not exist.`, 404, 'NotFound'); // native message text not known
@@ -413,7 +453,15 @@ function operations(api) {
         kind: 'function',
         binding: 'entity',
         entity,
-        handle: async (c) => read(c, `/api/data/${c.version}/${c.target.mapping.entitySet}(${c.target.id})`),
+        // A table without a processor is refused before its row is loaded (live operations-functions
+        // RetrieveUnpublished.sitemap.empty.absent).
+        acceptsTargetReference: NO_PROCESSOR.RetrieveUnpublished.has(entity),
+        handle: async (c) => {
+          if (NO_PROCESSOR.RetrieveUnpublished.has(entity)) throw unsupportedTable('RetrieveUnpublished', entity);
+          const result = await read(c, `/api/data/${c.version}/${c.target.mapping.entitySet}(${c.target.id})`);
+          // An answer without a row (304 Not Modified) has no body.
+          return result.body ? { ...result, body: withoutEmpty(result.body) } : result;
+        },
         csdl: csdlOf('function', 'RetrieveUnpublished', { bound: entity, returns: 'mscrm.savedqueryvisualization' }),
       },
       {
@@ -421,7 +469,34 @@ function operations(api) {
         kind: 'function',
         binding: 'collection',
         entity,
-        handle: async (c) => read(c, `/api/data/${c.version}/${c.target.mapping.entitySet}`),
+        handle: async (c) => {
+          if (NO_PROCESSOR.RetrieveUnpublishedMultiple.has(entity))
+            throw unsupportedTable('RetrieveUnpublishedMultiple', entity);
+          // $top is the size of a page here: the rest follows from the function's own link (live open29 plain.094).
+          const top = Number(c.url.searchParams.get('$top')) || null;
+          const path = `/api/data/${c.version}/${c.target.mapping.entitySet}`;
+          const result = await read(c, path, { top });
+          if (!result.body?.value) return result;
+          delete result.body['@Microsoft.Dynamics.CRM.globalmetadataversion'];
+          result.body.value = result.body.value.map(withoutEmpty);
+          const next = result.body['@odata.nextLink'];
+          if (!top) return result;
+          const { 'Preference-Applied': _size, ...headers } = result.headers ?? {}; // NOSONAR: excluded from the rest object
+          if (!next) return { ...result, headers };
+          // The escapes of the inner cookie are written in capitals.
+          const token = next
+            .slice(next.indexOf('$skiptoken='))
+            .replace(/%25[0-9a-f]{2}/g, (text) => text.toUpperCase());
+          const given = c.url.search.slice(1).replace(/(?:^|&)(?:\$|%24)skiptoken=[^&]*/i, '');
+          // The link repeats the call as it was written, with or without its parentheses (live open27 bound.045).
+          const call = /\)\/*$/.test(c.url.pathname) ? '()' : '';
+          const base = `${c.origin}${path}/Microsoft.Dynamics.CRM.RetrieveUnpublishedMultiple${call}`;
+          return {
+            ...result,
+            headers,
+            body: { ...result.body, '@odata.nextLink': `${base}?${decodeEscapes(given)}&${token}` },
+          };
+        },
         csdl: csdlOf('function', 'RetrieveUnpublishedMultiple', {
           bound: entity,
           returns: 'Collection(mscrm.savedqueryvisualization)',

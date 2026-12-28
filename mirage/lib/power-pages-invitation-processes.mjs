@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { nextTrackingToken } from './dataverse-activity-messages.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 
 /**
@@ -79,17 +80,6 @@ export function withInvitationProcesses(store, facts = []) {
   return builtIn.length ? [...facts, ...builtIn] : facts;
 }
 
-// The email's tracking token, appended to its subject as the hosted email shows it (" CRM:0252001"); the numbering of
-// the token is local.
-function trackingToken(store) {
-  const used = store
-    .tableRows('email')
-    .map((row) => /^CRM:(\d{7})$/.exec(String(row.trackingtoken ?? ''))?.[1])
-    .filter(Boolean)
-    .map(Number);
-  return `CRM:${String((used.length ? Math.max(...used) : 0) + 1).padStart(7, '0')}`;
-}
-
 /** The built-in handlers of the invitation processes, by workflow id. origin(): the portal's own origin, or null. */
 export function invitationProcessHandlers({ origin = () => null } = {}) {
   return new Map([
@@ -120,7 +110,8 @@ export function invitationProcessHandlers({ origin = () => null } = {}) {
         if (!contact) throw new Error('The invitation has no invited contact to send it to.');
         const code = String(invitation.adx_invitationcode ?? '');
         const link = `${origin() ?? HOSTED_LINK_ORIGIN}/register/?returnurl=/&invitation=${encodeURIComponent(code)}`;
-        const token = trackingToken(store);
+        // The subject ends with the email's tracking token, as the hosted email shows it (" CRM:0252001").
+        const token = nextTrackingToken(store);
         const callerId = bare(caller?.systemuserid);
         const sender = store.tableRows('systemuser').find((row) => bare(row.systemuserid) === callerId);
         const emailId = randomUUID();

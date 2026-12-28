@@ -1,8 +1,9 @@
 # A Paqvilo image that also runs Prism: it adds Refract, from the image its own Dockerfile builds, and the .NET runtime.
-# Build:   docker build -t paqvilo-refract ../paqvilo-refract
+# Build:   docker build --build-arg VARIANT=slim -t paqvilo:prism-base .
+#          docker build -t paqvilo-refract ../paqvilo-refract
 #          docker build -t paqvilo-prism -f docker/prism.Dockerfile docker
 # Guide:   docs/docker.md#prism
-ARG PAQVILO_IMAGE=ghcr.io/maksii/paqvilo:slim
+ARG PAQVILO_IMAGE=paqvilo:prism-base
 ARG REFRACT_IMAGE=paqvilo-refract
 FROM ${REFRACT_IMAGE} AS refract
 

@@ -8,12 +8,15 @@ import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { miragePaths, stopOwnedSessions, isAlive } from '../lense/commands/mirage.mjs';
+import { endLeftoverGroups } from '../lense/child-groups.mjs';
 import { endRecordedWindowsProcess } from '../lense/process-identity.mjs';
 
 const OWNERSHIP = path.join('.paqvilo', 'mirage', 'sessions.json');
+const SERVICES = path.join('mirage', 'children');
 // The reaper waits this long for the CLIs of an abruptly ended test process before it stops what they recorded.
 const CLI_WAIT_MS = 180_000;
 const CLI_POLL_MS = 250;
+const STRAY_ROUNDS = 10;
 const execute = promisify(execFile);
 
 /** A child close event proves that specific process ended even if its numeric PID was reused. */
@@ -21,7 +24,10 @@ export function trackedCliEnded(pid, observedClose, alive = isAlive) {
   return observedClose || !alive(pid);
 }
 
-/** Stops the runtimes recorded under `directory`; returns those still running (expected: none). */
+/**
+ * Stops the runtimes recorded under `directory` and the services a killed runtime recorded there; returns those still
+ * running (expected: none).
+ */
 export async function stopRecordedRuntimes(directory) {
   const left = [];
   let entries;
@@ -40,6 +46,9 @@ export async function stopRecordedRuntimes(directory) {
     const result = await stopOwnedSessions({ paths, pids: sessions.map((entry) => entry.pid) });
     left.push(...result.remaining, ...result.unverified);
   }
+  // A foreground `mirage serve` has no ownership record, so the stop above does not look at the services it recorded.
+  for (const relative of entries.filter((entry) => entry.endsWith(SERVICES)))
+    left.push(...(await endLeftoverGroups(path.join(directory, path.dirname(path.dirname(relative))))).kept);
   return left;
 }
 
@@ -98,14 +107,21 @@ async function reap(directory) {
     await new Promise((resolve) => setTimeout(resolve, CLI_POLL_MS));
   const reaped = await recordedPids(directory);
   const left = (await stopRecordedRuntimes(directory)).map((entry) => entry.pid);
-  // A CLI that died between launching and recording its runtime leaves no record. Only processes
-  // naming this unique temporary workspace on their command line can be such strays.
-  const strays = await processesNaming(directory);
-  for (const pid of strays) await endProcessTree(pid);
-  // Listing the processes starts a helper process on Windows: nothing was ended, so the first listing stands.
-  if (strays.length) left.push(...(await processesNaming(directory)));
+  // A CLI that died between launching and recording its runtime leaves no record, and neither do the companion services
+  // of a runtime inside the test process. Such strays name this unique temporary workspace or run in it.
+  const strays = new Set();
+  let running = await workspaceProcesses(directory);
+  // Listed again until none is left: a killed process takes a moment to go, and a runtime can start a service meanwhile.
+  for (let round = 0; running.length && round < STRAY_ROUNDS; round++) {
+    for (const pid of running) {
+      strays.add(pid);
+      await endProcessTree(pid);
+    }
+    running = await workspaceProcesses(directory);
+  }
+  left.push(...running);
   if (!left.length) await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-  process.stdout.write(JSON.stringify({ reaped, strays, left }) + '\n');
+  process.stdout.write(JSON.stringify({ reaped, strays: [...strays], left }) + '\n');
 }
 
 /** PIDs (other than this process) whose command line contains `text`. */
@@ -128,6 +144,44 @@ export async function processesNaming(text) {
     .filter((line) => process.platform === 'win32' || line.includes(text))
     .map((line) => Number.parseInt(line.trim(), 10))
     .filter((pid) => Number.isInteger(pid) && pid !== process.pid);
+}
+
+/**
+ * PIDs (other than this process) that name `directory` on their command line or have it as working folder: a service
+ * started as `node service.mjs` shows its workspace only there. On Windows the launch wrapper of a service ends it with
+ * its owner, so the command lines are enough.
+ */
+async function workspaceProcesses(directory) {
+  const naming = await processesNaming(directory);
+  if (process.platform === 'win32') return naming;
+  const root = await fs.realpath(directory).catch(() => directory);
+  const inside = (await workingFolders())
+    .filter(({ pid, folder }) => pid !== process.pid && (folder === root || folder.startsWith(root + path.sep)))
+    .map(({ pid }) => pid);
+  return [...new Set([...naming, ...inside])];
+}
+
+/** The working folder of every process this user may ask about. */
+async function workingFolders() {
+  if (process.platform === 'linux') {
+    const pids = (await fs.readdir('/proc')).filter((name) => /^\d+$/.test(name));
+    const folders = await Promise.all(pids.map((pid) => fs.readlink(`/proc/${pid}/cwd`).catch(() => '')));
+    return pids.map((pid, index) => ({ pid: Number(pid), folder: folders[index] }));
+  }
+  // lsof exits with 1 when it could not read one of the processes, and still lists the others.
+  const { stdout } = await execute('lsof', ['-nPw', '-a', '-u', String(process.getuid()), '-d', 'cwd', '-Fpn'], {
+    maxBuffer: 16 * 1024 * 1024,
+    cwd: '/', // lsof lists itself: in the workspace it would be a stray
+  }).catch((error) => {
+    if (typeof error.code === 'number') return error;
+    throw error;
+  });
+  const folders = [];
+  let pid;
+  for (const line of stdout.split('\n'))
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n')) folders.push({ pid, folder: line.slice(1) });
+  return folders;
 }
 
 /** Ends a stray and, on Windows, returns once it has exited: one still ending would be listed as left. */

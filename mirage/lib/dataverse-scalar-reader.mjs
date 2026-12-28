@@ -23,11 +23,19 @@ export function dataverseHttpReaderContext({ method, route, headers, bodyBuffer 
     ieee754Compatible: /(?:^|;)\s*IEEE754Compatible\s*=\s*(?:true|"true")\s*(?:;|$)/i.test(type),
     numberLexemeFor: hasJsonBody
       ? (property, value) => {
-          lexemes ??= scalarNumberLexemes(bodyBuffer.toString('utf8'));
+          lexemes ??= lexemesOf(bodyBuffer.toString('utf8'));
           return lexemes(property, value);
         }
       : undefined,
   };
+}
+// The service also reads bodies that are not strict JSON; those carry no lexical facts.
+function lexemesOf(source) {
+  try {
+    return scalarNumberLexemes(source);
+  } catch {
+    return () => undefined;
+  }
 }
 // Request-scoped lexical facts indexed by property plus exact canonical numeric
 // value. If same-named nested values have conflicting spellings, no lexical

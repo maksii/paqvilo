@@ -18,10 +18,12 @@ export function model(){
   const state={mappings:{parent:{entitySet:'parents',idColumn:'parentkey',relationships:{children:{entity:'child',from:'parentkey',to:'parentlookup',many:true}}},child:{entitySet:'children',idColumn:'childkey',nameColumn:'name'}},tables:{parent:[{parentkey:parentId,name:'First parent'},{parentkey:otherParentId,name:'Other parent'}],child:[{childkey:pendingId,parentlookup:parentId,name:'Pending child',status:2,notice:'Old message'},{childkey:acceptedId,parentlookup:parentId,name:'Accepted child',status:1},{childkey:foreignId,parentlookup:otherParentId,name:'Foreign child',status:2}]},permissions:['parent','child'].map(entity=>({id:'editor-'+entity,entity,scope:'global',roles:['Editor'],operations:['read','create','update','delete']})),settings:{permissionMode:'enforce'},simulator:{mode:'local',pageMode:'local',identity:{id:'editor',roles:['Editor']},componentSchemas:schemas,endpoints:[],live:{origin:null}}};
   return {portal,schemas,state,settings};
 }
-export async function simulatorFixture(t){
+// options.edit(state) changes the model's initial state; options.observed is the site's observed settings.
+export async function simulatorFixture(t,{edit=null,observed=null}={}){
   const directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'native-grid-')));
   ownedFixture(t).remove(()=>fs.rm(directory,{recursive:true,force:true}));
   const {state,settings}=model();
+  edit?.(state);
   const files={
     'website.yml':'adx_websiteid: site\nadx_name: Test',
     'Home.webpage.yml':'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: template',
@@ -37,7 +39,7 @@ export async function simulatorFixture(t){
   const bridge='<script>window.jQuery=(target)=>({trigger:name=>{const nodes=typeof target==="string"?document.querySelectorAll(target):[target];for(const node of nodes)node.dispatchEvent(new Event(name));}});window.jQuery.fn={load(){}};</script>';
   files['Main.webtemplate.source.html']=bridge+files['Main.webtemplate.source.html'];
   for(const [name,contents]of Object.entries(files))await fs.writeFile(path.join(directory,name),contents);
-  const app=await createSimulator({sourceDir:directory,stateFile:path.join(directory,'state.json'),initial:state,watch:false});
+  const app=await createSimulator({sourceDir:directory,stateFile:path.join(directory,'state.json'),initial:state,watch:false,...(observed?{observed}:{})});
   ownedFixture(t).add(()=>app.close());
   return app;
 }

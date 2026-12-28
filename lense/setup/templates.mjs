@@ -27,7 +27,7 @@ const storageAndServices = () => ({
     outbox: { kind: 'local' },
   },
   connections: {
-    'invented-fixture': { provider: 'fixture', evidence: 'Invented local fixture; replace with your connection id.' },
+    'invented-fixture': { provider: 'fixture' },
   },
   secrets: { 'invented-vault/api-key': { source: 'environment', variable: 'INVENTED_API_KEY' } },
   localServices: {

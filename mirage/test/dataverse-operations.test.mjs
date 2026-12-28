@@ -292,7 +292,7 @@ describe('extension operations on the Web API', () => {
   });
 
   it('runs an unbound function with parsed parameters, the version and the method', async () => {
-    const response = await server.get(`${API}${CRM}PaqEcho(Name='abc',Count=3)`);
+    const response = await server.get(`${API}PaqEcho(Name='abc',Count=3)`);
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.params.Name, 'abc');
@@ -302,7 +302,7 @@ describe('extension operations on the Web API', () => {
   });
 
   it('runs an unbound action with raw and parsed body, its headers and a custom status', async () => {
-    const response = await server.send('POST', `${API}${CRM}PaqEnvelope`, { amount: 7 });
+    const response = await server.send('POST', `${API}PaqEnvelope`, { amount: 7 });
     assert.equal(response.status, 201);
     assert.equal(response.headers.get('x-paq'), '1');
     assert.equal(response.headers.get('odata-version'), '4.0');
@@ -313,13 +313,13 @@ describe('extension operations on the Web API', () => {
   });
 
   it('answers an object result as application/json; odata.metadata=minimal with no charset', async () => {
-    const response = await server.get(`${API}${CRM}PaqEcho()`);
+    const response = await server.get(`${API}PaqEcho()`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), 'application/json; odata.metadata=minimal');
   });
 
   it("sends a Buffer body as-is with the operation's content type", async () => {
-    const response = await server.get(`${API}${CRM}PaqBytes()`);
+    const response = await server.get(`${API}PaqBytes()`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('content-type'), 'image/png');
     assert.deepEqual([...Buffer.from(await response.arrayBuffer())], [0, 255, 16]);
@@ -361,8 +361,8 @@ describe('extension operations on the Web API', () => {
   });
 
   it('answers a wrong verb or an unregistered binding with the 404 envelope', async () => {
-    const wrongVerbFunction = await server.send('POST', `${API}${CRM}PaqEcho`, {});
-    const wrongVerbAction = await server.get(`${API}${CRM}PaqEnvelope`);
+    const wrongVerbFunction = await server.send('POST', `${API}PaqEcho`, {});
+    const wrongVerbAction = await server.get(`${API}PaqEnvelope`);
     const wrongBinding = await server.get(`${API}gadgets/${CRM}PaqCount()`);
     for (const response of [wrongVerbFunction, wrongVerbAction, wrongBinding]) {
       assert.equal(response.status, 404);
@@ -455,7 +455,7 @@ describe('install order and security re-seed', () => {
       const privileges = probe.store.tableRows('privilege').map((row) => row.name);
       assert.ok(privileges.includes('prvReadPaqcontract'));
       assert.ok(privileges.includes('prvCreatePaqcontract'));
-      const response = await probe.get(`${API}${CRM}PaqContractProbe()`);
+      const response = await probe.get(`${API}PaqContractProbe()`);
       assert.equal(response.status, 200);
     } finally {
       await probe.close();
@@ -505,7 +505,7 @@ describe('batch-aware api.change', () => {
     });
     const probe = await startServer({ extensions: [extension], change: serialChange });
     try {
-      const direct = await probe.send('POST', `${API}${CRM}PaqWrite`, { name: 'direct' });
+      const direct = await probe.send('POST', `${API}PaqWrite`, { name: 'direct' });
       assert.equal(direct.status, 204);
 
       const boundary = 'batch_paq';
@@ -519,7 +519,7 @@ describe('batch-aware api.change', () => {
         'Content-Transfer-Encoding: binary',
         'Content-ID: 1',
         '',
-        `POST ${API}${CRM}PaqWrite HTTP/1.1`,
+        `POST ${API}PaqWrite HTTP/1.1`,
         'Content-Type: application/json',
         '',
         JSON.stringify({ name: 'from-batch' }),

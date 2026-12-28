@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Role id="{c1410000-0000-4000-8000-000000000020}" name="Demo Contact Reader">
+  <RolePrivileges>
+    <RolePrivilege name="prvReadContact" level="Global" />
+  </RolePrivileges>
+</Role>

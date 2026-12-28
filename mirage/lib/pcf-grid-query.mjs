@@ -6,6 +6,8 @@
 // tables and columns are checked against the exported metadata and the visitor's masked columns.
 
 const IDENTIFIER = /^[a-z_][a-z\d_]*$/i;
+// A condition's attribute may also read "alias.column": no table has such a column, so it fails as a missing one does.
+const ATTRIBUTE_NAME = /^[a-z_][a-z\d_]*(?:\.[a-z_][a-z\d_]*)?$/i;
 const OPERATOR = /^[a-z][a-z-]*$/;
 const MAX_FILTER = 65536;
 const MAX_CHANGES = 100;
@@ -44,7 +46,7 @@ function validateFilter(node, depth, { invalid, columnOf }) {
       const { attribute, entityname, operator } = child.attrs;
       if (
         !onlyAttributes(child, CONDITION_ATTRIBUTES) ||
-        !IDENTIFIER.test(attribute ?? '') ||
+        !ATTRIBUTE_NAME.test(attribute ?? '') ||
         !OPERATOR.test(operator ?? '') ||
         !columnOf(entityname, attribute)
       )

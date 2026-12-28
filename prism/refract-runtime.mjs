@@ -9,8 +9,32 @@ import { prismError } from './state.mjs';
 const EXECUTABLE = process.platform === 'win32' ? 'xrm-bridge.exe' : 'xrm-bridge';
 const HOST_MARKER = 'XrmToolBox.Extensibility.dll';
 // The renderer modules Prism serves from the selected Refract build, so the UI always matches its control contract.
-export const REFRACT_KIT_FILES = Object.freeze(['live-controls.js', 'live-dialogs.js', 'live-affordances.js']);
+export const REFRACT_KIT_FILES = Object.freeze([
+  'live-controls.js',
+  'live-dialogs.js',
+  'live-affordances.js',
+  'live-controls.css',
+]);
 const exists = (file) => fs.existsSync(file);
+const regularFile = (file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true;
+
+/** Refract must check both the approved package and a shortcut's target at activation. */
+export function checkRefractIdentity(status) {
+  for (const capability of ['expectedPackageIdentity', 'expectedLegacyConnection']) {
+    if (status?.capabilities?.[capability] !== true)
+      throw prismError(
+        `Publish an updated Refract build with ${capability} support before running tools.`,
+        'refract_incompatible',
+        409,
+      );
+  }
+}
+
+function dotnetCommand(root) {
+  if (!root || !path.isAbsolute(root)) return 'dotnet';
+  const executable = path.join(root, process.platform === 'win32' ? 'dotnet.exe' : 'dotnet');
+  return regularFile(executable) ? executable : 'dotnet';
+}
 
 /**
  * Resolves a Refract build from `--refract` or PAQVILO_REFRACT. The folder is either a Refract checkout (its
@@ -30,8 +54,9 @@ export function resolveRefract({ refract, host, env = process.env, cwd = process
   const checkout = exists(path.join(root, 'Refract.slnx'));
   const bin = checkout ? path.join(root, 'artifacts', 'refract') : root;
   let command;
-  if (exists(path.join(bin, EXECUTABLE))) command = [path.join(bin, EXECUTABLE)];
-  else if (exists(path.join(bin, 'xrm-bridge.dll'))) command = ['dotnet', path.join(bin, 'xrm-bridge.dll')];
+  if (regularFile(path.join(bin, EXECUTABLE))) command = [path.join(bin, EXECUTABLE)];
+  else if (regularFile(path.join(bin, 'xrm-bridge.dll')))
+    command = [dotnetCommand(env.DOTNET_ROOT), path.join(bin, 'xrm-bridge.dll')];
   else
     throw prismError(
       checkout
@@ -52,9 +77,19 @@ export function resolveRefract({ refract, host, env = process.env, cwd = process
     bin,
     command,
     hostDirectory,
-    hostStaged: exists(path.join(hostDirectory, HOST_MARKER)),
-    kitDirectory: REFRACT_KIT_FILES.every((file) => exists(path.join(kit, file))) ? kit : null,
+    hostStaged: regularFile(path.join(hostDirectory, HOST_MARKER)),
+    kitDirectory: REFRACT_KIT_FILES.every((file) => regularFile(path.join(kit, file))) ? kit : null,
   };
+}
+
+export function refractLaunchError(program, error) {
+  if (program === 'dotnet' && error.code === 'ENOENT')
+    return prismError(
+      'Install the .NET 11 ASP.NET Core runtime and set DOTNET_ROOT or add dotnet to PATH.',
+      'refract_runtime_missing',
+      409,
+    );
+  return prismError(`Could not start Refract (${error.message}).`, 'refract_start_failed', 502);
 }
 
 // The daemon gets what a .NET process, a browser sign-in and outbound proxies need, not Prism's whole environment:
@@ -94,13 +129,24 @@ const INHERITED = new Set([
   'HOMEPATH',
   'NUMBER_OF_PROCESSORS',
   'PROCESSOR_ARCHITECTURE',
+  'DOTNET_ROOT',
+  'DOTNET_ROOT(X86)',
+  'DOTNET_ROOT_X86',
+  'DOTNET_ROOT_X64',
+  'DOTNET_ROOT_ARM',
+  'DOTNET_ROOT_ARM64',
+  'DOTNET_CLI_HOME',
+  'DOTNET_ROLL_FORWARD',
+  'DOTNET_ROLL_FORWARD_TO_PRERELEASE',
+  'DOTNET_SYSTEM_GLOBALIZATION_INVARIANT',
+  'DOTNET_BUNDLE_EXTRACT_BASE_DIR',
   // Refract's machine policy and catalogue choice stay in force; its data, host and endpoint come from Prism.
   'XRM_BRIDGE_MACHINE_POLICY',
   'XRM_BRIDGE_CATALOG',
   'XRM_BRIDGE_REPOSITORIES',
 ]);
-const INHERITED_PREFIXES = ['LC_', 'XDG_', 'DOTNET_', 'NUGET_'];
-function daemonEnvironment(environment) {
+const INHERITED_PREFIXES = ['LC_', 'XDG_'];
+export function daemonEnvironment(environment) {
   return Object.fromEntries(
     Object.entries(environment).filter(([name]) => {
       const upper = name.toUpperCase();
@@ -114,11 +160,27 @@ async function readReady(file) {
     const ready = JSON.parse(await fsp.readFile(file, 'utf8'));
     const endpoint = new URL(ready.endpoint);
     // Refract binds 127.0.0.1 only; anything else in the readiness file is not the daemon Prism started.
-    if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/') return null;
+    if (
+      ready.schemaVersion !== 1 ||
+      endpoint.protocol !== 'http:' ||
+      endpoint.hostname !== '127.0.0.1' ||
+      endpoint.pathname !== '/'
+    )
+      return null;
     return { endpoint: endpoint.origin, pid: ready.pid };
   } catch {
     return null;
   }
+}
+
+function readStatus(endpoint, deadline, signal) {
+  const timeout = AbortSignal.timeout(Math.max(1, Math.min(5_000, deadline - Date.now())));
+  return fetch(`${endpoint}/api/v1/status`, {
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    redirect: 'error',
+  })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null);
 }
 
 /**
@@ -127,9 +189,8 @@ async function readReady(file) {
  * `stop()`, which ends the daemon and waits for it to exit. The daemon runs while its standard input is open, so it also
  * ends, after closing its tool sessions, when Prism itself ends in any way; Windows has no SIGTERM to ask for that.
  */
-const exitReason = (exited) => exited.error?.message ?? `code ${exited.code ?? exited.signal}`;
-
 export async function startRefract({ refract, data, run, logs, env = {}, timeoutMs = 90_000, signal } = {}) {
+  signal?.throwIfAborted();
   await Promise.all([data, run, logs].map((folder) => fsp.mkdir(folder, { recursive: true, mode: 0o700 })));
   // Refract refuses an existing readiness file, so every start names a new one.
   const readyFile = path.join(run, `refract-ready-${randomUUID()}.json`);
@@ -192,9 +253,10 @@ export async function startRefract({ refract, data, run, logs, env = {}, timeout
     let status = null;
     while (!status) {
       signal?.throwIfAborted();
+      if (exited?.error) throw refractLaunchError(program, exited.error);
       if (exited)
         throw prismError(
-          `Refract exited before it was ready (${exitReason(exited)}). See ${path.join(logs, 'refract.log')}.`,
+          `Refract exited before it was ready (code ${exited.code ?? exited.signal}). See ${path.join(logs, 'refract.log')}.`,
           'refract_start_failed',
           502,
         );
@@ -205,13 +267,11 @@ export async function startRefract({ refract, data, run, logs, env = {}, timeout
           504,
         );
       ready ??= await readReady(readyFile);
-      if (ready && ready.pid === child.pid) {
-        status = await fetch(`${ready.endpoint}/api/v1/status`, { signal: AbortSignal.timeout(5_000) })
-          .then((response) => (response.ok ? response.json() : null))
-          .catch(() => null);
-      }
+      if (ready && ready.pid === child.pid) status = await readStatus(ready.endpoint, deadline, signal);
       if (!status) await delay(100);
     }
+    signal?.throwIfAborted();
+    checkRefractIdentity(status);
     return { endpoint: ready.endpoint, pid: child.pid, status, stop, exited: exit };
   } catch (error) {
     await stop();

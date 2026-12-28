@@ -496,6 +496,12 @@
     }
     return element.disabled === true;
   }
+  // The picker exposes a typed DateOnly as a calendar day. Both form transports send the
+  // round-trip control format to DateFormatValidator. Preserve direct script edits verbatim.
+  function postedDate(element) {
+    const value = element?.value;
+    return value && value === element.__simTypedDay ? value + 'T00:00:00.0000000' : value || null;
+  }
   function controlValue(field) {
     const element = document.getElementById(field.id);
     switch (field.control) {
@@ -516,7 +522,7 @@
       case 'number':
         return numberControlValue(element, field.decimalSeparator);
       case 'datetime':
-        return element?.value ? element.value : null;
+        return postedDate(element);
       case 'richtext':
         return richTextControlValue(field, element);
       case 'pcf':
@@ -582,8 +588,11 @@
     return grouped.includes(group) ? null : grouped.replaceAll(decimal, '.');
   }
   function richTextControlValue(field, element) {
+    // An untouched empty editor holds no value and an emptied one "": both save as null, as a form post does.
+    if (!element?.value) return null;
     try {
-      return JSON.parse(element?.value ?? '""');
+      const html = JSON.parse(element.value);
+      return html === '' ? null : html;
     } catch {
       throw new Error(`Invalid rich text value for ${field.name}`);
     }
@@ -639,8 +648,14 @@
           validator.removeAttribute('style');
         }
       }
-      const item = document.createElement('li'),
-        link = document.createElement('a');
+      const item = document.createElement('li');
+      list.append(item);
+      // An entry of the save itself, not of a field, has no link (lib/platform.mjs validationSummaryItem).
+      if (!error.field) {
+        item.textContent = error.message;
+        continue;
+      }
+      const link = document.createElement('a');
       link.href = '#' + error.field + '_label';
       link.setAttribute(
         'onclick',
@@ -649,7 +664,6 @@
       link.setAttribute('referencecontrolid', error.field);
       link.textContent = `${error.message} `;
       item.append(link);
-      list.append(item);
     }
     summary.append(list);
     summary.removeAttribute('role');
@@ -657,6 +671,22 @@
     summary.setAttribute('tabindex', '0');
     w.ValidatorUpdateIsValid();
     list.querySelector('a')?.focus();
+  }
+  /** The close button of a message panel (messageCloseButton in lib/platform.mjs). */
+  function messageCloseButton({ name, className = 'btn-close', dismiss = 'data-bs-dismiss' }) {
+    const button = document.createElement('input');
+    button.type = 'submit';
+    button.name = name;
+    button.value = 'x';
+    button.id = 'btnCloseMessage';
+    button.className = className;
+    button.setAttribute(dismiss, 'alert');
+    button.setAttribute('aria-label', 'close');
+    button.style.borderStyle = 'none';
+    button.addEventListener('click', () =>
+      w.WebForm_DoPostBackWithOptions(new w.WebForm_PostBackOptions(button.name, '', true, '', '', false, false)),
+    );
+    return button;
   }
   function showSuccess(form, message, hide) {
     let panel = form.querySelector('#MessagePanel');
@@ -672,21 +702,7 @@
       variant?.className ?? 'message alert alert-info success alert alert-success success alert alert-success';
     panel.setAttribute('role', 'alert');
     panel.replaceChildren();
-    if (variant?.closeButton) {
-      const button = document.createElement('input');
-      button.type = 'submit';
-      button.name = variant.closeButton.name;
-      button.value = 'x';
-      button.id = 'btnCloseMessage';
-      button.className = 'btn-close';
-      button.dataset.bsDismiss = 'alert';
-      button.setAttribute('aria-label', 'close');
-      button.style.borderStyle = 'none';
-      button.addEventListener('click', () =>
-        w.WebForm_DoPostBackWithOptions(new w.WebForm_PostBackOptions(button.name, '', true, '', '', false, false)),
-      );
-      panel.append(button);
-    }
+    if (variant?.closeButton) panel.append(messageCloseButton(variant.closeButton));
     const label = document.createElement('span');
     label.id = 'MessageLabel';
     label.textContent = message;
@@ -694,9 +710,12 @@
     panel.style.display = '';
     if (hide) for (const node of form.querySelectorAll('#EntityFormPanel, #WebFormPanel')) node.style.display = 'none';
   }
+  // The hidden fields of a file or image column describe its chosen file, which a reload drops: kept without the file, an
+  // image's change would read as a deletion at the next save.
+  const describesChosenFile = (node) => Boolean(node.closest('.control')?.querySelector('input[name$="_input_file"]'));
   function preservePostedControls(form) {
     return [...form.querySelectorAll('input, select, textarea')]
-      .filter((node) => node.id && !['file', 'submit', 'button'].includes(node.type))
+      .filter((node) => node.id && !['file', 'submit', 'button'].includes(node.type) && !describesChosenFile(node))
       .map((node) => ({
         id: node.id,
         value: node.value,
@@ -744,12 +763,16 @@
     panel.setAttribute('role', 'alert');
     const label = document.createElement('span');
     label.id = 'MessageLabel';
+    // The shapes of formErrorPanel (lib/form-error-presentation.mjs).
     if (markup === 'paragraph') {
       const paragraph = document.createElement('p');
       paragraph.textContent = message;
       label.append(paragraph);
-    } else label.textContent = message;
-    panel.replaceChildren(label);
+    } else if (markup) label.textContent = message;
+    else
+      label.innerHTML = `<p class="text-danger"><span class="fa fa-exclamation-triangle" aria-hidden="true"></span> ${escapeHtml(message)}</p>`;
+    const close = markup ? null : configOf(form)?.errorCloseButton;
+    panel.replaceChildren(...(close ? [messageCloseButton(close)] : []), label);
     panel.style.display = '';
   }
   // The page's local verification token first: the platform makes no token request for a postback;
@@ -817,6 +840,16 @@
     // A form with the attach-file control keeps its multipart encoding (the files post with the page).
     if (outer.enctype !== 'multipart/form-data') outer.enctype = 'application/x-www-form-urlencoded';
     outer.action = target.href;
+    outer.addEventListener(
+      'formdata',
+      ({ formData }) => {
+        for (const input of outer.elements) {
+          if (!input.__simTypedDay || formData.get(input.name) !== input.__simTypedDay) continue;
+          if (formData.getAll(input.name).length === 1) formData.set(input.name, postedDate(input));
+        }
+      },
+      { once: true },
+    );
     HTMLFormElement.prototype.submit.call(outer);
   }
   /* NOSONAR */ function appendSubmittedField(config, field, values) {
@@ -913,6 +946,35 @@
     if (target.href === location.href) location.reload();
     else location.assign(target.href);
   }
+  // The file and image columns the visitor changed: the chosen file, or a deletion marked by the upload script
+  // (crmentityformview-compat.js) in the column's hidden fields.
+  async function submittedFileColumns(form) {
+    const columns = [];
+    for (const input of form.querySelectorAll('input[type="file"][name$="_input_file"]:not(:disabled)')) {
+      const wireName = input.name.slice(0, -'_input_file'.length);
+      const field = wireName.slice(wireName.lastIndexOf('$') + 1);
+      const hidden = (suffix) => form.querySelector(`input[name="${CSS.escape(wireName + suffix)}"]`)?.value;
+      // A file input of the page's own markup has no hidden fields of a column.
+      if (hidden('hidden_file_change') === undefined && hidden('hidden_image_change') === undefined) continue;
+      const [file] = input.files ?? [];
+      if (file) columns.push({ field, operation: 'upload', ...(await readFile(file)) });
+      else if (
+        hidden('hidden_file_change') === 'delete' ||
+        (hidden('hidden_image_change') === 'true' && !hidden('hidden'))
+      )
+        columns.push({ field, operation: 'delete' });
+    }
+    return columns;
+  }
+  // The ids of the files the attach-file control has uploaded: its input is empty by then.
+  function uploadedAttachments(form) {
+    try {
+      const ids = JSON.parse(form.querySelector('#AttachFile_HiddenField_AnnotationIds')?.value || '[]');
+      return Array.isArray(ids) ? ids : [];
+    } catch {
+      return [];
+    }
+  }
   function fixtureCaptchaProof(form) {
     const challengeId = form.querySelector('[data-pp-captcha-challenge]')?.value;
     const answer = form.querySelector('[data-pp-captcha-answer]')?.value;
@@ -935,6 +997,8 @@
           'input[type="file"][data-pp-attach-file], input[type="file"]#AttachFile',
         ))
           for (const file of input.files ?? []) attachments.push(await readFile(file));
+      const stagedAttachments = action === 'submit' ? uploadedAttachments(form) : [];
+      const fileColumns = action === 'submit' ? await submittedFileColumns(form) : [];
       const tokenValue = await postbackToken();
       const response = await fetch(config.submitUrl, {
         method: 'POST',
@@ -946,6 +1010,8 @@
           ...(button?.dataset?.ppActionIndex != null ? { actionIndex: Number(button.dataset.ppActionIndex) } : {}),
           values,
           attachments,
+          ...(stagedAttachments.length ? { stagedAttachments } : {}),
+          ...(fileColumns.length ? { fileColumns } : {}),
           captchaProofToken: fixtureCaptchaProof(form),
           query: Object.fromEntries(new URLSearchParams(location.search)),
           pageUrl: location.pathname + location.search,
@@ -1024,7 +1090,11 @@
   function restoreNativeSuccessControls(form, state) {
     if (state.controls) {
       // The form stays visible: it re-renders with the posted values, still in insert mode.
-      restorePostedControls(form, state.controls);
+      // The files uploaded for the saved record are its notes now, and the next save of an insert form creates another record.
+      const controls = state.controls.filter(
+        ({ id }) => id !== 'AttachFile_HiddenField_AnnotationIds' && !(state.insert && id.endsWith('_EntityID')),
+      );
+      restorePostedControls(form, controls);
       if (state.insert) postbackInsertRender(form);
       return;
     }

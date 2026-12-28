@@ -479,10 +479,11 @@ test('a Web API CreateMultiple gives its stage-40 Targets the rate and base amou
     },
     { extraSteps: [step(33, 'CreateMultiple', 20), step(34, 'CreateMultiple', 40)] },
   );
+  // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, create and update succeeded with @odata.type, create.untyped and update.untyped returned 400 0x80048d19.
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
     Targets: [
-      { x_name: 'One', x_amount: 3.5 },
-      { x_name: 'Two', x_amount: 7 },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'One', x_amount: 3.5 },
+      { '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'Two', x_amount: 7 },
     ],
   });
   assert.equal(response.status, 200, await response.text());
@@ -517,7 +518,7 @@ test('a Web API UpdateMultiple money write gives its stage-40 Targets the rate a
   );
   assert((await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' })).status < 300);
   const response = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.UpdateMultiple', {
-    Targets: [{ x_itemid: id, x_amount: 3.5 }],
+    Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_itemid: id, x_amount: 3.5 }],
   });
   assert(response.status < 300, await response.text());
   const bulkAt = (stage) => bulk.find((entry) => entry.stage === stage).targets[0].attributes;
@@ -525,4 +526,51 @@ test('a Web API UpdateMultiple money write gives its stage-40 Targets the rate a
   assert(!Object.hasOwn(bulkAt(20), 'x_amount_base'));
   assert.equal(bulkAt(40).exchangerate.value, '1.000000000000');
   assert.equal(bulkAt(40).x_amount_base.value, '3.5');
+});
+
+// @test-kind unproven: a stored lookup stays a named reference after a step hands its unnamed Target back (native Targets
+// carry Name null; the stored row is what FetchXML and Liquid read, so an unnamed copy renders an empty lookup name)
+test('a step that hands back an unnamed Target reference leaves the stored lookup named', async (t) => {
+  const f = await fixture(
+    t,
+    (context) => {
+      if (context.MessageName === 'Create' && context.Stage === 20)
+        context.InputParameters.Target.x_owneritem = {
+          $type: 'EntityReference',
+          logicalName: 'x_item',
+          id: keyed,
+          name: null,
+        };
+    },
+    { fields: { x_owneritem: { dataverseType: 'lookup', targets: ['x_item'] } } },
+  );
+  assert((await f.request('POST', '/x_items', { x_itemid: keyed, x_name: 'Referenced' })).status < 300);
+  const created = await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' });
+  assert(created.status < 300, await created.text());
+  const row = f.store.tableRows('x_item').find((item) => item.x_itemid === id);
+  assert.equal(row.x_owneritem?.name, 'Referenced');
+  assert.equal(typeof row.createdby?.name, 'string');
+});
+
+// @test-kind contract: a reference whose row has no primary name value is stored as the step returned it, never with a
+// blank name (the earlier stored shape; an original-DLL lookup test compares it exactly)
+test('a step that hands back an unnamed Target reference to an unnamed row stores no blank name', async (t) => {
+  const f = await fixture(
+    t,
+    (context) => {
+      if (context.MessageName === 'Create' && context.Stage === 20 && context.PrimaryEntityId === id)
+        context.InputParameters.Target.x_owneritem = {
+          $type: 'EntityReference',
+          logicalName: 'x_item',
+          id: keyed,
+          name: null,
+        };
+    },
+    { fields: { x_owneritem: { dataverseType: 'lookup', targets: ['x_item'] } } },
+  );
+  assert((await f.request('POST', '/x_items', { x_itemid: keyed, x_note: 'No name' })).status < 300);
+  const created = await f.request('POST', '/x_items', { x_itemid: id, x_name: 'Created' });
+  assert(created.status < 300, await created.text());
+  const row = f.store.tableRows('x_item').find((item) => item.x_itemid === id);
+  assert.deepEqual(row.x_owneritem, { id: keyed, logical_name: 'x_item' });
 });

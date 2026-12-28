@@ -31,7 +31,6 @@ test('a standalone runtime at level simulation sends one message and captures on
     await fs.mkdir(path.dirname(path.join(root, relative)), { recursive: true });
     await fs.writeFile(path.join(root, relative), content);
   }
-  const diagnostics = [];
   const sim = await createSimulator({
     runtime: { kind: 'dataverse-api' },
     solutionRoots: [path.join(root, 'solution')],
@@ -42,7 +41,6 @@ test('a standalone runtime at level simulation sends one message and captures on
     simulation: { level: 'simulation' },
     packs: [path.join(root, 'pack.mjs')],
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-    diagnostic: (entry) => diagnostics.push(entry),
   });
   ownedFixture(t).add(() => sim.close());
   for (const name of [QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE, OUTBOX_TABLE]) {
@@ -63,6 +61,7 @@ test('a standalone runtime at level simulation sends one message and captures on
   await outbox.capture({ channel: 'email', to: ['someone@example.test'], subject: 'Invented', body: 'Invented body' });
   assert.equal(messaging.bus.peek('x-invented-queue').length, 1);
   assert.equal(outbox.list().length, 1);
+  const { diagnostics } = await (await fetch(`${sim.url}/_sim/api/diagnostics`)).json();
   assert.equal(
     diagnostics.filter(
       (entry) => /Schema/i.test(String(entry.message ?? '')) || entry.code === 'SimulationSchemaDisabled',

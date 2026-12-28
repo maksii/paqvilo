@@ -1,0 +1,412 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "liquid-render",
+  "suite": "upstream-fetchxml-values",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "A text with an ampersand and one with a quotation mark written into the condition value of Liquid fetchxml: a request parameter through append, through an assigned url_decode and as the parameter of an include that holds the query, and the visitor's own column directly and after an assignment. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-fetchxml-values-a",
+      "sha256": "7f21aaec2ce31dfe544a7a889b0c12c193afbbdef8ae6f0cbca2b5b404e975a1",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-fetchxml-values-b",
+      "sha256": "448d06ade027fa8e3fe7ae5b8b0c1b0f88eb745ea402e9ecdc5b39f55c711f70",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-fetchxml-values-a-page",
+      "sha256": "76f8f89a3069b56f0043db847184c6020cd5d2dd11dc06fdacb59ceb5fa8460c",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-fetchxml-values-b-page",
+      "sha256": "92546c6edd328de6fc6aa77e966c695d5b9418d3bba525bd42c004f75785f040",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "fetchxml-append:amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"like\" value=\"{{ '%' | append: params.q }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]",
+        "query": {
+          "q": "a&b",
+          "c": "fetchxml-append"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: '\"' is an unexpected token. The expected token is ';'. Line 1, position 166.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-append:quote",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"like\" value=\"{{ '%' | append: params.q }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]",
+        "query": {
+          "q": "a\"b",
+          "c": "fetchxml-append"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: 'b' is an unexpected token. Expecting white space. Line 1, position 165.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-decode:amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% assign c = request.params['c'] %}{% case c %}{% when 'join:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-not-enabled' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upchild\" from=\"ctso_upchildid\" to=\"ctso_upchildid\" link-type=\"inner\" alias=\"d\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-column' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_name\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_secret\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-append' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"like\" value=\"{{ '%' | append: params.q }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-decode' %}{% assign x = params.q | url_decode %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-include' %}{% include 'ctso_up_fx' given: params.q %}{% when 'fetchxml-user:ctso_upnote' %}{% assign x = user.ctso_upnote %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnote' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnote }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user:ctso_upnotb' %}{% assign x = user.ctso_upnotb %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnotb' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnotb }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'params-json' %}{% for p in request.params limit:1 %}{{ p | json }}{% endfor %}{% when 'params-item' %}{% for p in request.params limit:1 %}{{ p }}{% endfor %}{% when 'params-json-first' %}{% for p in request.params %}{% if forloop.first %}{{ p | json }}{% endif %}{% endfor %}{% when 'params-item-first' %}{% for p in request.params %}{% if forloop.first %}{{ p }}{% endif %}{% endfor %}{% when 'query-decode' %}{{ request.query | url_decode }}{% when 'query-plain' %}{{ request.query }}{% when 'user-decode:ctso_upnotc' %}{{ user.ctso_upnotc | url_decode }}{% when 'user-plain:ctso_upnotc' %}{{ user.ctso_upnotc }}{% when 'rows:name' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'append-url' %}{{ 'x' | append: request.url }}{% when 'append-url-assigned' %}{% assign s = 'x' | append: request.url %}{{ s }}{% endcase %}",
+        "query": {
+          "q": "a&b",
+          "c": "fetchxml-decode"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: '\"' is an unexpected token. The expected token is ';'. Line 1, position 163.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-decode:quote",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% assign c = request.params['c'] %}{% case c %}{% when 'join:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-not-enabled' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upchild\" from=\"ctso_upchildid\" to=\"ctso_upchildid\" link-type=\"inner\" alias=\"d\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-column' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_name\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_secret\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-append' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"like\" value=\"{{ '%' | append: params.q }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-decode' %}{% assign x = params.q | url_decode %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-include' %}{% include 'ctso_up_fx' given: params.q %}{% when 'fetchxml-user:ctso_upnote' %}{% assign x = user.ctso_upnote %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnote' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnote }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user:ctso_upnotb' %}{% assign x = user.ctso_upnotb %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnotb' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnotb }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'params-json' %}{% for p in request.params limit:1 %}{{ p | json }}{% endfor %}{% when 'params-item' %}{% for p in request.params limit:1 %}{{ p }}{% endfor %}{% when 'params-json-first' %}{% for p in request.params %}{% if forloop.first %}{{ p | json }}{% endif %}{% endfor %}{% when 'params-item-first' %}{% for p in request.params %}{% if forloop.first %}{{ p }}{% endif %}{% endfor %}{% when 'query-decode' %}{{ request.query | url_decode }}{% when 'query-plain' %}{{ request.query }}{% when 'user-decode:ctso_upnotc' %}{{ user.ctso_upnotc | url_decode }}{% when 'user-plain:ctso_upnotc' %}{{ user.ctso_upnotc }}{% when 'rows:name' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'append-url' %}{{ 'x' | append: request.url }}{% when 'append-url-assigned' %}{% assign s = 'x' | append: request.url %}{{ s }}{% endcase %}",
+        "query": {
+          "q": "a\"b",
+          "c": "fetchxml-decode"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: 'b' is an unexpected token. Expecting white space. Line 1, position 162.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-include:amp",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% include 'ctso_up_fx' given: params.q %}",
+        "query": {
+          "q": "a&b",
+          "c": "fetchxml-include"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: '\"' is an unexpected token. The expected token is ';'. Line 1, position 163.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-include:quote",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% include 'ctso_up_fx' given: params.q %}",
+        "query": {
+          "q": "a\"b",
+          "c": "fetchxml-include"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: 'b' is an unexpected token. Expecting white space. Line 1, position 162.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-user-direct:ctso_upnotb",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnotb }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]",
+        "query": {
+          "q": "x",
+          "c": "fetchxml-user-direct:ctso_upnotb"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "a&quot;b;",
+          "XML": "&lt;fetch mapping=&quot;logical&quot; count=&quot;5000&quot; page=&quot;1&quot;&gt;\n  &lt;entity name=&quot;ctso_upparent&quot;&gt;\n    &lt;attribute name=&quot;ctso_name&quot; /&gt;\n    &lt;order attribute=&quot;ctso_name&quot; /&gt;\n    &lt;filter&gt;\n      &lt;condition attribute=&quot;ctso_name&quot; operator=&quot;eq&quot; value=&quot;a&amp;quot;b&quot; /&gt;\n    &lt;/filter&gt;\n  &lt;/entity&gt;\n&lt;/fetch&gt;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-user-direct:ctso_upnote",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnote }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]",
+        "query": {
+          "q": "x",
+          "c": "fetchxml-user-direct:ctso_upnote"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "a&amp;b;",
+          "XML": "&lt;fetch mapping=&quot;logical&quot; count=&quot;5000&quot; page=&quot;1&quot;&gt;\n  &lt;entity name=&quot;ctso_upparent&quot;&gt;\n    &lt;attribute name=&quot;ctso_name&quot; /&gt;\n    &lt;order attribute=&quot;ctso_name&quot; /&gt;\n    &lt;filter&gt;\n      &lt;condition attribute=&quot;ctso_name&quot; operator=&quot;eq&quot; value=&quot;a&amp;amp;b&quot; /&gt;\n    &lt;/filter&gt;\n  &lt;/entity&gt;\n&lt;/fetch&gt;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-user:ctso_upnotb",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% assign x = user.ctso_upnotb %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]",
+        "query": {
+          "q": "x",
+          "c": "fetchxml-user:ctso_upnotb"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "N": "1",
+          "ROWS": "a&quot;b;",
+          "XML": "&lt;fetch mapping=&quot;logical&quot; count=&quot;5000&quot; page=&quot;1&quot;&gt;\n  &lt;entity name=&quot;ctso_upparent&quot;&gt;\n    &lt;attribute name=&quot;ctso_name&quot; /&gt;\n    &lt;order attribute=&quot;ctso_name&quot; /&gt;\n    &lt;filter&gt;\n      &lt;condition attribute=&quot;ctso_name&quot; operator=&quot;eq&quot; value=&quot;a&amp;quot;b&quot; /&gt;\n    &lt;/filter&gt;\n  &lt;/entity&gt;\n&lt;/fetch&gt;"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "fetchxml-user:ctso_upnote",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-more",
+        "source": "{% assign c = request.params['c'] %}{% case c %}{% when 'join:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-not-enabled' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upchild\" from=\"ctso_upchildid\" to=\"ctso_upchildid\" link-type=\"inner\" alias=\"d\" /></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-column' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_name\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-inner-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"><link-entity name=\"ctso_upparent\" from=\"ctso_upparentid\" to=\"ctso_parent\" link-type=\"inner\" alias=\"p\"><attribute name=\"ctso_secret\" /></link-entity></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'join:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-append' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"like\" value=\"{{ '%' | append: params.q }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-decode' %}{% assign x = params.q | url_decode %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-include' %}{% include 'ctso_up_fx' given: params.q %}{% when 'fetchxml-user:ctso_upnote' %}{% assign x = user.ctso_upnote %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnote' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnote }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user:ctso_upnotb' %}{% assign x = user.ctso_upnotb %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ x }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'fetchxml-user-direct:ctso_upnotb' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><filter><condition attribute=\"ctso_name\" operator=\"eq\" value=\"{{ user.ctso_upnotb }}\" /></filter></entity></fetch>{% endfetchxml %}N[{{ r.results.entities.size }}] ROWS[{% for e in r.results.entities %}{{ e.ctso_name | escape }};{% endfor %}] XML[{{ r.xml | escape }}]{% when 'params-json' %}{% for p in request.params limit:1 %}{{ p | json }}{% endfor %}{% when 'params-item' %}{% for p in request.params limit:1 %}{{ p }}{% endfor %}{% when 'params-json-first' %}{% for p in request.params %}{% if forloop.first %}{{ p | json }}{% endif %}{% endfor %}{% when 'params-item-first' %}{% for p in request.params %}{% if forloop.first %}{{ p }}{% endif %}{% endfor %}{% when 'query-decode' %}{{ request.query | url_decode }}{% when 'query-plain' %}{{ request.query }}{% when 'user-decode:ctso_upnotc' %}{{ user.ctso_upnotc | url_decode }}{% when 'user-plain:ctso_upnotc' %}{{ user.ctso_upnotc }}{% when 'rows:name' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'rows:text-outer-root-unlisted' %}{% fetchxml r %}<fetch><entity name=\"ctso_upparent\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_secret\" /><order attribute=\"ctso_name\" /><link-entity name=\"ctso_upchild\" from=\"ctso_code\" to=\"ctso_name\" link-type=\"outer\" alias=\"c\"></link-entity></entity></fetch>{% endfetchxml %}{% for e in r.results.entities %}{% if forloop.index < 3 %}PLAIN {{ e.ctso_name }} ESCAPED {{ e.ctso_name | escape }} SIZE {{ e.ctso_name | size }} APPEND {{ e.ctso_name | append: '' }};{% endif %}{% endfor %}{% when 'append-url' %}{{ 'x' | append: request.url }}{% when 'append-url-assigned' %}{% assign s = 'x' | append: request.url %}{{ s }}{% endcase %}",
+        "query": {
+          "q": "x",
+          "c": "fetchxml-user:ctso_upnote"
+        },
+        "settings": {
+          "Webapi/ctso_upparent/fields": "ctso_upparentid,ctso_name"
+        },
+        "named": true,
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "text": "Liquid error: '\"' is an unexpected token. The expected token is ';'. Line 1, position 163.N[]",
+          "ROWS": "",
+          "XML": ""
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": [
+    {
+      "date": "2026-12-22",
+      "change": "fetchxml-decode:amp, fetchxml-decode:quote and fetchxml-user:ctso_upnote: the stored source was the one branch that the request selected; the recorded page held every branch on one line, and of the assigned request, params and user values on a line the site encodes only the last of each. The source is now the whole recorded page, in the recorded order; the request and the answer are unchanged.",
+      "evidence": "The same captures of 2026-12-22 (runs a and b); that the encoding depends on the other assigns of the line is recorded in the suites upstream-text-in-assigns and upstream-text-positions (2026-12-22, two runs each)."
+    }
+  ]
+}

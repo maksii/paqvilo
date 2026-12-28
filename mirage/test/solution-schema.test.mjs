@@ -10,6 +10,8 @@ import {
   tableFields,
   fieldDefinition,
   classifySolutionPath,
+  parseSchemaDocument,
+  SCHEMA_PARSER_ID,
 } from '../lib/solution-schema.mjs';
 import { importSolutionData, applySolutionData, solutionSeedRows, sourceRecordId } from '../lib/solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from '../lib/solution-standard.mjs';
@@ -17,6 +19,7 @@ import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { discoverSolutionRoots, resolveSolutionRoots, solutionWatchFilter } from '../lib/solution-roots.mjs';
 import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
 import { DataStore } from '../lib/data.mjs';
+import { schemaFieldIndex } from '../lib/schema-validation.mjs';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -123,6 +126,24 @@ test('table IsAuditEnabled and IsCustomizable, and a file or image MaxValue, are
   );
 });
 
+// @test-kind observation: dec17-portal probe-fields-more image-thumbnail-size:full after.a and after.b (runs a and b) answered the uploaded bytes for an image column whose customizations.xml AttributeImageConfig sets canstorefullimage 1
+test('an image column reads CanStoreFullImage from the customizations.xml AttributeImageConfigs', async (t) => {
+  const root = await tree(t, {
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      attributes:
+        attribute('sample_itemid', 'primarykey') +
+        attribute('sample_image', 'image') +
+        attribute('sample_logo', 'image'),
+    }),
+    'Other/Customizations.xml':
+      '<ImportExportXml><Entities /><AttributeImageConfigs><AttributeImageConfig><attributelogicalname>sample_image</attributelogicalname><parententitylogicalname>sample_item</parententitylogicalname><canstorefullimage>1</canstorefullimage></AttributeImageConfig></AttributeImageConfigs></ImportExportXml>',
+  });
+  const schema = buildSolutionSchema(await scanSolutionSources([root]));
+  const field = (name) => fieldDefinition(schema, 'sample_item', schema.tables.sample_item.attributes[name]);
+  assert.equal(field('sample_image').canStoreFullImage, true);
+  assert.equal(field('sample_logo').canStoreFullImage, undefined);
+});
+
 // @test-kind compatibility: Microsoft Learn BooleanAttributeMetadata reports a Two Options column with TrueOption and FalseOption
 test('an exported Two Options column imports as a boolean option set and reports BooleanAttributeMetadata', async (t) => {
   const twoOptions =
@@ -155,8 +176,8 @@ test('an exported Two Options column imports as a boolean option set and reports
 
 test('entity sets come from Entity.xml, then the documented catalogue, then pluralization', async (t) => {
   const root = await tree(t, {
-    'Entities/sample_epiversions/Entity.xml': entityXml('sample_epiversions', {
-      set: 'sample_epiversionses',
+    'Entities/sample_itemversions/Entity.xml': entityXml('sample_itemversions', {
+      set: 'sample_itemversionses',
       full: true,
     }),
     'Entities/sample_box/Entity.xml': entityXml('sample_box', {
@@ -170,8 +191,8 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
   const schema = buildSolutionSchema(await scanSolutionSources([root]));
   const table = (name) => schema.tables[name];
   assert.deepEqual(
-    [table('sample_epiversions').entitySet, table('sample_epiversions').entitySetSource],
-    ['sample_epiversionses', 'solution'],
+    [table('sample_itemversions').entitySet, table('sample_itemversions').entitySetSource],
+    ['sample_itemversionses', 'solution'],
   );
   assert.deepEqual(
     [table('sample_box').entitySet, table('sample_box').entitySetSource],
@@ -194,11 +215,17 @@ test('entity sets come from Entity.xml, then the documented catalogue, then plur
     [table('sample_activity').primaryIdAttribute, table('sample_activity').primaryIdSource],
     ['activityid', 'solution-activity'],
   );
-  // Intersect tables use the documented plural rule as well.
-  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxes');
+  assert.equal(table('sample_category_box').entitySet, 'sample_category_boxset');
+  assert.equal(table('sample_category_box').entitySetSource, 'intersect');
   assert.equal(table('sample_category_box').isIntersect, true);
+  const metadata = createMetadataService({
+    organizationId: '7014a3e5-497a-439e-b4a1-3f2b79879001',
+    schema,
+    mappings: {},
+  });
+  assert.equal(metadata.entity('sample_category_box').EntitySetName, 'sample_category_boxset');
   for (const [name, plural] of [
-    ['sample_epifhirpayloads', 'sample_epifhirpayloadses'],
+    ['sample_itempayloads', 'sample_itempayloadses'],
     ['sample_box', 'sample_boxes'],
     ['sample_batch', 'sample_batches'],
     ['sample_category', 'sample_categories'],
@@ -571,6 +598,52 @@ test('environment variables import definitions and values into documented tables
   assert.deepEqual(state.tables.environmentvariablevalue, [{ environmentvariablevalueid: 'local', value: 'kept' }]);
 });
 
+test('Solution JSON with a byte order mark gives the facts of the same file without it; UTF-16 is refused by name', () => {
+  const variable = { kind: 'envvalue', envDir: 'sample_ServiceUrl', path: 'environmentvariablevalues.json' };
+  const value = '{"environmentvariablevalues":{"environmentvariablevalue":{"value":"https://service.example"}}}';
+  const connector = { kind: 'inventory', component: 'connector', path: 'Connectors/sample_api_openapidefinition.json' };
+  const openApi = '{"swagger":"2.0","host":"api.example","paths":{"/items":{"get":{"operationId":"ListItems"}}}}';
+  for (const [text, info] of [
+    [value, variable],
+    [openApi, connector],
+  ])
+    assert.deepEqual(parseSchemaDocument('\uFEFF' + text, info), parseSchemaDocument(text, info), info.path);
+  assert.equal(parseSchemaDocument('\uFEFF' + value, variable).envValues[0].value, 'https://service.example');
+  assert.match(JSON.stringify(parseSchemaDocument('\uFEFF' + openApi, connector)), /ListItems/);
+  const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(value, 'utf16le')]).toString('utf8');
+  assert.throws(() => parseSchemaDocument(utf16, variable), {
+    message: 'environmentvariablevalues.json is saved as UTF-16. Save it as UTF-8.',
+  });
+  const marked = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(openApi, 'utf16le')]).toString('utf8');
+  assert.throws(() => parseSchemaDocument(marked, connector), {
+    message: 'Connectors/sample_api_openapidefinition.json is saved as UTF-16. Save it as UTF-8.',
+  });
+  assert.throws(() => parseSchemaDocument(Buffer.from(openApi, 'utf16le').toString('utf8'), connector), {
+    message:
+      'Connectors/sample_api_openapidefinition.json holds UTF-16 text or other NUL characters. Save it as UTF-8.',
+  });
+});
+
+test('facts that an earlier parser cached without the value behind a byte order mark are parsed again', async (t) => {
+  const root = await tree(t, {
+    'environmentvariabledefinitions/sample_ServiceUrl/environmentvariablevalues.json':
+      '\uFEFF{"environmentvariablevalues":{"environmentvariablevalue":{"value":"https://service.example"}}}',
+  });
+  const cacheFile = path.join(root, '..', path.basename(root) + '-cache.json');
+  t.after(() => fs.rm(cacheFile, { force: true }));
+  const values = (scan) =>
+    scan.layers.flatMap((layer) => layer.documents.flatMap((item) => item.facts.envValues ?? []));
+  const scan = await scanSolutionSources([root], { cacheFile });
+  await scan.cache.save();
+  const expected = values(scan);
+  assert.equal(expected[0].value, 'https://service.example');
+  const saved = await fs.readFile(cacheFile, 'utf8');
+  const earlier = saved.replaceAll(SCHEMA_PARSER_ID, 'schema@29').replace('"https://service.example"', 'null');
+  assert.notEqual(earlier, saved);
+  await fs.writeFile(cacheFile, earlier);
+  assert.deepEqual(values(await scanSolutionSources([root], { cacheFile })), expected);
+});
+
 test('Web API tables receive complete column metadata on their mapping; user mappings stay untouched', async (t) => {
   const root = await tree(t, {
     'Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
@@ -811,6 +884,29 @@ test('solution repositories are discovered next to the portal repository without
     roots.map((root) => path.basename(root)),
     ['zz-core', 'aa-feature'],
   );
+});
+
+test('a neighbouring Solution folder that cannot be read is left out of the discovery with its finding', async (t) => {
+  const site = { 'portal-repo/.git/HEAD': 'ref: refs/heads/main', 'portal-repo/site/website.yml': 'adx_name: Site' };
+  const broken = { 'aa-broken/Other/Solution.xml': 'not xml <<<' };
+  const core = { 'zz-core/Other/Solution.xml': solution('Core') };
+  for (const [files, expected] of [
+    [{ ...site, ...broken }, []],
+    [{ ...site, ...broken, ...core }, ['zz-core']],
+    [{ ...site, ...core }, ['zz-core']],
+  ]) {
+    const workspace = await tree(t, files);
+    const diagnostics = [];
+    const roots = await discoverSolutionRoots(path.join(workspace, 'portal-repo', 'site'), { diagnostics });
+    assert.deepEqual(
+      roots.map((root) => path.basename(root)),
+      expected,
+    );
+    assert.deepEqual(
+      diagnostics.map((item) => [item.code, path.basename(item.root)]),
+      files['aa-broken/Other/Solution.xml'] ? [['SOLUTION_XML_INVALID', 'aa-broken']] : [],
+    );
+  }
 });
 
 test('the watch filter matches layers whose root was given in another spelling (8.3 short name, junction)', async (t) => {
@@ -1342,6 +1438,31 @@ test('while a share is open several caches of one process parse a Solution root 
   assert.equal(alone.cache.processHits, 0);
 });
 
+// @test-kind contract: Paqvilo's own parse cache: the content decides, not the time a file was written.
+test('a share started with stored results reuses them for the same bytes written again, not for others', async (t) => {
+  settleFileTimes(t);
+  const root = await tree(t, {
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
+    'Entities/sample_other/Entity.xml': entityXml('sample_other', { set: 'sample_others', full: true }),
+  });
+  const stored = (await scanSolutionSources([root], { cache: new SolutionFileCache() })).cache;
+  const item = path.join(root, 'Entities/sample_item/Entity.xml'),
+    other = path.join(root, 'Entities/sample_other/Entity.xml');
+  await fs.utimes(item, new Date(0), new Date(0));
+  await fs.writeFile(other, (await fs.readFile(other, 'utf8')).replace('sample_others', 'sample_renamed'));
+  const share = shareSolutionParses(stored);
+  try {
+    const read = await scanSolutionSources([root], { cache: new SolutionFileCache() });
+    assert.deepEqual(read.cache.stats, { hits: 1, misses: 1 });
+    const { tables } = buildSolutionSchema(read);
+    assert.deepEqual([tables.sample_item.entitySet, tables.sample_other.entitySet], ['sample_items', 'sample_renamed']);
+    const again = await scanSolutionSources([root], { cache: new SolutionFileCache() });
+    assert.deepEqual(again.cache.stats, { hits: 2, misses: 0 });
+  } finally {
+    share.close();
+  }
+});
+
 test("one-to-many relationships keep the Solution's cascade configuration on the relationship, both navigation sides and the bootstrap report", async (t) => {
   // Other/Relationships XML states one CascadeType per kind (CascadeConfiguration).
   const cascading = (schema, lookup, values) =>
@@ -1468,4 +1589,76 @@ test('a Two Options column exported as boolean imports as a boolean field with i
     { value: 0, label: 'No (fr)' },
     { value: 1, label: 'Yes (fr)' },
   ]);
+});
+
+// @test-kind compatibility: a solution import keeps every option it defines and does not remove options another solution introduced (Microsoft Learn, "Understand how managed solutions are merged", Merge choice columns options)
+test('option sets merge their options across layers by value: values union, the later layer labels a value', async (t) => {
+  const option = (value, text) => `<option value="${value}">${label(text)}</option>`;
+  const shared = (...options) =>
+    `<optionset Name="sample_roles"><OptionSetType>picklist</OptionSetType><IsGlobal>1</IsGlobal><options>${options.join('')}</options></optionset>`;
+  const local = (...options) =>
+    attribute(
+      'sample_Stage',
+      'picklist',
+      `<optionset Name="sample_item_sample_stage"><OptionSetType>picklist</OptionSetType><options>${options.join('')}</options></optionset>`,
+    );
+  const layer = (name, set, stage, full = false) => ({
+    [`${name}/Other/Solution.xml`]: solution(name),
+    [`${name}/OptionSets/sample_roles.xml`]: set,
+    [`${name}/Entities/sample_item/Entity.xml`]: entityXml('sample_item', {
+      set: 'sample_items',
+      full,
+      attributes: attribute('sample_Role', 'picklist', '<OptionSetName>sample_roles</OptionSetName>') + stage,
+    }),
+  });
+  // Three ordered roots: the base defines 1-3; the second omits 2 and relabels 3; the third omits 1 and adds 4.
+  const base = await tree(
+    t,
+    layer(
+      'Base',
+      shared(option(1, 'One'), option(2, 'Two'), option(3, 'Three')),
+      local(option(10, 'Draft'), option(20, 'Review'), option(30, 'Done')),
+      true,
+    ),
+  );
+  const middle = await tree(
+    t,
+    layer('Middle', shared(option(1, 'One'), option(3, 'Third')), local(option(10, 'Draft'), option(30, 'Closed'))),
+  );
+  const top = await tree(
+    t,
+    layer('Top', shared(option(3, 'Third'), option(4, 'Four')), local(option(30, 'Closed'), option(40, 'Archived'))),
+  );
+  const metadata = await importSolutionData([base, middle, top]);
+  const { schema } = metadata;
+  const options = (field) =>
+    tableFields(schema, 'sample_item')[field].options.map(({ value, label: text }) => [value, text]);
+  assert.deepEqual(options('sample_role'), [
+    [1, 'One'],
+    [2, 'Two'],
+    [3, 'Third'],
+    [4, 'Four'],
+  ]);
+  assert.deepEqual(options('sample_stage'), [
+    [10, 'Draft'],
+    [20, 'Review'],
+    [30, 'Closed'],
+    [40, 'Archived'],
+  ]);
+  assert.deepEqual(
+    schema.optionSets.sample_roles.sources.map((file) => path.basename(path.dirname(path.dirname(file)))),
+    ['Base', 'Middle', 'Top'],
+  );
+  // Values only an earlier layer defines are valid row values (preset validation's field index).
+  assert.deepEqual(schemaFieldIndex(schema, ['sample_item']).tables.sample_item.fields.sample_role, [
+    [1, 'One'],
+    [2, 'Two'],
+    [3, 'Third'],
+    [4, 'Four'],
+  ]);
+  // A single layer is unchanged.
+  assert.deepEqual(
+    tableFields((await importSolutionData([middle])).schema, 'sample_item').sample_role.options.map((o) => o.value),
+    [1, 3],
+  );
 });

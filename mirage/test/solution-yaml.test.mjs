@@ -1,3 +1,4 @@
+// @test-kind contract: how Mirage reads a YAML source-control repository and reports what it cannot read is its own designed behaviour, checked against local fixtures
 // Canonical Dataverse Git YAML through the one YAML adapter (solution-yaml.mjs) into the schema, metadata and source graph.
 // Fixture: mirage/test/fixtures/yaml-solution.
 import test from 'node:test';
@@ -10,6 +11,8 @@ import { loadOrganizationSources } from '../lib/solution-runtime-source.mjs';
 import { buildSourceGraph } from '../lib/source-graph.mjs';
 import { preflight, preflightExitCode } from '../lib/capability-report.mjs';
 import { yamlNode, classifyYamlPath } from '../lib/solution-yaml.mjs';
+import { assertReloadableScan, scanSolutionSources } from '../lib/solution-schema.mjs';
+import { readSolutionSource } from '../lib/solution-source-archive.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/yaml-solution/', import.meta.url));
@@ -131,3 +134,59 @@ test('a YAML solution that loads nothing is SOLUTION_YAML_EMPTY and blocks stric
   );
   assert.equal(preflightExitCode(report), 1);
 });
+
+for (const list of [
+  '- Path: entities/x_item\n',
+  "solutioncomponents:\n  solutioncomponent:\n    - '@path': /entities/x_item\n",
+])
+  // @test-kind contract: a YAML solution never takes over the components of the repository because its own list is damaged
+  test(`a damaged component list gives the solution nothing and refuses a reload (${list.split('\n')[0]})`, async (t) => {
+    const file = 'solutions/FxCore/solutioncomponents.yml';
+    const root = await copy(t, { [file]: list });
+    const cacheFile = path.join(root, '..', `${path.basename(root)}-cache.json`);
+    t.after(() => fs.rm(cacheFile, { force: true }));
+    const load = () => scanSolutionSources([root], { cacheFile });
+    const tables = (scan) =>
+      scan.layers.map((layer) => [
+        layer.name,
+        layer.documents.flatMap((doc) => doc.facts.entities?.map((entity) => entity.logicalName) ?? []),
+      ]);
+    const readable = [
+      ['FxCore', ['x_item']],
+      ['FxExtension', ['x_part']],
+    ];
+    const accepted = await load();
+    assert.deepEqual(tables(accepted), readable);
+    const layer = accepted.layers.find((item) => item.name === 'FxCore');
+    for (const [name, text] of [
+      ['conflict markers', `<<<<<<< HEAD\n${list}=======\n${list}>>>>>>> other\n`],
+      ['no bytes', ''],
+      ['a cut-off file', 'P'],
+    ]) {
+      await fs.writeFile(path.join(root, file), text);
+      const damaged = await load();
+      assert.deepEqual(
+        tables(damaged),
+        [
+          ['FxCore', []],
+          ['FxExtension', ['x_part']],
+        ],
+        name,
+      );
+      const finding = damaged.diagnostics.find((item) => item.code === 'SOLUTION_YAML_INVALID');
+      assert.equal(finding.severity, 'error');
+      assert.equal(finding.source, path.join(root, file));
+      assert.throws(() => assertReloadableScan(accepted, damaged), { code: 'SOURCE_RELOAD_REJECTED' }, name);
+      // The export of the Solution would hold the components of the other one.
+      await assert.rejects(readSolutionSource(layer), { code: 'SOLUTION_YAML_INVALID' }, name);
+    }
+    await fs.writeFile(path.join(root, file), list);
+    const repaired = await load();
+    assert.deepEqual(tables(repaired), readable);
+    assertReloadableScan(accepted, repaired);
+    // Without the file, and with a readable list that names no path, the solution holds every component folder.
+    await fs.writeFile(path.join(root, file), '[]\n');
+    assert.deepEqual(tables(await load())[0], ['FxCore', ['x_item', 'x_part']]);
+    await fs.rm(path.join(root, file));
+    assert.deepEqual(tables(await load())[0], ['FxCore', ['x_item', 'x_part']]);
+  });

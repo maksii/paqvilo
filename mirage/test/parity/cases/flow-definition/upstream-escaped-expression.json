@@ -1,0 +1,158 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-escaped-expression",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow run",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "Two runs of an imported Button flow whose Select actions map an expression and the same text escaped with a second @, as a key/value map and as a text map: the escaped text is output literally with one @ and is not evaluated. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-escaped-expression-1",
+      "sha256": "e8dc4526d237f080c91211fb967f7ca92755838bb072cb038a714031537ceba8",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-escaped-expression-2",
+      "sha256": "e73d431894925b14e5cbfdc0305a89a165f1ce25d0499ec89068cd363a478dff",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "select-escaped",
+      "input": {
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Button",
+              "inputs": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "required": []
+                }
+              }
+            }
+          },
+          "actions": {
+            "Rows": {
+              "type": "Compose",
+              "runAfter": {},
+              "inputs": [
+                {
+                  "new_code": "A"
+                },
+                {
+                  "new_code": "B"
+                }
+              ]
+            },
+            "One": {
+              "type": "Select",
+              "runAfter": {
+                "Rows": ["Succeeded"]
+              },
+              "inputs": {
+                "from": "@outputs('Rows')",
+                "select": {
+                  "code": "@item()?['new_code']"
+                }
+              }
+            },
+            "Two": {
+              "type": "Select",
+              "runAfter": {
+                "One": ["Succeeded"]
+              },
+              "inputs": {
+                "from": "@outputs('Rows')",
+                "select": {
+                  "code": "@@item()?['new_code']"
+                }
+              }
+            },
+            "OneText": {
+              "type": "Select",
+              "runAfter": {
+                "Two": ["Succeeded"]
+              },
+              "inputs": {
+                "from": "@outputs('Rows')",
+                "select": "@item()?['new_code']"
+              }
+            },
+            "TwoText": {
+              "type": "Select",
+              "runAfter": {
+                "OneText": ["Succeeded"]
+              },
+              "inputs": {
+                "from": "@outputs('Rows')",
+                "select": "@@item()?['new_code']"
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "Rows": {
+          "status": "Succeeded",
+          "outputs": [
+            {
+              "new_code": "A"
+            },
+            {
+              "new_code": "B"
+            }
+          ]
+        },
+        "One": {
+          "status": "Succeeded",
+          "outputs": {
+            "body": [
+              {
+                "code": "A"
+              },
+              {
+                "code": "B"
+              }
+            ]
+          }
+        },
+        "Two": {
+          "status": "Succeeded",
+          "outputs": {
+            "body": [
+              {
+                "code": "@item()?['new_code']"
+              },
+              {
+                "code": "@item()?['new_code']"
+              }
+            ]
+          }
+        },
+        "OneText": {
+          "status": "Succeeded",
+          "outputs": {
+            "body": ["A", "B"]
+          }
+        },
+        "TwoText": {
+          "status": "Succeeded",
+          "outputs": {
+            "body": ["@item()?['new_code']", "@item()?['new_code']"]
+          }
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

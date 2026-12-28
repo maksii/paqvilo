@@ -62,7 +62,7 @@ test('setup snapshot starts findings before a later portals callback', async () 
   };
   class FakeStore extends SetupStore {
     files() {
-      return Promise.resolve({ shared: '{}', personal: null, projects: {}, refused: {}, revision: 'r' });
+      return Promise.resolve({ shared: '{}', personal: null, own: {}, projects: {}, refused: {}, revision: 'r' });
     }
     validate() {
       return Promise.resolve(valid);

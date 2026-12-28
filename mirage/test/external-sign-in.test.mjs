@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import http from 'node:http';
 import { createExternalSignIn } from '../lib/sign-in-flow.mjs';
+import { assertListenerClosed, identityProviderKey } from './support/closed-listener.mjs';
 import {
   authenticationSettings,
   contactFieldsFromClaims,
@@ -477,9 +478,11 @@ test('the local identity provider serves discovery, keys, the preset chooser, fo
   );
   assert.equal(refused.status, 200);
   assert.match(await refused.text(), /Signed out of the local identity provider[\s\S]*was not followed/);
+  const key = await identityProviderKey(idp.origin);
+  assert.ok(key, 'the identity provider names its signing key');
   await idp.close();
   closed = true;
-  await assert.rejects(fetch(`${idp.origin}/`), { name: 'TypeError', message: 'fetch failed' });
+  await assertListenerClosed(idp.origin, async () => (await identityProviderKey(idp.origin)) === key);
 });
 
 // ---- the portal side ----
@@ -724,7 +727,7 @@ test("the provider's response is validated: state, nonce cookie, signature, repl
   // ExternalLoginCallback without an external sign-in goes to the sign-in path.
   const missing = await client(app).request('/Account/Login/ExternalLoginCallback?ReturnUrl=%2Fmembers%2F');
   assert.equal(missing.status, 302);
-  assert.equal(missing.headers.get('location'), '/signin?ReturnUrl=%2Fmembers%2F');
+  assert.equal(missing.headers.get('location'), '/SignIn?ReturnUrl=%2Fmembers%2F');
   // The anti-forgery token is required on ExternalLogin.
   const noToken = await client(app).request(
     '/Account/Login/ExternalLogin?returnUrl=%2F',
@@ -1302,7 +1305,7 @@ test("LoginButtonAuthenticationType sends the sign-in page to its provider; LogO
   assert.equal(back.status, 302);
   assert.equal(back.headers.get('location'), `${app.url}/_sim/#access`);
   const anonymous = await browser.request('/Account/Login/LogOff?returnUrl=%2F');
-  assert.equal(anonymous.headers.get('location'), '/signin?ReturnUrl=/Account/Login/LogOff');
+  assert.equal(anonymous.headers.get('location'), '/SignIn?ReturnUrl=/Account/Login/LogOff');
   // A configured PostLogoutRedirectUri is followed on the local origin.
   const { app: other, idp: otherIdp } = await simulator(t, [
     ...LOCAL_PROVIDER,
@@ -1349,9 +1352,10 @@ test('the session roles override needs a signed-in browser and known web roles; 
   assert.deepEqual([cleared.roleSource, cleared.provider?.name], ['memberships', 'Local']);
   assert.equal((await browser.request('/members/')).status, 403);
   const origin = idp.origin;
-  assert.equal((await fetch(`${origin}/`)).status, 200);
+  const key = await identityProviderKey(origin);
+  assert.ok(key, 'the identity provider names its signing key');
   await close();
-  await assert.rejects(fetch(`${origin}/`), { name: 'TypeError', message: 'fetch failed' });
+  await assertListenerClosed(origin, async () => (await identityProviderKey(origin)) === key);
 });
 
 const sendHtml = (res, status, html) => {
@@ -1415,4 +1419,24 @@ test('the sign-in forms accept the admin token as their anti-forgery field only 
   assert.match((await external(admin, 'wrong')).body, /anti-forgery token is missing or invalid/);
   assert.match((await external(undefined, 'admin-token')).body, /anti-forgery token is missing or invalid/);
   assert.match((await invitation(undefined, 'admin-token')).body, /anti-forgery token is missing or invalid/);
+});
+
+// @test-kind observation: a hosted Power Pages site without a Login or Sign In site marker answered an anonymous GET /SignIn (2026-12-05) with its Account/SignIn/PageCopy content snippet value, byte for byte, as the sign-in page's page copy
+test('the sign-in page copy is the Account/SignIn/PageCopy content snippet when no sign-in site marker page exists', async (t) => {
+  const copy = '<p id="sign-in-copy">Use your <b>work</b> account.</p>';
+  const { app } = await simulator(t, LOCAL_PROVIDER, initialState(), {
+    files: {
+      'content-snippets/SignInCopy.contentsnippet.yml':
+        'adx_contentsnippetid: sign-in-copy\nadx_name: Account/SignIn/PageCopy\nadx_type: 756150001',
+      'content-snippets/SignInCopy.contentsnippet.value.html': copy,
+    },
+  });
+  const html = await (await client(app).request('/SignIn')).text();
+  assert.ok(
+    html.includes(
+      `<div class="xrm-editable-html xrm-attribute page-copy"><div class="xrm-attribute-value">${copy}</div></div>`,
+    ),
+    'the snippet value fills the page copy',
+  );
+  assert.ok(html.indexOf('id="sign-in-copy"') < html.indexOf('id="external-login-heading"'));
 });

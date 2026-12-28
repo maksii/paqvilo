@@ -224,15 +224,12 @@ async function fixture(
     ...(withState ? { stateFile: path.join(dir, 'state.json') } : {}),
     port: 0,
     watch: false,
-    ...(customErrors
-      ? {
-          observed: {
-            pageErrorPresentation: 'generic-error',
-            requestValidation: 'aspnet-query',
-            evidence: 'invented fixture',
-          },
-        }
-      : {}),
+    observed: {
+      webTemplateResponseNewline: 'none',
+      pageErrorPresentation: customErrors ? 'generic-error' : 'diagnostic',
+      ...(customErrors ? { requestValidation: 'aspnet-query' } : {}),
+      evidence: 'invented fixture',
+    },
     initial: {
       version: 1,
       mappings: { contact: { idColumn: 'contactid' } },
@@ -255,7 +252,7 @@ test('language pages render their own template and form bindings and enforce the
   assert.equal(draft.status, 302);
   assert.equal(draft.headers.get('x-sim-route'), 'sign-in');
   const deniedLocation = new URL(draft.headers.get('location'));
-  assert.equal(deniedLocation.pathname, '/fr-FR/signin');
+  assert.equal(deniedLocation.pathname, '/fr-FR/SignIn');
   assert.equal(deniedLocation.searchParams.get('ReturnUrl'), '/fr-FR/restricted/');
 
   const canonical = await get('/fr-FR/visible?x=1');
@@ -502,7 +499,7 @@ test('the selected generic error uses the exported Text or HTML snippet without 
     /<div class='dialog' role='main'><p>Text fixture &lt;b&gt;&lt;\/b&gt;<\/p><h1>Error ID # \[[0-9a-f-]{36}\]<\/h1><p><small>\d+\/\d+\/\d{4} \d+:\d\d:\d\d [AP]M&nbsp;UTC<\/small><\/p><\/div>/,
   );
   assert.match(plainHtml, /updateDevToolRuntime/);
-  assert.doesNotMatch(plainHtml, /We&#39;re sorry, but something went wrong\. Please try again/);
+  assert.doesNotMatch(plainHtml, /We're sorry, but something went wrong\. Please try again/);
   const localized = await get('/fr-FR/visible/?q=%3Cem%3E');
   assert.equal(localized.status, 500);
   const localizedHtml = await localized.text();
@@ -525,8 +522,8 @@ test('web template manifests remain hidden while authored parameters flow throug
   assert.ok(site.__diagnostics.some(({ code }) => code === 'WEB_TEMPLATE_MANIFEST_INVALID'));
 });
 
-// @test-kind contract: a source reload invalidates an in-flight page before it can combine source revisions.
-test('an in-flight localized page can retry after the source revision changes during routing', async (t) => {
+// @test-kind contract: a source reload invalidates an in-flight page before it can combine source revisions; the visitor read is answered from the reloaded sources.
+test('an in-flight localized page is rendered from the sources reloaded during its routing', async (t) => {
   const { app, get, dir } = await fixture(t, { withState: true });
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
@@ -550,8 +547,8 @@ test('an in-flight localized page can retry after the source revision changes du
     release.resolve();
   }
   const raced = await inFlight;
-  assert.equal(raced.status, 409);
-  assert.match(await raced.text(), /Portal sources changed while resolving this page/);
+  assert.equal(raced.status, 200);
+  assert.equal(await raced.text(), 'later French fixture');
   const refreshed = await get('/fr-FR/visible/');
   assert.equal(refreshed.status, 200);
   assert.equal(await refreshed.text(), 'later French fixture');

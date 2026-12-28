@@ -14,6 +14,7 @@ import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
 import { METADATA_NS } from '../lib/dataverse-soap-metadata.mjs';
 import { expiresAt, sweepExpired } from '../lib/dataverse-elastic.mjs';
+import { soapSession } from './support/soap-session.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataError } from '../lib/data-error.mjs';
 
@@ -185,15 +186,17 @@ describe('elastic tables over HTTP and SOAP', () => {
     assert.ok(created.headers.get('odata-entityid').includes('EntityDefinitions'));
     const read = await call(
       webApi(
-        `${definition('new_sensorprobe')}?$select=LogicalName,TableType,CanCreateCharts,IsDuplicateDetectionEnabled,CanManyToMany`,
+        `${definition('new_sensorprobe')}?$select=LogicalName,TableType,CanCreateCharts,IsDuplicateDetectionEnabled`,
       ),
     );
     assert.equal(read.status, 200, await read.clone().text());
     const body = await read.json();
     assert.equal(body.TableType, 'Elastic');
-    assert.equal(body.CanCreateCharts, false);
-    assert.equal(body.IsDuplicateDetectionEnabled, false);
-    assert.equal(body.CanManyToMany, false);
+    // Both are BooleanManagedProperty values in the CSDL.
+    assert.equal(body.CanCreateCharts.Value, false);
+    assert.equal(body.IsDuplicateDetectionEnabled.Value, false);
+    // CanManyToMany is a message, not an EntityMetadata property: $select cannot name it.
+    assert.equal(Object.hasOwn(body, 'CanManyToMany'), false);
   });
 
   it('gives an elastic table its system columns and the built-in key, with the partitionid key over the primary key', async () => {
@@ -637,6 +640,15 @@ describe('elastic tables over HTTP and SOAP', () => {
       );
     };
 
+    // @test-kind observation: recorded native ExecuteCosmosSqlQuery.absent names the unknown table (400, 0x80060888)
+    it('refuses a table that does not exist by its logical name', async () => {
+      const response = await query({ QueryText: 'select * from c', EntityLogicalName: 'nowhere_table' });
+      assert.equal(response.status, 400);
+      const { error } = await response.json();
+      assert.equal(error.code, '0x80060888');
+      assert.equal(error.message, "Entity with logical name 'nowhere_table' is not found.");
+    });
+
     it('queries nested JSON with typed parameters, partition scope, sorting and bound continuation cookies', async () => {
       const added = await call(webApi(`${definition(ELASTIC)}/Attributes`), {
         method: 'POST',
@@ -830,7 +842,9 @@ describe('elastic tables over HTTP and SOAP', () => {
       const id = idOf(row);
       assert.equal(expiresAt(row), clockAt + 60_000);
       clockAt += 59_000;
+      const outside = store.outsideReads;
       assert.equal(await visible(id), 200);
+      assert.ok(store.outsideReads > outside, 'an answer that ends with the time to live is never kept');
       clockAt += 1_000;
       assert.equal(await visible(id), 404);
       assert.equal(
@@ -948,4 +962,61 @@ it('rowIndex answers elastic lookups from the store index, one pass over the tab
   const afterRollback = store.tableRows('x_target');
   assert.equal(store.rowIndex(mapping, afterRollback, idOf(5002), { partitionId: 'p3' }), -1);
   assert.equal(store.rowIndex(mapping, afterRollback, idOf(5001), { partitionId: '' }), 5000);
+});
+
+it('a bulk delete takes every partition of an id it selects', async (t) => {
+  const session = await soapSession();
+  t.after(() => session.close());
+  const post = async (route, body) => {
+    const answer = await session.call(route, { method: 'POST', body });
+    assert.ok(answer.status < 300, `${route}: ${JSON.stringify(answer.body)}`);
+    return answer.body;
+  };
+  const label = (Label) => ({ LocalizedLabels: [{ Label, LanguageCode: 1033 }] });
+  await post('EntityDefinitions', {
+    '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata',
+    SchemaName: 'new_Sensor',
+    TableType: 'Elastic',
+    DisplayName: label('Sensor'),
+    DisplayCollectionName: label('Sensors'),
+    OwnershipType: 'UserOwned',
+    HasNotes: false,
+    HasActivities: false,
+    IsActivity: false,
+    Attributes: [
+      {
+        '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata',
+        SchemaName: 'new_Label',
+        IsPrimaryName: true,
+        MaxLength: 100,
+        FormatName: { Value: 'Text' },
+        DisplayName: label('Label'),
+      },
+    ],
+  });
+  const id = '52000000-0000-4000-8000-000000000001';
+  const partitions = ['a', 'A', "b #'1'"]; // case-sensitive, with characters a URL and a key literal give a meaning
+  for (const partitionid of partitions) await post('new_sensors', { new_sensorid: id, new_label: 'old', partitionid });
+  await post('new_sensors', { new_label: 'kept', partitionid: 'a' });
+  const old = { AttributeName: 'new_label', Operator: 'Equal', Values: [{ Value: 'old', Type: 'System.String' }] };
+  const { JobId } = await post('BulkDelete', {
+    QuerySet: [{ EntityName: 'new_sensor', Criteria: { Conditions: [old] } }],
+    JobName: 'sensors',
+    SendEmailNotification: false,
+    ToRecipients: [],
+    CCRecipients: [],
+    RecurrencePattern: '',
+    StartDateTime: '2026-01-01T00:00:00Z',
+  });
+  for (let attempt = 0; attempt < 400; attempt++) {
+    if ((await session.call(`asyncoperations(${JobId})?$select=statecode`)).body.statecode === 3) break;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  const left = (await session.call('new_sensors?$select=new_label')).body.value;
+  assert.deepEqual(
+    left.map((row) => row.new_label),
+    ['kept'],
+  );
+  const [counts] = (await session.call('bulkdeleteoperations?$select=successcount,failurecount')).body.value;
+  assert.deepEqual([counts.successcount, counts.failurecount], [3, 0]);
 });

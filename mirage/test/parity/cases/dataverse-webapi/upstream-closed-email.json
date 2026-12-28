@@ -1,0 +1,907 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-closed-email",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "A draft, a sent, a completed and a canceled email: a change of its subject, description or priority, SendEmail with IssueSend false, a reopening followed by a change, and a delete: the answer and the row after it. No email left the organization. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-closed-email-a",
+      "sha256": "5d010a823055609ea9a088ffcf410e67692f3560cb185e4d3ecfdbd2f2e2ddb7",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-closed-email-b",
+      "sha256": "4b20472a504ca4e59559b159c6b3f6a69916a3532872ac1698838f9c5699bfb0",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "draft:send",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009300",
+              "subject": "ctso email open",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)",
+            "body": {
+              "subject": "ctso changed open"
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)/Microsoft.Dynamics.CRM.SendEmail",
+          "body": {
+            "IssueSend": false
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "Subject": "ctso changed open CRM:<number>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso changed open CRM:<number>",
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009300",
+              "statuscode": 3,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": "<time>",
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "sent:subject",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009310",
+              "subject": "ctso email open",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)",
+            "body": {
+              "subject": "ctso changed open"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)/Microsoft.Dynamics.CRM.SendEmail",
+            "body": {
+              "IssueSend": false
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)",
+          "body": {
+            "subject": "ctso changed sent"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 405,
+        "error": {
+          "code": "0x8004023b",
+          "message": "Cannot update subject or description unless email is in draft status"
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso changed open CRM:<number>",
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009310",
+              "statuscode": 3,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": "<time>",
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "sent:send",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009320",
+              "subject": "ctso email open",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009320)",
+            "body": {
+              "subject": "ctso changed open"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009320)/Microsoft.Dynamics.CRM.SendEmail",
+            "body": {
+              "IssueSend": false
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009320)/Microsoft.Dynamics.CRM.SendEmail",
+          "body": {
+            "IssueSend": false
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009320)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "Subject": "ctso changed open CRM:<number>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso changed open CRM:<number>",
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009320",
+              "statuscode": 3,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": "<time>",
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "sent:reopen",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009330",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)",
+            "body": {
+              "prioritycode": 2
+            }
+          },
+          {
+            "method": "POST",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)/Microsoft.Dynamics.CRM.SendEmail",
+            "body": {
+              "IssueSend": false
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)",
+          "body": {
+            "statecode": 0,
+            "statuscode": 1
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)",
+            "body": {
+              "subject": "ctso after reopen"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009330)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009330",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 0,
+              "subject": "ctso email completed CRM:<number>",
+              "description": "temporary",
+              "statuscode": 1,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          },
+          {
+            "status": 204,
+            "error": null,
+            "body": null
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009330",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 0,
+              "subject": "ctso after reopen",
+              "description": "temporary",
+              "statuscode": 1,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "completed:subject",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009340",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009340)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009340)",
+          "body": {
+            "subject": "ctso changed completed"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009340)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 405,
+        "error": {
+          "code": "0x8004023b",
+          "message": "Cannot update subject or description unless email is in draft status"
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso email completed",
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009340",
+              "statuscode": 2,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": null,
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "completed:description",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009350",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009350)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009350)",
+          "body": {
+            "description": "changed"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009350)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 405,
+        "error": {
+          "code": "0x8004023b",
+          "message": "Cannot update subject or description unless email is in draft status"
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso email completed",
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009350",
+              "statuscode": 2,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": null,
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "completed:priority",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009360",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009360)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009360)",
+          "body": {
+            "prioritycode": 2
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009360)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "subject": "ctso email completed",
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009360",
+              "statuscode": 2,
+              "statecode": 1,
+              "description": "temporary",
+              "scheduledend": null,
+              "senton": null,
+              "actualend": "<time>",
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n",
+              "isunsafe": 0
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "completed:send",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009370",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009370)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009370)",
+            "body": {
+              "prioritycode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009370)/Microsoft.Dynamics.CRM.SendEmail",
+          "body": {
+            "IssueSend": false
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009370)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "Subject": "ctso email completed CRM:<number>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009370",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 1,
+              "subject": "ctso email completed CRM:<number>",
+              "description": "temporary",
+              "statuscode": 3,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "completed:delete",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009380",
+              "subject": "ctso email delete",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009380)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "DELETE",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009380)"
+        },
+        "after": []
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "canceled:subject",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009390",
+              "subject": "ctso email canceled",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009390)",
+            "body": {
+              "statecode": 2,
+              "statuscode": 5
+            }
+          }
+        ],
+        "request": {
+          "method": "PATCH",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009390)",
+          "body": {
+            "subject": "ctso changed canceled"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009390)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 405,
+        "error": {
+          "code": "0x8004023b",
+          "message": "Cannot update subject or description unless email is in draft status"
+        },
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 1,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009390",
+              "senton": null,
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 2,
+              "subject": "ctso email canceled",
+              "description": "temporary",
+              "statuscode": 5,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "canceled:send",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009400",
+              "subject": "ctso email canceled",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009400)",
+            "body": {
+              "statecode": 2,
+              "statuscode": 5
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009400)",
+            "body": {
+              "prioritycode": 2
+            }
+          }
+        ],
+        "request": {
+          "method": "POST",
+          "path": "emails(c5c5c5c5-0000-4000-8000-000000009400)/Microsoft.Dynamics.CRM.SendEmail",
+          "body": {
+            "IssueSend": false
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009400)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "body": {
+          "Subject": "ctso email canceled CRM:<number>"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009400",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 1,
+              "subject": "ctso email canceled CRM:<number>",
+              "description": "temporary",
+              "statuscode": 3,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

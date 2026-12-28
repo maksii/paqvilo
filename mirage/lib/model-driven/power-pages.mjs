@@ -1,6 +1,7 @@
 // Platform adapter: documented Power Pages management tables, never site-specific data.
 // https://learn.microsoft.com/power-pages/admin/enhanced-data-model
 import { portalField } from '../portal-field.mjs';
+import { isSiteComponentTable, siteComponentOverlay, siteComponentTables } from './site-component-tables.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const managementGroups = [
@@ -192,7 +193,7 @@ export function powerPagesTables(portal, metadata = {}) {
       primaryWebsiteId,
     });
   }
-  return tables;
+  return Object.assign(tables, siteComponentTables(portal));
 }
 
 function projectedRows(portal, kind, prefix, idColumn, nameColumn, primaryWebsiteId) {
@@ -266,7 +267,12 @@ function projectedFields({ kind, prefix, idColumn, nameColumn, rows, metadata, e
     };
   }
   addPlatformFields(fields, kind, prefix, idColumn, nameColumn);
-  Object.assign(fields, metadata.entities?.[entity]?.fields);
+  // What a Solution, a data pack or the metadata API declares. The metadata also lists the columns of an earlier projection.
+  for (const [name, field] of Object.entries(metadata.entities?.[entity]?.fields ?? {})) {
+    if (field.projected) continue;
+    fields[name] = { ...field };
+    delete fields[name].sourceOriginVerified;
+  }
   for (const name of ['source', 'copy', 'customjavascript', 'customcss'])
     if (fields[prefix + name]?.type === 'textarea') fields[prefix + name].editorRows ??= 12;
   if (kind !== 'website' && fields[prefix + 'websiteid']) fields[prefix + 'websiteid'].defaultValue = primaryWebsiteId;
@@ -367,6 +373,7 @@ export function defaultManagementApp(portal) {
 }
 
 export function managementOverlay(table, row, previousRow) {
+  if (isSiteComponentTable(table)) return siteComponentOverlay(table, row, previousRow);
   const patch = { kind: table.kind, id: row[table.idColumn] };
   for (const [column, value] of Object.entries(row)) {
     if (

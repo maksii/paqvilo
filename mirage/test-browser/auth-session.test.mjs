@@ -108,8 +108,8 @@ test('anonymous visitors sign in through the local sign-in page, sign out and sw
       hops.push(new URL(response.url()).pathname);
   });
   await portal.goto(app.url + '/members/');
-  assert.deepEqual(hops, ['/members/', '/en-US/signin']);
-  assert.equal(new URL(portal.url()).pathname, '/signin');
+  assert.deepEqual(hops, ['/members/', '/en-US/SignIn']);
+  assert.equal(new URL(portal.url()).pathname, '/SignIn');
   assert.equal(new URL(portal.url()).searchParams.get('ReturnUrl'), '/members/');
   await portal.getByText('Local sign-in simulation', { exact: false }).waitFor();
   assert.equal(await portal.locator('#site-footer').innerText(), 'Session footer');
@@ -125,7 +125,7 @@ test('anonymous visitors sign in through the local sign-in page, sign out and sw
 
   // The header sign-out link ends the session; the protected page asks to sign in again.
   await Promise.all([
-    portal.waitForURL((url) => url.pathname === '/signin' && url.search === '?ReturnUrl=%2Fmembers%2F'),
+    portal.waitForURL((url) => url.pathname === '/SignIn' && url.search === '?ReturnUrl=%2Fmembers%2F'),
     portal.locator('#sign-out').click(),
   ]);
   await Promise.all([

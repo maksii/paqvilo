@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { passFileTimes } from './support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const ID = '11111111-1111-4111-8111-111111111111';
@@ -42,6 +43,7 @@ for (const level of [null, 'simulation'])
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, content);
       }
+      passFileTimes(root);
       const sim = await createSimulator({
         projectRoot: root,
         solutionRoots: [root],

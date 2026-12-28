@@ -48,7 +48,7 @@ test('PCF manifests expose only declared resources and use evidenced GUID mappin
   assert.match(html, /__paqviloPcf.mount/);
   assert.ok(!html.includes('"</script>"'));
   assert.match(renderCodeComponent({ name: id, portal: {}, catalog }), /requires an observed/);
-  assert.throws(() => observedConfig({ codeComponents: { [id]: 'tst_Synthetic.Editor' } }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ codeComponents: { [id]: 'tst_Synthetic.Editor' } }));
   assert.throws(() => observedConfig({ codeComponents: { [id]: '../escape' }, evidence: 'fixture' }), /schema names/);
 });
 

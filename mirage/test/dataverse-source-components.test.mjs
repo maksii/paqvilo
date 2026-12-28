@@ -7,6 +7,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { createSourceSolutionComponentStorage } from '../lib/dataverse-source-components.mjs';
 import {
   solutionDocumentComponents,
+  mergeSolutionCustomizationEntries,
   applySolutionPayloads,
   removeSolutionPayloads,
   withSolutionAppMembers,
@@ -74,6 +75,7 @@ test('persisted source baselines hold identities only, so row writes do not copy
   assert.deepEqual(store.state.dataverse.sourceSolutionComponents.overlays['systemform/' + forms[0].id], {
     values: { name: 'Local 1' },
     unset: [],
+    from: { name: 'Source 1' },
   });
 
   // A restart restores identities and overlays; a later source change still reaches unedited columns.
@@ -95,7 +97,11 @@ test('persisted source baselines hold identities only, so row writes do not copy
   const settings = restarted.state.dataverse.sourceSolutionComponents;
   settings.baseline = { ...settings.baseline };
   await restarted.update('systemform', forms[1].id, { description: 'Local 2' }, ADMIN);
-  assert.deepEqual(settings.overlays['systemform/' + forms[1].id], { values: { description: 'Local 2' }, unset: [] });
+  assert.deepEqual(settings.overlays['systemform/' + forms[1].id], {
+    values: { description: 'Local 2' },
+    unset: [],
+    from: { description: 'Changed source' },
+  });
 });
 
 test('legacy baselines with stored source rows keep local edits apart from later source changes', (t) => {
@@ -184,6 +190,55 @@ test('app members use known canonical targets, retain source reference provenanc
   assert.equal(JSON.stringify(components), snapshot);
 });
 
+function roundTripPayload(xml) {
+  const state = emptyState();
+  applySolutionPayloads(state, '77777777-7777-4777-8777-777777777780', solutionDocumentComponents(xml), {
+    definitionOf: standardTableDef,
+  });
+  const read = () => solutionDocumentComponents(mergeSolutionCustomizationEntries([], xml, state)[0].data.toString());
+  return { state, read };
+}
+
+for (const appKey of [`<AppModuleId>${APP}</AppModuleId>`, '<UniqueName>new_app</UniqueName>'])
+  test(`an exported app with ${appKey.includes('UniqueName') ? 'a generated' : 'an explicit'} ID retains a named sitemap reference once and respects a removed membership`, () => {
+    const { state, read } = roundTripPayload(
+      `<ImportExportXml><AppModules><AppModule>${appKey}<AppModuleIdUnique>${FORM}</AppModuleIdUnique>
+    <AppModuleComponents><AppModuleComponent type="62" schemaName="New_App"/><AppModuleComponent type="62" schemaName="other"/></AppModuleComponents>
+    </AppModule></AppModules><AppModuleSiteMaps><AppModuleSiteMap><SiteMapId>${CLIENT}</SiteMapId>
+    <SiteMapUniqueName>new_app</SiteMapUniqueName></AppModuleSiteMap></AppModuleSiteMaps></ImportExportXml>`,
+    );
+    const member = state.tables.appmodulecomponent;
+    assert.equal(member.length, 1);
+    assert.equal(member[0].componenttype, 62);
+    assert.equal(member[0].objectid, CLIENT);
+    assert.equal(member[0].appmoduleidunique, FORM);
+    const names = () =>
+      read()
+        .find((component) => component.kind === 'appmodule')
+        .members.map((item) => item.entity);
+    assert.deepEqual(names().sort(), ['new_app', 'other']);
+    member.pop();
+    assert.deepEqual(names(), ['other'], 'unresolved references survive but a removed membership does not return');
+  });
+
+for (const escaped of [false, true])
+  test(`a saved view keeps ${escaped ? 'escaped' : 'inline'} role display XML through import, edit and clear without changing its layout`, () => {
+    const initial = `<DisplayConditions><Role Id="{${APP}}"></Role></DisplayConditions>`;
+    const updated = `<DisplayConditions><Role Id="{${CLIENT}}"></Role></DisplayConditions>`;
+    const { state, read } = roundTripPayload(
+      `<ImportExportXml><SavedQueries><savedquery><savedqueryid>${FORM}</savedqueryid>
+    <roledisplayconditionsxml>${escaped ? initial.replaceAll('<', '&lt;') : initial}</roledisplayconditionsxml><layoutxml><grid name="items"/></layoutxml>
+    </savedquery></SavedQueries></ImportExportXml>`,
+    );
+    const row = state.tables.savedquery[0];
+    assert.equal(row.roledisplayconditionsxml, initial);
+    row.roledisplayconditionsxml = updated;
+    assert.equal(read()[0].row.roledisplayconditionsxml, updated);
+    row.roledisplayconditionsxml = null;
+    assert.equal(read()[0].row.roledisplayconditionsxml, '');
+    assert.equal(read()[0].row.layoutxml, '<grid name="items"></grid>');
+  });
+
 test('large application memberships resolve each source or existing table key within a bounded read budget', () => {
   const count = 2000,
     id = (value) => `${value.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`;
@@ -233,11 +288,16 @@ test('source metadata overlays are sparse, transactional and retain source sibli
     /rollback/,
   );
   assert.deepEqual(store.snapshot(), before);
-  components = source('Changed source');
+  components = source();
   components[0].row.uniquename = 'new_sourcechanged';
   adapter.materialize();
   assert.equal(store.state.tables.appmodule[0].name, 'Local app');
   assert.equal(store.state.tables.appmodule[0].uniquename, 'new_sourcechanged');
+  // The change stays until the source changes the same column.
+  components = source('Changed source');
+  components[0].row.uniquename = 'new_sourcechanged';
+  adapter.materialize();
+  assert.equal(store.state.tables.appmodule[0].name, 'Changed source');
   assert.equal(components[0].row.name, 'Changed source');
   await store.remove('appmodule', APP, ADMIN);
   const restarted = new DataStore({ state: JSON.parse(JSON.stringify(store.state)) });
@@ -457,6 +517,8 @@ async function sourceWritesSurviveRestart(t) {
     204,
   );
   await connected.read(await connected.api('PATCH', `/systemforms(${FORM})`, { name: 'Renamed source form' }), 204);
+  // An app and a form show a change once it is published (recorded 2026-12-24, two runs).
+  await connected.read(await connected.api('POST', '/PublishAllXml', {}), 204);
   const catalogue = await connected.catalogue();
   const app = catalogue.apps.find((app) => app.id === APP);
   assert.equal(app.name, 'Renamed source app');
@@ -508,6 +570,7 @@ async function sourceWritesSurviveRestart(t) {
 }
 
 // Hang guard only: one scenario of an archive import, a restart and an export into a second instance.
+// @test-kind contract: Mirage's storage of source components; each import sends every parameter the recorded native ImportSolution requires
 test(
   'API archive import runs its model app, shares UI/API CRUD, restarts and exports into a fresh instance',
   { timeout: SCENARIO_HANG_GUARD_MS },
@@ -536,7 +599,12 @@ test(
     const sourceAppFile = path.join(fixture.solutionDir, 'AppModules/x_example/AppModule.xml'),
       sourceBefore = await fs.readFile(sourceAppFile, 'utf8');
     await connected.read(
-      await connected.api('POST', '/ImportSolution', { CustomizationFile: zipOf(files).toString('base64') }),
+      await connected.api('POST', '/ImportSolution', {
+        CustomizationFile: zipOf(files).toString('base64'),
+        ImportJobId: '88888888-8888-4888-8888-8888888888f1',
+        OverwriteUnmanagedCustomizations: false,
+        PublishWorkflows: false,
+      }),
       204,
     );
     const catalogue = await connected.catalogue(),
@@ -586,7 +654,12 @@ test(
     const target = await modelDrivenFixture(t, { dataverse: { enabled: true } }),
       fresh = await client(target.sim);
     await fresh.read(
-      await fresh.api('POST', '/ImportSolution', { CustomizationFile: exported.ExportSolutionFile }),
+      await fresh.api('POST', '/ImportSolution', {
+        CustomizationFile: exported.ExportSolutionFile,
+        ImportJobId: '88888888-8888-4888-8888-8888888888f2',
+        OverwriteUnmanagedCustomizations: false,
+        PublishWorkflows: false,
+      }),
       204,
     );
     const imported = await fresh.catalogue();

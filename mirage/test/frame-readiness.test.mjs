@@ -19,8 +19,8 @@ async function serveReadiness(t, readiness) {
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
-test('frame overrides require evidence and immediate mode omits the load blocker', () => {
-  assert.throws(() => observedConfig({ modalLoadOrdering: 'immediate' }), /evidence/);
+test('frame overrides are optional and immediate mode omits the load blocker', () => {
+  assert.doesNotThrow(() => observedConfig({ modalLoadOrdering: 'immediate' }));
   assert.throws(() => observedConfig({ modalLoadOrdering: 'later', evidence: 'synthetic' }), /ready or immediate/);
   const observed = observedConfig({
     modalLoadOrdering: 'immediate',

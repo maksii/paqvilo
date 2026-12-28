@@ -23,6 +23,9 @@ const MODULE = id(40);
 const SOLUTION = id(50);
 const OTHER_OWNER = id(81);
 const SOURCE_VERSION = 42;
+// RunDesktopFlow declares connectionName and runMode Nullable="false"; the service refuses a body without them (0x80048d19,
+// "One or more parameters of the operation ... are missing from the request payload"), so every run names them.
+const RUN_REQUIRED = { connectionName: 'new_inventedconnection', runMode: 'attended' };
 
 const SEED = {
   workflow: [
@@ -85,6 +88,8 @@ const handlerPack = {
   dataverseMessages: {
     RunDesktopFlow: async (ctx) => {
       await gate;
+      // JSON has no form for a BigInt, so these outputs cannot be stored.
+      if (ctx.args.inputs === 'unstorable') return { status: 'Succeeded', outputs: { count: 1n } };
       return { status: 'Succeeded', outputs: { echo: ctx.args.inputs ?? null } };
     },
   },
@@ -94,6 +99,7 @@ describe('desktop flow messages over HTTP', () => {
   let api;
   let store;
   let token;
+  const logged = [];
 
   // A started API with the given packs and the seed rows. Returns its store and token; the main API's pair is kept in the vars.
   async function start(packs) {
@@ -113,7 +119,7 @@ describe('desktop flow messages over HTTP', () => {
     const started = await startDataverseApi({
       store: seeded,
       settings,
-      log: () => {},
+      log: (...entry) => logged.push(entry),
       extensions: [...EXTENSIONS, addonHandlerExtension(addonHandlers(packs))],
     });
     const response = await fetch(`${started.origin}/${started.tenantId}/oauth2/v2.0/token`, {
@@ -160,6 +166,12 @@ describe('desktop flow messages over HTTP', () => {
     return { status: result.status, body: text ? JSON.parse(text) : null };
   }
 
+  const file = (set, key, column, init = {}) =>
+    fetch(`${api.origin}/api/data/${VERSION}/${set}(${key})/${column}`, {
+      ...init,
+      headers: { authorization: `Bearer ${token}`, ...init.headers },
+    });
+
   it('every flow message is declared in $metadata', async () => {
     const metadata = await (
       await fetch(`${api.origin}/api/data/${VERSION}/$metadata`, { headers: { authorization: `Bearer ${token}` } })
@@ -181,6 +193,7 @@ describe('desktop flow messages over HTTP', () => {
     const held = Promise.withResolvers();
     gate = held.promise;
     const result = await call('workflows', W.handled, 'RunDesktopFlow', {
+      ...RUN_REQUIRED,
       inputs: '{"a":1}',
       connectionType: 1,
       timeout: 60,
@@ -200,8 +213,25 @@ describe('desktop flow messages over HTTP', () => {
     await store.scheduler.drain();
     assert.equal(store.scheduler.status().pending, 0);
     assert.equal(session().statuscode, 4);
-    assert.equal(session().outputs, '{"echo":"{\\"a\\":1}"}');
+    // outputs is a file column: its content is read as a file.
+    const outputs = await file('flowsessions', result.body.flowsessionId, 'outputs/$value');
+    assert.equal(outputs.status, 200);
+    assert.equal(await outputs.text(), '{"echo":"{\\"a\\":1}"}');
     assert.ok(session().completedon);
+  });
+
+  it('a run whose outputs cannot be stored fails instead of staying Running', async () => {
+    const result = await call('workflows', W.handled, 'RunDesktopFlow', {
+      ...RUN_REQUIRED,
+      inputs: 'unstorable',
+      connectionType: 1,
+    });
+    assert.equal(result.status, 200);
+    await store.scheduler.drain();
+    const session = rowOf('flowsession', 'flowsessionid', result.body.flowsessionId);
+    assert.equal(session.statuscode, 8);
+    assert.ok(session.completedon);
+    assert.ok(logged.some(([message]) => message === 'desktop flow run result was not stored'));
   });
 
   it('run without a handler is FeatureNotEnabled', async () => {
@@ -212,7 +242,7 @@ describe('desktop flow messages over HTTP', () => {
         {
           method: 'POST',
           headers: { authorization: `Bearer ${bare.accessToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ connectionType: 1 }),
+          body: JSON.stringify({ ...RUN_REQUIRED, connectionType: 1 }),
         },
       );
       const body = await result.json();
@@ -244,6 +274,12 @@ describe('desktop flow messages over HTTP', () => {
     assert.equal(copy.statecode, 0);
     assert.notEqual(copy.workflowid, W.saveAs);
     assert.ok(rowOf('workflow', 'workflowid', W.saveAs), 'the source stays');
+    const uploaded = await file('desktopflowmodules', MODULE, 'data', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'module.txt' },
+      body: 'module content',
+    });
+    assert.equal(uploaded.status, 204);
     const module = await call('desktopflowmodules', MODULE, 'SaveAsDesktopFlowModule', {
       desktopFlowModuleName: 'Invented module copy',
     });
@@ -252,6 +288,12 @@ describe('desktop flow messages over HTTP', () => {
       rowOf('desktopflowmodule', 'desktopflowmoduleid', module.body.desktopflowmoduleid).name,
       'Invented module copy',
     );
+    // The copy has a file of its own: deleting it leaves the one of the source.
+    const copied = await file('desktopflowmodules', module.body.desktopflowmoduleid, 'data/$value');
+    assert.equal(await copied.text(), 'module content');
+    const removed = await file('desktopflowmodules', module.body.desktopflowmoduleid, 'data', { method: 'DELETE' });
+    assert.equal(removed.status, 204);
+    assert.equal(await (await file('desktopflowmodules', MODULE, 'data/$value')).text(), 'module content');
   });
 
   it('add required components adds the flow to its solutions with the required components', async () => {
@@ -697,7 +739,11 @@ describe('bound desktop flow messages check the row privileges of their target',
   it('each bound message answers 403 for a Basic User on an admin-owned row and changes no row', async () => {
     const unchanged = snapshot();
     const refused = [
-      await bound(basic, 'workflows', rows.workflow, 'RunDesktopFlow', { connectionType: 1, inputs: '{}' }),
+      await bound(basic, 'workflows', rows.workflow, 'RunDesktopFlow', {
+        ...RUN_REQUIRED,
+        connectionType: 1,
+        inputs: '{}',
+      }),
       await bound(basic, 'flowsessions', SESSION, 'CancelDesktopFlowRun'),
       await bound(basic, 'workflows', rows.workflow, 'SaveAsDesktopFlow', { desktopFlowName: 'Invented copy' }),
       await bound(basic, 'desktopflowmodules', rows.module, 'SaveAsDesktopFlowModule', {
@@ -738,7 +784,10 @@ describe('bound desktop flow messages check the row privileges of their target',
   });
 
   it('the administrator still gets the success status of each message', async () => {
-    assert.equal((await bound(admin, 'workflows', rows.workflow, 'RunDesktopFlow', { connectionType: 1 })).status, 200);
+    assert.equal(
+      (await bound(admin, 'workflows', rows.workflow, 'RunDesktopFlow', { ...RUN_REQUIRED, connectionType: 1 })).status,
+      200,
+    );
     await store.scheduler.drain();
     assert.equal((await bound(admin, 'flowsessions', SESSION, 'CancelDesktopFlowRun')).status, 204);
     assert.equal(

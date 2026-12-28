@@ -10,6 +10,17 @@ export const systemUserMapping = () => ({
   fields: { fullname: { dataverseType: 'nvarchar' } },
 });
 
+// The new owner of a row has to read its table (recorded 0x80040299), so each seeded user holds System Administrator.
+export function administrators(store, userIds) {
+  const { roleid } = store.state.tables.role.find((row) => row.name === 'System Administrator');
+  for (const id of userIds)
+    (store.state.tables.systemuserroles ??= []).push({
+      systemuserroleid: id.replace(/^.{8}/, '77777777'),
+      systemuserid: { id, logical_name: 'systemuser' },
+      roleid: { id: roleid, logical_name: 'role' },
+    });
+}
+
 // x_parent and its x_child rows, both owned, one relationship (x_parentid) carrying the cascade configuration both ways.
 export function cascadeMappings(cascade) {
   const link = { from: 'x_parentid', to: 'x_parentid', cascade };

@@ -1,4 +1,9 @@
 export { runAcceptance } from './acceptance.mjs';
+export { sweepForProgram as renderSweep } from './render-sweep.mjs';
+export { observeContext } from './lib/context-observer.mjs';
+export { assertLocalRuntime } from './lib/local-runtime.mjs';
+export { assertReportOutput } from './lib/report-output.mjs';
+export { runBoundedStage } from './lib/bounded-stage.mjs';
 export { simulatorBackgroundRequest } from './lib/simulator-background-requests.mjs';
 export { verifyParity } from './verify.mjs';
 export { compareReferenceContracts } from './reference-parity.mjs';

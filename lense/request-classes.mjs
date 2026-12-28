@@ -173,13 +173,11 @@ function unidentifiedReason(entry) {
 export class RequestLedger {
   constructor({ limit = LEDGER_LIMIT } = {}) {
     this.limit = limit;
-    this.generation = 0;
     this.reset();
   }
 
   /** Starts the ledger of a new document. */
   reset() {
-    this.generation++;
     this.entries = new Map();
     this.overflow = new Map();
     this.uncounted = 0;

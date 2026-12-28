@@ -1,4 +1,9 @@
 // @test-kind contract: mirage verify names the option of a missing or malformed input before it parses anything
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { verifyParity } from '../verify.mjs';
@@ -22,15 +27,15 @@ test('verifyParity names the option of a malformed URL input', async () => {
   );
 });
 
-// @test-kind contract: a refused --cdp endpoint is the reference tools' shared one-line message, without ANSI codes or a call log
-test('a browser connection failure is reported as the shared plain connection message', async (t) => {
-  const http = await import('node:http');
-  const fs = await import('node:fs/promises');
-  const os = await import('node:os');
-  const path = await import('node:path');
-  const { makeTemporaryDirectory } = await import('../testing/owned-fixture.mjs');
+async function verificationDirectory(t) {
   const outputDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-verify-'));
   t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  return outputDir;
+}
+
+// @test-kind contract: a refused --cdp endpoint is the reference tools' shared one-line message, without ANSI codes or a call log
+test('a browser connection failure is reported as the shared plain connection message', async (t) => {
+  const outputDir = await verificationDirectory(t);
   // The local runtime answers its state; the debugging endpoint is a loopback server that is not a browser.
   const server = http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
@@ -52,13 +57,7 @@ test('a browser connection failure is reported as the shared plain connection me
 });
 
 test('an unreachable --local origin is named in the report instead of "fetch failed"', async (t) => {
-  const http = await import('node:http');
-  const fs = await import('node:fs/promises');
-  const os = await import('node:os');
-  const path = await import('node:path');
-  const { makeTemporaryDirectory } = await import('../testing/owned-fixture.mjs');
-  const outputDir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-verify-'));
-  t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
+  const outputDir = await verificationDirectory(t);
   // A loopback port that was just released: nothing answers there.
   const server = http.createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

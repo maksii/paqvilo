@@ -145,6 +145,7 @@ export function nativeFormPostbackDescriptor({
   kind,
   formId,
   fields = [],
+  fileColumns = [],
   actions: declaredActions = [],
   modal = false,
   pageControl = false,
@@ -194,6 +195,15 @@ export function nativeFormPostbackDescriptor({
     formId,
     ids,
     fields: boundFields,
+    ...(fileColumns.length
+      ? {
+          fileColumns: Object.freeze(
+            [...new Map(fileColumns.map(({ name, control }) => [name, control]))].map(([name, control]) =>
+              Object.freeze({ name, control, wireName: ids.names + name }),
+            ),
+          ),
+        }
+      : {}),
     actions: boundActions,
     ...(Object.keys(locales).length ? { numberLocales: locales } : {}),
   };

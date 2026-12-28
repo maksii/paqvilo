@@ -236,6 +236,7 @@
   };
 
   const addEmptyReadOnlyBoxDashes = () => {
+    const bootstrap5 = Boolean(document.querySelector('script[src*=".BootstrapV5."]'));
     for (const box of all(
       ".crmEntityFormView input[readonly]:not([type='hidden']):not([type='file']):not([data-composite-control]), .crmEntityFormView textarea[readonly]:not([data-composite-control])",
     )) {
@@ -245,7 +246,9 @@
       dash.__ppEmptyDash = true;
       dash.className = 'text-muted';
       dash.setAttribute('aria-hidden', 'true');
-      dash.setAttribute('style', 'position: absolute; top: 4px; left: 1px;');
+      // The Bootstrap 5 platform bundle writes an inline left; on a Bootstrap 3 site (whatever its page loads
+      // itself) there is none and a site stylesheet's left rule places the dash (hosted read-only form captures).
+      dash.setAttribute('style', `position: absolute; top: 4px;${bootstrap5 ? ' left: 1px;' : ''}`);
       dash.textContent = '—';
       box.parentElement.style.position = 'relative';
       box.after(dash);
@@ -411,18 +414,31 @@
     for (const element of all('.ad')) new adx.Ad(element).init();
     for (const element of all('.adplacement')) new adx.AdPlacement(element).init();
   });
+  const formLayout = (control) => {
+    try {
+      return JSON.parse(control.querySelector('[data-form-layout]')?.getAttribute('data-form-layout') || '{}'); // NOSONAR: reads attributes of observed DOM, dataset would differ
+    } catch {
+      return {}; // the form keeps its default actions
+    }
+  };
+  const hideAction = (button) => {
+    if (!button) return;
+    // String append like jQuery addClass: the classList API would drop the repeated "btn".
+    if (!button.classList.contains('hidden')) button.className = `${button.className} hidden`;
+    button.style.display = 'none';
+  };
   // entityform.js: the record's state hides the state action it rules out (the server
-  // renders both buttons; the inapplicable one gains "hidden" and display: none).
+  // renders both buttons; the inapplicable one gains "hidden" and display: none). So does a criterion without a row.
   ready(() => {
     for (const row of all('.form-custom-actions')) {
+      const layout = formLayout(row.closest('[id^="EntityFormControl"]') || document);
+      for (const kind of ['Delete', 'Deactivate', 'Activate'])
+        if (layout[`${kind}ActionLink`]?.Enabled === false)
+          hideAction(row.querySelector(`button.${kind.toLowerCase()}-link`));
       const control = row.closest('[id^="EntityFormControl"]') || document;
       const state = control.querySelector('input[id$="_EntityFormView_EntityState"]')?.value;
       if (state == null || state === '') continue;
-      const button = row.querySelector(Number(state) === 1 ? 'button.deactivate-link' : 'button.activate-link');
-      if (!button) continue;
-      // String append like jQuery addClass: the classList API would drop the repeated "btn".
-      if (!button.classList.contains('hidden')) button.className = `${button.className} hidden`;
-      button.style.display = 'none';
+      hideAction(row.querySelector(Number(state) === 1 ? 'button.deactivate-link' : 'button.activate-link'));
     }
   });
   // Create related record action with a modal target form (entityform.js): the button opens the
@@ -439,12 +455,7 @@
       );
       const frame = modal?.querySelector('iframe[data-page]');
       const control = button.closest('[id^="EntityFormControl"]') || document;
-      let layout = {};
-      try {
-        layout = JSON.parse(control.querySelector('[data-form-layout]')?.getAttribute('data-form-layout') || '{}'); // NOSONAR: reads attributes of observed DOM, dataset would differ
-      } catch {
-        /* the form keeps its default action */
-      }
+      const layout = formLayout(control);
       const formId = layout.CreateRelatedRecordActionLink?.EntityForm?.Id;
       if (!frame || !formId) return;
       const pagePath = frame.getAttribute('data-page'); // NOSONAR: actual attributes exclude inherited dataset values

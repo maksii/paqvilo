@@ -197,6 +197,42 @@ test(
   },
 );
 
+test('directory errors identify the exact input even when a different option points inside it', async () => {
+  const state = '.paqvilo';
+  await fs.mkdir(path.join(fixture.root, state), { recursive: true });
+  const registration = path.join(state, 'record.json');
+  await fs.writeFile(path.join(fixture.root, registration), '{}');
+  const connection = ['--connection', path.join(state, 'new.json')];
+  for (const [option, ...args] of [
+    ['manifest', 'plan', '--manifest', '.', '--connection', fixture.connection],
+    ['catalogue', 'data-plan', '--catalogue', '.', '--connection', fixture.connection],
+    ['connection', 'inspect', '--connection', '.'],
+    ['connection', 'plan', '--connection', '.', '--manifest', registration],
+    ['registration', 'connect', '--registration', state, '--secret-file', registration, ...connection],
+    ['secret-file', 'connect', '--registration', registration, '--secret-file', state, ...connection],
+  ]) {
+    const result = run(...args, '--json');
+    assert.equal(result.status, 1, option);
+    assert.equal(result.stderr, '', option);
+    const file = args[args.indexOf(`--${option}`) + 1];
+    assert.deepEqual(JSON.parse(result.stdout), {
+      schemaVersion: 1,
+      ok: false,
+      error: { code: 'EISDIR', message: `--${option} ${file} is a directory; give a file path.` },
+    });
+  }
+});
+
+test('a directory referenced as form XML is reported by its path without blaming the manifest', async () => {
+  const manifest = 'form.json';
+  const directory = `${manifest}.xml`;
+  await fs.mkdir(path.join(fixture.root, directory));
+  await fs.writeFile(path.join(fixture.root, manifest), JSON.stringify({ forms: [{ formXmlFile: directory }] }));
+  const result = run('plan', '--manifest', manifest);
+  oneLineFailure(result, /form\.json\.xml is a directory; give a file path\./, 'form XML');
+  assert.doesNotMatch(result.stderr, /--manifest/);
+});
+
 test('an exclusive --out that already exists is refused before contacting Dataverse', async () => {
   const existing = path.join(fixture.root, 'existing.json');
   await fs.writeFile(existing, 'kept');

@@ -115,15 +115,15 @@ async function wrappers(user) {
   return rendered.html.slice(start, rendered.html.indexOf('</x-wrappers>', start)).split('|');
 }
 
-test('PAGE-05b: anonymous editable wrappers carry the lowercase language context and no editor metadata', async () => {
+test('PAGE-05b: anonymous editable wrappers carry the language context and no editor metadata', async () => {
   assert.deepEqual(await wrappers(null), [
     '<div class="xrm-editable-html&#32;xrm-attribute"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     '<h2 class="xrm-editable-html&#32;xrm-attribute"><h2 class="xrm-attribute-value">Home</h2></h2>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-languagecontext="English"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-languageContext="English"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute"><div class="xrm-attribute-value">invented fallback</div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute&#32;invented-class"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     'false',
-    'false',
+    '',
   ]);
 });
 
@@ -133,11 +133,11 @@ test('PAGE-05b: a content editor adds only data-encoded, data-liquid and the mis
   assert.deepEqual(html, [
     '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-liquid="true"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     '<h2 class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-liquid="true"><h2 class="xrm-attribute-value">Home</h2></h2>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-languagecontext="English" data-liquid="true"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
-    '<div class="xrm-editable-html&#32;xrm-attribute" data-default="invented&#32;fallback" data-encoded="false" data-languagecontext="English" data-liquid="true"><div class="xrm-attribute-value">invented fallback</div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-encoded="false" data-languageContext="English" data-liquid="true"><div class="xrm-attribute-value"><p>snippet html</p></div></div>',
+    '<div class="xrm-editable-html&#32;xrm-attribute" data-default="invented&#32;fallback" data-encoded="false" data-languageContext="English" data-liquid="true"><div class="xrm-attribute-value">invented fallback</div></div>',
     '<div class="xrm-editable-html&#32;xrm-attribute&#32;invented-class" data-encoded="false" data-liquid="true"><div class="xrm-attribute-value"><p>copy text</p></div></div>',
     'true',
-    'true',
+    '',
   ]);
   assert.doesNotMatch(html.join(''), /data-cms|data-editable-url|data-filebrowser|_services\/portal/);
   // A signed-in visitor without an editing right, or with only Preview Unpublished Entities, edits nothing: the
@@ -147,16 +147,16 @@ test('PAGE-05b: a content editor adds only data-encoded, data-liquid and the mis
   assert.deepEqual(await wrappers(previewer), anonymous);
 });
 
-// @test-kind security: each editable object reads its own editing right and fails closed without it (inferred from the classic portal's permissions; F3 observed an administrator holding both).
+// @test-kind observation+security+unproven: recorded on a hosted Power Pages site, 2026-12-24, two runs: page.editable follows Grant Change, not Manage Content Snippets, and snippets.editable prints nothing; that an exported snippet named editable keeps its value there is a local rule.
 test('PAGE-05b: page and snippet editing rights are separate', async () => {
   const pageOnly = site();
   pageOnly.websiteAccess[0].manageContentSnippets = false;
   pageOnly.templates.body.source = '[{{ page.editable }}|{{ snippets.editable }}]';
-  assert.match((await createPortalRenderer(pageOnly).renderPage('/', { user: editor })).html, /\[true\|false\]/);
+  assert.match((await createPortalRenderer(pageOnly).renderPage('/', { user: editor })).html, /\[true\|\]/);
   const snippetsOnly = site();
   snippetsOnly.records = snippetsOnly.records.filter((record) => record.kind !== 'webpageaccesscontrolrule');
   snippetsOnly.templates.body.source = '[{{ page.editable }}|{{ snippets.editable }}]';
-  assert.match((await createPortalRenderer(snippetsOnly).renderPage('/', { user: editor })).html, /\[false\|true\]/);
+  assert.match((await createPortalRenderer(snippetsOnly).renderPage('/', { user: editor })).html, /\[false\|\]/);
   // A snippet named editable keeps its value (F3 has no such snippet).
   const named = site();
   named.snippets.editable = 'authored value';
@@ -187,6 +187,23 @@ test('PAGE-05b: {% editable %} of a web link set writes nothing, also for a cont
   assert.match((await renderer.renderPage('/', { user: editor })).html, /\[\|true\]/);
 });
 
+// @test-kind observation: recorded on a hosted Power Pages site, 2026-12-24, two agreeing runs: what the editable flags print for a visitor and for the site's Administrators role, and that snippets.editable is neither true nor false. That a condition reads the other two flags as printed follows from the output.
+test('the editable flags in an output, in == false and in a plain if', async () => {
+  const portal = site();
+  portal.websiteAccess[0].manageWebLinkSets = true;
+  portal.weblinkSets = [{ id: 'aaaaaaaa-0000-4000-8000-0000000000b1', name: 'Default', weblinks: [], metadata: {} }];
+  portal.records.find(({ id }) => id === EDITOR_ROLE).name = 'Administrators';
+  const flag = (name) => `{% if ${name} == false %}F{% elsif ${name} %}T{% else %}N{% endif %}`;
+  portal.templates.body.source =
+    "<x-flags>{% assign nav = weblinks['Default'] %}{% editable nav %}|{{ nav.editable }}|{{ page.editable }}|{{ snippets.editable }}|" +
+    `${flag('nav.editable')}${flag('page.editable')}${flag('snippets.editable')}</x-flags>`;
+  const renderer = createPortalRenderer(portal);
+  const flags = async (user) =>
+    /<x-flags>(.*)<\/x-flags>/.exec((await renderer.renderPage('/', user ? { user } : {})).html)[1];
+  assert.equal(await flags(null), '|false|false||FFN');
+  assert.equal(await flags({ ...editor, roles: ['Administrators'] }), '|true|true||TTN');
+});
+
 test('AUTH-07e: page.parent passes the access check: empty for anonymous under a draft parent, set for an editor', async () => {
   const portal = site();
   portal.pages[0].metadata = { adx_publishingstateid: DRAFT };
@@ -198,7 +215,7 @@ test('AUTH-07e: page.parent passes the access check: empty for anonymous under a
   assert.match((await createPortalRenderer(portal).renderPage('/other/')).html, /\[Home\]/);
 });
 
-// @test-kind unproven+security: page.breadcrumbs is not captured; it fails closed with the access check page.parent uses.
+// @test-kind observation+security: recorded on a hosted Power Pages site, 2026-12-24, two runs: with a draft ancestor page.breadcrumbs is empty, and a role that may preview sees the full list.
 test('page.breadcrumbs leaves out an ancestor the visitor may not read', async () => {
   const portal = site();
   portal.pages[0].metadata = { adx_publishingstateid: DRAFT };
@@ -412,10 +429,10 @@ test('PAGE-03c: the generic error page carries the dialog and the DevTools serve
   };
   const page = observedPageErrorResponse({ method: 'GET', error, observed, portal, requestPath: '/invented/', now });
   assert.equal(page.status, 500);
-  assert.match(page.body, /<title>We&#39;re sorry, but something went wrong \(500\)<\/title>/);
+  assert.match(page.body, /<title>We're sorry, but something went wrong \(500\)<\/title>/);
   assert.match(
     page.body,
-    /<div class='dialog' role='main'><h1>We&#39;re sorry, but something went wrong\. Please try again, and if this persists, contact the website administrator\.<\/h1><h1>Error ID # \[[0-9a-f-]{36}\]<\/h1><p><small>11\/27\/2026 5:51:17 AM&nbsp;UTC<\/small><\/p><\/div>/,
+    /<div class='dialog' role='main'><h1>We're sorry, but something went wrong\. Please try again, and if this persists, contact the website administrator\.<\/h1><h1>Error ID # \[[0-9a-f-]{36}\]<\/h1><p><small>11\/27\/2026 5:51:17 AM&nbsp;UTC<\/small><\/p><\/div>/,
   );
   assert.ok(page.body.indexOf('updateDevToolRuntime') < page.body.indexOf("<div class='dialog'"));
   assert.equal(page.body.includes('invented table message'), true, 'RTDV01 names the Dataverse error');

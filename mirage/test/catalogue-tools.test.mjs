@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveReportInputs, bootstrapReport } from '../bootstrap-report.mjs';
 import { resolveTarget } from '../render-sweep.mjs';
 import { TOOL_OPTIONS, parseToolArgs } from '../tool-options.mjs';
-import { MIRAGE_TOOLS } from '../tool-registry.mjs';
+import { mirageToolHelp } from '../tool-registry.mjs';
 import { assertProjectOutput } from '../lib/project-output.mjs';
 import { withProcessSlot } from './process-slots.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
@@ -37,7 +37,8 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const files = {
     'portal/web-pages/home/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
-    'portal/web-pages/home/Home.webpage.copy.html': '<html><head></head><body><p>Fixture</p></body></html>',
+    'portal/web-pages/home/Home.webpage.copy.html':
+      '<html><head></head><body><p>{{ "Fixture" | upcase }}</p></body></html>',
     'solution/Other/Solution.xml':
       '<ImportExportXml><SolutionManifest><UniqueName>Synthetic</UniqueName></SolutionManifest></ImportExportXml>',
     'solution/Entities/sample_item/Entity.xml':
@@ -94,7 +95,7 @@ test('catalogue option tables produce registry help accepted by each parser and 
   const { root, config } = await fixture(t);
   const runs = [];
   for (const [name, definitions] of Object.entries(TOOL_OPTIONS)) {
-    const help = MIRAGE_TOOLS[name];
+    const help = mirageToolHelp(name);
     for (const [key, definition] of Object.entries(definitions)) {
       if (key === 'help') continue;
       assert.ok(help.includes(`--${key}`), `${name}: ${key}`);
@@ -120,7 +121,38 @@ test('catalogue option tables produce registry help accepted by each parser and 
       { status: 0, signal: null },
       `${name}: ${result.stdout}\n${result.stderr}`,
     );
-    assert.equal(typeof JSON.parse(result.stdout), 'object', name);
+    if (name !== 'portal-matrix') assert.equal(result.stderr, '', name);
+    const report = JSON.parse(result.stdout);
+    if (name === 'liquid-inventory') {
+      assert.equal(report.format, 'standard');
+      assert.equal(report.sources.total, 1);
+      assert.equal(report.totals.filters, 1);
+      assert.deepEqual(report.syntaxErrors, []);
+    } else if (name === 'webapi-inventory') {
+      assert.equal(report.format, 'standard');
+      assert.ok(report.sourceCount > 0);
+      assert.equal(report.fetchXml.blocksAnalysed, 0);
+    } else if (name === 'render-sweep') {
+      assert.equal(report.portal, 'synthetic');
+      assert.equal(report.summary[0].pages, 1);
+      assert.equal(report.summary[0].failures, 0);
+    } else {
+      assert.equal(name, 'portal-matrix');
+      assert.deepEqual(report.stages, ['import', 'bootstrap', 'liquid', 'webapi']);
+      const progress = result.stderr
+        .trim()
+        .split('\n')
+        .map((line) => line.replace(/ [\d.]+ s$/, ''));
+      assert.deepEqual(
+        progress,
+        report.stages.flatMap((stage) => [
+          `[portal-matrix] synthetic: ${stage}…`,
+          `[portal-matrix] synthetic: ${stage}`,
+        ]),
+      );
+      assert.equal(report.portals.length, 1);
+      assert.deepEqual(report.problems, []);
+    }
   }
   assert.ok((await fs.readdir(path.join(root, '.paqvilo/portal-matrix'))).length);
 });
@@ -129,9 +161,9 @@ test('catalogue option tables produce registry help accepted by each parser and 
 test('parity and conformance help name their real required plan options', async (t) => {
   const { root, config } = await fixture(t);
   const missing = path.join(root, 'missing-plan.json');
-  assert.ok(MIRAGE_TOOLS['parity-suite'].includes('--scenarios FILE'));
-  assert.ok(!MIRAGE_TOOLS['parity-suite'].includes('--plan'));
-  assert.ok(MIRAGE_TOOLS['liquid-conformance'].includes('--suite FILE'));
+  assert.ok(mirageToolHelp('parity-suite').includes('--scenarios FILE'));
+  assert.ok(!mirageToolHelp('parity-suite').includes('--plan'));
+  assert.ok(mirageToolHelp('liquid-conformance').includes('--suite FILE'));
   const results = await Promise.all(
     [
       [

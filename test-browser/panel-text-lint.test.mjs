@@ -90,6 +90,27 @@ const report = {
       },
     },
   ],
+  webRoles: [
+    {
+      id: id(4),
+      name: 'Readers',
+      resolved: true,
+      active: false,
+      usedBy: ['Invented grant'],
+      ref: 'web-roles/readers.yml',
+    },
+    { id: id(3), resolved: false, usedBy: ['Invented restrict'] },
+  ],
+  nativeComponents: [
+    {
+      kind: 'lookup',
+      owner: 'Invented form.inv_name',
+      name: 'Recipient',
+      targets: ['inv_recipient'],
+      defaultViews: [{ entity: 'inv_recipient', name: 'Active recipients' }],
+      viewSource: 'table-default',
+    },
+  ],
   permissionRules: [
     {
       id: id(7),
@@ -161,13 +182,13 @@ const tweaks = {
   tables: ['inv_entry'],
 };
 
-async function openPanel(t, { tab, mirageMode = true, mode = 'local-runtime', extra = {} }) {
+async function openPanel(t, { tab, mirageMode = true, mode = 'local-runtime', extra = {}, inspection = report }) {
   const { state, page } = await panelSession(t, browser, origin);
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.pathname.startsWith('/__paqvilo/api/')) {
       const action = url.pathname.split('/').at(-1);
-      if (action === 'inspect') return route.fulfill({ json: { ok: true, version: 1, report } });
+      if (action === 'inspect') return route.fulfill({ json: { ok: true, version: 1, report: inspection } });
       return route.fulfill({ json: action === 'tweaks' ? tweaks : { ok: true } });
     }
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><main><input id="inv_name"></main>' });
@@ -257,6 +278,15 @@ test('Inspect shows names and words, never IDs or codes, and one icon per meanin
     'unmatched_two',
   ]);
   assert.deepEqual(await unmatched.locator('.c').allInnerTexts(), ['not found', 'not found']);
+  const lookup = panel('[data-group="runtime-native"] .row');
+  assert.equal(await lookup.locator('.ico').innerText(), 'Lookup');
+  assert.match(await lookup.innerText(), /inv_recipient.*Active recipients/);
+  assert.doesNotMatch(await lookup.innerText(), /Notes|table unknown/);
+  const roles = panel('[data-group="runtime-roles"] .row');
+  assert.equal(await roles.count(), 2);
+  assert.equal(await roles.first().getAttribute('data-find'), id(4));
+  assert.match(await roles.first().innerText(), /inactive/);
+  assert.match(await roles.last().innerText(), /not found/);
   // A page source's kind is what the file is; its name says so already, so the column stays empty (its tooltip names it).
   const pageSources = panel('[data-group="runtime-page-sources"] .ico');
   assert.deepEqual(await pageSources.allInnerTexts(), ['', '', '']);
@@ -460,4 +490,21 @@ test('kit controls compute the same style in the portal panel, the model-driven 
   await modelDriven.page.evaluate(xrayUi, { origin, token: 'invented-lint' });
   const xrayStyles = await measure(modelDriven.page, 'paqvilo-xray', '.card');
   assert.deepEqual(xrayStyles, portalStyles);
+});
+
+test('Inspect restores focus to the first newly exposed grid when each grid has nested action rows', async (t) => {
+  const nativeComponents = Array.from({ length: 81 }, (_, index) => ({
+    kind: 'subgrid',
+    owner: 'Inventory',
+    name: 'Batch ' + (index + 1),
+    entity: 'inv_item',
+    actions: [{ name: 'Review' }],
+  }));
+  const { panel } = await openPanel(t, { tab: 'runtime', inspection: { ...report, nativeComponents } });
+  const grids = panel('[data-group="runtime-native"]');
+  await grids.waitFor();
+  assert.equal(await grids.locator('.row').count(), 160);
+  await grids.getByRole('button', { name: 'Show all 81' }).press('Enter');
+  assert.equal(await grids.locator('.row').count(), 162);
+  assert.equal(await grids.evaluate((node) => node.getRootNode().activeElement.dataset.label), 'Batch 81');
 });

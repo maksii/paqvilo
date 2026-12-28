@@ -3,7 +3,8 @@
 // (mirage/lib/clr-compat-system-web-extensions.cs), the assembly the plug-in host places beside a .NET Framework plug-in
 // on modern .NET -> the driver's output, in the shape the .NET Framework run recorded. The driver formats every value
 // itself, so the output is the serializer's result, not a projection of it. One driver process serves a case file, with
-// the time zone pinned to UTC as in the Dataverse sandbox.
+// the time zone pinned to UTC as in the Dataverse sandbox. `timeZone` is the zone the driver process starts in (TZ, read
+// by .NET on macOS and Linux; Windows uses the system zone): the driver pins UTC from any of them.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +36,7 @@ function buildDriver(folder, toolchain, inputs, library) {
   return null;
 }
 
-export async function open() {
+export async function open(context, { timeZone = 'UTC' } = {}) {
   const toolchain = dotnetToolchain();
   if (!toolchain) throw new Error('The netfx-json replay needs the .NET SDK 10 or later (https://dot.net).');
   const inputs = dotnetBuildInputs(toolchain);
@@ -57,7 +58,7 @@ export async function open() {
   const child = spawn(toolchain.dotnet, [path.join(folder, 'PaqviloJsonDriver.exe')], {
     cwd: folder,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, TZ: 'UTC', DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+    env: { ...process.env, TZ: timeZone, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
     windowsHide: true,
   });
   let stderr = '';

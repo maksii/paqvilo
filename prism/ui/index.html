@@ -67,15 +67,23 @@
         </main>
       </div>
     </div>
-    <div id="stopped" class="prism-stopped" role="alertdialog" aria-labelledby="stopped-title" hidden>
-      <div>
-        <h2 id="stopped-title">Prism stopped</h2>
-        <p>
-          This page lost its connection to Prism. Start it again with <code>paqvilo prism dev</code>; this page reloads
-          when Prism is back.
-        </p>
-      </div>
-    </div>
+    <dialog
+      id="stopped"
+      class="prism-stopped"
+      role="alertdialog"
+      aria-labelledby="stopped-title"
+      aria-describedby="stopped-detail"
+    >
+      <h2 id="stopped-title">Prism disconnected</h2>
+      <p id="stopped-detail">
+        Start Prism again with <code>paqvilo prism dev</code>. This page checks for it automatically. If the address
+        changes, open the new link from the terminal.
+      </p>
+      <button id="retry-runtime" class="prism-button prism-button-primary prism-button-md" type="button" autofocus>
+        Check again
+      </button>
+      <span id="retry-result" role="status"></span>
+    </dialog>
     <dialog id="confirm" class="prism-dialog" aria-labelledby="confirm-title">
       <form method="dialog">
         <h2 id="confirm-title">Confirm action</h2>

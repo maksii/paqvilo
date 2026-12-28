@@ -394,6 +394,7 @@ test('API, model app and contact portal share records while preserving each secu
         {
           id: 'permission',
           atomicityGroup: 'failed-policy',
+          headers: { 'Content-Type': 'application/json' },
           method: 'PATCH',
           url: `/api/data/v9.2/adx_entitypermissions(${PERMISSION})`,
           body: { adx_read: false },
@@ -401,6 +402,7 @@ test('API, model app and contact portal share records while preserving each secu
         {
           id: 'invalid',
           atomicityGroup: 'failed-policy',
+          headers: { 'Content-Type': 'application/json' },
           dependsOn: ['permission'],
           method: 'POST',
           url: '/api/data/v9.2/new_businesses',

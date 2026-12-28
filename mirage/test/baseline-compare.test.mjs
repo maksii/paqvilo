@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { boundedCommand } from '../../test/helpers/bounded-command.mjs';
 import { parseFragment } from 'parse5';
 import { PNG } from 'pngjs';
 import {
@@ -164,6 +166,43 @@ async function writeFolder(
   await fs.writeFile(path.join(dir, 'console.json'), JSON.stringify({ console: [], pageErrors: [] }));
   await fs.writeFile(path.join(dir, 'dom.html'), dom);
 }
+
+test('baseline compare CLI reports the matching local captures on stdout and in the saved report', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-baseline-cli-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const matrix = path.join(root, 'matrix.json');
+  const out = path.join(root, 'out');
+  const scenario = { id: 'fixture/read', steps: [{ goto: '/' }] };
+  await fs.writeFile(matrix, JSON.stringify({ version: 1, scenarios: [scenario] }));
+  for (const label of ['live', 'mirage']) await writeFolder(scenarioDir(out, scenario, label));
+  const cli = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
+  const result = await boundedCommand(t, process.execPath, [
+    cli,
+    'mirage',
+    'baseline-suite',
+    'compare',
+    '--matrix',
+    matrix,
+    '--out',
+    out,
+  ]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.stderr, '');
+  const lines = result.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(lines.length, 2);
+  const [entry, summary] = lines;
+  assert.equal(entry.scenario, scenario.id);
+  assert.equal(entry.verdict, 'PASS');
+  assert.deepEqual(summary.totals, { pass: 1, allowed: 0, fail: 0, error: 0 });
+  const reportFile = path.join(out, 'report.json');
+  assert.equal(summary.report, reportFile);
+  const report = JSON.parse(await fs.readFile(reportFile, 'utf8'));
+  assert.deepEqual(report.totals, summary.totals);
+  assert.equal(report.scenarios[0].verdict, entry.verdict);
+});
 
 test('grid data Attributes arrays are compared by name, other arrays by position', () => {
   const body = (attrs, columns) => JSON.stringify({ Records: [{ Attributes: attrs }], Columns: columns });

@@ -1,0 +1,5244 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-property-case",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with an HTTP request trigger",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "Property names that differ from the expression in letter case: a path with and without ?, in the answer of a child flow (Run a Child Flow and Http), the trigger body, a variable, json(), a Select and a loop; contains, setProperty, addProperty, removeProperty, union, intersection and equals; objects that hold two spellings, and letters outside ASCII: the outcome, output and error of each action. The recorded flows ran the expressions together; a case runs one group of them. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-property-case-a",
+      "sha256": "018e81179c6468562fd08a3068ae3067e93d367f4d284743cf38679c47b83239",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-property-case-b",
+      "sha256": "5535c6561cbbf541eb5596cf41bcfc09a5078768c7944463dffce5c4b47005ec",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "child:workflow",
+      "input": {
+        "lane": "child",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Child": {
+              "type": "Workflow",
+              "inputs": {
+                "host": {
+                  "workflowReferenceName": "c5c5c5c5-0000-4000-8000-000000009102"
+                },
+                "body": {}
+              },
+              "runAfter": {}
+            },
+            "Child2": {
+              "type": "Workflow",
+              "inputs": {
+                "host": {
+                  "workflowReferenceName": "c5c5c5c5-0000-4000-8000-000000009103"
+                },
+                "body": {}
+              },
+              "runAfter": {}
+            },
+            "C001_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['Body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C002_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['Body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C003_outputs_Child_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C004_outputs_Child_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C005_outputs_Child_BODY": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['BODY']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C006_outputs_Child_BODY": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['BODY']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C007_outputs_Child_StatusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['StatusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C008_outputs_Child_StatusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['StatusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C009_outputs_Child_statusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['statusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C010_outputs_Child_statusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['statusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C011_outputs_Child_Headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['Headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C012_outputs_Child_Headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['Headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C013_outputs_Child_headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C014_outputs_Child_headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C015_outputs_Child_headers_Content_Type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']?['Content-Type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C016_outputs_Child_headers_Content_Type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']['Content-Type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C017_outputs_Child_headers_content_type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']?['content-type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C018_outputs_Child_headers_content_type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']['content-type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C019_outputs_Child2_body_name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C020_outputs_Child2_body_name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C021_outputs_Child2_body_Name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C022_outputs_Child2_body_Name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C023_outputs_Child2_body_Inner_key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['Inner']?['key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C024_outputs_Child2_body_Inner_key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['Inner']['key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C025_outputs_Child2_body_inner_Key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['inner']?['Key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C026_outputs_Child2_body_inner_Key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['inner']['Key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C027_body_Child2_name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')?['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C028_body_Child2_name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C029_body_Child2_Name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')?['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C030_body_Child2_Name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C031_outputs_Child": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C032_outputs_Child2_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C033_body_Child": {
+              "type": "Compose",
+              "inputs": "@body('Child')",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C034_text_outputs_Child_Body_end": {
+              "type": "Compose",
+              "inputs": "text @{outputs('Child')?['Body']} end",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C035_text_outputs_Child_body_end": {
+              "type": "Compose",
+              "inputs": "text @{outputs('Child')?['body']} end",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C036_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child').Body",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C037_outputs_Child_nothing": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['nothing']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C038_outputs_Child_nothing": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['nothing']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C001_outputs_Child_Body": "@actions('C001_outputs_Child_Body')",
+                  "C002_outputs_Child_Body": "@actions('C002_outputs_Child_Body')",
+                  "C003_outputs_Child_body": "@actions('C003_outputs_Child_body')",
+                  "C004_outputs_Child_body": "@actions('C004_outputs_Child_body')",
+                  "C005_outputs_Child_BODY": "@actions('C005_outputs_Child_BODY')",
+                  "C006_outputs_Child_BODY": "@actions('C006_outputs_Child_BODY')",
+                  "C007_outputs_Child_StatusCode": "@actions('C007_outputs_Child_StatusCode')",
+                  "C008_outputs_Child_StatusCode": "@actions('C008_outputs_Child_StatusCode')",
+                  "C009_outputs_Child_statusCode": "@actions('C009_outputs_Child_statusCode')",
+                  "C010_outputs_Child_statusCode": "@actions('C010_outputs_Child_statusCode')",
+                  "C011_outputs_Child_Headers": "@actions('C011_outputs_Child_Headers')",
+                  "C012_outputs_Child_Headers": "@actions('C012_outputs_Child_Headers')",
+                  "C013_outputs_Child_headers": "@actions('C013_outputs_Child_headers')",
+                  "C014_outputs_Child_headers": "@actions('C014_outputs_Child_headers')",
+                  "C015_outputs_Child_headers_Content_Type": "@actions('C015_outputs_Child_headers_Content_Type')",
+                  "C016_outputs_Child_headers_Content_Type": "@actions('C016_outputs_Child_headers_Content_Type')",
+                  "C017_outputs_Child_headers_content_type": "@actions('C017_outputs_Child_headers_content_type')",
+                  "C018_outputs_Child_headers_content_type": "@actions('C018_outputs_Child_headers_content_type')",
+                  "C019_outputs_Child2_body_name": "@actions('C019_outputs_Child2_body_name')",
+                  "C020_outputs_Child2_body_name": "@actions('C020_outputs_Child2_body_name')",
+                  "C021_outputs_Child2_body_Name": "@actions('C021_outputs_Child2_body_Name')",
+                  "C022_outputs_Child2_body_Name": "@actions('C022_outputs_Child2_body_Name')",
+                  "C023_outputs_Child2_body_Inner_key": "@actions('C023_outputs_Child2_body_Inner_key')",
+                  "C024_outputs_Child2_body_Inner_key": "@actions('C024_outputs_Child2_body_Inner_key')",
+                  "C025_outputs_Child2_body_inner_Key": "@actions('C025_outputs_Child2_body_inner_Key')",
+                  "C026_outputs_Child2_body_inner_Key": "@actions('C026_outputs_Child2_body_inner_Key')",
+                  "C027_body_Child2_name": "@actions('C027_body_Child2_name')",
+                  "C028_body_Child2_name": "@actions('C028_body_Child2_name')",
+                  "C029_body_Child2_Name": "@actions('C029_body_Child2_Name')",
+                  "C030_body_Child2_Name": "@actions('C030_body_Child2_Name')",
+                  "C031_outputs_Child": "@actions('C031_outputs_Child')",
+                  "C032_outputs_Child2_body": "@actions('C032_outputs_Child2_body')",
+                  "C033_body_Child": "@actions('C033_body_Child')",
+                  "C034_text_outputs_Child_Body_end": "@actions('C034_text_outputs_Child_Body_end')",
+                  "C035_text_outputs_Child_body_end": "@actions('C035_text_outputs_Child_body_end')",
+                  "C036_outputs_Child_Body": "@actions('C036_outputs_Child_Body')",
+                  "C037_outputs_Child_nothing": "@actions('C037_outputs_Child_nothing')",
+                  "C038_outputs_Child_nothing": "@actions('C038_outputs_Child_nothing')"
+                }
+              },
+              "runAfter": {
+                "C001_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C002_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C003_outputs_Child_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C004_outputs_Child_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C005_outputs_Child_BODY": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C006_outputs_Child_BODY": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C007_outputs_Child_StatusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C008_outputs_Child_StatusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C009_outputs_Child_statusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C010_outputs_Child_statusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C011_outputs_Child_Headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C012_outputs_Child_Headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C013_outputs_Child_headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C014_outputs_Child_headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C015_outputs_Child_headers_Content_Type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C016_outputs_Child_headers_Content_Type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C017_outputs_Child_headers_content_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C018_outputs_Child_headers_content_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C019_outputs_Child2_body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C020_outputs_Child2_body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C021_outputs_Child2_body_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C022_outputs_Child2_body_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C023_outputs_Child2_body_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C024_outputs_Child2_body_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C025_outputs_Child2_body_inner_Key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C026_outputs_Child2_body_inner_Key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C027_body_Child2_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C028_body_Child2_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C029_body_Child2_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C030_body_Child2_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C031_outputs_Child": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C032_outputs_Child2_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C033_body_Child": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C034_text_outputs_Child_Body_end": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C035_text_outputs_Child_body_end": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C036_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C037_outputs_Child_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C038_outputs_Child_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        },
+        "children": {
+          "c5c5c5c5-0000-4000-8000-000000009102": {
+            "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+            "contentVersion": "1.0.0.0",
+            "parameters": {
+              "$connections": {
+                "defaultValue": {},
+                "type": "Object"
+              },
+              "$authentication": {
+                "defaultValue": {},
+                "type": "SecureObject"
+              }
+            },
+            "triggers": {
+              "manual": {
+                "type": "Request",
+                "kind": "Http",
+                "inputs": {
+                  "schema": {}
+                }
+              }
+            },
+            "actions": {
+              "Answer": {
+                "type": "Response",
+                "kind": "Http",
+                "inputs": {
+                  "statusCode": 200,
+                  "body": "general-channel"
+                },
+                "runAfter": {}
+              }
+            }
+          },
+          "c5c5c5c5-0000-4000-8000-000000009103": {
+            "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+            "contentVersion": "1.0.0.0",
+            "parameters": {
+              "$connections": {
+                "defaultValue": {},
+                "type": "Object"
+              },
+              "$authentication": {
+                "defaultValue": {},
+                "type": "SecureObject"
+              }
+            },
+            "triggers": {
+              "manual": {
+                "type": "Request",
+                "kind": "Http",
+                "inputs": {
+                  "schema": {}
+                }
+              }
+            },
+            "actions": {
+              "Answer": {
+                "type": "Response",
+                "kind": "Http",
+                "inputs": {
+                  "statusCode": 200,
+                  "body": {
+                    "Name": "a",
+                    "inner": {
+                      "Key": 1
+                    }
+                  }
+                },
+                "runAfter": {}
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C001_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C002_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C003_outputs_Child_body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C004_outputs_Child_body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C005_outputs_Child_BODY": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C006_outputs_Child_BODY": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C007_outputs_Child_StatusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C008_outputs_Child_StatusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C009_outputs_Child_statusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C010_outputs_Child_statusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C011_outputs_Child_Headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C012_outputs_Child_Headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C013_outputs_Child_headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C014_outputs_Child_headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C015_outputs_Child_headers_Content_Type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C016_outputs_Child_headers_Content_Type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C017_outputs_Child_headers_content_type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C018_outputs_Child_headers_content_type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C019_outputs_Child2_body_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C020_outputs_Child2_body_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C021_outputs_Child2_body_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C022_outputs_Child2_body_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C023_outputs_Child2_body_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C024_outputs_Child2_body_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C025_outputs_Child2_body_inner_Key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C026_outputs_Child2_body_inner_Key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C027_body_Child2_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C028_body_Child2_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C029_body_Child2_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C030_body_Child2_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C031_outputs_Child": {
+            "status": "Succeeded",
+            "outputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "text/plain; charset=utf-8"
+              },
+              "body": "general-channel"
+            },
+            "error": null
+          },
+          "C032_outputs_Child2_body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "a",
+              "inner": {
+                "Key": 1
+              }
+            },
+            "error": null
+          },
+          "C033_body_Child": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C034_text_outputs_Child_Body_end": {
+            "status": "Succeeded",
+            "outputs": "text general-channel end",
+            "error": null
+          },
+          "C035_text_outputs_Child_body_end": {
+            "status": "Succeeded",
+            "outputs": "text general-channel end",
+            "error": null
+          },
+          "C036_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C037_outputs_Child_nothing": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "C038_outputs_Child_nothing": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'C038_outputs_Child_nothing' inputs at line '0' and column '0': 'The template language expression 'outputs('Child')['nothing']' cannot be evaluated because property 'nothing' doesn't exist, available properties are 'statusCode, headers, body'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "child:http-secured-trigger",
+      "input": {
+        "lane": "child",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              },
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": ["outputs"]
+                }
+              }
+            }
+          },
+          "actions": {
+            "Child": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@triggerBody()?['one']",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {}
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": ["inputs"]
+                }
+              }
+            },
+            "Child2": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@triggerBody()?['two']",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {}
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": ["inputs"]
+                }
+              }
+            },
+            "C003_outputs_Child_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C003_outputs_Child_body": "@actions('C003_outputs_Child_body')"
+                }
+              },
+              "runAfter": {
+                "C003_outputs_Child_body": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "one": "https://contoso.example/text",
+          "two": "https://contoso.example/object"
+        },
+        "served": {
+          "/text": {
+            "contentType": "text/plain; charset=utf-8",
+            "text": "general-channel"
+          },
+          "/object": {
+            "contentType": "application/json; charset=utf-8",
+            "text": "{\"Name\":\"a\",\"inner\":{\"Key\":1}}"
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C003_outputs_Child_body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "child:http",
+      "input": {
+        "lane": "child",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Child": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@triggerBody()?['one']",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {}
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": ["inputs"]
+                }
+              }
+            },
+            "Child2": {
+              "type": "Http",
+              "inputs": {
+                "method": "POST",
+                "uri": "@triggerBody()?['two']",
+                "headers": {
+                  "Content-Type": "application/json"
+                },
+                "body": {}
+              },
+              "runAfter": {},
+              "runtimeConfiguration": {
+                "secureData": {
+                  "properties": ["inputs"]
+                }
+              }
+            },
+            "C001_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['Body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C002_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['Body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C003_outputs_Child_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C004_outputs_Child_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C005_outputs_Child_BODY": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['BODY']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C006_outputs_Child_BODY": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['BODY']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C007_outputs_Child_StatusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['StatusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C008_outputs_Child_StatusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['StatusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C009_outputs_Child_statusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['statusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C010_outputs_Child_statusCode": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['statusCode']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C011_outputs_Child_Headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['Headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C012_outputs_Child_Headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['Headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C013_outputs_Child_headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C014_outputs_Child_headers": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C015_outputs_Child_headers_Content_Type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']?['Content-Type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C016_outputs_Child_headers_Content_Type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']['Content-Type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C017_outputs_Child_headers_content_type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['headers']?['content-type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C018_outputs_Child_headers_content_type": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['headers']['content-type']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C019_outputs_Child2_body_name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C020_outputs_Child2_body_name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C021_outputs_Child2_body_Name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C022_outputs_Child2_body_Name": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C023_outputs_Child2_body_Inner_key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['Inner']?['key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C024_outputs_Child2_body_Inner_key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['Inner']['key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C025_outputs_Child2_body_inner_Key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']?['inner']?['Key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C026_outputs_Child2_body_inner_Key": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')['body']['inner']['Key']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C027_body_Child2_name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')?['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C028_body_Child2_name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')['name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C029_body_Child2_Name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')?['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C030_body_Child2_Name": {
+              "type": "Compose",
+              "inputs": "@body('Child2')['Name']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C031_outputs_Child": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C032_outputs_Child2_body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child2')?['body']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C033_body_Child": {
+              "type": "Compose",
+              "inputs": "@body('Child')",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C034_text_outputs_Child_Body_end": {
+              "type": "Compose",
+              "inputs": "text @{outputs('Child')?['Body']} end",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C035_text_outputs_Child_body_end": {
+              "type": "Compose",
+              "inputs": "text @{outputs('Child')?['body']} end",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C036_outputs_Child_Body": {
+              "type": "Compose",
+              "inputs": "@outputs('Child').Body",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C037_outputs_Child_nothing": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')?['nothing']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "C038_outputs_Child_nothing": {
+              "type": "Compose",
+              "inputs": "@outputs('Child')['nothing']",
+              "runAfter": {
+                "Child": ["Succeeded"],
+                "Child2": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C001_outputs_Child_Body": "@actions('C001_outputs_Child_Body')",
+                  "C002_outputs_Child_Body": "@actions('C002_outputs_Child_Body')",
+                  "C003_outputs_Child_body": "@actions('C003_outputs_Child_body')",
+                  "C004_outputs_Child_body": "@actions('C004_outputs_Child_body')",
+                  "C005_outputs_Child_BODY": "@actions('C005_outputs_Child_BODY')",
+                  "C006_outputs_Child_BODY": "@actions('C006_outputs_Child_BODY')",
+                  "C007_outputs_Child_StatusCode": "@actions('C007_outputs_Child_StatusCode')",
+                  "C008_outputs_Child_StatusCode": "@actions('C008_outputs_Child_StatusCode')",
+                  "C009_outputs_Child_statusCode": "@actions('C009_outputs_Child_statusCode')",
+                  "C010_outputs_Child_statusCode": "@actions('C010_outputs_Child_statusCode')",
+                  "C011_outputs_Child_Headers": "@actions('C011_outputs_Child_Headers')",
+                  "C012_outputs_Child_Headers": "@actions('C012_outputs_Child_Headers')",
+                  "C013_outputs_Child_headers": "@actions('C013_outputs_Child_headers')",
+                  "C014_outputs_Child_headers": "@actions('C014_outputs_Child_headers')",
+                  "C015_outputs_Child_headers_Content_Type": "@actions('C015_outputs_Child_headers_Content_Type')",
+                  "C016_outputs_Child_headers_Content_Type": "@actions('C016_outputs_Child_headers_Content_Type')",
+                  "C017_outputs_Child_headers_content_type": "@actions('C017_outputs_Child_headers_content_type')",
+                  "C018_outputs_Child_headers_content_type": "@actions('C018_outputs_Child_headers_content_type')",
+                  "C019_outputs_Child2_body_name": "@actions('C019_outputs_Child2_body_name')",
+                  "C020_outputs_Child2_body_name": "@actions('C020_outputs_Child2_body_name')",
+                  "C021_outputs_Child2_body_Name": "@actions('C021_outputs_Child2_body_Name')",
+                  "C022_outputs_Child2_body_Name": "@actions('C022_outputs_Child2_body_Name')",
+                  "C023_outputs_Child2_body_Inner_key": "@actions('C023_outputs_Child2_body_Inner_key')",
+                  "C024_outputs_Child2_body_Inner_key": "@actions('C024_outputs_Child2_body_Inner_key')",
+                  "C025_outputs_Child2_body_inner_Key": "@actions('C025_outputs_Child2_body_inner_Key')",
+                  "C026_outputs_Child2_body_inner_Key": "@actions('C026_outputs_Child2_body_inner_Key')",
+                  "C027_body_Child2_name": "@actions('C027_body_Child2_name')",
+                  "C028_body_Child2_name": "@actions('C028_body_Child2_name')",
+                  "C029_body_Child2_Name": "@actions('C029_body_Child2_Name')",
+                  "C030_body_Child2_Name": "@actions('C030_body_Child2_Name')",
+                  "C031_outputs_Child": "@actions('C031_outputs_Child')",
+                  "C032_outputs_Child2_body": "@actions('C032_outputs_Child2_body')",
+                  "C033_body_Child": "@actions('C033_body_Child')",
+                  "C034_text_outputs_Child_Body_end": "@actions('C034_text_outputs_Child_Body_end')",
+                  "C035_text_outputs_Child_body_end": "@actions('C035_text_outputs_Child_body_end')",
+                  "C036_outputs_Child_Body": "@actions('C036_outputs_Child_Body')",
+                  "C037_outputs_Child_nothing": "@actions('C037_outputs_Child_nothing')",
+                  "C038_outputs_Child_nothing": "@actions('C038_outputs_Child_nothing')"
+                }
+              },
+              "runAfter": {
+                "C001_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C002_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C003_outputs_Child_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C004_outputs_Child_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C005_outputs_Child_BODY": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C006_outputs_Child_BODY": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C007_outputs_Child_StatusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C008_outputs_Child_StatusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C009_outputs_Child_statusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C010_outputs_Child_statusCode": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C011_outputs_Child_Headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C012_outputs_Child_Headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C013_outputs_Child_headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C014_outputs_Child_headers": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C015_outputs_Child_headers_Content_Type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C016_outputs_Child_headers_Content_Type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C017_outputs_Child_headers_content_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C018_outputs_Child_headers_content_type": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C019_outputs_Child2_body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C020_outputs_Child2_body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C021_outputs_Child2_body_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C022_outputs_Child2_body_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C023_outputs_Child2_body_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C024_outputs_Child2_body_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C025_outputs_Child2_body_inner_Key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C026_outputs_Child2_body_inner_Key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C027_body_Child2_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C028_body_Child2_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C029_body_Child2_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C030_body_Child2_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C031_outputs_Child": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C032_outputs_Child2_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C033_body_Child": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C034_text_outputs_Child_Body_end": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C035_text_outputs_Child_body_end": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C036_outputs_Child_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C037_outputs_Child_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C038_outputs_Child_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "one": "https://contoso.example/text",
+          "two": "https://contoso.example/object"
+        },
+        "served": {
+          "/text": {
+            "contentType": "text/plain; charset=utf-8",
+            "text": "general-channel"
+          },
+          "/object": {
+            "contentType": "application/json; charset=utf-8",
+            "text": "{\"Name\":\"a\",\"inner\":{\"Key\":1}}"
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C001_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C002_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C003_outputs_Child_body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C004_outputs_Child_body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C005_outputs_Child_BODY": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C006_outputs_Child_BODY": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C007_outputs_Child_StatusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C008_outputs_Child_StatusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C009_outputs_Child_statusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C010_outputs_Child_statusCode": {
+            "status": "Succeeded",
+            "outputs": 200,
+            "error": null
+          },
+          "C011_outputs_Child_Headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C012_outputs_Child_Headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C013_outputs_Child_headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C014_outputs_Child_headers": {
+            "status": "Succeeded",
+            "outputs": {
+              "Content-Type": "text/plain; charset=utf-8"
+            },
+            "error": null
+          },
+          "C015_outputs_Child_headers_Content_Type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C016_outputs_Child_headers_Content_Type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C017_outputs_Child_headers_content_type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C018_outputs_Child_headers_content_type": {
+            "status": "Succeeded",
+            "outputs": "text/plain; charset=utf-8",
+            "error": null
+          },
+          "C019_outputs_Child2_body_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C020_outputs_Child2_body_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C021_outputs_Child2_body_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C022_outputs_Child2_body_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C023_outputs_Child2_body_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C024_outputs_Child2_body_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C025_outputs_Child2_body_inner_Key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C026_outputs_Child2_body_inner_Key": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C027_body_Child2_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C028_body_Child2_name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C029_body_Child2_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C030_body_Child2_Name": {
+            "status": "Succeeded",
+            "outputs": "a",
+            "error": null
+          },
+          "C031_outputs_Child": {
+            "status": "Succeeded",
+            "outputs": {
+              "statusCode": 200,
+              "headers": {
+                "Content-Type": "text/plain; charset=utf-8"
+              },
+              "body": "general-channel"
+            },
+            "error": null
+          },
+          "C032_outputs_Child2_body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "a",
+              "inner": {
+                "Key": 1
+              }
+            },
+            "error": null
+          },
+          "C033_body_Child": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C034_text_outputs_Child_Body_end": {
+            "status": "Succeeded",
+            "outputs": "text general-channel end",
+            "error": null
+          },
+          "C035_text_outputs_Child_body_end": {
+            "status": "Succeeded",
+            "outputs": "text general-channel end",
+            "error": null
+          },
+          "C036_outputs_Child_Body": {
+            "status": "Succeeded",
+            "outputs": "general-channel",
+            "error": null
+          },
+          "C037_outputs_Child_nothing": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "C038_outputs_Child_nothing": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'C038_outputs_Child_nothing' inputs at line '0' and column '0': 'The template language expression 'outputs('Child')['nothing']' cannot be evaluated because property 'nothing' doesn't exist, available properties are 'statusCode, headers, body'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "trigger",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D001_triggerBody_name": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D002_triggerBody_name": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D003_triggerBody_Name": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['Name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D004_triggerBody_Name": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['Name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D005_triggerBody_Inner_key": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['Inner']?['key']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D006_triggerBody_Inner_key": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['Inner']['key']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D007_triggerOutputs_Body": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()?['Body']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D008_triggerOutputs_Body": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()['Body']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D009_triggerOutputs_body": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()?['body']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D010_triggerOutputs_body": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()['body']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D011_triggerOutputs_Body_name": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()?['Body']?['name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D012_triggerOutputs_Body_name": {
+              "type": "Compose",
+              "inputs": "@triggerOutputs()['Body']['name']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D013_triggerBody_nothing": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['nothing']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D014_triggerBody_nothing": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['nothing']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D001_triggerBody_name": "@actions('D001_triggerBody_name')",
+                  "D002_triggerBody_name": "@actions('D002_triggerBody_name')",
+                  "D003_triggerBody_Name": "@actions('D003_triggerBody_Name')",
+                  "D004_triggerBody_Name": "@actions('D004_triggerBody_Name')",
+                  "D005_triggerBody_Inner_key": "@actions('D005_triggerBody_Inner_key')",
+                  "D006_triggerBody_Inner_key": "@actions('D006_triggerBody_Inner_key')",
+                  "D007_triggerOutputs_Body": "@actions('D007_triggerOutputs_Body')",
+                  "D008_triggerOutputs_Body": "@actions('D008_triggerOutputs_Body')",
+                  "D009_triggerOutputs_body": "@actions('D009_triggerOutputs_body')",
+                  "D010_triggerOutputs_body": "@actions('D010_triggerOutputs_body')",
+                  "D011_triggerOutputs_Body_name": "@actions('D011_triggerOutputs_Body_name')",
+                  "D012_triggerOutputs_Body_name": "@actions('D012_triggerOutputs_Body_name')",
+                  "D013_triggerBody_nothing": "@actions('D013_triggerBody_nothing')",
+                  "D014_triggerBody_nothing": "@actions('D014_triggerBody_nothing')"
+                }
+              },
+              "runAfter": {
+                "D001_triggerBody_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D002_triggerBody_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D003_triggerBody_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D004_triggerBody_Name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D005_triggerBody_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D006_triggerBody_Inner_key": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D007_triggerOutputs_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D008_triggerOutputs_Body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D009_triggerOutputs_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D010_triggerOutputs_body": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D011_triggerOutputs_Body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D012_triggerOutputs_Body_name": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D013_triggerBody_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D014_triggerBody_nothing": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D001_triggerBody_name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D002_triggerBody_name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D003_triggerBody_Name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D004_triggerBody_Name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D005_triggerBody_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D006_triggerBody_Inner_key": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D007_triggerOutputs_Body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "n",
+              "inner": {
+                "Key": 2
+              }
+            },
+            "error": null
+          },
+          "D008_triggerOutputs_Body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "n",
+              "inner": {
+                "Key": 2
+              }
+            },
+            "error": null
+          },
+          "D009_triggerOutputs_body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "n",
+              "inner": {
+                "Key": 2
+              }
+            },
+            "error": null
+          },
+          "D010_triggerOutputs_body": {
+            "status": "Succeeded",
+            "outputs": {
+              "Name": "n",
+              "inner": {
+                "Key": 2
+              }
+            },
+            "error": null
+          },
+          "D011_triggerOutputs_Body_name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D012_triggerOutputs_Body_name": {
+            "status": "Succeeded",
+            "outputs": "n",
+            "error": null
+          },
+          "D013_triggerBody_nothing": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "D014_triggerBody_nothing": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D014_triggerBody_nothing' inputs at line '0' and column '0': 'The template language expression 'triggerBody()['nothing']' cannot be evaluated because property 'nothing' doesn't exist, available properties are 'Name, inner'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "path",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D015_json_A_1_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')?['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D016_json_A_1_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D017_json_A_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')?['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D018_json_A_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D019_variables_v_a": {
+              "type": "Compose",
+              "inputs": "@variables('v')?['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D020_variables_v_a": {
+              "type": "Compose",
+              "inputs": "@variables('v')['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D021_variables_v_A": {
+              "type": "Compose",
+              "inputs": "@variables('v')?['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D022_variables_v_A": {
+              "type": "Compose",
+              "inputs": "@variables('v')['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D023_json_a_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1}')?['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D024_json_a_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1}')['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D025_json_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"É\":1}')?['é']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D026_json_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"É\":1}')['é']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D027_json_A_1_b": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')?['b']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D028_json_A_1_b": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')['b']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D015_json_A_1_a": "@actions('D015_json_A_1_a')",
+                  "D016_json_A_1_a": "@actions('D016_json_A_1_a')",
+                  "D017_json_A_1_A": "@actions('D017_json_A_1_A')",
+                  "D018_json_A_1_A": "@actions('D018_json_A_1_A')",
+                  "D019_variables_v_a": "@actions('D019_variables_v_a')",
+                  "D020_variables_v_a": "@actions('D020_variables_v_a')",
+                  "D021_variables_v_A": "@actions('D021_variables_v_A')",
+                  "D022_variables_v_A": "@actions('D022_variables_v_A')",
+                  "D023_json_a_1_A": "@actions('D023_json_a_1_A')",
+                  "D024_json_a_1_A": "@actions('D024_json_a_1_A')",
+                  "D025_json_1": "@actions('D025_json_1')",
+                  "D026_json_1": "@actions('D026_json_1')",
+                  "D027_json_A_1_b": "@actions('D027_json_A_1_b')",
+                  "D028_json_A_1_b": "@actions('D028_json_A_1_b')"
+                }
+              },
+              "runAfter": {
+                "D015_json_A_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D016_json_A_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D017_json_A_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D018_json_A_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D019_variables_v_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D020_variables_v_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D021_variables_v_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D022_variables_v_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D023_json_a_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D024_json_a_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D025_json_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D026_json_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D027_json_A_1_b": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D028_json_A_1_b": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D015_json_A_1_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D016_json_A_1_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D017_json_A_1_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D018_json_A_1_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D019_variables_v_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D020_variables_v_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D021_variables_v_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D022_variables_v_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D023_json_a_1_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D024_json_a_1_A": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D025_json_1": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D026_json_1": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D027_json_A_1_b": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "D028_json_A_1_b": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D028_json_A_1_b' inputs at line '0' and column '0': 'The template language expression 'json('{\"A\":1}')['b']' cannot be evaluated because property 'b' doesn't exist, available properties are 'A'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "both-spellings",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D029_json_a_1_A_2_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1,\"A\":2}')?['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D030_json_a_1_A_2_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1,\"A\":2}')['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D031_json_a_1_A_2_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1,\"A\":2}')?['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D032_json_a_1_A_2_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1,\"A\":2}')['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D033_json_a_1_A_2": {
+              "type": "Compose",
+              "inputs": "@json('{\"a\":1,\"A\":2}')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D034_string_json_a_1_A_2": {
+              "type": "Compose",
+              "inputs": "@string(json('{\"a\":1,\"A\":2}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D035_length_string_json_a_1_A_2": {
+              "type": "Compose",
+              "inputs": "@length(string(json('{\"a\":1,\"A\":2}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D036_json_A_2_a_1_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":2,\"a\":1}')?['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D037_json_A_2_a_1_a": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":2,\"a\":1}')['a']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D038_json_A_2_a_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":2,\"a\":1}')?['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D039_json_A_2_a_1_A": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":2,\"a\":1}')['A']",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D040_json_A_2_a_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":2,\"a\":1}')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D041_string_json_A_2_a_1": {
+              "type": "Compose",
+              "inputs": "@string(json('{\"A\":2,\"a\":1}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D042_length_string_json_A_2_a_1": {
+              "type": "Compose",
+              "inputs": "@length(string(json('{\"A\":2,\"a\":1}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D029_json_a_1_A_2_a": "@actions('D029_json_a_1_A_2_a')",
+                  "D030_json_a_1_A_2_a": "@actions('D030_json_a_1_A_2_a')",
+                  "D031_json_a_1_A_2_A": "@actions('D031_json_a_1_A_2_A')",
+                  "D032_json_a_1_A_2_A": "@actions('D032_json_a_1_A_2_A')",
+                  "D033_json_a_1_A_2": "@actions('D033_json_a_1_A_2')",
+                  "D034_string_json_a_1_A_2": "@actions('D034_string_json_a_1_A_2')",
+                  "D035_length_string_json_a_1_A_2": "@actions('D035_length_string_json_a_1_A_2')",
+                  "D036_json_A_2_a_1_a": "@actions('D036_json_A_2_a_1_a')",
+                  "D037_json_A_2_a_1_a": "@actions('D037_json_A_2_a_1_a')",
+                  "D038_json_A_2_a_1_A": "@actions('D038_json_A_2_a_1_A')",
+                  "D039_json_A_2_a_1_A": "@actions('D039_json_A_2_a_1_A')",
+                  "D040_json_A_2_a_1": "@actions('D040_json_A_2_a_1')",
+                  "D041_string_json_A_2_a_1": "@actions('D041_string_json_A_2_a_1')",
+                  "D042_length_string_json_A_2_a_1": "@actions('D042_length_string_json_A_2_a_1')"
+                }
+              },
+              "runAfter": {
+                "D029_json_a_1_A_2_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D030_json_a_1_A_2_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D031_json_a_1_A_2_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D032_json_a_1_A_2_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D033_json_a_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D034_string_json_a_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D035_length_string_json_a_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D036_json_A_2_a_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D037_json_A_2_a_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D038_json_A_2_a_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D039_json_A_2_a_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D040_json_A_2_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D041_string_json_A_2_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D042_length_string_json_A_2_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D029_json_a_1_A_2_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D030_json_a_1_A_2_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D031_json_a_1_A_2_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D032_json_a_1_A_2_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D033_json_a_1_A_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "a": 1,
+              "A": 2
+            },
+            "error": null
+          },
+          "D034_string_json_a_1_A_2": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1,\"A\":2}",
+            "error": null
+          },
+          "D035_length_string_json_a_1_A_2": {
+            "status": "Succeeded",
+            "outputs": 13,
+            "error": null
+          },
+          "D036_json_A_2_a_1_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D037_json_A_2_a_1_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "D038_json_A_2_a_1_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D039_json_A_2_a_1_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "D040_json_A_2_a_1": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 2,
+              "a": 1
+            },
+            "error": null
+          },
+          "D041_string_json_A_2_a_1": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2,\"a\":1}",
+            "error": null
+          },
+          "D042_length_string_json_A_2_a_1": {
+            "status": "Succeeded",
+            "outputs": 13,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "contains",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D043_contains_json_A_1_a": {
+              "type": "Compose",
+              "inputs": "@contains(json('{\"A\":1}'),'a')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D044_contains_json_A_1_A": {
+              "type": "Compose",
+              "inputs": "@contains(json('{\"A\":1}'),'A')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D045_contains_json_A_1_b": {
+              "type": "Compose",
+              "inputs": "@contains(json('{\"A\":1}'),'b')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D043_contains_json_A_1_a": "@actions('D043_contains_json_A_1_a')",
+                  "D044_contains_json_A_1_A": "@actions('D044_contains_json_A_1_A')",
+                  "D045_contains_json_A_1_b": "@actions('D045_contains_json_A_1_b')"
+                }
+              },
+              "runAfter": {
+                "D043_contains_json_A_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D044_contains_json_A_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D045_contains_json_A_1_b": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D043_contains_json_A_1_a": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          },
+          "D044_contains_json_A_1_A": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          },
+          "D045_contains_json_A_1_b": {
+            "status": "Succeeded",
+            "outputs": false,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "set-property",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D046_setProperty_json_A_1_a_2": {
+              "type": "Compose",
+              "inputs": "@setProperty(json('{\"A\":1}'),'a',2)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D047_string_setProperty_json_A_1_a_2": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"A\":1}'),'a',2))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D048_setProperty_json_A_1_A_2": {
+              "type": "Compose",
+              "inputs": "@setProperty(json('{\"A\":1}'),'A',2)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D049_string_setProperty_json_A_1_A_2": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"A\":1}'),'A',2))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D050_setProperty_json_a_1_A_2_A_3": {
+              "type": "Compose",
+              "inputs": "@setProperty(json('{\"a\":1,\"A\":2}'),'A',3)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D051_string_setProperty_json_a_1_A_2_A_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"a\":1,\"A\":2}'),'A',3))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D046_setProperty_json_A_1_a_2": "@actions('D046_setProperty_json_A_1_a_2')",
+                  "D047_string_setProperty_json_A_1_a_2": "@actions('D047_string_setProperty_json_A_1_a_2')",
+                  "D048_setProperty_json_A_1_A_2": "@actions('D048_setProperty_json_A_1_A_2')",
+                  "D049_string_setProperty_json_A_1_A_2": "@actions('D049_string_setProperty_json_A_1_A_2')",
+                  "D050_setProperty_json_a_1_A_2_A_3": "@actions('D050_setProperty_json_a_1_A_2_A_3')",
+                  "D051_string_setProperty_json_a_1_A_2_A_3": "@actions('D051_string_setProperty_json_a_1_A_2_A_3')"
+                }
+              },
+              "runAfter": {
+                "D046_setProperty_json_A_1_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D047_string_setProperty_json_A_1_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D048_setProperty_json_A_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D049_string_setProperty_json_A_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D050_setProperty_json_a_1_A_2_A_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D051_string_setProperty_json_a_1_A_2_A_3": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D046_setProperty_json_A_1_a_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 2
+            },
+            "error": null
+          },
+          "D047_string_setProperty_json_A_1_a_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2}",
+            "error": null
+          },
+          "D048_setProperty_json_A_1_A_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 2
+            },
+            "error": null
+          },
+          "D049_string_setProperty_json_A_1_A_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2}",
+            "error": null
+          },
+          "D050_setProperty_json_a_1_A_2_A_3": {
+            "status": "Succeeded",
+            "outputs": {
+              "a": 1,
+              "A": 3
+            },
+            "error": null
+          },
+          "D051_string_setProperty_json_a_1_A_2_A_3": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1,\"A\":3}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "add-property",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D052_addProperty_json_A_1_a_2": {
+              "type": "Compose",
+              "inputs": "@addProperty(json('{\"A\":1}'),'a',2)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D053_string_addProperty_json_A_1_a_2": {
+              "type": "Compose",
+              "inputs": "@string(addProperty(json('{\"A\":1}'),'a',2))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D054_addProperty_json_A_1_b_2": {
+              "type": "Compose",
+              "inputs": "@addProperty(json('{\"A\":1}'),'b',2)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D055_string_addProperty_json_A_1_b_2": {
+              "type": "Compose",
+              "inputs": "@string(addProperty(json('{\"A\":1}'),'b',2))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D056_addProperty_json_A_1_A_2": {
+              "type": "Compose",
+              "inputs": "@addProperty(json('{\"A\":1}'),'A',2)",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D057_string_addProperty_json_A_1_A_2": {
+              "type": "Compose",
+              "inputs": "@string(addProperty(json('{\"A\":1}'),'A',2))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D052_addProperty_json_A_1_a_2": "@actions('D052_addProperty_json_A_1_a_2')",
+                  "D053_string_addProperty_json_A_1_a_2": "@actions('D053_string_addProperty_json_A_1_a_2')",
+                  "D054_addProperty_json_A_1_b_2": "@actions('D054_addProperty_json_A_1_b_2')",
+                  "D055_string_addProperty_json_A_1_b_2": "@actions('D055_string_addProperty_json_A_1_b_2')",
+                  "D056_addProperty_json_A_1_A_2": "@actions('D056_addProperty_json_A_1_A_2')",
+                  "D057_string_addProperty_json_A_1_A_2": "@actions('D057_string_addProperty_json_A_1_A_2')"
+                }
+              },
+              "runAfter": {
+                "D052_addProperty_json_A_1_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D053_string_addProperty_json_A_1_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D054_addProperty_json_A_1_b_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D055_string_addProperty_json_A_1_b_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D056_addProperty_json_A_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D057_string_addProperty_json_A_1_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D052_addProperty_json_A_1_a_2": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D052_addProperty_json_A_1_a_2' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'a' to '{\r\n  \"A\": 1\r\n}' as it already exists.'."
+            }
+          },
+          "D053_string_addProperty_json_A_1_a_2": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D053_string_addProperty_json_A_1_a_2' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'a' to '{\r\n  \"A\": 1\r\n}' as it already exists.'."
+            }
+          },
+          "D054_addProperty_json_A_1_b_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 1,
+              "b": 2
+            },
+            "error": null
+          },
+          "D055_string_addProperty_json_A_1_b_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":1,\"b\":2}",
+            "error": null
+          },
+          "D056_addProperty_json_A_1_A_2": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D056_addProperty_json_A_1_A_2' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'A' to '{\r\n  \"A\": 1\r\n}' as it already exists.'."
+            }
+          },
+          "D057_string_addProperty_json_A_1_A_2": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'D057_string_addProperty_json_A_1_A_2' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'A' to '{\r\n  \"A\": 1\r\n}' as it already exists.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "remove-property",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D058_removeProperty_json_A_1_a": {
+              "type": "Compose",
+              "inputs": "@removeProperty(json('{\"A\":1}'),'a')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D059_string_removeProperty_json_A_1_a": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"A\":1}'),'a'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D060_removeProperty_json_A_1_A": {
+              "type": "Compose",
+              "inputs": "@removeProperty(json('{\"A\":1}'),'A')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D061_string_removeProperty_json_A_1_A": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"A\":1}'),'A'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D062_removeProperty_json_A_1_b": {
+              "type": "Compose",
+              "inputs": "@removeProperty(json('{\"A\":1}'),'b')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D063_string_removeProperty_json_A_1_b": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"A\":1}'),'b'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D058_removeProperty_json_A_1_a": "@actions('D058_removeProperty_json_A_1_a')",
+                  "D059_string_removeProperty_json_A_1_a": "@actions('D059_string_removeProperty_json_A_1_a')",
+                  "D060_removeProperty_json_A_1_A": "@actions('D060_removeProperty_json_A_1_A')",
+                  "D061_string_removeProperty_json_A_1_A": "@actions('D061_string_removeProperty_json_A_1_A')",
+                  "D062_removeProperty_json_A_1_b": "@actions('D062_removeProperty_json_A_1_b')",
+                  "D063_string_removeProperty_json_A_1_b": "@actions('D063_string_removeProperty_json_A_1_b')"
+                }
+              },
+              "runAfter": {
+                "D058_removeProperty_json_A_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D059_string_removeProperty_json_A_1_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D060_removeProperty_json_A_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D061_string_removeProperty_json_A_1_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D062_removeProperty_json_A_1_b": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D063_string_removeProperty_json_A_1_b": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D058_removeProperty_json_A_1_a": {
+            "status": "Succeeded",
+            "outputs": {},
+            "error": null
+          },
+          "D059_string_removeProperty_json_A_1_a": {
+            "status": "Succeeded",
+            "outputs": "{}",
+            "error": null
+          },
+          "D060_removeProperty_json_A_1_A": {
+            "status": "Succeeded",
+            "outputs": {},
+            "error": null
+          },
+          "D061_string_removeProperty_json_A_1_A": {
+            "status": "Succeeded",
+            "outputs": "{}",
+            "error": null
+          },
+          "D062_removeProperty_json_A_1_b": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 1
+            },
+            "error": null
+          },
+          "D063_string_removeProperty_json_A_1_b": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":1}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "union",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D064_union_json_A_1_json_a_2": {
+              "type": "Compose",
+              "inputs": "@union(json('{\"A\":1}'),json('{\"a\":2}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D065_string_union_json_A_1_json_a_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"A\":1}'),json('{\"a\":2}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D066_union_json_A_1_json_A_2": {
+              "type": "Compose",
+              "inputs": "@union(json('{\"A\":1}'),json('{\"A\":2}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D067_string_union_json_A_1_json_A_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"A\":1}'),json('{\"A\":2}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D064_union_json_A_1_json_a_2": "@actions('D064_union_json_A_1_json_a_2')",
+                  "D065_string_union_json_A_1_json_a_2": "@actions('D065_string_union_json_A_1_json_a_2')",
+                  "D066_union_json_A_1_json_A_2": "@actions('D066_union_json_A_1_json_A_2')",
+                  "D067_string_union_json_A_1_json_A_2": "@actions('D067_string_union_json_A_1_json_A_2')"
+                }
+              },
+              "runAfter": {
+                "D064_union_json_A_1_json_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D065_string_union_json_A_1_json_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D066_union_json_A_1_json_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D067_string_union_json_A_1_json_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D064_union_json_A_1_json_a_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 1,
+              "a": 2
+            },
+            "error": null
+          },
+          "D065_string_union_json_A_1_json_a_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":1,\"a\":2}",
+            "error": null
+          },
+          "D066_union_json_A_1_json_A_2": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 2
+            },
+            "error": null
+          },
+          "D067_string_union_json_A_1_json_A_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "intersection",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D068_intersection_json_A_1_json_a_1": {
+              "type": "Compose",
+              "inputs": "@intersection(json('{\"A\":1}'),json('{\"a\":1}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D069_string_intersection_json_A_1_json_a_1": {
+              "type": "Compose",
+              "inputs": "@string(intersection(json('{\"A\":1}'),json('{\"a\":1}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D070_intersection_json_A_1_json_A_1": {
+              "type": "Compose",
+              "inputs": "@intersection(json('{\"A\":1}'),json('{\"A\":1}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D071_string_intersection_json_A_1_json_A_1": {
+              "type": "Compose",
+              "inputs": "@string(intersection(json('{\"A\":1}'),json('{\"A\":1}')))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D068_intersection_json_A_1_json_a_1": "@actions('D068_intersection_json_A_1_json_a_1')",
+                  "D069_string_intersection_json_A_1_json_a_1": "@actions('D069_string_intersection_json_A_1_json_a_1')",
+                  "D070_intersection_json_A_1_json_A_1": "@actions('D070_intersection_json_A_1_json_A_1')",
+                  "D071_string_intersection_json_A_1_json_A_1": "@actions('D071_string_intersection_json_A_1_json_A_1')"
+                }
+              },
+              "runAfter": {
+                "D068_intersection_json_A_1_json_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D069_string_intersection_json_A_1_json_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D070_intersection_json_A_1_json_A_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D071_string_intersection_json_A_1_json_A_1": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D068_intersection_json_A_1_json_a_1": {
+            "status": "Succeeded",
+            "outputs": {},
+            "error": null
+          },
+          "D069_string_intersection_json_A_1_json_a_1": {
+            "status": "Succeeded",
+            "outputs": "{}",
+            "error": null
+          },
+          "D070_intersection_json_A_1_json_A_1": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 1
+            },
+            "error": null
+          },
+          "D071_string_intersection_json_A_1_json_A_1": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":1}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "equals",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "D072_equals_json_A_1_json_a_1": {
+              "type": "Compose",
+              "inputs": "@equals(json('{\"A\":1}'),json('{\"a\":1}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D073_equals_json_A_1_json_A_1": {
+              "type": "Compose",
+              "inputs": "@equals(json('{\"A\":1}'),json('{\"A\":1}'))",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "D074_equals_A_a": {
+              "type": "Compose",
+              "inputs": "@equals('A','a')",
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "D072_equals_json_A_1_json_a_1": "@actions('D072_equals_json_A_1_json_a_1')",
+                  "D073_equals_json_A_1_json_A_1": "@actions('D073_equals_json_A_1_json_A_1')",
+                  "D074_equals_A_a": "@actions('D074_equals_A_a')"
+                }
+              },
+              "runAfter": {
+                "D072_equals_json_A_1_json_a_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D073_equals_json_A_1_json_A_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "D074_equals_A_a": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "D072_equals_json_A_1_json_a_1": {
+            "status": "Succeeded",
+            "outputs": false,
+            "error": null
+          },
+          "D073_equals_json_A_1_json_A_1": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          },
+          "D074_equals_A_a": {
+            "status": "Succeeded",
+            "outputs": false,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "select",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "S1": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()?['a']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "S2": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()?['A']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "S3": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()['a']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "S4": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()['A']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "S5": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()?['b']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "S6": {
+              "type": "Select",
+              "inputs": {
+                "from": [
+                  {
+                    "A": 1
+                  }
+                ],
+                "select": {
+                  "value": "@item()['b']"
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "S1": "@actions('S1')",
+                  "S2": "@actions('S2')",
+                  "S3": "@actions('S3')",
+                  "S4": "@actions('S4')",
+                  "S5": "@actions('S5')",
+                  "S6": "@actions('S6')"
+                }
+              },
+              "runAfter": {
+                "S1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "S2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "S3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "S4": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "S5": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "S6": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "S1": {
+            "status": "Succeeded",
+            "outputs": {
+              "body": [
+                {
+                  "value": 1
+                }
+              ]
+            },
+            "error": null
+          },
+          "S2": {
+            "status": "Succeeded",
+            "outputs": {
+              "body": [
+                {
+                  "value": 1
+                }
+              ]
+            },
+            "error": null
+          },
+          "S3": {
+            "status": "Succeeded",
+            "outputs": {
+              "body": [
+                {
+                  "value": 1
+                }
+              ]
+            },
+            "error": null
+          },
+          "S4": {
+            "status": "Succeeded",
+            "outputs": {
+              "body": [
+                {
+                  "value": 1
+                }
+              ]
+            },
+            "error": null
+          },
+          "S5": {
+            "status": "Succeeded",
+            "outputs": {
+              "body": [
+                {
+                  "value": null
+                }
+              ]
+            },
+            "error": null
+          },
+          "S6": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "The execution of template action 'S6' failed: The evaluation of 'query' action 'where' expression '{\r\n  \"value\": \"@item()['b']\"\r\n}' failed: 'The template language expression 'item()['b']' cannot be evaluated because property 'b' doesn't exist, available properties are 'A'. Please see https://aka.ms/logicexpressions for usage details.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "loop",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "V": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "v",
+                    "type": "object",
+                    "value": {
+                      "A": 1
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "Loop": {
+              "type": "Foreach",
+              "foreach": [
+                {
+                  "A": 1
+                }
+              ],
+              "actions": {
+                "L1": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')?['a']",
+                  "runAfter": {}
+                },
+                "L2": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')?['A']",
+                  "runAfter": {}
+                },
+                "L3": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')['a']",
+                  "runAfter": {}
+                },
+                "L4": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')['A']",
+                  "runAfter": {}
+                },
+                "L5": {
+                  "type": "Compose",
+                  "inputs": "@item()?['a']",
+                  "runAfter": {}
+                },
+                "L6": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')?['b']",
+                  "runAfter": {}
+                },
+                "L7": {
+                  "type": "Compose",
+                  "inputs": "@items('Loop')['b']",
+                  "runAfter": {}
+                }
+              },
+              "runAfter": {
+                "V": ["Succeeded"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "Loop": "@result('Loop')"
+                }
+              },
+              "runAfter": {
+                "Loop": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "Name": "n",
+          "inner": {
+            "Key": 2
+          }
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "Loop": {
+            "L1": [
+              {
+                "status": "Succeeded",
+                "outputs": 1,
+                "error": null
+              }
+            ],
+            "L2": [
+              {
+                "status": "Succeeded",
+                "outputs": 1,
+                "error": null
+              }
+            ],
+            "L3": [
+              {
+                "status": "Succeeded",
+                "outputs": 1,
+                "error": null
+              }
+            ],
+            "L4": [
+              {
+                "status": "Succeeded",
+                "outputs": 1,
+                "error": null
+              }
+            ],
+            "L5": [
+              {
+                "status": "Succeeded",
+                "outputs": 1,
+                "error": null
+              }
+            ],
+            "L6": [
+              {
+                "status": "Succeeded",
+                "outputs": null,
+                "error": null
+              }
+            ],
+            "L7": [
+              {
+                "status": "Failed",
+                "outputs": null,
+                "error": {
+                  "code": "InvalidTemplate",
+                  "message": "Unable to process template language expressions in action 'L7' inputs at line '0' and column '0': 'The template language expression 'items('Loop')['b']' cannot be evaluated because property 'b' doesn't exist, available properties are 'A'. Please see https://aka.ms/logicexpressions for usage details.'."
+                }
+              }
+            ]
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "both-spellings:literal",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C001_outputs_Literal_a": {
+              "type": "Compose",
+              "inputs": "@outputs('Literal')?['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C002_outputs_Literal_a": {
+              "type": "Compose",
+              "inputs": "@outputs('Literal')['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C003_outputs_Reversed_a": {
+              "type": "Compose",
+              "inputs": "@outputs('Reversed')?['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C004_variables_w_a": {
+              "type": "Compose",
+              "inputs": "@variables('w')?['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C005_triggerBody_a": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C006_triggerBody_a": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['a']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C007_outputs_Literal_A": {
+              "type": "Compose",
+              "inputs": "@outputs('Literal')?['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C008_outputs_Literal_A": {
+              "type": "Compose",
+              "inputs": "@outputs('Literal')['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C009_outputs_Reversed_A": {
+              "type": "Compose",
+              "inputs": "@outputs('Reversed')?['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C010_variables_w_A": {
+              "type": "Compose",
+              "inputs": "@variables('w')?['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C011_triggerBody_A": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C012_triggerBody_A": {
+              "type": "Compose",
+              "inputs": "@triggerBody()['A']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C013_string_outputs_Literal": {
+              "type": "Compose",
+              "inputs": "@string(outputs('Literal'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C014_string_outputs_Reversed": {
+              "type": "Compose",
+              "inputs": "@string(outputs('Reversed'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C015_string_variables_w": {
+              "type": "Compose",
+              "inputs": "@string(variables('w'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C016_string_triggerBody": {
+              "type": "Compose",
+              "inputs": "@string(triggerBody())",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C017_contains_outputs_Literal_a": {
+              "type": "Compose",
+              "inputs": "@contains(outputs('Literal'),'a')",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C018_contains_outputs_Literal_A": {
+              "type": "Compose",
+              "inputs": "@contains(outputs('Literal'),'A')",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "Literal": "@actions('Literal')",
+                  "Reversed": "@actions('Reversed')",
+                  "C001_outputs_Literal_a": "@actions('C001_outputs_Literal_a')",
+                  "C002_outputs_Literal_a": "@actions('C002_outputs_Literal_a')",
+                  "C003_outputs_Reversed_a": "@actions('C003_outputs_Reversed_a')",
+                  "C004_variables_w_a": "@actions('C004_variables_w_a')",
+                  "C005_triggerBody_a": "@actions('C005_triggerBody_a')",
+                  "C006_triggerBody_a": "@actions('C006_triggerBody_a')",
+                  "C007_outputs_Literal_A": "@actions('C007_outputs_Literal_A')",
+                  "C008_outputs_Literal_A": "@actions('C008_outputs_Literal_A')",
+                  "C009_outputs_Reversed_A": "@actions('C009_outputs_Reversed_A')",
+                  "C010_variables_w_A": "@actions('C010_variables_w_A')",
+                  "C011_triggerBody_A": "@actions('C011_triggerBody_A')",
+                  "C012_triggerBody_A": "@actions('C012_triggerBody_A')",
+                  "C013_string_outputs_Literal": "@actions('C013_string_outputs_Literal')",
+                  "C014_string_outputs_Reversed": "@actions('C014_string_outputs_Reversed')",
+                  "C015_string_variables_w": "@actions('C015_string_variables_w')",
+                  "C016_string_triggerBody": "@actions('C016_string_triggerBody')",
+                  "C017_contains_outputs_Literal_a": "@actions('C017_contains_outputs_Literal_a')",
+                  "C018_contains_outputs_Literal_A": "@actions('C018_contains_outputs_Literal_A')"
+                }
+              },
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C001_outputs_Literal_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C002_outputs_Literal_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C003_outputs_Reversed_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C004_variables_w_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C005_triggerBody_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C006_triggerBody_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C007_outputs_Literal_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C008_outputs_Literal_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C009_outputs_Reversed_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C010_variables_w_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C011_triggerBody_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C012_triggerBody_A": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C013_string_outputs_Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C014_string_outputs_Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C015_string_variables_w": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C016_string_triggerBody": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C017_contains_outputs_Literal_a": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C018_contains_outputs_Literal_A": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "Literal": {
+            "status": "Succeeded",
+            "outputs": {
+              "a": 1,
+              "A": 2
+            },
+            "error": null
+          },
+          "Reversed": {
+            "status": "Succeeded",
+            "outputs": {
+              "A": 2,
+              "a": 1
+            },
+            "error": null
+          },
+          "C001_outputs_Literal_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C002_outputs_Literal_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C003_outputs_Reversed_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C004_variables_w_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C005_triggerBody_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C006_triggerBody_a": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C007_outputs_Literal_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C008_outputs_Literal_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C009_outputs_Reversed_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C010_variables_w_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C011_triggerBody_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C012_triggerBody_A": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C013_string_outputs_Literal": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1,\"A\":2}",
+            "error": null
+          },
+          "C014_string_outputs_Reversed": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2,\"a\":1}",
+            "error": null
+          },
+          "C015_string_variables_w": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1,\"A\":2}",
+            "error": null
+          },
+          "C016_string_triggerBody": {
+            "status": "Succeeded",
+            "outputs": "{\"a\":1,\"A\":2}",
+            "error": null
+          },
+          "C017_contains_outputs_Literal_a": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          },
+          "C018_contains_outputs_Literal_A": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "both-spellings:third-name",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C019_json_ab_1_AB_2_Ab": {
+              "type": "Compose",
+              "inputs": "@json('{\"ab\":1,\"AB\":2}')?['Ab']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C020_json_ab_1_AB_2_Ab": {
+              "type": "Compose",
+              "inputs": "@json('{\"ab\":1,\"AB\":2}')['Ab']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C021_contains_json_ab_1_AB_2_Ab": {
+              "type": "Compose",
+              "inputs": "@contains(json('{\"ab\":1,\"AB\":2}'),'Ab')",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C027_json_AB_2_ab_1_Ab": {
+              "type": "Compose",
+              "inputs": "@json('{\"AB\":2,\"ab\":1}')?['Ab']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C028_json_AB_2_ab_1_Ab": {
+              "type": "Compose",
+              "inputs": "@json('{\"AB\":2,\"ab\":1}')['Ab']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C029_contains_json_AB_2_ab_1_Ab": {
+              "type": "Compose",
+              "inputs": "@contains(json('{\"AB\":2,\"ab\":1}'),'Ab')",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C019_json_ab_1_AB_2_Ab": "@actions('C019_json_ab_1_AB_2_Ab')",
+                  "C020_json_ab_1_AB_2_Ab": "@actions('C020_json_ab_1_AB_2_Ab')",
+                  "C021_contains_json_ab_1_AB_2_Ab": "@actions('C021_contains_json_ab_1_AB_2_Ab')",
+                  "C027_json_AB_2_ab_1_Ab": "@actions('C027_json_AB_2_ab_1_Ab')",
+                  "C028_json_AB_2_ab_1_Ab": "@actions('C028_json_AB_2_ab_1_Ab')",
+                  "C029_contains_json_AB_2_ab_1_Ab": "@actions('C029_contains_json_AB_2_ab_1_Ab')"
+                }
+              },
+              "runAfter": {
+                "C019_json_ab_1_AB_2_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C020_json_ab_1_AB_2_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C021_contains_json_ab_1_AB_2_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C027_json_AB_2_ab_1_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C028_json_AB_2_ab_1_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C029_contains_json_AB_2_ab_1_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C019_json_ab_1_AB_2_Ab": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C020_json_ab_1_AB_2_Ab": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C021_contains_json_ab_1_AB_2_Ab": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          },
+          "C027_json_AB_2_ab_1_Ab": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C028_json_AB_2_ab_1_Ab": {
+            "status": "Succeeded",
+            "outputs": 2,
+            "error": null
+          },
+          "C029_contains_json_AB_2_ab_1_Ab": {
+            "status": "Succeeded",
+            "outputs": true,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "both-spellings:third-name-functions",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C022_string_setProperty_json_ab_1_AB_2_Ab_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"ab\":1,\"AB\":2}'),'Ab',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C023_string_removeProperty_json_ab_1_AB_2_Ab": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"ab\":1,\"AB\":2}'),'Ab'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C024_string_addProperty_json_ab_1_AB_2_Ab_3": {
+              "type": "Compose",
+              "inputs": "@string(addProperty(json('{\"ab\":1,\"AB\":2}'),'Ab',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C025_string_setProperty_json_ab_1_AB_2_AB_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"ab\":1,\"AB\":2}'),'AB',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C026_string_removeProperty_json_ab_1_AB_2_AB": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"ab\":1,\"AB\":2}'),'AB'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C030_string_setProperty_json_AB_2_ab_1_Ab_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"AB\":2,\"ab\":1}'),'Ab',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C031_string_removeProperty_json_AB_2_ab_1_Ab": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"AB\":2,\"ab\":1}'),'Ab'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C032_string_addProperty_json_AB_2_ab_1_Ab_3": {
+              "type": "Compose",
+              "inputs": "@string(addProperty(json('{\"AB\":2,\"ab\":1}'),'Ab',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C033_string_setProperty_json_AB_2_ab_1_ab_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"AB\":2,\"ab\":1}'),'ab',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C034_string_removeProperty_json_AB_2_ab_1_ab": {
+              "type": "Compose",
+              "inputs": "@string(removeProperty(json('{\"AB\":2,\"ab\":1}'),'ab'))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C022_string_setProperty_json_ab_1_AB_2_Ab_3": "@actions('C022_string_setProperty_json_ab_1_AB_2_Ab_3')",
+                  "C023_string_removeProperty_json_ab_1_AB_2_Ab": "@actions('C023_string_removeProperty_json_ab_1_AB_2_Ab')",
+                  "C024_string_addProperty_json_ab_1_AB_2_Ab_3": "@actions('C024_string_addProperty_json_ab_1_AB_2_Ab_3')",
+                  "C025_string_setProperty_json_ab_1_AB_2_AB_3": "@actions('C025_string_setProperty_json_ab_1_AB_2_AB_3')",
+                  "C026_string_removeProperty_json_ab_1_AB_2_AB": "@actions('C026_string_removeProperty_json_ab_1_AB_2_AB')",
+                  "C030_string_setProperty_json_AB_2_ab_1_Ab_3": "@actions('C030_string_setProperty_json_AB_2_ab_1_Ab_3')",
+                  "C031_string_removeProperty_json_AB_2_ab_1_Ab": "@actions('C031_string_removeProperty_json_AB_2_ab_1_Ab')",
+                  "C032_string_addProperty_json_AB_2_ab_1_Ab_3": "@actions('C032_string_addProperty_json_AB_2_ab_1_Ab_3')",
+                  "C033_string_setProperty_json_AB_2_ab_1_ab_3": "@actions('C033_string_setProperty_json_AB_2_ab_1_ab_3')",
+                  "C034_string_removeProperty_json_AB_2_ab_1_ab": "@actions('C034_string_removeProperty_json_AB_2_ab_1_ab')"
+                }
+              },
+              "runAfter": {
+                "C022_string_setProperty_json_ab_1_AB_2_Ab_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C023_string_removeProperty_json_ab_1_AB_2_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C024_string_addProperty_json_ab_1_AB_2_Ab_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C025_string_setProperty_json_ab_1_AB_2_AB_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C026_string_removeProperty_json_ab_1_AB_2_AB": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C030_string_setProperty_json_AB_2_ab_1_Ab_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C031_string_removeProperty_json_AB_2_ab_1_Ab": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C032_string_addProperty_json_AB_2_ab_1_Ab_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C033_string_setProperty_json_AB_2_ab_1_ab_3": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C034_string_removeProperty_json_AB_2_ab_1_ab": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C022_string_setProperty_json_ab_1_AB_2_Ab_3": {
+            "status": "Succeeded",
+            "outputs": "{\"AB\":2,\"ab\":3}",
+            "error": null
+          },
+          "C023_string_removeProperty_json_ab_1_AB_2_Ab": {
+            "status": "Succeeded",
+            "outputs": "{\"AB\":2}",
+            "error": null
+          },
+          "C024_string_addProperty_json_ab_1_AB_2_Ab_3": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'C024_string_addProperty_json_ab_1_AB_2_Ab_3' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'Ab' to '{\r\n  \"ab\": 1,\r\n  \"AB\": 2\r\n}' as it already exists.'."
+            }
+          },
+          "C025_string_setProperty_json_ab_1_AB_2_AB_3": {
+            "status": "Succeeded",
+            "outputs": "{\"ab\":1,\"AB\":3}",
+            "error": null
+          },
+          "C026_string_removeProperty_json_ab_1_AB_2_AB": {
+            "status": "Succeeded",
+            "outputs": "{\"ab\":1}",
+            "error": null
+          },
+          "C030_string_setProperty_json_AB_2_ab_1_Ab_3": {
+            "status": "Succeeded",
+            "outputs": "{\"ab\":1,\"AB\":3}",
+            "error": null
+          },
+          "C031_string_removeProperty_json_AB_2_ab_1_Ab": {
+            "status": "Succeeded",
+            "outputs": "{\"ab\":1}",
+            "error": null
+          },
+          "C032_string_addProperty_json_AB_2_ab_1_Ab_3": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'C032_string_addProperty_json_AB_2_ab_1_Ab_3' inputs at line '0' and column '0': 'The template language function 'addProperty' expects the property to not exist in the object. Unable to add property 'Ab' to '{\r\n  \"AB\": 2,\r\n  \"ab\": 1\r\n}' as it already exists.'."
+            }
+          },
+          "C033_string_setProperty_json_AB_2_ab_1_ab_3": {
+            "status": "Succeeded",
+            "outputs": "{\"AB\":2,\"ab\":3}",
+            "error": null
+          },
+          "C034_string_removeProperty_json_AB_2_ab_1_ab": {
+            "status": "Succeeded",
+            "outputs": "{\"AB\":2}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "union:controls",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C035_string_union_json_x_A_1_json_x_a_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"x\":{\"A\":1}}'),json('{\"x\":{\"a\":2}}')))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C036_string_union_json_x_A_1_json_X_B_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"x\":{\"A\":1}}'),json('{\"X\":{\"B\":2}}')))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C040_string_union_json_x_A_1_json_x_B_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"x\":{\"A\":1}}'),json('{\"x\":{\"B\":2}}')))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C041_string_union_json_A_1_b_5_json_A_2": {
+              "type": "Compose",
+              "inputs": "@string(union(json('{\"A\":1,\"b\":5}'),json('{\"A\":2}')))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C035_string_union_json_x_A_1_json_x_a_2": "@actions('C035_string_union_json_x_A_1_json_x_a_2')",
+                  "C036_string_union_json_x_A_1_json_X_B_2": "@actions('C036_string_union_json_x_A_1_json_X_B_2')",
+                  "C040_string_union_json_x_A_1_json_x_B_2": "@actions('C040_string_union_json_x_A_1_json_x_B_2')",
+                  "C041_string_union_json_A_1_b_5_json_A_2": "@actions('C041_string_union_json_A_1_b_5_json_A_2')"
+                }
+              },
+              "runAfter": {
+                "C035_string_union_json_x_A_1_json_x_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C036_string_union_json_x_A_1_json_X_B_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C040_string_union_json_x_A_1_json_x_B_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C041_string_union_json_A_1_b_5_json_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C035_string_union_json_x_A_1_json_x_a_2": {
+            "status": "Succeeded",
+            "outputs": "{\"x\":{\"a\":2}}",
+            "error": null
+          },
+          "C036_string_union_json_x_A_1_json_X_B_2": {
+            "status": "Succeeded",
+            "outputs": "{\"x\":{\"A\":1},\"X\":{\"B\":2}}",
+            "error": null
+          },
+          "C040_string_union_json_x_A_1_json_x_B_2": {
+            "status": "Succeeded",
+            "outputs": "{\"x\":{\"B\":2}}",
+            "error": null
+          },
+          "C041_string_union_json_A_1_b_5_json_A_2": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2,\"b\":5}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "set-property:order",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C037_string_setProperty_json_A_1_b_5_A_2": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"A\":1,\"b\":5}'),'A',2))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C038_string_setProperty_json_A_1_b_5_a_2": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"A\":1,\"b\":5}'),'a',2))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C039_string_setProperty_json_a_1_A_2_a_3": {
+              "type": "Compose",
+              "inputs": "@string(setProperty(json('{\"a\":1,\"A\":2}'),'a',3))",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C037_string_setProperty_json_A_1_b_5_A_2": "@actions('C037_string_setProperty_json_A_1_b_5_A_2')",
+                  "C038_string_setProperty_json_A_1_b_5_a_2": "@actions('C038_string_setProperty_json_A_1_b_5_a_2')",
+                  "C039_string_setProperty_json_a_1_A_2_a_3": "@actions('C039_string_setProperty_json_a_1_A_2_a_3')"
+                }
+              },
+              "runAfter": {
+                "C037_string_setProperty_json_A_1_b_5_A_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C038_string_setProperty_json_A_1_b_5_a_2": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C039_string_setProperty_json_a_1_A_2_a_3": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C037_string_setProperty_json_A_1_b_5_A_2": {
+            "status": "Succeeded",
+            "outputs": "{\"b\":5,\"A\":2}",
+            "error": null
+          },
+          "C038_string_setProperty_json_A_1_b_5_a_2": {
+            "status": "Succeeded",
+            "outputs": "{\"b\":5,\"A\":2}",
+            "error": null
+          },
+          "C039_string_setProperty_json_a_1_A_2_a_3": {
+            "status": "Succeeded",
+            "outputs": "{\"A\":2,\"a\":3}",
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "letters",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "Literal": {
+              "type": "Compose",
+              "inputs": {
+                "a": 1,
+                "A": 2
+              },
+              "runAfter": {}
+            },
+            "Reversed": {
+              "type": "Compose",
+              "inputs": {
+                "A": 2,
+                "a": 1
+              },
+              "runAfter": {}
+            },
+            "W": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "w",
+                    "type": "object",
+                    "value": {
+                      "a": 1,
+                      "A": 2
+                    }
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "C042_uriComponent": {
+              "type": "Compose",
+              "inputs": "@uriComponent('K')",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C043_json_k_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"k\":1}')?['K']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C044_json_I_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"I\":1}')?['ı']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C045_json_K_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"K\":1}')?['K']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C046_json_1": {
+              "type": "Compose",
+              "inputs": "@json('{\"σ\":1}')?['ς']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "C047_json_1_ss": {
+              "type": "Compose",
+              "inputs": "@json('{\"ß\":1}')?['ss']",
+              "runAfter": {
+                "Literal": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "Reversed": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "W": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "C042_uriComponent": "@actions('C042_uriComponent')",
+                  "C043_json_k_1": "@actions('C043_json_k_1')",
+                  "C044_json_I_1": "@actions('C044_json_I_1')",
+                  "C045_json_K_1": "@actions('C045_json_K_1')",
+                  "C046_json_1": "@actions('C046_json_1')",
+                  "C047_json_1_ss": "@actions('C047_json_1_ss')"
+                }
+              },
+              "runAfter": {
+                "C042_uriComponent": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C043_json_k_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C044_json_I_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C045_json_K_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C046_json_1": ["Succeeded", "Failed", "Skipped", "TimedOut"],
+                "C047_json_1_ss": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {
+          "a": 1,
+          "A": 2
+        }
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "C042_uriComponent": {
+            "status": "Succeeded",
+            "outputs": "%E2%84%AA",
+            "error": null
+          },
+          "C043_json_k_1": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C044_json_I_1": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          },
+          "C045_json_K_1": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C046_json_1": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          },
+          "C047_json_1_ss": {
+            "status": "Succeeded",
+            "outputs": null,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "alone:property",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "X": {
+              "type": "Compose",
+              "inputs": "@property(json('{\"A\":1}'),'a')",
+              "runAfter": {}
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "X": "@actions('X')"
+                }
+              },
+              "runAfter": {
+                "X": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "X": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'X' inputs at line '0' and column '0': 'The template function 'property' is not defined or not valid.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "alone:getProperty",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "X": {
+              "type": "Compose",
+              "inputs": "@getProperty(json('{\"A\":1}'),'a')",
+              "runAfter": {}
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "X": "@actions('X')"
+                }
+              },
+              "runAfter": {
+                "X": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "X": {
+            "status": "Failed",
+            "outputs": null,
+            "error": {
+              "code": "InvalidTemplate",
+              "message": "Unable to process template language expressions in action 'X' inputs at line '0' and column '0': 'The template function 'getProperty' is not defined or not valid.'."
+            }
+          }
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "alone:json",
+      "input": {
+        "lane": "actions",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "X": {
+              "type": "Compose",
+              "inputs": "@json('{\"A\":1}')?['A']",
+              "runAfter": {}
+            },
+            "Report": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "X": "@actions('X')"
+                }
+              },
+              "runAfter": {
+                "X": ["Succeeded", "Failed", "Skipped", "TimedOut"]
+              }
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "values": {
+          "X": {
+            "status": "Succeeded",
+            "outputs": 1,
+            "error": null
+          }
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

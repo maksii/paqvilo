@@ -1,7 +1,8 @@
 import { organizationRecord } from './organization-context.mjs';
+import { organizationSetting } from './platform-settings.mjs';
 // Simulated Dataverse auditing: the read-only audit table, enablement from the organization,
-// table and column flags, the change history functions, the audit-only delete action, and the writers
-// other modules call: writeAudit (shares, role privileges and role assignments) and recordUserAccess.
+// table and column flags, the change history functions, the audit-only delete action, writeAudit for the
+// modules that change shares, role privileges and role assignments, and recordUserAccess.
 // Writes come from the store's committed events (portal and /_sim/ writes too) and from the
 // afterWrite hook for N:N association.
 import { stampMs, systemIds } from './runtime-clock.mjs';
@@ -10,6 +11,7 @@ import { parseEntityReference } from './data.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { uuidV5 } from './dataverse-security.mjs';
 import { columnsOf } from './dataverse-files.mjs';
+import { relationshipsOf } from './dataverse-standard.mjs';
 
 // Enums from the Auditing (Audit) table reference: Operation 1-5 and the Action option set (0-125).
 const OPERATION = { create: 1, update: 2, delete: 3, access: 4 };
@@ -82,7 +84,7 @@ const organizationOf = (store) => organizationRecord(store) ?? {};
 const schemaOf = (api) => (typeof api.schema === 'function' ? api.schema() : api.schema);
 
 // Organization.IsAuditEnabled gates everything; a table and its columns are audited when their flags say so.
-const auditingOn = (store) => flag(organizationOf(store).isauditenabled);
+const auditingOn = (store) => flag(organizationSetting(store, 'IsAuditEnabled'));
 function tableAudited(api, mapping) {
   const table = schemaOf(api)?.tables?.[mapping.logicalName];
   return flag(mapping.dataverseMetadata?.IsAuditEnabled ?? table?.isAuditEnabled);
@@ -99,7 +101,8 @@ const auditable = (api, mapping) =>
 const auditedColumns = (mapping) => Object.keys(columnsOf(mapping)).filter((column) => columnAudited(mapping, column));
 // ColumnNumber is not in the exports; the field's position in the mapping stands in for it.
 const columnNumber = (mapping, column) => Object.keys(columnsOf(mapping)).indexOf(column) + 1;
-const isLookup = (mapping, column) => columnsOf(mapping)[column]?.dataverseType === 'lookup';
+const LOOKUP_TYPES = new Set(['lookup', 'owner', 'customer']);
+const isLookup = (mapping, column) => LOOKUP_TYPES.has(lower(columnsOf(mapping)[column]?.dataverseType));
 const pick = (values, columns) => Object.fromEntries(columns.map((column) => [column, values?.[column] ?? null]));
 
 // Audit rows carry the calling user only when impersonation is used (identity.dataverse.callerId differs).
@@ -265,19 +268,20 @@ export async function writeAudit(
   }
 }
 
-// User access auditing: Organization.IsUserAccessAuditEnabled (with IsAuditEnabled) writes an Access row per user and
-// channel at most once per UserAccessAuditingInterval hours. channel: 'web' (64) or 'webServices' (65).
+// User access auditing: with Organization.IsUserAccessAuditEnabled and IsAuditEnabled, this writes an Access row per user
+// and channel at most once per UserAccessAuditingInterval hours. channel: 'web' (64) or 'webServices' (65).
+// No request calls it: a running Mirage writes no user access rows, so both settings are catalogue only.
 // Assumption: the object of a user access row is the user's systemuser record (the reference does not say).
 const lastAccess = new WeakMap();
 export async function recordUserAccess(api, identity = {}, channel = 'web') {
-  const org = organizationOf(api.store);
-  if (!auditingOn(api.store) || !flag(org.isuseraccessauditenabled)) return false;
+  const setting = (key) => organizationSetting(api.store, key);
+  if (!auditingOn(api.store) || !flag(setting('IsUserAccessAuditEnabled'))) return false;
   const userId = plain(actorFields(api.store, identity).userid);
   const key = `${channel}:${lower(userId)}`;
   const log = lastAccess.get(api.store) ?? new Map();
   lastAccess.set(api.store, log);
   const now = api.clock();
-  const interval = Number(org.useraccessauditinginterval ?? DEFAULT_INTERVAL_HOURS) * 3600000;
+  const interval = Number(setting('UserAccessAuditingInterval') ?? DEFAULT_INTERVAL_HOURS) * 3600000;
   if (log.has(key) && now - log.get(key) < interval) return false;
   log.set(key, now);
   try {
@@ -301,7 +305,26 @@ function beforeWrite(c, mapping) {
 }
 
 // Assumption: the lookup annotations in OldValue/NewValue follow the documented summary, not a live capture.
-function entityValues(mapping, values) {
+// A column with several target tables has one navigation per table (parentcustomerid_account), so the annotation names the
+// one of the referenced table; a value stored as a plain id belongs to the table that holds the row.
+function lookupAnnotations(store, mapping, column, value) {
+  const candidates = Object.entries(relationshipsOf(store, mapping.logicalName, mapping.relationships)).filter(
+    ([navigation, rel]) => rel?.many === false && (rel.from ?? navigation) === column,
+  );
+  const holds = (rel) => {
+    const target = store.state.mappings[rel.entity];
+    return target && store.tableRows(target.logicalName).some((row) => lower(row[target.idColumn]) === lower(value));
+  };
+  const logical = value.logical_name;
+  let chosen = candidates[0];
+  if (logical) chosen = candidates.find(([, rel]) => rel.entity === logical);
+  else if (candidates.length > 1) chosen = candidates.find(([, rel]) => holds(rel)) ?? chosen;
+  return {
+    logical: logical ?? chosen?.[1].entity ?? null,
+    navigation: column === 'ownerid' ? column : (chosen?.[0] ?? column),
+  };
+}
+function entityValues(store, mapping, values) {
   const out = {};
   for (const [column, value] of Object.entries(values)) {
     if (!isLookup(mapping, column)) {
@@ -311,8 +334,9 @@ function entityValues(mapping, values) {
     const id = plain(value);
     out[`_${column}_value`] = id;
     if (id !== null) {
-      out[`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`] = value.logical_name ?? null;
-      out[`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`] = column;
+      const { logical, navigation } = lookupAnnotations(store, mapping, column, value);
+      out[`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`] = logical;
+      out[`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`] = navigation;
     }
   }
   return out;
@@ -342,10 +366,16 @@ function attributeDetail(api, user, mapping, detail, objectId) {
     LocLabelLanguageCode: 0,
     DeletedAttributes: { Count: 0, Keys: [], Values: [] }, // assumed populated only for deleted attributes
     OldValue: oldValues
-      ? { '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`, ...entityValues(mapping, oldValues) }
+      ? {
+          '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`,
+          ...entityValues(api.store, mapping, oldValues),
+        }
       : null,
     NewValue: newValues
-      ? { '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`, ...entityValues(mapping, newValues) }
+      ? {
+          '@odata.type': `#Microsoft.Dynamics.CRM.${mapping.logicalName}`,
+          ...entityValues(api.store, mapping, newValues),
+        }
       : null,
   };
 }
@@ -404,6 +434,25 @@ function authorizeTarget(api, user, target) {
   if (row) api.principals.authorize({ user, entity: mapping.logicalName, operation: 'read', row, mapping });
 }
 
+const storageRequested = new WeakSet();
+const auditItemNotFound = (id) =>
+  new DataError(
+    `The HTTP status code of the response was not expected (404).\n\nStatus: 404\nResponse: \n${JSON.stringify({
+      error: {
+        message: `Could not find item '${id}'.`,
+        details: [
+          {
+            message:
+              '\r\nErrors : [\r\n  "Resource Not Found. Learn more: https://aka.ms/cosmosdb-tsg-not-found"\r\n]\r\n',
+          },
+        ],
+      },
+    })}`,
+    404,
+    'NotFound',
+    { innerCode: '0x80048d02' },
+  );
+
 // PagingCookie is opaque to callers: a base64url-encoded offset.
 const cookieOf = (offset) => Buffer.from(JSON.stringify({ offset })).toString('base64url');
 function offsetOf(info, count) {
@@ -415,20 +464,25 @@ function offsetOf(info, count) {
   }
 }
 
-function pageOf(params, rows, render) {
+function pageOf(params, rows, render, { unread = false } = {}) {
   const info = params?.PagingInfo ?? {};
   const count = Number(info.Count) > 0 ? Number(info.Count) : DEFAULT_COUNT;
   const offset = offsetOf(info, count);
   const more = offset + count < rows.length;
-  // Native: with no further page the cookie is an empty string, and the total is -1 unless the
-  // request sets PagingInfo.ReturnTotalRecordCount.
+  // With no further page the cookie is an empty string, and the total is -1 unless the request sets
+  // PagingInfo.ReturnTotalRecordCount. An attribute history with no rows has a null cookie and a total of 0, a record history
+  // the values of a last page (live operations-functions, audit.retrieve).
+  const none = unread && rows.length === 0;
   return {
     MoreRecords: more,
-    PagingCookie: more ? cookieOf(offset + count) : '',
-    TotalRecordCount: info.ReturnTotalRecordCount === true ? rows.length : -1,
+    PagingCookie: more ? cookieOf(offset + count) : lastPageCookie(none),
+    TotalRecordCount: info.ReturnTotalRecordCount === true || none ? rows.length : -1,
     AuditDetails: rows.slice(offset, offset + count).map(render),
   };
 }
+
+/** The paging cookie of a last page: null for a history with no rows, an empty string otherwise. */
+const lastPageCookie = (none) => (none ? null : '');
 
 function requirePrivileges(api, user, names, entity) {
   const grants = api.principals.privileges(user);
@@ -447,8 +501,8 @@ const CSDL_RECORD_HISTORY = `<ComplexType Name="PagingInfo">
 </ComplexType>
 <ComplexType Name="Collection_Int32_String">
   <Property Name="Count" Type="Edm.Int32" />
-  <Property Name="Keys" Type="Collection(Edm.Int32)" />
-  <Property Name="Values" Type="Collection(Edm.String)" />
+  <Property Name="Keys" Type="Collection(Edm.Int32)" Nullable="false" />
+  <Property Name="Values" Type="Collection(Edm.String)" Nullable="false" Unicode="false" />
 </ComplexType>
 <ComplexType Name="AuditDetail">
   <NavigationProperty Name="AuditRecord" Type="mscrm.crmbaseentity" Nullable="false" />
@@ -581,7 +635,7 @@ function operations(api) {
         requirePrivileges(api, c.user, READ_PRIVILEGES, entity);
         authorizeTarget(api, c.user, target);
         if (!Object.hasOwn(columnsOf(target.mapping), attribute))
-          throw new DataError(`${attribute} is not a valid attribute of ${entity}.`, 400, 'InvalidRequest');
+          throw new DataError('Invalid Attribute Specified', 400, 'InvalidRequest', { innerCode: '0x80041103' });
         const number = String(columnNumber(target.mapping, attribute));
         const rows = historyOf(store, entity, target.id).filter((row) =>
           row.attributemask?.split(',').includes(number),
@@ -594,7 +648,7 @@ function operations(api) {
               c.version,
               'Microsoft.Dynamics.CRM.RetrieveAttributeChangeHistoryResponse',
             ),
-            AuditDetailCollection: pageOf(c.params, rows, (row) => detailOf(api, c.user, row)),
+            AuditDetailCollection: pageOf(c.params, rows, (row) => detailOf(api, c.user, row), { unread: true }),
           },
         };
       },
@@ -605,8 +659,11 @@ function operations(api) {
       binding: 'entity',
       entity: 'audit',
       csdl: CSDL_AUDIT_DETAILS,
+      // The details live in the audit store (Cosmos DB natively): an absent row answers that store's not-found reply.
+      acceptsTargetReference: true,
       handle: async (c) => {
         requirePrivileges(api, c.user, READ_PRIVILEGES, 'audit');
+        if (!c.target.row) throw auditItemNotFound(c.target.id);
         return { status: 200, body: { AuditDetail: detailOf(api, c.user, c.target.row) } };
       },
     },
@@ -683,7 +740,22 @@ function operations(api) {
           sizes.set(key, (sizes.get(key) ?? 0) + JSON.stringify(row).length);
         }
         const keys = [...sizes.keys()];
-        // The answer is Completed at once: Mirage has no pending calculation. The Result wrapper follows the documented example.
+        // The first request starts the calculation and answers Pending without details (observed natively); later requests
+        // answer Completed. The Result wrapper follows the documented example.
+        if (!storageRequested.has(store.state)) {
+          storageRequested.add(store.state);
+          return {
+            status: 200,
+            body: {
+              '@odata.context': contextUrl(
+                c.origin,
+                c.version,
+                'Microsoft.Dynamics.CRM.GetAuditStorageDetailsResponse',
+              ),
+              Result: { Status: 'Pending', AuditStorageDetails: null },
+            },
+          };
+        }
         const details = {
           Count: keys.length,
           Keys: keys,
@@ -713,9 +785,12 @@ function operations(api) {
               c.version,
               'Microsoft.Dynamics.CRM.RetrieveAuditPartitionListResponse',
             ),
-            AuditPartitionDetailCollection: [{ PartitionNumber: 1, StartDate: null, EndDate: null, Size: 0 }],
+            // No audit rows, no partition (observed natively); else one synthetic partition with placeholder dates and size.
+            AuditPartitionDetailCollection: rowsOf(store).length
+              ? [{ PartitionNumber: 1, StartDate: null, EndDate: null, Size: 0 }]
+              : [],
           },
-        }; // one synthetic partition; its dates and size are placeholders
+        };
       },
     },
   ];

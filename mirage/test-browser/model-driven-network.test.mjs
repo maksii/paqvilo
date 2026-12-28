@@ -1,3 +1,4 @@
+// @test-kind contract: the shell loads metadata lazily and sends script writes through the staff transport (toolkit client design)
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -118,7 +119,8 @@ test('form-only overlays retain the trusted Xrm CRUD/query round trip with bound
   assert.deepEqual(errors, []);
 });
 
-test('model-driven Xrm lookup writes use the local staff transport, CSRF and current ETags', async (t) => {
+// @test-kind contract: script writes go through the staff transport with its CSRF token and, like Xrm.WebApi, name no row version
+test('model-driven Xrm lookup writes use the local staff transport and CSRF, and write to any version', async (t) => {
   const { sim, origin } = await modelDrivenFixture(t);
   const own = appOrigins(sim, origin);
   const page = await chrome.page(t),
@@ -170,7 +172,7 @@ test('model-driven Xrm lookup writes use the local staff transport, CSRF and cur
   assert.equal(result.saved._x_parentid_value, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
   assert.deepEqual(
     requests.map((request) => request.method),
-    ['POST', 'GET', 'PATCH', 'GET', 'GET', 'DELETE'],
+    ['POST', 'PATCH', 'GET', 'DELETE'],
   );
   const writes = requests.filter((request) => ['POST', 'PATCH', 'DELETE'].includes(request.method));
   assert.ok(writes.every((request) => request.headers['x-sim-csrf'] === sim.appsToken));
@@ -179,7 +181,7 @@ test('model-driven Xrm lookup writes use the local staff transport, CSRF and cur
     false,
     'the browser staff session does not mint or copy API bearer tokens',
   );
-  assert.ok(writes.slice(1).every((request) => /^W\/"\d+"$/.test(request.headers['if-match'])));
+  assert.ok(writes.slice(1).every((request) => request.headers['if-match'] === '*'));
   assert.deepEqual(writes[0].data.x_parentid, { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', entity: 'x_item' });
   assert.deepEqual(writes[1].data.x_parentid, { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', entity: 'x_item' });
   assert.equal((await fetch(origin + '/_apps/api/tables/x_child/' + result.created.id)).status, 404);
@@ -360,17 +362,34 @@ test('saved form and Xrm edits share concurrency without overwriting either a ne
   assert.deepEqual(external, []);
 });
 
-test('leaving a form during Xrm ETag preflight prevents the pending update from writing afterward', async (t) => {
-  const { origin } = await modelDrivenFixture(t);
+// @test-kind contract: a script context revoked while its table metadata loads must not write afterwards
+test('leaving a form while an Xrm update loads its table metadata prevents the update from writing afterward', async (t) => {
+  const item = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    extra = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    table = (name, fields) => ({
+      userConfigured: true,
+      entitySet: name + 's',
+      idColumn: name + 'id',
+      nameColumn: 'x_name',
+      fields: { x_name: { dataverseType: 'nvarchar' }, ...fields },
+    });
+  // The item form does not show x_extra, so its metadata loads only when the script writes to it.
+  const { origin } = await modelDrivenFixture(t, {
+    initial: {
+      version: 1,
+      mappings: { x_item: table('x_item', { x_quantity: { dataverseType: 'int' } }), x_extra: table('x_extra') },
+      tables: {
+        x_item: [{ x_itemid: item, x_name: 'Copper', x_quantity: 2 }],
+        x_extra: [{ x_extraid: extra, x_name: 'Copper extra' }],
+      },
+    },
+  });
   const page = await chrome.page(t),
     errors = [],
     methods = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  const child = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
-    endpoint = '/_apps/api/tables/x_child/' + child;
-  await page.goto(
-    origin + '/main.aspx?appname=x_example&pagetype=entityrecord&etn=x_item&id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-  );
+  const endpoint = '/_apps/api/tables/x_extra/' + extra;
+  await page.goto(origin + '/main.aspx?appname=x_example&pagetype=entityrecord&etn=x_item&id=' + item);
   await page.waitForFunction(
     () => document.documentElement.dataset.mirageAppState === 'ready' && Boolean(globalThis.Xrm),
   );
@@ -382,29 +401,29 @@ test('leaving a form during Xrm ETag preflight prevents the pending update from 
       intercepted = resolve;
     });
   t.after(() => release());
-  await page.route('**' + endpoint, async (route) => {
-    methods.push(route.request().method());
-    if (route.request().method() === 'GET') {
-      intercepted();
-      await gate;
-    }
+  await page.route('**/_apps/api/metadata/x_extra*', async (route) => {
+    intercepted();
+    await gate;
     await route.continue();
   });
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === endpoint) methods.push(request.method());
+  });
   await page.evaluate((id) => {
-    window.pendingXrmUpdate = window.Xrm.WebApi.updateRecord('x_child', id, {
+    window.pendingXrmUpdate = window.Xrm.WebApi.updateRecord('x_extra', id, {
       x_name: 'Disposed form must not write',
     }).then(
       () => 'unexpected success',
       (error) => error.message,
     );
-  }, child);
+  }, extra);
   await started;
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await page.getByRole('button', { name: 'Copper', exact: true }).waitFor();
   release();
   assert.match(await page.evaluate(() => window.pendingXrmUpdate), /disposed/);
-  assert.deepEqual(methods, ['GET']);
+  assert.deepEqual(methods, []);
   const saved = await (await fetch(origin + endpoint)).json();
-  assert.equal(saved.row.x_name, 'Copper child');
+  assert.equal(saved.row.x_name, 'Copper extra');
   assert.deepEqual(errors, []);
 });

@@ -1,139 +1,163 @@
+import { unknownNameError } from '../lense/cli-contract.mjs';
 import { parseOptions } from '../lense/cli-options.mjs';
 import fs from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isSolutionRoot, SOLUTION_ROOT_KINDS } from './solution-root-path.mjs';
 
 const string = (label, extra = {}) => ({ type: 'string', label, ...extra });
 const flag = () => ({ type: 'boolean' });
-const catalogue = { config: string('FILE'), site: string('ID'), env: string('ID'), repo: string('DIR') };
-// These tools historically reject empty strings; the other operational parsers accept them.
-const NONEMPTY_VALUES = new Set(['liquid-inventory', 'webapi-inventory', 'render-sweep', 'portal-matrix', 'trace']);
+const catalogue = {
+  'source-profile': string('NAME'),
+  config: string('FILE'),
+  site: string('ID'),
+  env: string('ID'),
+  repo: string('DIR'),
+};
 /** The public help and parsers share these option tables. */
-const TOOL_SCHEMAS = {
+export const TOOL_SCHEMAS = {
   'bootstrap-report': {
-    site: { type: 'string' },
-    env: { type: 'string' },
-    repo: { type: 'string' },
-    config: { type: 'string' },
-    source: { type: 'string' },
-    'solution-root': { type: 'string', multiple: true },
-    'solution-order': { type: 'string' },
-    project: { type: 'string' },
-    portal: { type: 'string' },
-    'deployment-profile': { type: 'string' },
-    'data-model': { type: 'string' },
-    lcid: { type: 'string' },
-    json: { type: 'boolean' },
-    output: { type: 'string' },
-    'no-cache': { type: 'boolean' },
-    'all-fields': { type: 'boolean' },
-    help: { type: 'boolean' },
+    'source-profile': string('NAME'),
+    site: string('ID'),
+    env: string('ID'),
+    repo: string('DIR'),
+    config: string('FILE'),
+    source: string('DIR'),
+    'solution-root': string('DIR', { multiple: true }),
+    'solution-order': string('derived|explicit'),
+    project: string('FILE'),
+    profile: string('ID'),
+    state: string('FILE'),
+    portal: string('ID'),
+    'deployment-profile': string('NAME'),
+    'data-model': string('standard|enhanced'),
+    lcid: string('N'),
+    json: flag(),
+    summary: flag(),
+    output: string('FILE'),
+    'no-cache': flag(),
+    'all-fields': flag(),
+    timings: flag(),
+    help: flag(),
   },
   'parity-suite': {
-    local: { type: 'string' },
-    'local-owned': { type: 'boolean' },
-    source: { type: 'string' },
-    state: { type: 'string' },
-    preset: { type: 'string' },
-    site: { type: 'string' },
-    env: { type: 'string' },
-    repo: { type: 'string' },
-    config: { type: 'string' },
-    'pack-module': { type: 'string', multiple: true },
-    origin: { type: 'string' },
-    cdp: { type: 'string' },
-    'anonymous-browser': { type: 'string' },
-    scenarios: { type: 'string' },
-    core: { type: 'boolean' },
-    'no-core': { type: 'boolean' },
-    pack: { type: 'string', multiple: true },
-    packs: { type: 'string' },
-    out: { type: 'string' },
-    only: { type: 'string' },
-    tags: { type: 'string' },
-    'exclude-tags': { type: 'string' },
-    label: { type: 'string' },
-    'delay-ms': { type: 'string' },
-    'work-dir': { type: 'string' },
-    'persona-contact': { type: 'string' },
-    'no-persona': { type: 'boolean' },
-    browser: { type: 'string' },
-    ids: { type: 'string' },
-    'deployment-profile': { type: 'string' },
-    reclassify: { type: 'string' },
-    list: { type: 'boolean' },
+    local: string('LOOPBACK_ORIGIN'),
+    'local-owned': flag(),
+    source: string('DIR'),
+    state: string('FILE'),
+    preset: string('NAME'),
+    site: string('ID'),
+    env: string('ID'),
+    repo: string('DIR'),
+    config: string('FILE'),
+    'pack-module': string('FILE', { multiple: true }),
+    origin: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    'anonymous-browser': string('owned|cdp'),
+    scenarios: string('FILE,FILE'),
+    core: flag(),
+    'no-core': flag(),
+    pack: string('ID', { multiple: true }),
+    packs: string('auto|all|none'),
+    out: string('DIR'),
+    only: string('IDS'),
+    tags: string('TAGS'),
+    'exclude-tags': string('TAGS'),
+    label: string('NAME'),
+    'delay-ms': string('N'),
+    'work-dir': string('DIR'),
+    'persona-contact': string('ID'),
+    'no-persona': flag(),
+    browser: string('NAME'),
+    ids: string('FILE'),
+    'deployment-profile': string('NAME'),
+    reclassify: string('FILE'),
+    list: flag(),
   },
   'baseline-suite': {
-    matrix: { type: 'string' },
-    out: { type: 'string' },
-    side: { type: 'string' },
-    label: { type: 'string' },
-    'allow-writes': { type: 'boolean' },
-    'all-scenarios': { type: 'boolean' },
-    ids: { type: 'string' },
-    only: { type: 'string' },
-    config: { type: 'string' },
-    site: { type: 'string' },
-    env: { type: 'string' },
-    source: { type: 'string' },
-    state: { type: 'string' },
-    headed: { type: 'boolean' },
-    'work-dir': { type: 'string' },
-    live: { type: 'string' },
-    mirage: { type: 'string' },
-    allowlist: { type: 'string' },
-    'second-live': { type: 'string' },
-    'evidence-changes': { type: 'string' },
+    matrix: string('FILE'),
+    out: string('DIR'),
+    side: string('live|mirage'),
+    label: string('NAME'),
+    'allow-writes': flag(),
+    'all-scenarios': flag(),
+    ids: string('FILE'),
+    only: string('IDS|@FILE'),
+    config: string('FILE'),
+    site: string('ID'),
+    env: string('ID'),
+    source: string('DIR'),
+    state: string('FILE'),
+    headed: flag(),
+    'work-dir': string('DIR'),
+    live: string('LABEL'),
+    mirage: string('LABEL'),
+    allowlist: string('FILE'),
+    'second-live': string('LABEL'),
+    'evidence-changes': string('FILE'),
   },
   'liquid-conformance': {
-    suite: { type: 'string' },
-    rules: { type: 'string' },
-    out: { type: 'string' },
-    timeout: { type: 'string' },
-    json: { type: 'boolean' },
-    markdown: { type: 'boolean' },
+    suite: string('FILE'),
+    rules: string('FILE'),
+    out: string('FILE'),
+    timeout: string('MS'),
+    json: flag(),
+    markdown: flag(),
   },
   acceptance: {
-    local: { type: 'string' },
-    origin: { type: 'string' },
-    cdp: { type: 'string' },
-    plan: { type: 'string' },
-    requires: { type: 'string', multiple: true },
-    strict: { type: 'boolean', default: false },
-    output: {
-      type: 'string',
-      default: '.paqvilo/simulator/acceptance/evidence',
-    },
+    local: string('LOOPBACK_ORIGIN'),
+    origin: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    plan: string('FILE'),
+    requires: string('NAME', { multiple: true }),
+    strict: { ...flag(), default: false },
+    output: string('DIR', { default: '.paqvilo/simulator/acceptance/evidence' }),
   },
   'enrich-reference': {
-    state: { type: 'string' },
-    origin: { type: 'string' },
-    cdp: { type: 'string' },
-    plan: { type: 'string' },
+    state: string('FILE'),
+    origin: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    plan: string('FILE'),
   },
   'reference-parity': {
-    local: { type: 'string' },
-    origin: { type: 'string' },
-    cdp: { type: 'string' },
-    plan: { type: 'string' },
-    output: { type: 'string' },
-    'local-contact': { type: 'string' },
-    'local-role': { type: 'string', multiple: true },
-    'local-configured-persona': { type: 'boolean' },
+    local: string('LOOPBACK_ORIGIN'),
+    origin: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    plan: string('FILE'),
+    output: string('DIR'),
+    'local-contact': string('ID'),
+    'local-role': string('NAME', { multiple: true }),
+    'local-configured-persona': flag(),
   },
-  'query-inventory': { portal: { type: 'string' }, json: { type: 'boolean' } },
-  verify: Object.fromEntries(['local', 'origin', 'cdp', 'path', 'output'].map((name) => [name, { type: 'string' }])),
-  'verify-storage': { json: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } },
+  'query-inventory': { portal: string('DIR'), json: flag() },
+  'functions-host': {
+    app: string('DIR'),
+    port: string('PORT'),
+    timer: string('NAME=INTERVAL', { multiple: true }),
+    to: string('TOPIC/SUBSCRIPTION=VALUE', { multiple: true }),
+    'max-delivery-count': string('N'),
+    services: string('FILE'),
+    'service-bus': string('runtime|in-process'),
+    broker: string('FILE'),
+  },
+  verify: {
+    local: string('LOOPBACK_ORIGIN'),
+    origin: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    path: string('/PAGE/'),
+    output: string('DIR'),
+  },
+  'verify-storage': { json: flag(), help: { ...flag(), short: 'h' } },
   'capture-shell': {
-    config: { type: 'string' },
-    site: { type: 'string' },
-    env: { type: 'string' },
-    all: { type: 'boolean' },
-    path: { type: 'string' },
-    cdp: { type: 'string' },
-    timeout: { type: 'string' },
-    json: { type: 'boolean' },
-    strict: { type: 'boolean' },
-    'no-rich-text': { type: 'boolean' },
+    config: string('FILE'),
+    site: string('ID'),
+    env: string('ID'),
+    all: flag(),
+    path: string('/PAGE/'),
+    cdp: string('LOOPBACK_URL'),
+    timeout: string('MS'),
+    json: flag(),
+    strict: flag(),
+    'no-rich-text': flag(),
   },
 
   'liquid-inventory': {
@@ -141,6 +165,7 @@ const TOOL_SCHEMAS = {
     portal: string('DIR'),
     out: string('FILE'),
     json: flag(),
+    summary: flag(),
     'include-inactive': flag(),
     sources: flag(),
     strict: flag(),
@@ -166,6 +191,9 @@ const TOOL_SCHEMAS = {
     out: string('DIR'),
     path: string('PREFIX'),
     limit: string('N'),
+    cases: string('FILE'),
+    expectations: string('FILE'),
+    'published-only': flag(),
     json: flag(),
     ci: flag(),
     strict: flag(),
@@ -243,22 +271,73 @@ const TOOL_SCHEMAS = {
     json: flag(),
     help: { ...flag(), short: 'h' },
   },
+  operations: {
+    ...catalogue,
+    origin: string('LOOPBACK_ORIGIN'),
+    project: string('FILE'),
+    kind: string('cloud-flow|plugin-step|server-logic'),
+    mode: string('MODE'),
+    'uploaded-assemblies': string('clr|placeholder|default'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  time: {
+    ...catalogue,
+    origin: string('LOOPBACK_ORIGIN'),
+    project: string('FILE'),
+    freeze: flag(),
+    'max-runs': string('N'),
+    part: string('server|records'),
+    table: { ...string('NAME'), multiple: true },
+    id: { ...string('GUID'), multiple: true },
+    filter: string('ODATA|FETCHXML'),
+    column: { ...string('NAME'), multiple: true },
+    only: flag(),
+    exclude: { ...string('NAME'), multiple: true },
+    'no-history': flag(),
+    label: string('TEXT'),
+    ago: string('DURATION'),
+    at: string('WHEN'),
+    keep: flag(),
+    last: string('DURATION'),
+    from: string('WHEN'),
+    to: string('WHEN'),
+    mode: string('even|scale'),
+    seed: string('TEXT'),
+    all: flag(),
+    'dry-run': flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
 };
 
-// Kept here with node:fs and node:url only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
+// Kept here with node:fs, node:url and the Solution root rule only: help loads this file (test/cli-help-guard.mjs) and never calls the check.
 // pathToFileURL resolves a relative path against the working directory, as path.resolve does.
-const resolvePath = (value) => fileURLToPath(pathToFileURL(value));
+// A file URL drops the host `localhost`, which leaves \\localhost\D$\… without one: such a UNC path is kept as given.
+const resolvePath = (value) => (/^[\\/]{2}localhost[\\/]/i.test(value) ? value : fileURLToPath(pathToFileURL(value)));
 const ABSOLUTE = /^(?:[a-z]:)?[\\/]/i;
-const NOUN = { file: 'file', 'file-list': 'file', dir: 'directory', module: 'module file' };
+const NOUN = {
+  file: 'file',
+  'file-list': 'file',
+  dir: 'directory',
+  module: 'module file',
+  'solution-root': 'directory or Solution ZIP',
+};
 
 /**
  * Refuses a path option whose file or directory does not exist, in one line naming the option, the path and the
- * problem. `kinds` maps option names to 'file', 'dir' or 'module' (a module option given as a package specifier, not
- * a path, is left to the module loader); options without a value are skipped.
+ * problem. `kinds` maps option names to 'file', 'dir', 'solution-root' or 'module' (a module option given as a package specifier, not
+ * a path, is left to the module loader); options without a value are skipped. A refusal has the error `code` given.
  */
-export function assertPathOptions(values, kinds) {
+export function assertPathOptions(values, kinds, code) {
   for (const [option, kind] of Object.entries(kinds))
-    for (const value of pathValues(values[option], kind)) assertPathOption(option, kind, value);
+    for (const value of pathValues(values[option], kind))
+      try {
+        assertPathOption(option, kind, value);
+      } catch (error) {
+        if (code) error.code ??= code;
+        throw error;
+      }
 }
 
 // The paths an option names: a file-list option is a comma-separated list of files (parity-suite --scenarios); an
@@ -287,7 +366,14 @@ function assertPathOption(option, kind, value) {
   try {
     stats = fs.statSync(resolved);
   } catch {
-    throw new Error(`--${option} ${NOUN[kind]} not found: ${resolved}. Pass an existing ${NOUN[kind]}.`);
+    throw Object.assign(
+      new Error(`--${option} ${NOUN[kind]} not found: ${resolved}. Pass an existing ${NOUN[kind]}.`),
+      option === 'config' ? { code: 'CONFIG_NOT_FOUND' } : {},
+    );
+  }
+  if (kind === 'solution-root') {
+    if (isSolutionRoot(resolved)) return;
+    throw new Error(`--${option} must name ${SOLUTION_ROOT_KINDS}, but ${resolved} is another kind of file.`);
   }
   if (kind === 'dir' ? !stats.isDirectory() : !stats.isFile())
     throw new Error(
@@ -298,7 +384,13 @@ function assertPathOption(option, kind, value) {
 // The input path options of each tool that must name an existing file or directory (assertPathOptions).
 const catalogueInputs = { config: 'file', repo: 'dir' };
 const TOOL_PATHS = {
-  'bootstrap-report': { ...catalogueInputs, source: 'dir', 'solution-root': 'dir', project: 'file' },
+  'bootstrap-report': {
+    ...catalogueInputs,
+    source: 'dir',
+    'solution-root': 'solution-root',
+    project: 'file',
+    state: 'file',
+  },
   'parity-suite': {
     ...catalogueInputs,
     source: 'dir',
@@ -322,12 +414,22 @@ const TOOL_PATHS = {
   'enrich-reference': { state: 'file', plan: 'file' },
   'reference-parity': { plan: 'file' },
   'query-inventory': { portal: 'dir' },
+  'functions-host': { app: 'dir', services: 'file', broker: 'file' },
   'capture-shell': { config: 'file' },
   'liquid-inventory': { ...catalogueInputs, portal: 'dir' },
-  'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'dir' },
-  'render-sweep': { ...catalogueInputs, source: 'dir', 'solution-root': 'dir', project: 'file' },
+  'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'solution-root' },
+  'render-sweep': {
+    ...catalogueInputs,
+    source: 'dir',
+    'solution-root': 'solution-root',
+    project: 'file',
+    cases: 'file',
+    expectations: 'file',
+  },
   'portal-matrix': { ...catalogueInputs, project: 'file', samples: 'dir' },
   trace: { config: 'file', project: 'file' },
+  operations: { ...catalogueInputs, project: 'file' },
+  time: { ...catalogueInputs, project: 'file' },
 };
 
 /** Refuses a tool's missing input file or directory in one line naming the option and the path. */
@@ -343,10 +445,9 @@ export const TOOL_OPTIONS = Object.fromEntries(
 
 /**
  * node:util parseArgs whose refusal is one line naming the option and pointing at --help, never parseArgs' own text,
- * and which refuses a single-value option given twice (`invalid_argument`), as the Lense command line does: the one
- * parse point of the direct Mirage commands and the public tools.
+ * and which refuses a repeated single-value option unless the startup command opts into last-value overrides.
  */
-export const parseRaw = (config) => parseOptions(config);
+export const parseRaw = parseOptions;
 
 /**
  * The arguments with a negative number after a string option joined to it (`--rows -1` -> `--rows=-1`): parseArgs
@@ -363,67 +464,133 @@ export function joinNegativeValues(args, options) {
   return joined;
 }
 
+/**
+ * `time shift -1h` and `time set -3d`: a duration back in time that follows an action is a value, not the options -1 and -h.
+ * It goes behind a `--`, which ends the options. After an option it stays, as that option's value.
+ */
+function withNegativeDurations(args, schema) {
+  const end = args.indexOf('--');
+  const options = end < 0 ? args : args.slice(0, end);
+  const takesValue = (option) => option?.startsWith('--') && schema[option.slice(2)]?.type === 'string';
+  const isBack = (arg, index) => /^-(?:\d|P\d|PT\d)/i.test(arg) && !takesValue(options[index - 1]);
+  const back = options.filter(isBack);
+  if (!back.length) return args;
+  return [...options.filter((arg, index) => !isBack(arg, index)), '--', ...back, ...args.slice(options.length + 1)];
+}
+
+export function assertSourceProfileFlags(args) {
+  const name = args['source-profile'];
+  if (name === '') throw new Error('--source-profile requires a nonempty value');
+  if (name && name !== 'default' && args.project) throw new Error('Use either --source-profile NAME or --project.');
+}
+
 /** The parsed { values, positionals } of a tool that takes positional arguments (allowPositionals). */
 export function parseToolCommand(name, args, { allowPositionals = false, help = false } = {}) {
   const options = Object.fromEntries(
     Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, ...definition }]) => [key, definition]),
   );
   if (help) Object.assign(options, { help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' } });
-  args = joinNegativeValues(args, options);
+  args = joinNegativeValues(name === 'time' ? withNegativeDurations(args, options) : args, options);
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     const key = args[i].startsWith('--') ? args[i].slice(2) : null;
     if (options[key]?.type === 'string' && (args[i + 1] == null || args[i + 1].startsWith('--')))
       throw new Error(`--${key} requires a value`);
   }
   const parsed = parseRaw({ args, options, tokens: true, allowPositionals });
-  for (const token of parsed.tokens)
-    if (
-      NONEMPTY_VALUES.has(name) &&
-      token.kind === 'option' &&
-      options[token.name].type === 'string' &&
-      token.value === ''
-    )
-      throw new Error(`--${token.name} requires a nonempty value`);
+  if (!help) assertSourceProfileFlags(parsed.values);
   return parsed;
 }
 
 export const parseToolArgs = (name, args) => parseToolCommand(name, args).values;
 
+/** The data options each action refuses; its help leaves them out. */
+export const DATA_ACTION_REFUSED = {
+  generate: ['rows'],
+  scaffold: ['pack', 'pack-module', 'count', 'materialize-persona-memberships'],
+};
+
+export function dataAction(subcommands, args) {
+  const help = 'Run paqvilo mirage data --help for options.';
+  if (!subcommands.length) throw new Error(`Missing data action; use generate or scaffold. ${help}`);
+  if (subcommands.length > 1)
+    throw new Error(`Unexpected argument "${subcommands[1]}"; data takes one action: generate or scaffold. ${help}`);
+  const [action] = subcommands;
+  if (action === 'scaffold')
+    for (const name of DATA_ACTION_REFUSED.scaffold)
+      if (args[name] !== undefined) throw new Error(`--${name} is supported only by data generate`);
+  if (action === 'generate' && args.rows !== undefined)
+    throw new Error('--rows is supported only by data scaffold; use --count NAME=N for pack-defined generation counts');
+  if (!TOOL_ACTIONS.data.includes(action))
+    throw unknownNameError(`Unknown data action "${action}"; use generate or scaffold.`, {
+      kind: 'action',
+      name: action,
+      names: TOOL_ACTIONS.data,
+      next: ` ${help}`,
+    });
+  return action;
+}
+
+export const TOOL_ACTIONS = {
+  data: ['generate', 'scaffold'],
+  'baseline-suite': ['capture', 'compare'],
+  trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
+  operations: ['list', 'set'],
+  time: ['show', 'set', 'shift', 'freeze', 'resume', 'advance', 'records', 'apply', 'reset'],
+};
+
+/** How many values follow an action; every action not named here takes none. */
+const ACTION_VALUES = {
+  'trace show': 1,
+  'operations set': 1,
+  'time set': 4,
+  'time shift': 1,
+  'time advance': 1,
+  'time records': 2,
+  'time apply': 1,
+};
+const actionValues = (name, action) => ACTION_VALUES[`${name} ${action}`] ?? 0;
+
 /** Syntax only: required operational inputs may be omitted, and no input is resolved. */
 export function parseToolHelp(name, args) {
-  const positional = name === 'baseline-suite' || name === 'trace';
+  const positional = Object.hasOwn(TOOL_ACTIONS, name);
   const parsed = parseToolCommand(name, args, { allowPositionals: positional, help: true });
   if (positional && parsed.positionals.length) {
     const [action, ...rest] = parsed.positionals;
-    const actions =
-      name === 'baseline-suite'
-        ? ['capture', 'compare']
-        : ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'];
-    if (!actions.includes(action) || rest.length > (name === 'trace' && action === 'show' ? 1 : 0))
-      throw new Error(`Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}`);
+    const actions = TOOL_ACTIONS[name];
+    const known = actions.includes(action);
+    if (!known || rest.length > actionValues(name, action))
+      throw unknownNameError(
+        `Unexpected positional arguments for ${name}: ${parsed.positionals.join(' ')}. Choose ${actions.join(', ')}.`,
+        { kind: 'action', name: action, names: known ? [] : actions },
+      );
   }
   return parsed;
 }
 
-export function toolOptionsHelp(name) {
-  return Object.entries(TOOL_SCHEMAS[name])
-    .filter(([key]) => key !== 'help')
-    .map(([key, option]) => `[--${key}${option.label ? ' ' + option.label : ''}]${option.multiple ? '...' : ''}`)
-    .join(' ');
-}
-
 /** Resolve inventory sources from an explicit export or the same catalogue as lifecycle commands. */
 export async function inventoryInputs(options) {
-  if (options.portal && (options.config || options.site))
+  if (options.portal && (options.config || options.site || options['source-profile']))
     throw new Error('Use --portal DIR or --config FILE --site ID.');
   if (options.portal) return { sourceDir: options.portal, solutionRoots: options['solution-root'] ?? [] };
   const { loadConfig } = await import('../lense/config.mjs');
-  const cfg = await loadConfig({ config: options.config, site: options.site, env: options.env, repo: options.repo });
+  const cfg = await loadConfig({
+    config: options.config,
+    site: options.site,
+    env: options.env,
+    repo: options.repo,
+    'source-profile': options['source-profile'],
+    'solution-root': options['solution-root'],
+  });
   const { resolveSolutionRoots } = await import('./lib/solution-roots.mjs');
   const roots = await resolveSolutionRoots({
     sourceDir: cfg.sourceDir,
     catalogue: cfg.mirageConfig,
     explicitRoots: options['solution-root'],
   });
-  return { sourceDir: cfg.sourceDir, solutionRoots: roots.roots, configFile: cfg.configFile };
+  return {
+    sourceDir: cfg.sourceDir,
+    solutionRoots: roots.roots,
+    configFile: cfg.configFile,
+    platform: cfg.mirageConfig?.platform,
+  };
 }

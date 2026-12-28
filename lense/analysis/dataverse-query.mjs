@@ -172,7 +172,8 @@ export function analyzeDataverseQueries(entries, emit) {
   for (const entry of entries) {
     let result;
     if (/\.(?:http|rest)$/i.test(entry.file)) result = inspectHttpQueries(entry, emit);
-    else if (/\.(?:[cm]?js|jsx|tsx?|json)$/i.test(entry.file)) result = inspectScriptQueries(entry, emit);
+    else if (entry.kind === 'js' || /\.(?:[cm]?js|jsx|tsx?|json)$/i.test(entry.file))
+      result = inspectScriptQueries(entry, emit);
     else continue;
     if (result.queries) fileNames.push(entry.file);
     queries += result.queries;

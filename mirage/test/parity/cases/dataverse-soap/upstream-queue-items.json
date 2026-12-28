@@ -1,0 +1,345 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-soap",
+  "suite": "upstream-queue-items",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse organization service (SOAP)",
+    "version": "9.2",
+    "scope": "SOAP Execute of AddToQueue for a task that is in no queue, in another queue and in another queue than its SourceQueueId says: the result or fault and the queue items of the task after it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-queue-items-a",
+      "sha256": "4baf194971bb690fc390cdc43a5c27368998c22fffc6f4447b833f146a85fafc",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-queue-items-b",
+      "sha256": "16303e559b8a7d3c6f439ccda1de0e5bc702878c22112064645a75814ce71f1d",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "first-queue",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009200",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009201",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009202",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009203",
+              "subject": "Task"
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:EntityReference\"><a:Id>c5c5c5c5-0000-4000-8000-000000009203</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\" /><a:LogicalName>task</a:LogicalName><a:Name i:nil=\"true\" /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>DestinationQueueId</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\">c5c5c5c5-0000-4000-8000-000000009200</b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>AddToQueue</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009203"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["AddToQueue"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["QueueItemId"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/2003/10/Serialization/}guid"
+                      },
+                      "children": ["<id 1>"]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009200",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "other-queue",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009210",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009211",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009212",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009213",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009210)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009213"
+              }
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:EntityReference\"><a:Id>c5c5c5c5-0000-4000-8000-000000009213</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\" /><a:LogicalName>task</a:LogicalName><a:Name i:nil=\"true\" /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>DestinationQueueId</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\">c5c5c5c5-0000-4000-8000-000000009211</b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>AddToQueue</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009213"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["AddToQueue"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["QueueItemId"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://schemas.microsoft.com/2003/10/Serialization/}guid"
+                      },
+                      "children": ["<id 1>"]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009211",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "wrong-source",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009220",
+              "name": "Queue 1",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009221",
+              "name": "Queue 2",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues",
+            "body": {
+              "queueid": "c5c5c5c5-0000-4000-8000-000000009222",
+              "name": "Queue 3",
+              "queueviewtype": 1
+            }
+          },
+          {
+            "method": "POST",
+            "path": "tasks",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009223",
+              "subject": "Task"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "queues(c5c5c5c5-0000-4000-8000-000000009221)/Microsoft.Dynamics.CRM.AddToQueue",
+            "body": {
+              "Target": {
+                "@odata.type": "Microsoft.Dynamics.CRM.task",
+                "activityid": "c5c5c5c5-0000-4000-8000-000000009223"
+              }
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:EntityReference\"><a:Id>c5c5c5c5-0000-4000-8000-000000009223</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\" /><a:LogicalName>task</a:LogicalName><a:Name i:nil=\"true\" /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>DestinationQueueId</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\">c5c5c5c5-0000-4000-8000-000000009222</b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>SourceQueueId</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\">c5c5c5c5-0000-4000-8000-000000009220</b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>AddToQueue</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "queueitems?$select=queueitemid,_queueid_value,createdon,enteredon,statecode,_workerid_value,modifiedon&$filter=_objectid_value eq c5c5c5c5-0000-4000-8000-000000009223"
+          }
+        ]
+      },
+      "output": {
+        "status": 500,
+        "fault": {
+          "code": -2147220188,
+          "message": "Could not find any queue item associated with the Target with id: c5c5c5c5-0000-4000-8000-000000009223 in the specified SourceQueueId: c5c5c5c5-0000-4000-8000-000000009220. Either the SourceQueueId or Target is invalid or the queue item does not exist."
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "value": [
+                {
+                  "modifiedon": "<time>",
+                  "_workerid_value": null,
+                  "_queueid_value": "c5c5c5c5-0000-4000-8000-000000009221",
+                  "statecode": 0,
+                  "enteredon": "<time>",
+                  "createdon": "<time>",
+                  "queueitemid": "<id 1>"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

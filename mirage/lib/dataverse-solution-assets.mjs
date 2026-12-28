@@ -4,10 +4,12 @@ import { createHash } from 'node:crypto';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 export class SolutionArchiveError extends Error {
-  constructor(message, code = 'InvalidArchive') {
+  /** `limit` names the SOLUTION_ASSET_LIMITS key an `ArchiveLimit` refusal exceeded. */
+  constructor(message, code = 'InvalidArchive', limit = undefined) {
     super(message);
     this.name = 'SolutionArchiveError';
     this.code = code;
+    if (limit) this.limit = limit;
   }
 }
 
@@ -22,9 +24,15 @@ export const SOLUTION_ASSET_LIMITS = Object.freeze({
 // archiveBytes option may raise it up to this value, and every other limit stays at its shared value.
 export const SCAN_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const LIMIT_CEILINGS = Object.freeze({ ...SOLUTION_ASSET_LIMITS, archiveBytes: SCAN_ARCHIVE_BYTES });
-const fail = (message, code) => {
-  throw new SolutionArchiveError(message, code);
+const fail = (message, code, limit) => {
+  throw new SolutionArchiveError(message, code, limit);
 };
+const uncompressedLimit = (entryBytes, entryLimit) =>
+  fail(
+    'Solution assets exceed the uncompressed size limit.',
+    'ArchiveLimit',
+    entryBytes > entryLimit ? 'entryBytes' : 'totalBytes',
+  );
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const identity = (value) =>
   String(value ?? '')
@@ -90,7 +98,7 @@ const nameKey = (name) => name.normalize('NFC').toLowerCase();
 const isUtf8 = (bytes) => Buffer.from(bytes.toString('utf8')).equals(bytes);
 function checkedEntries(input, limits) {
   if (!Array.isArray(input) || input.length > limits.entries)
-    fail('Solution archive has too many entries.', 'ArchiveLimit');
+    fail('Solution archive has too many entries.', 'ArchiveLimit', 'entries');
   const seen = new Set();
   let total = 0;
   return input.map((entry) => {
@@ -102,8 +110,7 @@ function checkedEntries(input, limits) {
       fail('Solution asset content must be bytes.');
     const data = Buffer.from(entry.data);
     total += data.length;
-    if (data.length > limits.entryBytes || total > limits.totalBytes)
-      fail('Solution assets exceed the uncompressed size limit.', 'ArchiveLimit');
+    if (data.length > limits.entryBytes || total > limits.totalBytes) uncompressedLimit(data.length, limits.entryBytes);
     return { name, data };
   });
 }
@@ -138,7 +145,7 @@ function directoryEntryRefusal(info) {
 function directoryEntryTotal(info, limits, total) {
   const next = total + info.unpacked;
   if (info.unpacked > limits.entryBytes || next > limits.totalBytes)
-    fail('Solution assets exceed the uncompressed size limit.', 'ArchiveLimit');
+    uncompressedLimit(info.unpacked, limits.entryBytes);
   return next;
 }
 
@@ -243,7 +250,8 @@ function hasOverlappingRange(ranges, local, rangeEnd) {
 function archiveBuffer(input, limits) {
   if (!Buffer.isBuffer(input) && !(input instanceof Uint8Array)) fail('Solution archive must be bytes.');
   const bytes = Buffer.isBuffer(input) ? input : Buffer.from(input);
-  if (bytes.length > limits.archiveBytes) fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit');
+  if (bytes.length > limits.archiveBytes)
+    fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit', 'archiveBytes');
   return bytes;
 }
 
@@ -258,7 +266,7 @@ function directoryLayout(bytes, limits) {
     fail('Multi-disk solution archives are unsupported.', 'UnsupportedArchive');
   if (count === 0xffff || size === 0xffffffff || start === 0xffffffff)
     fail('ZIP64 solution archives are unsupported.', 'UnsupportedArchive');
-  if (count > limits.entries) fail('Solution archive has too many entries.', 'ArchiveLimit');
+  if (count > limits.entries) fail('Solution archive has too many entries.', 'ArchiveLimit', 'entries');
   bounds(bytes, start, size, end);
   if (start + size !== end) fail('The solution ZIP directory size is invalid.');
   return { end, start, count };
@@ -302,6 +310,7 @@ function walkDirectory(bytes, { end, start, count }, limits, options) {
       { name, strict } = directoryEntryName(bytes, cursor, info, names, strictNames),
       refusal = directoryEntryRefusal(info);
     if (refusal && strict) fail(refusal, 'UnsupportedArchive');
+    options.validateEntrySize?.(name, info.unpacked);
     if (!refusal) total = directoryEntryTotal(info, limits, total);
     const local =
       refusal && info.local === 0xffffffff ? null : localRange(bytes, info, name, start, deferred || refusal !== null);
@@ -318,7 +327,8 @@ function walkDirectory(bytes, { end, start, count }, limits, options) {
 /**
  * Validates a stored/deflated single-disk ZIP directory without inflating a payload. Symlinks, encryption, ZIP64,
  * duplicate or overlapping local headers, offsets outside the archive and declared sizes above the budget fail first.
- * `deferLocalHeaders` keeps a local-header content mismatch on its member (`member.error`). `onEntry(name)` sees each
+ * `deferLocalHeaders` keeps a local-header content mismatch on its member (`member.error`). `validateEntrySize(name, unpackedBytes)` may impose stricter per-member bounds.
+ * `onEntry(name)` sees each
  * validated member, including directories and payloads the caller excludes. `strictNames(name)` says which entries get the
  * cosmetic name rules and the case-folded duplicate check; by default every entry gets them.
  */
@@ -383,7 +393,8 @@ export function writeSolutionAssetEntries(input, options = {}) {
     localParts.push(local, encodedName, compressed);
     centralParts.push(central, encodedName);
     offset += local.length + encodedName.length + compressed.length;
-    if (offset > limits.archiveBytes) fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit');
+    if (offset > limits.archiveBytes)
+      fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit', 'archiveBytes');
   }
   const central = Buffer.concat(centralParts),
     end = Buffer.alloc(22);
@@ -393,7 +404,7 @@ export function writeSolutionAssetEntries(input, options = {}) {
   end.writeUInt32LE(central.length, 12);
   end.writeUInt32LE(offset, 16);
   if (offset + central.length + end.length > limits.archiveBytes)
-    fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit');
+    fail('Solution archive exceeds the compressed size limit.', 'ArchiveLimit', 'archiveBytes');
   return Buffer.concat([...localParts, central, end]);
 }
 
@@ -421,7 +432,8 @@ export function appendSolutionAssetLayer(state, solutionId, input, metadata = {}
   const limits = limitsOf(options),
     owner = ownerId(solutionId),
     assets = checkedState(state);
-  if (assets.layers.length >= limits.layers) fail('Too many persisted solution asset layers.', 'ArchiveLimit');
+  if (assets.layers.length >= limits.layers)
+    fail('Too many persisted solution asset layers.', 'ArchiveLimit', 'layers');
   const sequence = assets.sequence + 1;
   const entries = checkedEntries(input, limits)
     .filter((entry) => !entry.name.endsWith('/'))
@@ -432,7 +444,7 @@ export function appendSolutionAssetLayer(state, solutionId, input, metadata = {}
     0,
   );
   if (!Number.isSafeInteger(storedBytes) || storedBytes > limits.totalBytes)
-    fail('Persisted solution assets exceed the uncompressed size limit.', 'ArchiveLimit');
+    fail('Persisted solution assets exceed the uncompressed size limit.', 'ArchiveLimit', 'totalBytes');
   const layer = {
     id: hash(Buffer.from(JSON.stringify([owner, sequence, entries.map((entry) => [entry.name, entry.sha256])]))),
     ownerSolutionId: owner,

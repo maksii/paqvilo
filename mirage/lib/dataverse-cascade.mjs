@@ -29,6 +29,7 @@
 import { onceReporter } from './dataverse-addon-common.mjs';
 import { reparentAccess } from './dataverse-security.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 const ASSIGN_BEHAVIOURS = new Set(['Cascade', 'Active', 'UserOwned']);
 const CASCADING = new Set(['Cascade', 'Active', 'UserOwned']);
@@ -116,7 +117,7 @@ function* assignChildren(api, state, c, parent, previousOwner, newOwner, visited
       yield [
         reference.entity,
         childId,
-        { ownerid: structuredClone(newOwner) },
+        { ownerid: cloneStateData(newOwner) },
         { ...c.identity, admin: true },
         ownershipOptions(api, c, newOwner),
       ];

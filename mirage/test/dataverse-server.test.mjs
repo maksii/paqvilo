@@ -6,17 +6,18 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import tls from 'node:tls';
 import { once } from 'node:events';
 import { X509Certificate, createHash, generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
-import { TDS, createMessageReader, encodePrelogin, writeMessage } from '../lib/dataverse-tds-framing.mjs';
+import { simulatorAdmin } from './support/simulator-admin.mjs';
+import { tdsLogin, tdsQuery } from './support/tds-client.mjs';
 import { GRANT_TYPES } from '../lib/dataverse-settings.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { assertListenerClosed } from './support/closed-listener.mjs';
 
 const APP_ID = '44444444-4444-4444-8444-444444444444';
 const OBJECT_ID = '33333333-3333-4333-8333-333333333333';
@@ -27,16 +28,7 @@ async function start(t, options = {}) {
   await fs.writeFile(path.join(directory, 'website.yml'), 'adx_websiteid: site\nadx_name: Dataverse server\n');
   const app = await createSimulator({ sourceDir: directory, watch: false, ...options });
   ownedFixture(t).add(() => app.close());
-  const admin = async (route, { method = 'GET', body } = {}) => {
-    const response = await fetch(`${app.url}/_sim/api${route}`, {
-      method,
-      headers: { 'x-sim-csrf': app.csrf, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null };
-  };
-  return { app, admin };
+  return { app, admin: simulatorAdmin(app) };
 }
 
 async function createApplication(admin) {
@@ -75,7 +67,8 @@ test('enabled runtime serves Dataverse on its own origin, lists the seeded secur
   );
   assert.deepEqual(
     listing.body.users.map((user) => user.fullname),
-    ['SYSTEM'],
+    // The site's host application user exists with the site from start (server.mjs).
+    ['SYSTEM', '# Portals-Dataverse server'],
   );
   assert.equal(listing.body.managedIdentity.endpoint, `${app.dataverse.origin}/msi/token`);
   assert.match(listing.body.managedIdentity.header, /^[0-9a-f]{48}$/);
@@ -442,11 +435,30 @@ test('the https listener serves discovery, token and WhoAmI with the certificate
   const second = await start(t, { dataverse: { enabled: true, tls: true }, dataverseCertificateFile: certificateFile });
   assert.equal(second.app.state().dataverse.certificateFingerprint, certificateFingerprint);
 
+  // Whether a listener answers as this runtime: WhoAmI with its token names its own user. Checked on both listeners
+  // while they run, so that after the close an answer from whatever took over a freed port can be told apart.
+  const authorization = `Bearer ${JSON.parse(issued.body).access_token}`;
+  const plain = await clientCredentials(app.dataverse, created.secret);
+  assert.equal(plain.status, 200);
+  const plainAuthorization = `Bearer ${plain.body.access_token}`;
+  const answersAsThisRuntime = {
+    [tlsOrigin]: () =>
+      httpsRequest(`${tlsOrigin}/api/data/v9.2/WhoAmI`, { ca, headers: { authorization } }).then(
+        ({ status, body }) => status === 200 && JSON.parse(body).UserId === created.systemuserid,
+        () => false,
+      ),
+    [app.dataverse.origin]: () =>
+      fetch(`${app.dataverse.origin}/api/data/v9.2/WhoAmI`, { headers: { authorization: plainAuthorization } }).then(
+        async (response) => response.status === 200 && (await response.json()).UserId === created.systemuserid,
+        () => false,
+      ),
+  };
+  for (const [origin, answers] of Object.entries(answersAsThisRuntime))
+    assert.equal(await answers(), true, `${origin} answers as this runtime before the close`);
+
   await app.close();
-  await assert.rejects(httpsRequest(`${tlsOrigin}/api/data/v9.2/WhoAmI`, { ca }), {
-    code: /^(ECONNREFUSED|ECONNRESET)$/,
-  });
-  await assert.rejects(fetch(`${app.dataverse.origin}/api/data/v9.2/WhoAmI`), TypeError);
+  for (const [origin, answers] of Object.entries(answersAsThisRuntime))
+    await assertListenerClosed(origin, answers, `${origin} still answers as this runtime after the close`);
 });
 
 // @test-kind security: secrets are hashed, never echoed and absent from the state export
@@ -791,6 +803,11 @@ test('the admin payload lists grant names, federated credentials and the Connect
   const entry = listing.body.applications.find((item) => item.appId === APP_ID);
   assert.deepEqual(entry.federatedCredentials, [{ issuer: ISSUER, subject: SUBJECT, audiences: [AUDIENCE] }]);
   assert.equal(entry.secrets[0].hint, created.secret.slice(0, 3));
+  assert.equal(
+    created.secretId,
+    entry.secrets[0].id,
+    'the issuer can revoke the initial secret without a second write',
+  );
   assert.equal(listing.body.origin, app.dataverse.origin);
   assert.equal(listing.body.authority, app.dataverse.authority);
   assert.equal(listing.body.tdsPort, app.dataverse.tdsPort);
@@ -843,7 +860,7 @@ test('a managed identity added here becomes an application user, is listed as ru
     body: { clientId: MISSING_APP_ID, displayName: 'Role', roles: ['No such role'] },
   });
   assert.equal(badRole.status, 400);
-  assert.equal(badRole.body.error.code, 'DATAVERSE_ROLE_NOT_FOUND');
+  assert.equal(badRole.body.error.code, 'DataverseRoleNotFound');
 
   const created = await admin('/dataverse/managed-identities', {
     method: 'POST',
@@ -875,7 +892,7 @@ test('a managed identity added here becomes an application user, is listed as ru
 
   const settings = await admin(`/dataverse/managed-identities/${SETTINGS_IDENTITY_ID}`, { method: 'DELETE' });
   assert.equal(settings.status, 409);
-  assert.equal(settings.body.error.code, 'DATAVERSE_MANAGED_IDENTITY_CONFIGURED');
+  assert.equal(settings.body.error.code, 'DataverseManagedIdentityConfigured');
   assert.equal((await admin(`/dataverse/managed-identities/${MISSING_APP_ID}`, { method: 'DELETE' })).status, 404);
 
   assert.equal((await admin(`/dataverse/managed-identities/${MI_CLIENT_ID}`, { method: 'DELETE' })).status, 204);
@@ -954,6 +971,8 @@ test('the environment settings are listed with the restart-only values, and PATC
     tdsEnabled: true,
     pluginTimeoutSeconds: 120,
     requestsPer300s: null,
+    executionMsPer300s: null,
+    concurrentRequests: null,
     restartRequired: {
       port: 0,
       tls: false,
@@ -1035,70 +1054,7 @@ test('switching auditing off in the environment stops audit rows for writes', as
   assert.equal(auditRows(), 1, 'a write with auditing off adds no audit row');
 });
 
-// Same login path as dataverse-tds-integration.test.mjs: TLS with ALPN tds/8.0, PRELOGIN, then LOGIN7 with a FEDAUTH token.
-const u32 = (value) => {
-  const bytes = Buffer.alloc(4);
-  bytes.writeUInt32LE(value);
-  return bytes;
-};
-function tdsLogin7(token) {
-  const fixed = Buffer.alloc(94);
-  fixed.writeUInt32LE(0x74000004, 4);
-  fixed.writeUInt32LE(4096, 8);
-  fixed.writeUInt8(0x10, 27);
-  const variable = [];
-  let at = 94;
-  const put = (slot, value) => {
-    const data = Buffer.from(value, 'utf16le');
-    fixed.writeUInt16LE(at, slot);
-    fixed.writeUInt16LE(value.length, slot + 2);
-    variable.push(data);
-    at += data.length;
-  };
-  put(36, 'client-host');
-  put(40, 'tester');
-  put(48, 'tds-server-test');
-  put(52, 'mirage');
-  put(60, 'tds-server-test-lib');
-  put(68, 'org');
-  const tokenBytes = Buffer.from(token, 'utf16le');
-  const fedAuthData = Buffer.concat([Buffer.from([0x03]), u32(tokenBytes.length), tokenBytes]);
-  const feature = Buffer.concat([Buffer.from([0x02]), u32(fedAuthData.length), fedAuthData, Buffer.from([0xff])]);
-  fixed.writeUInt16LE(at, 56);
-  variable.push(u32(at + 4), feature);
-  const body = Buffer.concat([fixed, ...variable]);
-  body.writeUInt32LE(body.length, 0);
-  return body;
-}
-async function tdsLogin(port, ca, token = 'not-a-token') {
-  const socket = tls.connect({ host: '127.0.0.1', port, ALPNProtocols: ['tds/8.0'], ca });
-  socket.on('error', () => {});
-  await once(socket, 'secureConnect');
-  const replies = [];
-  const waiting = [];
-  socket.on(
-    'data',
-    createMessageReader((type, payload) => {
-      const resume = waiting.shift();
-      if (resume) resume(payload);
-      else replies.push(payload);
-    }),
-  );
-  const next = () =>
-    replies.length ? Promise.resolve(replies.shift()) : new Promise((resolve) => waiting.push(resolve));
-  writeMessage(
-    socket,
-    TDS.PRELOGIN,
-    encodePrelogin({ version: Buffer.from([12, 0, 0, 0, 0, 0]), encryption: 0x01, fedAuthRequired: 0x01 }),
-  );
-  await next();
-  writeMessage(socket, TDS.LOGIN7, tdsLogin7(token));
-  const reply = await next();
-  socket.destroy();
-  return reply;
-}
-
-test('the TDS endpoint refuses logins while the environment turns it off, and accepts the sign-in check again when it is on', async (t) => {
+test('the TDS endpoint signs in and refuses queries while the environment turns it off, and answers them when it is on again', async (t) => {
   const certificateFile = await certificatePath(t);
   const { app, admin } = await start(t, {
     dataverse: { enabled: true, tls: true },
@@ -1108,14 +1064,18 @@ test('the TDS endpoint refuses logins while the environment turns it off, and ac
   const port = app.dataverse.tdsPort;
   assert.ok(Number.isInteger(port) && port > 0);
   assert.equal((await admin('/dataverse/environment', { method: 'PATCH', body: { tdsEnabled: false } })).status, 200);
-  const refused = await tdsLogin(port, ca);
+  const { secret } = await createApplication(admin);
+  const token = (await clientCredentials(app.dataverse, secret)).body.access_token;
+  const { client, reply } = await tdsLogin(port, token, ca, 'tds-server-test');
+  t.after(() => client.close());
+  assert.notEqual(reply[0], ERROR_TOKEN, 'the login succeeds');
+  const refused = await tdsQuery(client, 'SELECT 1 AS a');
   assert.equal(refused[0], ERROR_TOKEN);
   assert.ok(refused.indexOf(TDS_DISABLED) > 0, 'the refusal names the disabled endpoint');
 
   assert.equal((await admin('/dataverse/environment', { method: 'PATCH', body: { tdsEnabled: true } })).status, 200);
-  const answered = await tdsLogin(port, ca);
-  assert.equal(answered[0], ERROR_TOKEN);
-  assert.equal(answered.indexOf(TDS_DISABLED), -1, 'an enabled endpoint no longer refuses for being disabled');
+  const answered = await tdsQuery(client, 'SELECT 1 AS a');
+  assert.notEqual(answered[0], ERROR_TOKEN, 'the open connection answers again');
 });
 
 test('a requests-per-300-seconds limit set in the environment answers the next Web API request with 429, and null lifts it', async (t) => {

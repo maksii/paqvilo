@@ -1,15 +1,17 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
-import { normalizePortalPath, portalField, pageTemplateKind, effectiveSnippetRecords } from './importer.mjs';
+import { normalizePortalPath, portalField, pageTemplateKind } from './importer.mjs';
+import { pageSnippetRecords } from './page-snippets.mjs';
 import { stripLiquidLiteralBlocks, scanLiquidTokens, findWebTemplate } from './liquid-source.mjs';
 import { pageRuleMatcher } from './page-access.mjs';
-import { localizedPortalPage } from './portal-languages.mjs';
+import { localizedPortalPage, localizedSnippet } from './portal-languages.mjs';
 import { tagAttributes } from './liquid-engine.mjs';
 import { runtimeTemplateFallback } from './liquid.mjs';
 import { rewritePageLayout } from './platform-manifest.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { authRoute } from './auth-session.mjs';
+import { overrideLookup } from './portal-overrides.mjs';
 import {
   deniedPageRoute,
   languageRoute,
@@ -1376,7 +1378,15 @@ function unmatchedRoute(route, key, unmatched, pages, exported) {
     };
   if (unmatched.kind === 'render')
     return { ...route, kind: 'not-found', path: key, page: unmatched.page, status: unmatched.status };
-  return { ...route, kind: 'unmapped', path: key, page: null, status: unmatched.status };
+  return {
+    ...route,
+    kind: 'unmapped',
+    path: key,
+    page: null,
+    status: unmatched.status,
+    // A redirect that names only a site marker answers 500 (siteMarkerRedirect).
+    ...(unmatched.finding ? { reason: unmatched.finding.message } : {}),
+  };
 }
 
 /** Moves `url` to the path inside its language prefix and records the language on `route`. */
@@ -1611,8 +1621,8 @@ function walkOtherRoute(route, pageRoute, context) {
       ...recordDescriptor(file.metadata, 'web-file', file.name, 'filecontent'),
       id: file.id,
       url: file.url,
-      sourceFile: file.file ?? file.metadata?._file ?? null,
-      file: file.file ?? file.metadata?._file ?? null,
+      sourceFile: file.file ?? file.contentSource ?? file.metadata?._file ?? null,
+      file: file.file ?? file.contentSource ?? file.metadata?._file ?? null,
     };
     components.push(descriptor);
     dependencies.push(descriptor);
@@ -1634,7 +1644,11 @@ function walkOtherRoute(route, pageRoute, context) {
       dependencies.push(descriptor);
     }
   } else if (route.kind === 'unmapped')
-    unresolved.push({ kind: 'page', expression: route.path, reason: 'No imported page matches this route.' });
+    unresolved.push({
+      kind: 'page',
+      expression: route.path,
+      reason: route.reason ?? 'No imported page matches this route.',
+    });
 }
 
 /** Resolves the forms and lists the walked sources name, including those their own JavaScript names, until none is new. */
@@ -1707,11 +1721,7 @@ function resolveRouteResources(portal, rawRoute, { solutionMetadata = {}, langua
       Object.values(portal.templates ?? {}).filter((item) => item && typeof item === 'object'),
       (item) => id(item.id),
     ),
-    snippetRecords: effectiveSnippetRecords(
-      portal.records ?? [],
-      siteLanguageId,
-      field(portal.website ?? {}, 'defaultlanguage'),
-    ),
+    snippetRecords: pageSnippetRecords(portal, siteLanguageId),
     references: { snippets: [], settings: [], forms: [], lists: [], views: [], tables: new Map() },
     seen: new Map(),
     formTags: [],
@@ -2079,19 +2089,14 @@ function applyColumnInspection(report, solutionMetadata) {
   }
 }
 
-function localizedSnippet(portal, name, languageId) {
-  const translations = languageId ? portal.snippetTranslations?.[languageId] : null;
-  if (Object.hasOwn(translations ?? {}, name)) return translations[name];
-  return Object.hasOwn(portal.snippets ?? {}, name) ? portal.snippets[name] : undefined;
-}
-
 function applySnippetInspection(report, portal, sourcePortal, overrides, languageId) {
+  const stored = overrideLookup(overrides.snippets);
   for (const snippet of report.snippets) {
     const name = snippet.name;
     const value = localizedSnippet(portal, name, languageId);
     snippet.value = preview(value);
     snippet.sourceValue = preview(localizedSnippet(sourcePortal, name, languageId));
-    snippet.overridden = Object.hasOwn(overrides.snippets ?? {}, name);
+    snippet.overridden = stored(name) !== undefined;
     snippet.deleted = value === undefined;
   }
 }
@@ -2099,13 +2104,14 @@ function applySnippetInspection(report, portal, sourcePortal, overrides, languag
 function applySettingInspection(report, portal, sourcePortal, overrides) {
   // A setting bound to a Secret environment variable is classified by name: inspection never prints the bound value.
   const secretNames = new Set(portal.secretSettingNames ?? []);
+  const stored = overrideLookup(overrides.settings);
   for (const setting of report.siteSettings) {
     const name = setting.name;
     const secret = secretNames.has(name);
     setting.value = secret ? '[secret]' : preview(portal.settings?.[name], 400);
     setting.sourceValue = secret ? '[secret]' : preview(sourcePortal.settings?.[name], 400);
     if (secret) setting.secret = true;
-    setting.overridden = Object.hasOwn(overrides.settings ?? {}, name);
+    setting.overridden = stored(name) !== undefined;
     setting.deleted = !Object.hasOwn(portal.settings ?? {}, name);
   }
 }

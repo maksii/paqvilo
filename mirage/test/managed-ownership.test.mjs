@@ -3,10 +3,19 @@
 // @test-kind contract: Paqvilo's own managed-layer ownership model; no recorded platform capture backs these assertions
 import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { label, stringColumn as column, tableBody, startAdminApi } from './support/web-api.mjs';
 import { readSolutionZip } from '../lib/solution-schema.mjs';
 import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
+
+// ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
+// ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).
+const importFlags = () => ({
+  OverwriteUnmanagedCustomizations: false,
+  PublishWorkflows: false,
+  ImportJobId: randomUUID(),
+});
 
 async function server(owner) {
   const store = await new DataStore({ state: emptyState() }).init();
@@ -81,7 +90,8 @@ before(async () => {
 async function managedImport(t) {
   const dst = await server(t);
   assert.equal(
-    (await dst.request('POST', '/ImportSolution', { CustomizationFile: zip.toString('base64') })).status,
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: zip.toString('base64') }))
+      .status,
     204,
   );
   const idOf = async (name) =>
@@ -190,7 +200,8 @@ test('a managed table that is not customizable refuses PUT with 0x80047008', asy
   );
   const dst = await server(t);
   assert.equal(
-    (await dst.request('POST', '/ImportSolution', { CustomizationFile: locked.toString('base64') })).status,
+    (await dst.request('POST', '/ImportSolution', { ...importFlags(), CustomizationFile: locked.toString('base64') }))
+      .status,
     204,
   );
   const put = await dst.request('PUT', "/EntityDefinitions(LogicalName='fx_widget')", tableBody('fx_widget'));

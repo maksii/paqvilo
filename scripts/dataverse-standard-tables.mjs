@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Builds mirage/lib/dataverse-standard-tables.json from the Microsoft Learn Dataverse table
 // reference (MicrosoftDocs/powerapps-docs at a pinned commit). Facts only: names, types, option
-// labels, ownership and relationships. Description prose is never read. Maintainer-run: main()
-// fetches the pages into an ignored cache; the parser and builder are pure and tests never fetch.
+// labels, ownership and relationships. Description prose is never read. That repository is no longer public: main() fetches
+// the pages of the commit from the Software Heritage archive into an ignored cache. Maintainer-run; the parser and builder
+// are pure and tests never fetch.
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_COMMIT = 'c3a8c43bfabbbbf1b6dd018fbb37bce6f6b7cd59';
@@ -15,6 +16,7 @@ export const EXCLUDED_PREFIXES = ['adx_', 'msa_', 'msdyn_', 'mspp_', 'msdynce_',
 const REPO = 'MicrosoftDocs/powerapps-docs';
 const PAGE_DIR = 'powerapps-docs/developer/data-platform/reference/entities/';
 const LEARN_URL = 'https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/';
+const ARCHIVE_URL = 'https://archive.softwareheritage.org/api/1/';
 const LCID = '1033';
 
 export const TABLES = [
@@ -424,7 +426,7 @@ const LOCAL_CHOICES = new Set(
   reportentity_managedtype rollupfield_isstatefromparent socialinsightsconfiguration_enabled
   socialinsightsconfiguration_termsaccepted sourcecontrolbranchbonfiguration_statuscode systemuser_deletestate
   systemuser_isuserlicensed systemuser_isusersynced team_type theme_defaultstatus workflow_throttlingbehaviortype
-  workqueue_queuetype`.split(/s+/),
+  workqueue_queuetype`.split(/\s+/),
 );
 
 function addAttributeOptionSet(attr, logical, name, type, column, optionSets, complain) {
@@ -753,6 +755,19 @@ export function buildStandardFile(pages, { commit = DEFAULT_COMMIT, prefixedTabl
   return { file, problems, stats };
 }
 
+// The repository is no longer public. The archive holds its commits unchanged and answers 120 requests an hour, fewer than
+// there are pages: a load stops at the limit, and the next one goes on from the cache.
+async function fetchArchived(fetchFn, resource, name) {
+  const response = await fetchFn(`${ARCHIVE_URL}${resource}`, { redirect: 'error' });
+  if (response.status === 429) {
+    const reset = Number(response.headers.get('x-ratelimit-reset'));
+    const after = reset ? ` after ${new Date(reset * 1000).toISOString()}` : ' in an hour';
+    throw new Error(`The archive's hourly request limit is reached at ${name}. Run the command again${after}.`);
+  }
+  if (!response.ok) throw new Error(`Fetch failed for ${name}: HTTP ${response.status}`);
+  return response;
+}
+
 // Reads each page from the commit's cache directory, fetching only the missing ones.
 export async function loadPages(commit, { cacheRoot = CACHE_ROOT, fetchFn = fetch, tables = TABLES } = {}) {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('Reference cache requires a full commit SHA.');
@@ -760,32 +775,37 @@ export async function loadPages(commit, { cacheRoot = CACHE_ROOT, fetchFn = fetc
     throw new Error('Reference table names must be logical identifiers.');
   const dir = path.join(cacheRoot, commit);
   fs.mkdirSync(dir, { recursive: true });
-  const pages = {};
-  for (const name of tables) {
-    const file = path.join(dir, `${name}.md`);
-    if (!fs.existsSync(file)) {
-      const url = `https://raw.githubusercontent.com/${REPO}/${commit}/${PAGE_DIR}${name}.md`;
-      const response = await fetchFn(url, { redirect: 'error' });
-      if (!response.ok) throw new Error(`Fetch failed for ${name}: HTTP ${response.status}`);
-      const temp = `${file}.${randomUUID()}.tmp`;
+  const fileOf = (name) => path.join(dir, `${name}.md`);
+  const missing = tables.filter((name) => !fs.existsSync(fileOf(name)));
+  if (missing.length) {
+    const listing = await fetchArchived(fetchFn, `revision/${commit}/directory/${PAGE_DIR}`, 'the page list');
+    const sha256 = new Map((await listing.json()).content.map((entry) => [entry.name, entry.checksums?.sha256]));
+    for (const name of missing) {
+      const expected = sha256.get(`${name}.md`);
+      if (!/^[0-9a-f]{64}$/.test(expected)) throw new Error(`The commit has no page for ${name}.`);
+      const response = await fetchArchived(fetchFn, `content/sha256:${expected}/raw/`, name);
+      const page = Buffer.from(await response.arrayBuffer());
+      if (createHash('sha256').update(page).digest('hex') !== expected)
+        throw new Error(`The page for ${name} is not the one the commit has.`);
+      const temp = `${fileOf(name)}.${randomUUID()}.tmp`;
       try {
-        // Intentional non-executable Markdown cache from a fixed public repository
+        // Intentional non-executable Markdown cache from a fixed public archive
         // at a validated immutable commit; neither remote data nor names choose an
         // executable path. The parser extracts declarative table facts only.
-        fs.writeFileSync(temp, await response.text(), { flag: 'wx', mode: 0o600 });
-        fs.renameSync(temp, file);
+        fs.writeFileSync(temp, page, { flag: 'wx', mode: 0o600 });
+        fs.renameSync(temp, fileOf(name));
       } finally {
         fs.rmSync(temp, { force: true });
       }
     }
-    pages[name] = fs.readFileSync(file, 'utf8');
   }
-  return pages;
+  return Object.fromEntries(tables.map((name) => [name, fs.readFileSync(fileOf(name), 'utf8')]));
 }
 
 export const USAGE = `Usage: node scripts/dataverse-standard-tables.mjs [--check] [--commit SHA] [--out FILE] [--allow TABLE,...]
 Builds mirage/lib/dataverse-standard-tables.json from the Microsoft Learn table reference at a pinned commit.
   --check   compare --out with the regenerated file; exit 1 when it differs, write nothing
+The pages come from the Software Heritage archive, 120 requests an hour: run the command again when it stops at the limit.
   --commit  full commit SHA of MicrosoftDocs/powerapps-docs to read (default ${DEFAULT_COMMIT})
   --out     file to write (default mirage/lib/dataverse-standard-tables.json)
   --allow   tables whose parser problems do not block the file
@@ -819,6 +839,9 @@ function parseArgs(argv) {
   return options;
 }
 
+/** Whether the text of a checked-in file holds the generated data. The commit hook lays the file out in its own way. */
+export const sameFile = (text, file) => text !== '' && JSON.stringify(JSON.parse(text)) === JSON.stringify(file);
+
 export async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   if (options.help) {
@@ -840,11 +863,11 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify(stats));
   if (options.check) {
     const current = fs.existsSync(options.out) ? fs.readFileSync(options.out, 'utf8') : '';
-    if (current !== text) {
+    if (!sameFile(current, file)) {
       console.error(`${options.out} differs from the regenerated file.`);
       return 1;
     }
-    console.log(`${options.out} matches the generator output (${text.length} bytes).`);
+    console.log(`${options.out} matches the generator output.`);
     return 0;
   }
   fs.writeFileSync(options.out, text);

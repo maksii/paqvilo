@@ -441,7 +441,8 @@ test('actual model-driven CLI reports unsuccessful cleanup while preserving its 
     await closed;
     if (blocker) await fs.rmdir(blocker.file);
   });
-  await setup.applied;
+  const ended = await Promise.race([setup.applied, closed.then((code) => ({ code }))]);
+  assert.equal(ended, undefined, `the session ended with ${ended?.code} before its overlay applied:\n${output}`);
   blocker = await setup.blockDiscovery();
   assert.equal(blocker.discovery.pid, child.pid);
   // Stop this exact CLI through its own agent API once the fault is installed, not at an elapsed session timeout.
@@ -508,7 +509,9 @@ test('model-driven navigation and real filesystem cleanup failures both survive 
     () => null,
     (cause) => cause,
   );
-  await setup.requested;
+  // A run that ends before the document request reports its own failure; it must not leave this wait open.
+  const early = await Promise.race([setup.requested, settled.then((cause) => ({ cause }))]);
+  assert.equal(early, undefined, inspect(early?.cause, { depth: 4 }));
   blocker = await setup.blockDiscovery();
   setup.releaseDocument();
   const failure = await settled;

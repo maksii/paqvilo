@@ -365,3 +365,102 @@ test('the table of an identified basic form has one certainty for every control 
   assert.equal(await table('#caption'), 'exact', 'the rendered layout names the table');
   assert.equal(await table('#InsertButton'), 'exact', 'the identified basic form fixes its table');
 });
+
+// @test-kind contract: a quick-view frame's data-entityname names the framed form's table on both targets, so on a local page it is not a second table of the form the frame stands in; any other element's still is
+test("a quick-view frame's table attribute names the framed table, not a conflict with the form it stands in", async (t) => {
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await browser.newPage();
+  const layout = `<span data-form-layout='{"Id":"wizard-q","EntityName":"sample_entry"}'></span>`;
+  await page.route('http://127.0.0.1:11890/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body:
+        '<div id="WebFormControl_wizardq"><div id="WebFormPanel"><div id="EntityFormView">' +
+        layout +
+        '<table class="section"><tbody><tr><td class="cell crmquickform-cell"><div class="control">' +
+        '<iframe src="about:blank" id="contactCard" class="quickform" data-path="/_portal/quickform/x" data-controlid="contactCard" data-formname="Entry form" data-lookup-element="sample_contactid" data-entityname="sample_contact"></iframe>' +
+        '</div></td></tr><tr><td class="cell"><div id="lookalike" class="quickform" data-entityname="sample_contact"></div></td></tr></tbody></table>' +
+        '</div></div></div>',
+    }),
+  );
+  await page.goto('http://127.0.0.1:11890/');
+  const scope = { documentId: 'quick-document', frameId: 'top', uiEpoch: 1, sourceRevision: 'quick-source' };
+  const forms = [
+    { id: 'wizard-q', kind: 'advanced-form', entity: 'sample_entry', configuredEntities: ['sample_entry'] },
+  ];
+  const read = new Function(
+    'data',
+    `return (${observePortalNode.toString()})(document.querySelector(data.selector),data.options);`,
+  );
+  const options = { scope, bindings: { forms, columns: [], mirage: true }, sourceRefs: [] };
+  const conflicted = (packet) => packet.facts.some((fact) => fact.kind === 'binding-conflict');
+  const frame = await page.evaluate(read, { selector: '#contactCard', options });
+  assert.equal(conflicted(frame), false, "the frame's own table is the framed quick view's, not a second table");
+  assert.ok(
+    resolveInspectionEvidence({ ...frame, mode: 'local', node: { connected: true } }).enclosing.some(
+      (row) => row.component?.key === 'advanced-form:wizard-q',
+    ),
+    'the frame stands in its multistep form',
+  );
+  const tables = (packet) => packet.facts.filter((fact) => fact.binding?.kind === 'table').map((f) => f.binding.key);
+  assert.deepEqual(tables(frame), ['table:sample_entry'], 'the frame stands in the table of its form');
+  const lookalike = await page.evaluate(read, { selector: '#lookalike', options });
+  assert.equal(
+    conflicted(lookalike),
+    true,
+    "any other element's different data-entityname inside the form is still a second table on a local page",
+  );
+});
+
+// @test-kind contract: a date column's picker parts that the platform's script builds in the browser (the description input, the label pointing at it) name the column through the column's own input in the same cell, on a local page as on a live one
+test('a date picker part built in the browser is its column on both targets', async (t) => {
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await browser.newPage();
+  const empty = '00000000-0000-0000-0000-000000000000';
+  await page.route('http://127.0.0.1:11891/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body:
+        '<div id="EntityFormControl_formd"><div id="EntityFormControl_formd_EntityFormView">' +
+        `<span data-form-layout='{"Id":"${empty}","EntityName":"sample_entry"}'></span>` +
+        '<table class="section"><tbody><tr><td class="clearfix cell"><div>' +
+        '<div class="info"><label id="sample_date_label" for="sample_date_datepicker_description" class="field-label">Date</label></div>' +
+        '<div class="control"><input id="sample_date" type="hidden" class="datetime" data-attribute="sample_date">' +
+        '<div class="datetimepicker"><input id="sample_date_datepicker_description" class="form-control"></div>' +
+        '<input id="sample_other_datepicker_description" class="form-control"></div>' +
+        '</div></td></tr></tbody></table></div></div>',
+    }),
+  );
+  await page.goto('http://127.0.0.1:11891/');
+  const scope = { documentId: 'date-document', frameId: 'top', uiEpoch: 1, sourceRevision: 'date-source' };
+  const read = new Function(
+    'data',
+    `return (${observePortalNode.toString()})(document.querySelector(data.selector),data.options);`,
+  );
+  const bindings = {
+    forms: [{ id: 'formd', kind: 'basic-form', entity: 'sample_entry', name: 'Invented date form' }],
+    columns: [
+      { name: 'sample_date', entity: 'sample_entry' },
+      { name: 'sample_other', entity: 'sample_entry' },
+    ],
+  };
+  const owner = async (selector, mirage) => {
+    const packet = await page.evaluate(read, {
+      selector,
+      options: { scope, bindings: { ...bindings, mirage }, sourceRefs: [] },
+    });
+    const result = resolveInspectionEvidence({ ...packet, mode: mirage ? 'local' : 'live', node: { connected: true } });
+    return [result.owner.status, result.owner.component?.key ?? null];
+  };
+  for (const mirage of [false, true]) {
+    assert.deepEqual(
+      await owner('#sample_date_datepicker_description', mirage),
+      ['exact', 'column:sample_entry:sample_date'],
+      `description input, mirage=${mirage}`,
+    );
+    // A part whose column's own input is not in the cell names no column.
+    assert.notEqual((await owner('#sample_other_datepicker_description', mirage))[0], 'exact', `mirage=${mirage}`);
+  }
+});

@@ -70,7 +70,10 @@ export function localRouter(root, routes) {
 }
 
 /** Starts the API. `file` persists the store; `state` seeds it (ignored when the file exists). */
-export async function routingApi(t, { storage = true, routes, root, file, state, before = () => {} } = {}) {
+export async function routingApi(
+  t,
+  { storage = true, routes, root, file, state, persistence, before = () => {}, roles = ['System Administrator'] } = {},
+) {
   root ??= await tempRoot(t);
   let provider, server, closing;
   const close = () =>
@@ -100,7 +103,7 @@ export async function routingApi(t, { storage = true, routes, root, file, state,
   provider = local.provider;
   const router = local.router;
   const diagnostics = [];
-  const store = await new DataStore({ file: file ?? null, state: state ?? widgetState() }).init();
+  const store = await new DataStore({ file: file ?? null, state: state ?? widgetState(), persistence }).init();
   await before(store);
   const settings = dataverseSettings({
     enabled: true,
@@ -109,7 +112,7 @@ export async function routingApi(t, { storage = true, routes, root, file, state,
         appId: APP_ID,
         displayName: 'Invented storage app',
         secretEnvironmentVariable: SECRET_VAR,
-        roles: ['System Administrator'],
+        roles,
       },
     ],
   });

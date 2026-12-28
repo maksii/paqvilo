@@ -6,6 +6,8 @@ import { createFormClientRuntime, evaluateRibbonRules, pageRequest, webResourceP
 import { renderPcfDataset } from './pcf-runtime.mjs';
 import { createModelDrivenProvenanceRegistry, modelDrivenKey, modelDrivenControlKey } from './provenance-registry.mjs';
 import { createGestureTrace } from '../trace-gesture.js';
+import { clientDate, isCalendarDate, isDateOnlyFormat } from '../date-only-format.mjs';
+import { dateText } from './date-control.mjs';
 
 const totalLabel = (result) => `${result.total}${result.totalLimitExceeded ? '+' : ''}`;
 
@@ -77,6 +79,8 @@ function pageTraceHeaders() {
     spanId: $('meta[name="mirage-trace-parent"]')?.content,
   });
 }
+// Keys whose last write failed: their value lives in this page only.
+const unstored = new Set();
 const storage = {
   get(key, fallback) {
     try {
@@ -88,9 +92,16 @@ const storage = {
   set(key, value) {
     try {
       localStorage.setItem('mirage.apps.' + key, JSON.stringify(value));
+      unstored.delete(key);
     } catch {
-      /* Session remains usable when browser storage is unavailable. */
+      unstored.add(key); // Session remains usable when browser storage is unavailable.
     }
+  },
+  /** Another tab may have saved since this page read `current`: apply the one change to the stored value. */
+  change(key, current, apply) {
+    const value = apply(unstored.has(key) ? current : storage.get(key, current));
+    storage.set(key, value);
+    return value;
   },
 };
 let catalogue,
@@ -113,6 +124,7 @@ let catalogue,
   generation = 0,
   tabObserver,
   commandObserver,
+  commandRevision = 0,
   staffIdentity,
   staffSession,
   staffSessionGeneration = 0,
@@ -603,7 +615,11 @@ function commandUnavailable(command) {
   if (!command.supported) return command.reason ?? 'This exported command is not supported locally.';
   if (catalogue.clientExtensions?.trusted !== true)
     return 'Trust local Solution client extensions in configuration to run this command.';
-  const missing = command.actions?.find(
+  const handlers = [
+    ...command.actions,
+    ...(command.enableRules ?? []).flatMap((rule) => rule.clauses.filter((clause) => clause.type === 'CustomRule')),
+  ];
+  const missing = handlers.find(
     (action) =>
       !catalogue.clientExtensions.resources?.some(
         (resource) =>
@@ -664,7 +680,8 @@ async function runButton(element, action) {
     await run(action);
   } finally {
     element.removeAttribute('aria-busy');
-    if (element.isConnected) element.disabled = wasDisabled;
+    // Solution actions own their state after a rule refresh, including a still pending evaluation.
+    if (element.isConnected && !element.dataset.solutionCommand) element.disabled = wasDisabled;
   }
 }
 async function run(action) {
@@ -1100,8 +1117,9 @@ async function navigate(
   await loadRoute({ reload });
 }
 function remember(entry) {
-  recent = [entry, ...recent.filter((item) => item.url !== entry.url)].slice(0, 12);
-  storage.set('recent', recent);
+  recent = storage.change('recent', recent, (stored) =>
+    [entry, ...stored.filter((item) => item.url !== entry.url)].slice(0, 12),
+  );
   renderNavigation();
 }
 function renderNavigation() {
@@ -1240,7 +1258,7 @@ function renderAreaPicker() {
     $('#sidebar').append(footer);
   }
 }
-function renderCommands(mode) {
+function renderCommands(mode, { loading = false } = {}) {
   commandObserver?.disconnect();
   const commands = $('#commands');
   commands.replaceChildren();
@@ -1270,9 +1288,10 @@ function renderCommands(mode) {
     }),
   );
   appendSolutionCommands(mode, commands, firstFormAction);
+  if (!loading) void refreshCommandRules(mode);
   commandObserver = new ResizeObserver(() => fitCommands(commands));
   commandObserver.observe(commands);
-  fitCommands(commands);
+  if (loading) fitCommands(commands);
   for (const [index, entry] of [...commands.querySelectorAll('button')].entries())
     if (!entry.dataset.solutionCommand)
       bindModel(entry, modelBinding('platform-command', `${mode}:${index}`, { sourceKind: 'platform' }));
@@ -1402,10 +1421,11 @@ function showRecordCommands() {
       isPinned ? 'Unpin' : 'Pin',
       () => {
         const url = location.pathname + location.search;
-        pinned = isPinned
-          ? pinned.filter((item) => item.url !== url)
-          : [...pinned, { url, label: record?.[table.nameColumn] ?? table.singular, app: app.uniqueName }];
-        storage.set('pinned', pinned);
+        const entry = { url, label: record?.[table.nameColumn] ?? table.singular, app: app.uniqueName };
+        pinned = storage.change('pinned', pinned, (stored) => [
+          ...stored.filter((item) => item.url !== url),
+          ...(isPinned ? [] : [entry]),
+        ]);
         closeDialog();
         renderNavigation();
       },
@@ -1466,31 +1486,22 @@ function selectedDeleteTitle() {
 function appendSolutionCommands(mode, commands, firstFormAction) {
   for (const command of table?.commands ?? []) {
     if (!command.locations?.includes(mode)) continue;
-    const context = {
-      mode,
-      entity: table.entity,
-      selection: [...selected],
-      formType: mode === 'form' ? loadedFormType : undefined,
-      existing: Boolean(record?.[table.idColumn]),
-      read: (name) => record?.[name],
-    };
-    if (command.supported && !evaluateRibbonRules(command.displayRules, context)) continue;
-    const unavailable = commandUnavailable(command),
-      disabled = Boolean(unavailable) || !evaluateRibbonRules(command.enableRules, context);
     const entry = button(
       command.label,
       async () => {
+        const runtime = clientRuntime;
+        const revision = commandRevision;
         await clientReady;
-        const runtime = (clientRuntime ??= createShellClient({ clientEvents: [], tabs: [] }));
-        await runtime.command(command, [...selected]);
-        renderCommands(mode);
+        if (!entry.isConnected || runtime !== clientRuntime || revision !== commandRevision) return;
+        try {
+          await runtime.command(command, mode === 'grid' ? [...selected] : []);
+        } finally {
+          // A command may already have called refreshRibbon, reloaded the page or navigated away.
+          if (entry.isConnected && runtime === clientRuntime && revision === commandRevision)
+            void refreshCommandRules(mode);
+        }
       },
-      {
-        disabled,
-        title: disabled
-          ? (unavailable ?? 'The exported enable rule is not satisfied.')
-          : 'Exported Solution command · local data only',
-      },
+      { disabled: true },
     );
     entry.dataset.solutionCommand = command.id;
     bindModel(
@@ -1512,7 +1523,7 @@ function fitCommands(commands) {
   if (!more || !share) return;
   for (const node of children) {
     if (/* NOSONAR: hasAttribute ignores inherited dataset properties */ node.hasAttribute('data-command-overflow')) {
-      node.hidden = false;
+      node.hidden = node.dataset.ruleHidden !== undefined;
       node.removeAttribute('data-command-overflow'); // NOSONAR: preserve DOM attribute operations
     }
   }
@@ -1524,7 +1535,7 @@ function fitCommands(commands) {
       innerWidth <= 650 ? 0 : commands.clientWidth - 14 - [...pinned].reduce((sum, node) => sum + width(node), 0),
     overflow = false;
   for (const node of children) {
-    if (pinned.has(node)) continue;
+    if (pinned.has(node) || node.hidden) continue;
     const needed = width(node);
     overflow ||= needed > remaining;
     if (overflow) {
@@ -1542,27 +1553,84 @@ function setOverflowMenuState(more, commands) {
   if (overflowing) more.removeAttribute('title');
   else more.title = 'No additional commands';
 }
-function refreshCommandRules(mode) {
+function commandState(node, enabled, reason) {
+  node.disabled = !enabled;
+  node.title = enabled
+    ? 'Exported Solution command · local data only'
+    : (reason ?? 'The exported enable rule is not satisfied.');
+}
+
+function customCommandResult(node, enabled, reason, hidden) {
+  if (!node.isConnected) return;
+  commandState(node, enabled, reason);
+  // The command bar hides false results. Keep evaluation errors visible with a diagnostic.
+  if (hidden) {
+    node.toggleAttribute('data-rule-hidden', true);
+    node.hidden = true;
+    fitCommands(node.parentElement);
+  }
+}
+
+function refreshCommandRules(mode, { preserve = false } = {}) {
+  const commands = $('#commands');
   const context = {
     mode,
     entity: table.entity,
-    selection: [...selected],
+    selection: mode === 'grid' ? [...selected] : [],
     formType: mode === 'form' ? loadedFormType : undefined,
     existing: Boolean(record?.[table.idColumn]),
     read: (name) => record?.[name],
   };
-  for (const node of document.querySelectorAll('[data-solution-command]')) {
-    const command = table.commands?.find((command) => command.id === node.dataset.solutionCommand);
+  const entries = [];
+  const definitions = new Map(table.commands?.map((command) => [command.id, command]));
+  for (const node of commands.querySelectorAll('[data-solution-command]')) {
+    const command = definitions.get(node.dataset.solutionCommand);
     if (!command) continue;
-    node.hidden = command.supported && !evaluateRibbonRules(command.displayRules, context);
-    node.disabled = Boolean(commandUnavailable(command)) || !evaluateRibbonRules(command.enableRules, context);
+    const hidden = command.supported && !evaluateRibbonRules(command.displayRules, context);
+    const unavailable = commandUnavailable(command);
+    const clauses = [];
+    const eligible = !hidden && !unavailable && evaluateRibbonRules(command.enableRules, context, clauses);
+    if (eligible && clauses.length) {
+      entries.push({
+        key: node,
+        clauses,
+        begin: () => {
+          node.toggleAttribute('data-rule-hidden', false);
+          node.hidden = false;
+          commandState(node, false, 'Checking the exported enable rule…');
+        },
+        update: (enabled, reason, hide) => customCommandResult(node, enabled, reason, hide),
+      });
+    } else {
+      node.toggleAttribute('data-rule-hidden', hidden);
+      node.hidden = hidden;
+      commandState(node, eligible, unavailable);
+    }
   }
+  if (!preserve) commandRevision++;
+  const started = clientRuntime?.evaluateRibbon(entries, context.selection, { preserve });
+  fitCommands(commands);
+  return started;
 }
 const preferenceKey = () => `view.${app.uniqueName}.${table.entity}.${query.view}`;
-function savePreferences() {
-  storage.set(preferenceKey(), { columns: query.columns, filters: query.filters, widths: query.widths });
+/** Another tab may have changed another choice of this view, so a change replaces only its own part of what is stored. */
+function savePreferences(change) {
+  const { columns, filters, widths } = query;
+  storage.change(preferenceKey(), { columns, filters, widths }, change);
 }
+/** A User Local column shown as a date whose day the form reads in the browser's zone: the lists show that same day, while the
+ * server, which knows no browser, formats the day of UTC. */
+const browserDay = (value, field) =>
+  field?.type === 'date' &&
+  field.dateTimeBehavior === 'UserLocal' &&
+  isDateOnlyFormat(field.format) &&
+  typeof value === 'string' &&
+  !catalogue.formatting;
 function display(value, field, row, name) {
+  if (browserDay(value, field)) {
+    const date = clientDate(value, field);
+    if (Number.isFinite(date.getTime())) return dateText(date);
+  }
   const formatted = row?.[name + '@OData.Community.Display.V1.FormattedValue'];
   if (formatted !== undefined) return String(formatted);
   if (value == null) return '';
@@ -1571,8 +1639,9 @@ function display(value, field, row, name) {
     return field.options.find((option) => String(option.value) === String(value))?.label ?? String(value);
   if (field?.type === 'boolean') return value ? 'Yes' : 'No';
   if (field?.type === 'date') {
-    const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleString() : String(value);
+    const date = clientDate(value, field);
+    if (!Number.isFinite(date.getTime())) return String(value);
+    return isDateOnlyFormat(field.format) || isCalendarDate(field) ? date.toLocaleDateString() : date.toLocaleString();
   }
   return String(value);
 }
@@ -1658,13 +1727,14 @@ async function loadGrid() {
   history.replaceState({ ...history.state, grid: gridSnapshot() }, '', location.href);
   const token = ++generation;
   selected = new Set();
-  renderCommands('grid');
+  renderCommands('grid', { loading: true });
   contentLoading('Loading records…');
   try {
     const result = await api(tablePath() + '?query=' + encodeURIComponent(JSON.stringify(query)));
     if (token !== generation) return;
     current = result;
-    renderCommands('grid');
+    // Grid rules need their own Xrm context and a populated page before their first evaluation.
+    clientRuntime ??= createShellClient({ clientEvents: [], tabs: [] });
     renderGrid();
     contentLoaded();
     return true;
@@ -1806,7 +1876,7 @@ function appendGridFilterSummary(content) {
     button('Clear filters', () => {
       query.filters = [];
       query.page = 1;
-      savePreferences();
+      savePreferences((stored) => ({ ...stored, filters: query.filters }));
       return loadGrid();
     }),
   );
@@ -1978,6 +2048,7 @@ function enableInfiniteGrid(scroll, footer, all, count, renderRows) {
         more: result.more && result.rows.length > 0,
       };
       renderRows();
+      void refreshCommandRules('grid');
       all.checked = selected.size === current.rows.length;
       all.indeterminate = selected.size > 0 && !all.checked;
       count.textContent = current.total >= 0 ? `Rows: ${totalLabel(current)}` : `Rows loaded: ${current.rows.length}`;
@@ -2218,7 +2289,11 @@ function editColumns() {
         query.columns = chosen;
         if (resetWidths) query.widths = undefined;
         query.page = 1;
-        savePreferences();
+        savePreferences(({ widths, ...stored }) => ({
+          ...stored,
+          columns: chosen,
+          widths: resetWidths ? undefined : widths,
+        }));
         closeDialog();
         await loadGrid();
       },
@@ -2270,7 +2345,7 @@ function columnMenu(trigger, name) {
       else if (value === 'right') {
         query.columns = [...current.columns];
         [query.columns[index], query.columns[index + 1]] = [query.columns[index + 1], query.columns[index]];
-        savePreferences();
+        savePreferences((stored) => ({ ...stored, columns: query.columns }));
         await loadGrid();
       } else if (value === 'width') {
         const body = document.createElement('label');
@@ -2288,8 +2363,9 @@ function columnMenu(trigger, name) {
             'Apply',
             async () => {
               if (!input.reportValidity()) return;
-              query.widths = { ...query.widths, [name]: Number(input.value) };
-              savePreferences();
+              const width = { [name]: Number(input.value) };
+              query.widths = { ...query.widths, ...width };
+              savePreferences((stored) => ({ ...stored, widths: { ...stored.widths, ...width } }));
               closeDialog();
               await loadGrid();
             },
@@ -2522,7 +2598,7 @@ function editFilters(initialField) {
         if (valueControls.some((control) => !(control.primary ?? control.element).reportValidity())) return;
         query.filters = filters;
         query.page = 1;
-        savePreferences();
+        savePreferences((stored) => ({ ...stored, filters }));
         closeDialog();
         await loadGrid();
       },
@@ -2785,14 +2861,19 @@ async function renderRecord({ loaded = false, loadState = 1 } = {}) {
   if (catalogue.clientExtensions?.trusted === true)
     clientReady = ready
       .then(() => (initializing ? runtime.prepare() : undefined))
-      .then(() => runsOnLoad && runtime.dispatch('onload', undefined, loadState, { formHandlers: initializing }));
+      .then(() => runtime === clientRuntime && renderGeneration === generation && refreshCommandRules('form'))
+      .then(() => {
+        if (runsOnLoad && runtime === clientRuntime && renderGeneration === generation)
+          return runtime.dispatch('onload', undefined, loadState, { formHandlers: initializing });
+      });
   else await ready;
   await clientReady;
   if (runtime !== clientRuntime || renderGeneration !== generation) return;
   dropRemovedControlState(selectedForm);
   for (const [name, states] of clientControlState)
     for (const [key, value] of states) applyControlState(name, key, value);
-  renderCommands('form');
+  // OnLoad may have changed a field. Recheck built-in conditions without launching custom handlers twice.
+  await refreshCommandRules('form', { preserve: true });
 }
 
 function renderRecordStatus() {
@@ -2826,7 +2907,7 @@ function prepareRecordSurface() {
   content.className = 'record-content';
   const existing = Boolean(record[table.idColumn]);
   document.title = `${existing ? (record[table.nameColumn] ?? table.singular) : 'New ' + table.singular} - ${app.name} · Mirage`;
-  renderCommands('form');
+  renderCommands('form', { loading: true });
   const recordCard = document.createElement('div');
   recordCard.className = 'record-card';
   content.append(recordCard);
@@ -3212,6 +3293,63 @@ const REQUIRED_FIELDS_MESSAGE = 'Please make sure all the field requirements are
 const REQUIRED_FIELDS_NOTIFICATION = 'required-fields';
 let requiredMessageSequence = 0;
 
+const openForm = () => table.forms.find((candidate) => candidate.id === formId);
+
+/** Checks the controls of the open tab and marks those that keep the record from being saved. A required column the user
+ * cannot see (its control, section or tab is hidden) does not: nobody could fill it in. */
+function reportRecordValidity() {
+  const form = $('#record-form');
+  form.inert = false;
+  const tab = openForm()?.tabs.find((candidate) => candidate.id === activeTab);
+  // A section or tab that a script just hid stays on the page until the next frame draws the form again.
+  const leaving = new Set(
+    tab?.sections
+      .filter((section) => !layoutVisible(tab) || !layoutVisible(section, tab))
+      .flatMap((item) => item.fields),
+  );
+  const primaries = controls
+    .filter((entry) => entry.wrapper.hidden || leaving.has(entry.cell))
+    .map((entry) => entry.control.primary ?? entry.control.element)
+    .filter((primary) => primary.required);
+  for (const primary of primaries) primary.required = false;
+  try {
+    const valid = form.reportValidity();
+    if (!valid) markMissingFields(form);
+    return valid;
+  } finally {
+    for (const primary of primaries) primary.required = true;
+  }
+}
+
+const emptyColumn = (value) => value == null || value === '' || (Array.isArray(value) && !value.length);
+
+/** The first other tab the user can open that shows an empty required column in a visible, enabled control. */
+function tabWithMissingColumn() {
+  const missing = (cell) => {
+    const name = cell.sourceControl?.id ?? cell.name,
+      field = table.fields[cell.name];
+    if (!field || !cell.supported || cell.readOnlyText || !emptyColumn(record[cell.name])) return false;
+    const state = clientControlState.get(name);
+    // The platform fills an omitted system-required column of a new row, and a Yes/No column always has a value.
+    const byMetadata =
+      field.required &&
+      field.type !== 'boolean' &&
+      (record[table.idColumn] || String(field.requiredLevel ?? '').toLowerCase() !== 'systemrequired');
+    const required = state?.get('required') ?? (byMetadata ? 'required' : 'none');
+    return (
+      required === 'required' &&
+      !(state?.get('hidden') ?? cell.visible === false) &&
+      !controlDisabled(cell, field, state?.get('disabled'))
+    );
+  };
+  return openForm()?.tabs.find(
+    (tab) =>
+      tab.id !== activeTab &&
+      layoutVisible(tab) &&
+      tab.sections.some((section) => layoutVisible(section, tab) && section.fields.some(missing)),
+  );
+}
+
 /** Names each missing field beside its control, notifies the form and moves focus to the first missing control. */
 function markMissingFields(form) {
   const missing = [...form.querySelectorAll('input,select,textarea')].filter(
@@ -3474,6 +3612,11 @@ function createShellClient(selectedForm) {
       return initialRecord;
     },
     extensions: catalogue.clientExtensions,
+    ribbonGrid: () =>
+      record ? undefined : { rows: current?.rows ?? [], columns: current?.columns, selected, total: current?.total },
+    refreshRibbon: () => {
+      if (runtime === clientRuntime) void refreshCommandRules(record ? 'form' : 'grid');
+    },
     metadata: (entity) => ensureMetadata(entity),
     getFormType: () => loadedFormType,
     staffContext: staffSession?.current?.context,
@@ -3862,6 +4005,7 @@ function renderSubgrid(cell) {
     load,
   });
   panel.append(results, footer);
+  let pageLoaded;
   async function load() {
     const token = ++sequence;
     if (!panel.isConnected || lifetime.signal.aborted) return;
@@ -3911,6 +4055,18 @@ function renderSubgrid(cell) {
         setSort: (value) => (sort = value),
         bindView,
       });
+      if (pageLoaded)
+        void run(async () => {
+          await clientReady;
+          if (token === sequence && panel.isConnected)
+            await pageLoaded({
+              table: target,
+              rows: result.rows,
+              columns: result.columns,
+              total: result.total,
+              selected: selectedRelated,
+            });
+        });
     } catch (error) {
       if (panel.isConnected && token === sequence) {
         bindView('error');
@@ -3924,7 +4080,11 @@ function renderSubgrid(cell) {
       }
     }
   }
-  queueMicrotask(() => run(load));
+  queueMicrotask(() => {
+    if (!cell.dashboard && !lifetime.signal.aborted)
+      pageLoaded = clientRuntime?.bindSubgrid(cell.sourceControl?.id, { refresh: load, signal: lifetime.signal });
+    void run(load);
+  });
   return panel;
 }
 
@@ -4220,15 +4380,17 @@ async function saveRecord(close, mode) {
   }
   if (saveGeneration !== generation) return;
   if (pending || !capability(record?.[table.idColumn] ? 'update' : 'create')) return 'denied';
-  const form = $('#record-form');
-  form.inert = false;
-  if (!form.reportValidity()) {
-    markMissingFields(form);
-    return 'invalid';
-  }
-  form.inert = true;
-  notice('');
+  if (!reportRecordValidity()) return 'invalid';
   captureDraft();
+  const incomplete = tabWithMissingColumn();
+  if (incomplete) {
+    activeTab = incomplete.id;
+    await renderRecord();
+    if (saveGeneration !== generation) return;
+    if (!reportRecordValidity()) return 'invalid';
+  }
+  $('#record-form').inert = true;
+  notice('');
   const existing = Boolean(record[table.idColumn]),
     values = {},
     submitModes = new Map(
@@ -4993,8 +5155,6 @@ function reloadKeepsRuntime(reload) {
     query = { page: 1, pageSize: 50, ...storage.get(`view.${app.uniqueName}.${entity}.${view}`, {}), ...restore, view };
     if (!(await loadGrid())) return;
     remember({ label: table.label, app: app.uniqueName, url: targetUrl(entity, { view }) });
-    // A list page has its own client: the closed form's Xrm.Page never answers here, and getPageContext says entitylist.
-    if (!clientRuntime) clientRuntime = createShellClient({ clientEvents: [], tabs: [] });
   }
 }
 

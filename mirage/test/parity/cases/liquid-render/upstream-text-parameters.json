@@ -1,0 +1,366 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "liquid-render",
+  "suite": "upstream-text-parameters",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "A piece of a split request parameter handed on as the parameter of an include, through cycle and through a capture into conditions that a second capture collects for fetchxml: the value is encoded once where the parameter is assigned and never again. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-text-parameters-a",
+      "sha256": "57de43e5cc2ffacdfa0a5f808aad4c330e06afcd87b3b7c8d20cb67f51a53560",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-text-parameters-b",
+      "sha256": "11e1aac00c82018713640916ec779899ab0c3e2ba823bce96598ba99b32e58de",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "include-part:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_part' v: kv[1] %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-alone:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_alone' v: kv[1] %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-part-whole-piece:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_part' v: c %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x%\" />",
+          "B": "",
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-alone-whole-piece:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_alone' v: c %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x%\" />",
+          "B": "",
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "cycle:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% cycle kv[1] %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "capture:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% capture t %}{{ kv[1] }}{% endcapture %}{{ t }}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "output:asked",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{{ kv[1] }}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-part:delimiter-at-the-end",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_part' v: kv[1] %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"~|ctso_code~x~"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "2",
+          "ROWS": "x abc raw;x amp raw;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%a&amp;b&quot;%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-alone-whole-piece:delimiter-at-the-end",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_alone' v: c %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~a&b\"~|ctso_code~x~"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;~%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x~%\" />",
+          "B": "",
+          "N": "0",
+          "ROWS": "",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%ctso_name~a&amp;b&quot;~%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%ctso_code~x~%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "include-part:plain",
+      "input": {
+        "lane": "page",
+        "page": "ctso-up-text",
+        "source": "{% assign a = request.params['q'] %}{% assign cols = a | split: '|' %}{% capture f %}{% for c in cols %}{% assign kv = c | split: '~' %}<condition attribute=\"{{ kv[0] }}\" operator=\"like\" value=\"%{% include 'ctso_upt_part' v: kv[1] %}%\" />{% endfor %}{% endcapture %}F[{{ f }}] B[{% fetchxml q %}<fetch><entity name=\"ctso_upttext\"><attribute name=\"ctso_name\" /><attribute name=\"ctso_code\" /><order attribute=\"ctso_code\" /><filter>{{ f }}</filter></entity></fetch>{% endfetchxml %}] N[{{ q.results.entities.size }}] ROWS[{% for row in q.results.entities %}{{ row.ctso_code }};{% endfor %}] XML[{{ q.xml }}]",
+        "query": {
+          "q": "ctso_name~control|ctso_code~x"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 200,
+        "parts": {
+          "F": "<condition attribute=\"ctso_name\" operator=\"like\" value=\"%control%\" /><condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />",
+          "B": "",
+          "N": "1",
+          "ROWS": "x control;",
+          "XML": "<fetch mapping=\"logical\" count=\"5000\" page=\"1\">\n  <entity name=\"ctso_upttext\">\n    <attribute name=\"ctso_name\" />\n    <attribute name=\"ctso_code\" />\n    <order attribute=\"ctso_code\" />\n    <filter>\n      <condition attribute=\"ctso_name\" operator=\"like\" value=\"%control%\" />\n      <condition attribute=\"ctso_code\" operator=\"like\" value=\"%x%\" />\n    </filter>\n  </entity>\n</fetch>"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

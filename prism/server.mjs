@@ -13,7 +13,8 @@ import { SecretVault, tokenBroker } from './token-broker.mjs';
 import { REFRACT_KIT_FILES, startRefract } from './refract-runtime.mjs';
 import { refractClient } from './refract-client.mjs';
 import { prismError, writeJson } from './state.mjs';
-import { processIdentityAsync } from '../lense/process-identity.mjs';
+import { lockHost, processIdentityAsync } from '../lense/process-identity.mjs';
+import { releaseWriterLock, takeWriterLock } from '../mirage/lib/transactional-files.mjs';
 
 const UI_ROOT = fileURLToPath(new URL('./ui/', import.meta.url));
 const { version: VERSION } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -28,11 +29,10 @@ const TYPES = {
 };
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']); // NOSONAR: Prism serves loopback only
 const CONNECTION_PATH = /^\/api\/prism\/connections\/([0-9a-f-]{36})(?:\/(.+))?$/;
-const DOWNLOAD_PATH = /^\/api\/refract\/files\/([0-9a-f-]{36})\/([^/]+)\/([^/]+)$/;
+const DOWNLOAD_PATH = /^\/api\/refract\/files\/([0-9a-fA-F-]{36})\/([0-9a-fA-F-]{36})\/([^/]+)$/;
 const UI_FILE = /^(?:[a-z0-9-]+\/)*[a-z0-9-]+\.(?:mjs|css|html|svg)$/;
 const MAX_BODY = 24 * 1024 * 1024;
-// Scripted original documents are srcdoc frames that inherit this policy, and the original Ribbon Workbench page runs
-// on Refract's own loopback origin, hence the frame and inline allowances (see docs/design/prism.md#security).
+// Ribbon Workbench runs on Refract's own loopback origin. The workbench itself never needs inline scripts.
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -45,6 +45,66 @@ const CSP = [
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+// A scripted WebView cannot use srcdoc because it inherits the workbench's script policy. The kit supplies its
+// own further restrictions via a meta policy. Enforce an opaque origin even outside the renderer's iframe.
+const DOCUMENT_POLICY = [
+  'sandbox allow-scripts',
+  "default-src 'none'",
+  "script-src data: 'unsafe-inline' 'unsafe-eval'",
+  "style-src data: 'unsafe-inline'",
+  'img-src data:',
+  'font-src data:',
+  'media-src data:',
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+].join('; ');
+const DOCUMENT_PREFIX = '/api/prism/scripted-document/';
+
+/** Hold a document only until its first frame navigation, with bounded space and lifetime for abandoned renders. */
+function scriptedDocuments() {
+  const pending = new Map();
+  let bytes = 0;
+  function take(key) {
+    const entry = pending.get(key);
+    if (!entry) throw prismError('Original document expired. Reload the tool.', 'not_found', 404);
+    pending.delete(key);
+    clearTimeout(entry.timer);
+    bytes -= entry.size;
+    return entry.html;
+  }
+  return {
+    create(origin, html) {
+      if (typeof html !== 'string' || !html) throw prismError('Supply original document HTML.', 'invalid_params', 400);
+      const size = Buffer.byteLength(html);
+      if (pending.size >= 64 || bytes + size > 2 * MAX_BODY)
+        throw prismError('Too many documents are loading. Try again shortly.', 'document_limit', 429);
+      const key = DOCUMENT_PREFIX + randomBytes(32).toString('base64url');
+      const timer = setTimeout(take, 60_000, key);
+      timer.unref();
+      pending.set(key, { html, size, timer });
+      bytes += size;
+      return { url: origin + key };
+    },
+    serve(req, res, key) {
+      if (req.headers['sec-fetch-dest'] !== 'iframe')
+        throw prismError('Original documents must open in the tool frame.', 'forbidden', 403);
+      const html = take(key);
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'content-security-policy': DOCUMENT_POLICY,
+      });
+      res.end(html);
+    },
+    close() {
+      for (const key of pending.keys()) take(key);
+    },
+  };
+}
 
 // RFC 5987 value for a filename in Content-Disposition: everything but unreserved characters is percent-encoded.
 const headerValue = (name) =>
@@ -147,6 +207,7 @@ export async function startPrism({
   const store = new ConnectionStore(paths.connections);
   const approvals = new ApprovalStore(paths.approvals);
   const vault = new SecretVault();
+  const documents = scriptedDocuments();
   const brokerKey = randomBytes(32).toString('base64url');
   const csrf = randomBytes(32).toString('hex');
   // The address Prism prints carries this access key; the first visit exchanges it for an HttpOnly cookie, so another
@@ -170,15 +231,7 @@ export async function startPrism({
       else res.destroy();
     });
   });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', resolve);
-  });
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  // `paqvilo prism stop` leaves this file, because Windows can only end another process, not ask it to clean up.
-  await fs.rm(paths.stop, { force: true });
-  const stopPoll = setInterval(() => fs.access(paths.stop).then(requestStop, () => {}), 200);
-  const cookieName = `paqvilo-prism-${server.address().port}`;
+  let origin, cookieName, stopPoll, cleanup;
   const signedIn = (req) =>
     (req.headers.cookie ?? '')
       .split(';')
@@ -187,12 +240,7 @@ export async function startPrism({
 
   const verified = (req, own) => {
     const token = req.headers['x-paqvilo-prism-csrf'];
-    if (
-      req.headers.origin !== own ||
-      typeof token !== 'string' ||
-      token.length !== csrf.length ||
-      !timingSafeEqual(Buffer.from(token), Buffer.from(csrf))
-    )
+    if (req.headers.origin !== own || !sameSecret(token, csrf))
       throw prismError('Reload Prism (invalid CSRF token or origin).', 'forbidden', 403);
   };
 
@@ -216,12 +264,7 @@ export async function startPrism({
     },
     'POST check': checkConnection,
     'POST test': checkConnection,
-    'POST reconnect': async ({ id }) => {
-      const connection = await store.get(id);
-      vault.delete(id);
-      connections.markSignedIn(id);
-      return [200, connections.view(await connections.prepare(connection))];
-    },
+    'POST reconnect': async ({ id }) => [200, connections.view(await connections.reconnect(id))],
     // Interactive sign-in happens in the browser Refract opens; Prism then verifies the connection end to end.
     'POST sign-in': async ({ id }) => {
       const connection = await store.get(id);
@@ -234,7 +277,7 @@ export async function startPrism({
     'POST device/:attempt': async ({ id, action }) => {
       const connection = await store.get(id);
       const result = await client.connections.devicePoll(refractIdOf(connection), action.slice('device/'.length));
-      if (!['pending', 'slow_down'].includes(result.status)) {
+      if (result.status === 'authorized') {
         connections.markSignedIn(id);
         await connections.check(connection);
       }
@@ -256,6 +299,10 @@ export async function startPrism({
 
   // API routes matched exactly; `verify` routes change state and need the CSRF token and the page's own origin.
   const apiRoutes = {
+    'POST /api/prism/scripted-document': {
+      verify: true,
+      run: async (req) => [201, documents.create(origin, (await jsonBody(req)).html)],
+    },
     'GET /api/prism/connections': { run: async () => [200, (await store.list()).map(connections.view)] },
     'POST /api/prism/connections': {
       verify: true,
@@ -273,7 +320,14 @@ export async function startPrism({
     },
     'GET /api/prism/browsers': { run: async () => [200, await client.connections.browsers()] },
     'GET /api/prism/mirage/targets': {
-      run: async () => [200, { targets: await connections.targets(), folders: await connections.folders() }],
+      run: async () => [
+        200,
+        {
+          targets: await connections.targets(),
+          folders: await connections.folders(),
+          fixedFolders: [...(await connections.fixedFolders())],
+        },
+      ],
     },
     'POST /api/prism/mirage/connect': {
       verify: true,
@@ -307,7 +361,7 @@ export async function startPrism({
     if (pathname === '/') return path.join(UI_ROOT, 'index.html');
     if (pathname.startsWith('/app/') && UI_FILE.test(pathname.slice(5))) return path.join(UI_ROOT, pathname.slice(5));
     const kitFile = pathname.startsWith('/kit/') ? pathname.slice(5) : null;
-    if (kitFile && refract.kitDirectory && [...REFRACT_KIT_FILES, 'live-controls.css'].includes(kitFile))
+    if (kitFile && refract.kitDirectory && REFRACT_KIT_FILES.includes(kitFile))
       return path.join(refract.kitDirectory, kitFile);
     const shared = pathname.startsWith('/ui-kit/') ? pathname.slice(8) : null;
     if (shared && Object.hasOwn(SHARED_KIT, shared)) return path.join(ADMIN_ROOT, SHARED_KIT[shared]);
@@ -325,6 +379,7 @@ export async function startPrism({
 
   const statusBody = () => ({
     csrf,
+    methods: Object.keys(methods ?? {}),
     version: VERSION,
     refract: {
       ready: Boolean(daemon),
@@ -336,11 +391,19 @@ export async function startPrism({
     state: paths.root,
   });
 
-  async function download(res, [, sessionId, kind, name]) {
-    const upstream = await client.sessions.file(sessionId, decodeURIComponent(kind), decodeURIComponent(name));
+  async function download(res, [, sessionId, fileId, encodedName]) {
+    let name;
+    try {
+      name = decodeURIComponent(encodedName);
+    } catch {
+      throw prismError('Invalid file name encoding.', 'invalid_file_name', 400);
+    }
+    if (name.includes('/') || name.includes('\\') || name.includes('\0'))
+      throw prismError('Invalid file name.', 'invalid_file_name', 400);
+    const upstream = await client.sessions.file(sessionId, fileId, name);
     res.writeHead(200, {
       'content-type': 'application/octet-stream',
-      'content-disposition': `attachment; filename*=UTF-8''${headerValue(decodeURIComponent(name))}`,
+      'content-disposition': `attachment; filename*=UTF-8''${headerValue(name)}`,
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
@@ -366,6 +429,7 @@ export async function startPrism({
   }
 
   async function apiRoute(req, res, pathname, own) {
+    if (req.method === 'GET' && pathname.startsWith(DOCUMENT_PREFIX)) return documents.serve(req, res, pathname);
     if (pathname === '/api/prism/status' && req.method === 'GET') return respond(res, 200, statusBody());
     if (!daemon) throw prismError('Refract is starting.', 'refract_starting', 503);
     const route = apiRoutes[`${req.method} ${pathname}`];
@@ -381,19 +445,56 @@ export async function startPrism({
     throw prismError('Unknown Prism endpoint.', 'not_found', 404);
   }
 
-  async function close() {
-    closing = true;
-    clearInterval(stopPoll);
-    connections?.stop();
-    for (const [, held] of vault.values()) await revokeMirageSecret(held.adminUrl, held.appId, held.secretId);
-    await daemon?.stop();
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    await fs.rm(paths.session, { force: true });
-    await fs.rm(paths.stop, { force: true });
+  function close() {
+    cleanup ??= shutdown();
+    return cleanup;
   }
 
+  async function shutdown() {
+    closing = true;
+    clearInterval(stopPoll);
+    try {
+      try {
+        await connections?.stop();
+        const signal = AbortSignal.timeout(10_000);
+        await Promise.all(
+          vault
+            .values()
+            .map(([, held]) =>
+              revokeMirageSecret(held.adminUrl, held.appId, held.secretId, { signal, stateFile: held.stateFile }),
+            ),
+        );
+      } finally {
+        await daemon?.stop();
+      }
+    } finally {
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+      documents.close();
+      try {
+        await fs.rm(paths.session, { force: true });
+        await fs.rm(paths.stop, { force: true });
+      } finally {
+        await releaseWriterLock(paths.session, lock);
+      }
+    }
+  }
+
+  // session.json is published only after startup, so it alone cannot exclude another dev during launch.
+  await fs.mkdir(paths.root, { recursive: true, mode: 0o700 });
+  const lock = await takeWriterLock(paths.session);
+  if (lock.busy) throw prismError(`Prism state at ${paths.root} is already in use.`, 'prism_running', 409);
   try {
+    signal?.throwIfAborted();
+    await fs.rm(paths.stop, { force: true });
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', resolve);
+    });
+    origin = `http://127.0.0.1:${server.address().port}`;
+    cookieName = `paqvilo-prism-${server.address().port}`;
     log(`Starting Refract from ${refract.root}…`);
     daemon = await startDaemon({
       signal,
@@ -410,14 +511,30 @@ export async function startPrism({
     const [identity, refractIdentity] = await Promise.all(
       [process.pid, daemon.pid].map((pid) => processIdentityAsync(pid)),
     );
+    signal?.throwIfAborted();
+    if (!identity || !refractIdentity)
+      throw prismError('Cannot identify the Prism and Refract processes.', 'prism_identity_failed', 500);
+    // Older commands write an empty marker. New commands target one run, so a late stop cannot end a restart.
+    const startedAt = new Date().toISOString();
+    stopPoll = setInterval(
+      () =>
+        fs.readFile(paths.stop, 'utf8').then(
+          (text) => {
+            if (!text || text.trim() === JSON.stringify(startedAt)) requestStop();
+          },
+          () => {},
+        ),
+      200,
+    );
     await writeJson(paths.session, {
       schemaVersion: 1,
+      host: lockHost(),
       pid: process.pid,
       identity,
       url: `${origin}/?key=${accessKey}`,
       refractPid: daemon.pid,
       refractIdentity,
-      startedAt: new Date().toISOString(),
+      startedAt,
     });
   } catch (error) {
     await close().catch(() => {});

@@ -13,14 +13,21 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 
 const SITE = '77777777-7777-4777-8777-777777777710';
 const DETAILS = '77777777-7777-4777-8777-777777777711';
+const TYPES = { isinternal: 'bit', statecode: 'state' };
 const entity = (name, columns) =>
-  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><EntitySetName>${name}s</EntitySetName><PrimaryIdAttribute>${name}id</PrimaryIdAttribute><PrimaryNameAttribute>x_name</PrimaryNameAttribute><attributes><attribute PhysicalName="${name}id"><Name>${name}id</Name><Type>primarykey</Type></attribute>${columns.map((column) => `<attribute PhysicalName="${column}"><Name>${column}</Name><Type>nvarchar</Type><displaynames><displayname description="${column}" languagecode="1033"/></displaynames></attribute>`).join('')}</attributes></entity></EntityInfo></Entity>`;
+  `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"><EntitySetName>${name}s</EntitySetName><PrimaryIdAttribute>${name}id</PrimaryIdAttribute><PrimaryNameAttribute>x_name</PrimaryNameAttribute><attributes><attribute PhysicalName="${name}id"><Name>${name}id</Name><Type>primarykey</Type></attribute>${columns.map((column) => `<attribute PhysicalName="${column}"><Name>${column}</Name><Type>${TYPES[column] ?? 'nvarchar'}</Type><displaynames><displayname description="${column}" languagecode="1033"/></displaynames></attribute>`).join('')}</attributes></entity></EntityInfo></Entity>`;
 const view = (table, id, name, columns, filter = '') =>
   `<savedquery><savedqueryid>{${id}}</savedqueryid><querytype>0</querytype><isdefault>0</isdefault><LocalizedNames><LocalizedName description="${name}" languagecode="1033"/></LocalizedNames><fetchxml><fetch><entity name="${table}">${columns.map((column) => `<attribute name="${column}"/>`).join('')}${filter}</entity></fetch></fetchxml><layoutxml><grid><row>${columns.map((column) => `<cell name="${column}" width="100"/>`).join('')}</row></grid></layoutxml></savedquery>`;
 
 async function searchSite(
   t,
-  { settings = [['Search/EnableAdditionalEntities', 'true']], markers = true, moreItems = 0 } = {},
+  {
+    settings = [['Search/EnableAdditionalEntities', 'true']],
+    markers = true,
+    moreItems = 0,
+    notes = [],
+    observed = null,
+  } = {},
 ) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-search-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -94,6 +101,7 @@ async function searchSite(
           x_note: 'paging probe',
           x_kind: 'open',
         })),
+        ...notes.map((x_note, index) => ({ x_itemid: id(index + 80), x_name: 'Noted', x_note, x_kind: 'open' })),
       ],
       x_secret: [{ x_secretid: id(5), x_name: 'Invented lantern secret' }],
       x_plain: [{ x_plainid: id(6), x_name: 'Invented lantern plain' }],
@@ -117,6 +125,7 @@ async function searchSite(
     solutionRoots: [path.join(dir, 'solution')],
     port: 0,
     watch: false,
+    observed,
     initial,
   });
   ownedFixture(t).add(() => sim.close());
@@ -140,11 +149,24 @@ async function searchSite(
       })),
     };
   };
-  return { sim, page, id };
+  /** What the page prints for the tag, the script of the runtime aside. */
+  const text = async (query) => {
+    const response = await fetch(`${sim.url}/?${new URLSearchParams(query)}`);
+    assert.equal(response.status, 200);
+    return /<main id="?probe"?>([\s\S]*?)<\/main>/.exec(await response.text())?.[1];
+  };
+  return { sim, page, text, id };
 }
 
-async function searchSiteWithDisabledIndex(t, siteSettings) {
-  const fixture = await searchSite(t, { settings: [['Search/EnableAdditionalEntities', 'true'], ...siteSettings] });
+// The recorded page prints this for a search that cannot run; `liquidServiceTags: dotliquid` keeps the empty result.
+const UNAVAILABLE = 'Liquid error: There were no exact matches. Make sure search is enabled for this environment.';
+const EMPTY_RESULT = { liquidServiceTags: 'dotliquid' };
+
+async function searchSiteWithDisabledIndex(t, siteSettings, observed) {
+  const fixture = await searchSite(t, {
+    settings: [['Search/EnableAdditionalEntities', 'true'], ...siteSettings],
+    observed,
+  });
   await fixture.sim.store.transact(() => {
     const organization = organizationRecord(fixture.sim.store);
     assert.ok(organization, 'the fixture has a configured organization row');
@@ -197,7 +219,9 @@ test('searchindex returns permission-filtered results from the Portal Search vie
 });
 
 test('additional tables need Search/EnableAdditionalEntities and Search/Enabled false returns nothing', async (t) => {
-  const plain = await searchSite(t, { settings: [] });
+  const standard = await searchSite(t, { settings: [] });
+  assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
+  const plain = await searchSite(t, { settings: [], observed: EMPTY_RESULT });
   assert.equal((await plain.page({ q: 'lantern' })).total, 0);
   assert.match(JSON.stringify(plain.sim.state().diagnostics ?? []), /PORTAL_SEARCH_UNAVAILABLE/);
   const disabled = await searchSite(t, {
@@ -240,7 +264,11 @@ test('the organization index and site-wide switch still gate portal search', asy
     ],
   ]) {
     await t.test(mode, async (check) => {
-      const { sim, page } = await searchSiteWithDisabledIndex(check, siteSettings);
+      if (diagnostic === 'PORTAL_SEARCH_UNAVAILABLE') {
+        const standard = await searchSiteWithDisabledIndex(check, siteSettings);
+        assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
+      }
+      const { sim, page } = await searchSiteWithDisabledIndex(check, siteSettings, EMPTY_RESULT);
       assert.equal((await page({ q: 'lantern' })).total, 0);
       assert.doesNotMatch(await defaultSearchHtml(sim), /Invented lantern/);
       assert.ok(sim.state().diagnostics.some((entry) => entry.code === diagnostic));
@@ -306,6 +334,31 @@ test('searchindex omits highlighted fragments when a query uses wildcards', asyn
   const literal = await page({ q: '(lantern*' });
   assert.equal(literal.total, 2, 'the recovered word lantern finds Lanterns pack by its stem');
   assert.match(literal.items[0].fragment, /<em>lantern<\/em>/);
+});
+
+// @test-kind unproven: which part of a long value the hosted search shows around a late match is not captured
+test('searchindex shows the match in a fragment, wherever the value has it', async (t) => {
+  const filler = 'filler '.repeat(80);
+  const { page } = await searchSite(t, {
+    notes: [
+      `${filler}zebra & more ${filler}`,
+      `${'long'.repeat(70)} quagga`,
+      `early okapi ${filler}`,
+      `${'a'.repeat(194)} mule${'\u{1F434}'.repeat(4)} ${filler}`,
+    ],
+  });
+  const fragment = async (q) => (await page({ q })).items[0].fragment;
+  const text = (html) => html.replaceAll(/<\/?em>/g, '').replaceAll('&amp;', '&');
+  const late = await fragment('zebra');
+  assert.match(late, /^filler (?:filler )*<em>zebra<\/em> &amp; more filler/);
+  assert.equal(text(late).length, 200);
+  assert.match(await fragment('quagga'), /<em>quagga<\/em>$/);
+  const early = await fragment('okapi');
+  assert.match(early, /^early <em>okapi<\/em> filler/);
+  assert.equal(text(early), `early okapi ${filler}`.slice(0, 200));
+  // The cut takes no half of a character of two code units.
+  const cut = await fragment('mule');
+  assert.ok(cut.isWellFormed() && cut.includes('<em>mule</em>'), cut);
 });
 
 test('searchindex rejects an unsupported filter even when the visitor query recovers', async (t) => {

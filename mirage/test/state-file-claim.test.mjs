@@ -41,6 +41,38 @@ test('a second claim on a held state file is refused with the holder, and succee
   await second.release();
 });
 
+test('a claim is released while a process that asked for its holder keeps its connection open', async (t) => {
+  const stateFile = path.join(await folder(t), 'state.json');
+  const claim = await claimStateFile(stateFile);
+  const [address] = await stateFileEndpoints(stateFile);
+  // A suspended process does not end its side either.
+  const asking = net.connect({ path: address, allowHalfOpen: true });
+  ownedFixture(t).add(() => asking.destroy());
+  asking.on('error', () => {});
+  const [answer] = await once(asking, 'data');
+  assert.equal(JSON.parse(answer).pid, process.pid);
+  let waiting;
+  const guard = new Promise((resolve) => (waiting = setTimeout(resolve, 10_000, 'still held')));
+  assert.equal(await Promise.race([claim.release().then(() => 'released'), guard]), 'released');
+  clearTimeout(waiting);
+});
+
+test('a claim is released while a process that asked for its holder takes no answer', async (t) => {
+  const stateFile = path.join(await folder(t), 'state.json');
+  const claim = await claimStateFile(stateFile);
+  claim.describe({ url: 'x'.repeat(8 * 1024 * 1024) }); // more than the system buffers for a peer that does not read
+  const [address] = await stateFileEndpoints(stateFile);
+  const asking = net.connect({ path: address, allowHalfOpen: true });
+  ownedFixture(t).add(() => asking.destroy());
+  asking.on('error', () => {}).pause();
+  await once(asking, 'connect');
+  await once(asking, 'readable');
+  let waiting;
+  const guard = new Promise((resolve) => (waiting = setTimeout(resolve, 10_000, 'still held')));
+  assert.equal(await Promise.race([claim.release().then(() => 'released'), guard]), 'released');
+  clearTimeout(waiting);
+});
+
 test('every spelling of one state file is the same claim, and another file is another claim', async (t) => {
   const dir = await folder(t);
   const stateFile = path.join(dir, 'state.json');

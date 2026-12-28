@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { validateHeaderValue } from 'node:http';
 import { siteSetting } from './redirects.mjs';
 import path from 'node:path';
 import { corsPageDiagnostics } from './page-cors.mjs';
@@ -291,6 +292,9 @@ export function siteHeaders(
   const hsts = portal.observed?.strictTransportSecurity;
   if (hsts && loopback) headers['strict-transport-security'] = hsts;
   appendObservedHeaders(headers, portal, kind);
+  // The static-only Front Door route bypasses pages. Eligible web files override this after access checks.
+  if (portal.observed?.contentDeliveryNetwork === 'azure-front-door-static' && ['page', 'webFile'].includes(kind))
+    headers['x-cache'] = 'CONFIG_NOCACHE';
   return headers;
 }
 
@@ -396,10 +400,9 @@ const STARTED = Date.now();
  */
 export function platformResourceHeaders(
   kind,
-  { pathname = '', body = '', contentType = '', frameOptions = 'SAMEORIGIN', modified = null } = {},
+  { pathname = '', body = '', contentType = '', frameOptions = 'SAMEORIGIN', modified = null, now = Date.now() } = {},
 ) {
   const changed = Number.isFinite(modified) ? modified : STARTED;
-  const now = Date.now();
   if (kind === 'axd')
     return {
       'content-type': 'application/x-javascript',
@@ -427,6 +430,24 @@ export function platformResourceHeaders(
   };
 }
 
+/**
+ * A response header that a blob download link sets, as Azure sends it (rscd recorded; rscc, rsce, rscl and rsct follow the
+ * same rule here): the low byte of each UTF-16 unit, so a name outside Latin-1 arrives only through filename*=UTF-8''.
+ * null when one of these bytes is a control character other than a tab: Azure refuses the request, and a line break could
+ * add a header of its own.
+ */
+export function blobLinkHeader(value) {
+  const sent = Buffer.from(String(value), 'latin1').toString('latin1');
+  try {
+    validateHeaderValue('value', sent);
+  } catch {
+    return null;
+  }
+  return sent;
+}
+/** Azure's reason in the error body when blobLinkHeader refuses a value. */
+export const BLOB_LINK_HEADER_REFUSED = 'HTTP query parameter values contain invalid characters';
+
 /** RFC 5987 value-chars encoding (UTF-8 percent-encoding) of a header parameter such as filename*. */
 export const rfc5987 = (value) =>
   encodeURIComponent(String(value)).replace(/['()*]/g, (c) => '%' + c.codePointAt(0).toString(16).toUpperCase());
@@ -445,6 +466,37 @@ export function contentDisposition(disposition, name, { tokenFilename = false } 
   const fallback = value.replace(/[^\x20-\x7e]|["\\]/g, '_');
   return `${disposition === 'attachment' ? 'attachment' : 'inline'}; filename="${fallback}"; filename*=UTF-8''${rfc5987(value)}`;
 }
+
+/**
+ * Content-Disposition of a Dataverse file column download, as .NET ContentDispositionHeaderValue writes the file name
+ * (live cov5-cross cross.file-download-*): an HTTP token as it is, other printable ASCII quoted, and a name with non-ASCII
+ * characters as a quoted RFC 2047 UTF-8 base64 word. A backslash is written as it is (live cov6-cross
+ * cross.file-download-name-with-backslash). A name with a quote or control character, or one that ends in a backslash (which
+ * would escape the closing quote), keeps the safe RFC 6266 form.
+ */
+export function fileColumnDisposition(disposition, name) {
+  const value = String(name ?? 'download');
+  const kind = disposition === 'attachment' ? 'attachment' : 'inline';
+  if (value.length && !/[^!#$%&'*+.^_`|~0-9A-Za-z-]/.test(value)) return `${kind}; filename=${value}`;
+  // eslint-disable-next-line no-control-regex -- Control characters are what this check refuses.
+  if (/["\u0000-\u001f\u007f]/.test(value) || value.endsWith('\\') || !value.length)
+    return contentDisposition(kind, value);
+  if (/^[\x20-\x7e]*$/.test(value)) return `${kind}; filename="${value}"`;
+  return `${kind}; filename="=?utf-8?B?${Buffer.from(value, 'utf8').toString('base64')}?="`;
+}
+
+/**
+ * x-ms-file-name of a Dataverse file column download (live cov5-cross cross.file-download-non-ascii-name): the service
+ * reads the name's UTF-8 bytes as Windows-1252 and writes that text as UTF-8 again. A header value is written one byte a
+ * character, so the text is given as its bytes. A name with a control character keeps the percent-encoded form.
+ */
+export const fileColumnNameHeader = (name) => {
+  const value = String(name ?? '');
+  // eslint-disable-next-line no-control-regex -- Control characters are what this check refuses.
+  if (/[\u0000-\u001f\u007f]/.test(value)) return fileNameHeader(value);
+  const misread = new TextDecoder('windows-1252').decode(Buffer.from(value.toWellFormed(), 'utf8'));
+  return Buffer.from(misread, 'utf8').toString('latin1');
+};
 
 /**
  * x-ms-file-name header value: the name itself when it is printable ASCII, otherwise its
@@ -480,6 +532,7 @@ export function webFileHeaders({
   caching = 'platform',
   disposition = 'inline',
   mimeCharset = 'utf8',
+  now = Date.now(),
 }) {
   const type = String(contentType || 'application/octet-stream');
   const headers = {
@@ -489,7 +542,7 @@ export function webFileHeaders({
     'cache-control': caching === 'revalidate' ? 'no-cache' : 'public, max-age=3600',
     vary: 'Accept-Encoding',
   };
-  if (caching !== 'revalidate') headers.expires = new Date(Date.now() + 3600 * 1000).toUTCString();
+  if (caching !== 'revalidate') headers.expires = new Date(now + 3600 * 1000).toUTCString();
   return headers;
 }
 
@@ -519,10 +572,17 @@ const CODE_SITE_FILE_TYPES = {
  * `caching: 'revalidate'` (settings.webFileCaching) is the explicit opt-in to no-cache with an ETag, as for other web
  * files.
  */
-export function codeSiteFileHeaders({ body, fileName, caseVariant = false, caching = 'platform', fallbackType }) {
+export function codeSiteFileHeaders({
+  body,
+  fileName,
+  caseVariant = false,
+  caching = 'platform',
+  fallbackType,
+  now = Date.now(),
+}) {
   const known = CODE_SITE_FILE_TYPES[path.extname(fileName).toLowerCase()];
   if (!known)
-    return { headers: webFileHeaders({ body, contentType: fallbackType, fileName, caching }), compress: false };
+    return { headers: webFileHeaders({ body, contentType: fallbackType, fileName, caching, now }), compress: false };
   const headers = {
     'content-type': known.type,
     'content-disposition': `inline;filename*=UTF-8''${rfc5987(fileName)}`,
@@ -538,7 +598,7 @@ export function codeSiteFileHeaders({ body, fileName, caseVariant = false, cachi
   else {
     const shared = known.cache === 'public' && !caseVariant;
     headers['cache-control'] = `${shared ? 'public' : 'private'}, max-age=3600`;
-    headers.expires = new Date(Date.now() + 3600 * 1000).toUTCString();
+    headers.expires = new Date(now + 3600 * 1000).toUTCString();
     if (shared) headers.etag = etag();
   }
   if (known.compress) headers.vary = 'Accept-Encoding';
@@ -568,6 +628,13 @@ export function notModified(requestHeaders, headers) {
  * nonce and its literal 'inject-hashes'. An HTML document without a policy is one the runtime composed without deciding
  * its scripts' nonces: it keeps the omission that siteHeaders documents.
  */
+/**
+ * Answers of the HTTP front end in front of the site (a Range header it cannot parse): they get none of the headers above,
+ * as hosted sites send only Content-Type, Content-Length and Date there (probe-fields-more-ab-1797630461873
+ * file-range-partial:unparseable, after.a and after.b).
+ */
+export const frontEndAnswers = new WeakSet();
+
 export function everyResponseHeaders(portal, { status = 200, contentType = '', loopback = true } = {}) {
   const headers = corsSettingHeaders(portal);
   const hsts = portal.observed?.strictTransportSecurity;

@@ -1,10 +1,12 @@
-import { personaHtml as h } from './persona-picker-view.mjs';
+import { personaGroupSwitch, personaHtml as h } from './persona-picker-view.mjs';
 import {
   indexPersonaCatalog,
   filterPersonaIndex,
   personaFilters,
   personaRowKey,
   foldPersonaText,
+  setAllPersonaGroups,
+  showsAllPersonaGroups,
 } from './persona-search.mjs';
 import { personaContactId } from './persona-catalog.mjs';
 import { createHash } from 'node:crypto';
@@ -27,6 +29,7 @@ export const CHOOSER_PARAMETERS = [
   'pin',
   'recent',
   'presentation',
+  'personaGroups',
 ];
 export function chooserReport(report, users) {
   const signature = JSON.stringify(users);
@@ -153,7 +156,10 @@ export function chooserResults(report, params, action, work = null) {
     next.set('offset', String(start));
     return `<a data-chooser-more href="${h(action + '?' + next)}">${label}</a>`;
   };
-  return `<div class="chooser-results" aria-label="Preset users" aria-live="polite"><p class="chooser-count" role="status">${matching.length ? offset + 1 : 0}–${Math.min(offset + limit, matching.length)} of ${matching.length} matching personas · ${total} available</p>${preferredSection(preferred, cards)}${shortcuts}${sections}${matching.length ? '' : '<p>No personas match. Clear a filter or try fewer search terms.</p>'}<nav aria-label="Persona pages">${offset ? link(Math.max(0, offset - limit), 'Previous') : ''}${offset + limit < matching.length ? link(offset + limit, 'Show more') : ''}</nav></div>`;
+  const switched = setAllPersonaGroups(new URLSearchParams(params), !showsAllPersonaGroups(params));
+  for (const key of ['pin', 'recent', 'view', 'offset']) switched.delete(key);
+  const groupSwitch = personaGroupSwitch(report, action + '?' + switched, 'chooser-group-switch');
+  return `<div class="chooser-results" aria-label="Preset users" aria-live="polite"><p class="chooser-count" role="status">${matching.length ? offset + 1 : 0}–${Math.min(offset + limit, matching.length)} of ${matching.length} matching personas · ${total} available${groupSwitch && ' · ' + groupSwitch}</p>${preferredSection(preferred, cards)}${shortcuts}${sections}${matching.length ? '' : '<p>No personas match. Clear a filter or try fewer search terms.</p>'}<nav aria-label="Persona pages">${offset ? link(Math.max(0, offset - limit), 'Previous') : ''}${offset + limit < matching.length ? link(offset + limit, 'Show more') : ''}</nav></div>`;
 }
 const groupMatchesLink = (length, action, params, label) =>
   length
@@ -200,7 +206,7 @@ export function chooserSearch(report, params, action, hidden, work = null) {
         foldPersonaText(value) === foldPersonaText(item.id) ||
         (key === 'account' && foldPersonaText(value) === foldPersonaText(item.label)),
     );
-  return `<form method="get" action="${h(action)}" class="chooser-search">${hidden}<label for="chooser-q">Find a persona</label><div class="chooser-search-row"><input id="chooser-q" name="q" type="search" value="${h(selected.q)}" placeholder="Name, role, account, tag or description" autocomplete="off"><button>Search</button><a href="${h(action + '?' + new URLSearchParams([...params].filter(([key]) => !CHOOSER_PARAMETERS.includes(key))))}" data-chooser-clear>Clear</a></div><details class="chooser-filter-disclosure"${activeFilters ? ' open' : ''}><summary>Filters${activeFilterCount(activeFilters)}</summary><div class="chooser-filters">${facets
+  return `<form method="get" action="${h(action)}" class="chooser-search">${hidden}${showsAllPersonaGroups(params) ? '<input type="hidden" name="personaGroups" value="all">' : ''}<label for="chooser-q">Find a persona</label><div class="chooser-search-row"><input id="chooser-q" name="q" type="search" value="${h(selected.q)}" placeholder="Name, role, account, tag or description" autocomplete="off"><button>Search</button><a href="${h(action + '?' + new URLSearchParams([...params].filter(([key]) => !CHOOSER_PARAMETERS.includes(key))))}" data-chooser-clear>Clear</a></div><details class="chooser-filter-disclosure"${activeFilters ? ' open' : ''}><summary>Filters${activeFilterCount(activeFilters)}</summary><div class="chooser-filters">${facets
     .filter(([, , options]) => options.length)
     .map(
       ([key, label, options, values]) =>

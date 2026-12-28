@@ -103,3 +103,24 @@ test('lense list shows Solution inventory kinds with counts, and strict audit is
   assert.deepEqual(project.inventoryCounts, { canvasapp: { inventory: 1 }, connector: { inventory: 1 } });
   assert.ok(project.resources.every((resource) => !/msapp/i.test(resource.name)));
 });
+
+test('a component of two Solution layers is counted once', async (t) => {
+  const { root, catalogue } = fixture(t);
+  fs.cpSync(path.join(root, 'solution'), path.join(root, 'upper'), { recursive: true });
+  const manifest = path.join(root, 'upper', 'Other', 'Solution.xml');
+  fs.writeFileSync(
+    manifest,
+    fs.readFileSync(manifest, 'utf8').replace(/<UniqueName>[^<]+/, '<UniqueName>InventedUpper'),
+  );
+  const expected = { canvasapp: { inventory: 1 }, connector: { inventory: 1 } };
+  const config = catalogue({ solutionRoots: ['solution', 'upper'], solutionOrder: 'explicit' });
+  const listed = JSON.parse(run('lense', 'list', '--json', '--config', config).stdout);
+  const { inventory } = listed.sites.find((item) => item.name === 'invented');
+  assert.deepEqual([inventory.counts, inventory.components], [expected, 2]);
+  const project = await importModelDrivenProject({
+    solutionRoots: [path.join(root, 'solution'), path.join(root, 'upper')],
+    solutionOrder: 'explicit',
+  });
+  assert.equal(project.layers.length, 2);
+  assert.deepEqual(project.inventoryCounts, expected);
+});

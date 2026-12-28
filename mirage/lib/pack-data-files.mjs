@@ -1,3 +1,4 @@
+import { expectedKeys } from './close-matches.mjs';
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const tableName = /^[a-z][a-z0-9_]*$/i;
 const unsafe = new Set(['__proto__', 'constructor', 'prototype']);
@@ -8,11 +9,9 @@ const pathOf = (value, label) => {
 };
 
 function validateEntryShape(entry, at) {
-  if (
-    !plain(entry) ||
-    Object.keys(entry).some((key) => !['file', 'tables', 'newTablesPath', 'schemaPath'].includes(key))
-  )
-    throw new Error(`${at} has unknown data file properties.`);
+  const known = ['file', 'tables', 'newTablesPath', 'schemaPath'];
+  if (!plain(entry) || Object.keys(entry).some((key) => !known.includes(key)))
+    throw new Error(`${at} has unknown data file properties${expectedKeys(known)}.`);
   if (
     typeof entry.file !== 'string' ||
     !entry.file.trim() ||
@@ -27,16 +26,17 @@ function validateEntryShape(entry, at) {
 
 function validateTableOwners(entry, at) {
   const tables = {};
+  const fields = ['path', 'idColumn'];
   for (const [table, owner] of Object.entries(entry.tables ?? {})) {
     if (
       !tableName.test(table) ||
       unsafe.has(table) ||
       !plain(owner) ||
-      Object.keys(owner).some((key) => !['path', 'idColumn'].includes(key)) ||
+      Object.keys(owner).some((key) => !fields.includes(key)) ||
       !tableName.test(owner.idColumn ?? '') ||
       unsafe.has(owner.idColumn)
     )
-      throw new Error(`${at}.tables.${table} requires a safe idColumn and JSON path.`);
+      throw new Error(`${at}.tables.${table} requires a safe idColumn and JSON path${expectedKeys(fields)}.`);
     tables[table] = { path: pathOf(owner.path, `${at}.tables.${table}.path`), idColumn: owner.idColumn };
   }
   return tables;

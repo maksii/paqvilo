@@ -1,4 +1,13 @@
 @layer {
+  :where(.ui-dialog .ui-dialog-titlebar) {
+    position: relative;
+  }
+  :where(.ui-dialog .ui-dialog-titlebar-close) {
+    position: absolute;
+    top: 50%;
+    right: 0.3em;
+    transform: translateY(-50%);
+  }
   [data-paqvilo-dialog-overlay] {
     background-color: rgba(0, 0, 0, 0.3);
   }

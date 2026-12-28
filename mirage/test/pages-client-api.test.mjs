@@ -410,6 +410,7 @@ test('languages.setActive switches the language like the language picker: /<code
   assert.throws(() => $pages.languages.setActive('../x'), TypeError);
 });
 
+// @test-kind observation: dec17-portal r4-spare-config-ab-1797651643360 pages-client-file-columns:calls (after.a and after.b, paqvilo-developer webapi-contract-parity): the platform library PUTs the bytes with x-ms-file-name and rejects with the answer's error object; r7-spare-config-ab-1797662242300 pages-client-upload-sizes:non-ascii (listed.a and listed.b): a name outside ASCII goes in the header too, without its characters above U+00FF
 test('webAPI file-column methods call the portal Web API file routes', async () => {
   const { window, requests } = browser();
   window.Blob = Blob;
@@ -429,11 +430,17 @@ test('webAPI file-column methods call the portal Web API file routes', async () 
     'x_items',
     SITE,
     'x_file',
-    new File(['hello'], 'résumé.txt', { type: 'text/plain' }),
+    new File(['hello'], 'résumé€.txt', { type: 'text/plain' }),
   );
-  const upload = requests.find((request) => request.init.method === 'PATCH');
-  assert.equal(upload.url, `/_api/x_items(${SITE})/x_file?x-ms-file-name=r%C3%A9sum%C3%A9.txt`);
+  const upload = requests.find((request) => request.init.method === 'PUT');
+  assert.equal(upload.url, `/_api/x_items(${SITE})/x_file`);
+  assert.equal(upload.init.headers['x-ms-file-name'], 'résumé.txt');
   assert.equal(upload.init.headers.__RequestVerificationToken, 'tok');
+  await $pages.webAPI.uploadFileToColumn('x_items', SITE, 'x_file', new File(['hello'], 'plain.txt'));
+  const named = requests.findLast((request) => request.init.method === 'PUT');
+  assert.equal(named.url, `/_api/x_items(${SITE})/x_file`);
+  assert.equal(named.init.headers['x-ms-file-name'], 'plain.txt');
+  assert.equal(named.init.headers['Content-Type'], 'application/octet-stream');
   const blob = await $pages.webAPI.downloadFileFromColumn('x_items', SITE, 'x_file');
   assert.deepEqual(
     [await blob.text(), blob.type],
@@ -445,7 +452,10 @@ test('webAPI file-column methods call the portal Web API file routes', async () 
   assert.ok(requests.some((request) => request.url.endsWith('/x_image/$value?size=thumbnail')));
   await assert.rejects(
     $pages.webAPI.uploadFileToColumn('x_denied', SITE, 'x_file', new Blob(['x'])),
-    (error) => error.name === 'AjaxError' && error.status === 403,
+    (error) =>
+      Object.prototype.toString.call(error) === '[object Object]' &&
+      Object.keys(error).join() === 'code' &&
+      error.code === '90040120',
   );
   await assert.rejects($pages.webAPI.uploadFileToColumn('x_items', SITE, 'x_file', 'not a file'), TypeError);
 });
@@ -543,6 +553,20 @@ test('lists, languages, user, ajax and webAPI work over the local services', asy
   });
 });
 
+// @test-kind observation: dec17-portal r7-spare-config-ab-1797662242300 pages-client-associate-disassociate:disassociate-nn and disassociate-single (listed.a and listed.b, paqvilo-developer webapi-contract-parity): the platform library names the related row in $id for a collection-valued and a single-valued navigation alike
+test('webAPI disassociateRecord names the related row in $id', async () => {
+  const { window, requests } = browser();
+  const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
+  await $pages.webAPI.disassociateRecord('x_items', SITE, 'x_children', 'x_others', SITE);
+  await $pages.webAPI.disassociateRecord('x_items', SITE, 'x_parent', 'x_others', SITE);
+  assert.deepEqual(
+    requests.filter((request) => request.init?.method === 'DELETE').map((request) => request.url),
+    ['x_children', 'x_parent'].map(
+      (nav) => `/_api/x_items(${SITE})/${nav}/$ref?$id=http://127.0.0.1:9/_api/x_others(${SITE})`,
+    ),
+  );
+});
+
 test('webAPI record methods call the local portal Web API', async () => {
   const { window, requests } = browser();
   const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
@@ -553,6 +577,36 @@ test('webAPI record methods call the local portal Web API', async () => {
   const associate = requests.find((request) => request.url.endsWith('/x_children/$ref'));
   assert.equal(JSON.parse(associate.init.body)['@odata.id'], `http://127.0.0.1:9/_api/x_others(${SITE})`);
   assert.ok(requests.some((request) => request.url.endsWith(`/_api/x_items(${SITE})?$select=x_name`)));
+});
+
+// @test-kind observation: dec17-portal r4-spare-a-1797651277754 and r4-spare-b-1797651408711 pages-client-webapi-wire:calls (paqvilo-developer webapi-contract-parity): the platform library sends Accept and the OData version headers on every record request, the token and x-requested-with on writes only, the path as given, and rejects with the answer's error object
+test('webAPI record requests carry the recorded headers and a refusal rejects with the error object', async () => {
+  const { window, requests } = browser();
+  const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
+  await $pages.webAPI.retrieveMultipleRecords('x_items', "$filter=startswith(x_name,'O')");
+  await $pages.webAPI.updateRecord('x_items', SITE, { x_name: 'Two' });
+  const [read, write] = requests.filter(({ url }) => url.includes('/_api/x_items'));
+  assert.equal(read.url, "/_api/x_items?$filter=startswith(x_name,'O')");
+  const versions = { Accept: 'application/json, text/plain, */*', 'OData-MaxVersion': '4.0', 'OData-Version': '4.0' };
+  assert.deepEqual({ ...read.init.headers }, versions);
+  assert.deepEqual(
+    { ...write.init.headers },
+    {
+      ...versions,
+      'Content-Type': 'application/json',
+      'x-requested-with': 'XMLHttpRequest',
+      __RequestVerificationToken: 'tok',
+    },
+  );
+  window.fetch = async () =>
+    new Response(JSON.stringify({ error: { code: '9004010D', message: 'Common Data Service error occurred.' } }), {
+      status: 404,
+    });
+  await assert.rejects($pages.webAPI.retrieveRecord('x_items', SITE), (error) => {
+    assert.equal(Object.prototype.toString.call(error), '[object Object]');
+    assert.deepEqual({ ...error }, { code: '9004010D', message: 'Common Data Service error occurred.' });
+    return true;
+  });
 });
 
 test('injected pages load the client API right after the runtime; a page with the platform bundles runs it inline', () => {
@@ -875,6 +929,18 @@ test('a modern list asks again for a configuration that failed', async () => {
   assert.equal(configurationAnswers, 2);
   assert.equal(body.children.length, 1);
   assert.equal(errorShown(), false);
+});
+
+// @test-kind contract: the configuration's refusal of a visitor who may not read the table shows the list's own access denied message, not its error view.
+test('a modern list whose configuration is refused shows its access denied message', async () => {
+  const { window } = browser();
+  const { messages } = modernListPage(window, LIST_COLUMNS);
+  const refusal = String.raw`{"message":"You don\u0027t have the appropriate permissions."}`;
+  window.fetch = async () => new Response(refusal, { status: 500, headers: { 'content-type': 'application/json' } });
+  const $pages = await window.Microsoft.PowerPages.onPagesClientApiReady();
+  await $pages.currentPage.lists.getAll()[0].__loadMore();
+  const shown = (name) => messages.find((message) => message.matches(name)).hidden === false;
+  assert.deepEqual([shown('.view-access-denied'), shown('.view-error')], [true, false]);
 });
 
 // @test-kind contract: a list response that cannot be read shows the list error view and is logged with console.error.

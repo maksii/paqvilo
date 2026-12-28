@@ -17,6 +17,7 @@ const EVIDENCE = 'mirage/docs/runtime-evidence.md';
 const DATAVERSE = 'mirage/docs/dataverse-api.md';
 const STACK = 'mirage/docs/platform-stack.md';
 const TRACING = 'mirage/docs/tracing.md';
+const TIME = 'mirage/docs/time.md';
 const SETUP = 'docs/setup.md';
 const CONFIG = 'docs/configuration.md';
 
@@ -99,12 +100,12 @@ const HELP = {
   // ---- Monitor
   health: {
     intro:
-      'Is this runtime wired and up: a live map of every part it runs, whether each one answers and how much it did since start. It reads local state only, works with tracing off and changes nothing.',
+      'Check which local components are available, inspect their connections and open the activity behind each count.',
     steps: [
       'Read the status of each part: listening, ready, declared (configured, not started by Paqvilo), disabled, placeholder (answers 501), missing, error or planned.',
       'Select a counter to open the matching activity in Activity, or its failures to see only those.',
       'Select a part to see its facts and open the view that manages it.',
-      'Under Blocking, run preflight to see what your sources still need from this runtime.',
+      'Run preflight to see which requirements your sources still need.',
     ],
     doc: `${STACK}#scope-boundary`,
   },
@@ -120,7 +121,7 @@ const HELP = {
   },
   'health.blocking': {
     intro:
-      'Preflight checks what your sources need from this runtime and which needs block. It probes declared local services, so it runs only when you ask; Strict makes every unmet requirement in scope blocking.',
+      'Run preflight to check compatibility with your sources and probe configured local services. Enable the checkbox to treat every unmet requirement as blocking.',
     doc: `${CAPS}#preflight`,
   },
   'health.configuration': {
@@ -146,9 +147,8 @@ const HELP = {
     doc: `${TRACING}#reading-a-trace`,
     fields: {
       exportFormat:
-        'What Export filtered downloads for the current filters. Bundle: the activities, their request audit entries, log lines and findings, saved rendering evidence, the runtime revision and fingerprints, the filters and the time zone, as NDJSON documents. Bundle (OTLP): the same with the activities as OTLP. Activities NDJSON / JSON / OTLP: the activities alone. At most 200 activities.',
-      exportFormatActivities:
-        'What Export filtered downloads for the current filters: the activities as NDJSON (one per line), JSON or OTLP JSON. At most 200 activities.',
+        'Bundle includes up to 200 matching activities and their request audit entries, log lines, findings, rendering evidence and runtime details. Bundle (OTLP) represents the activities as OTLP. The other formats contain only activities.',
+      exportFormatActivities: 'Download up to 200 matching activities as NDJSON (one per line), JSON or OTLP JSON.',
     },
   },
   'activity.filters': {
@@ -208,7 +208,7 @@ const HELP = {
   },
   'activity.findings': {
     intro:
-      'Findings (diagnostics) grouped by code. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
+      'Findings (diagnostics) grouped by code. A finding that every request to a page repeats is listed once, with how often it occurred; it links to its latest activity. A finding raised during an activity links to it; one raised while loading sources says startup / outside any request. The guide of each area explains its codes, for example PROVIDER_* in storage providers, SERVICE_ENDPOINT_* in messaging, FLOW_* in operations and PACK_EXPORT_* in data packs.',
     doc: STACK,
   },
   'activity.pages': {
@@ -305,6 +305,61 @@ const HELP = {
     example: '{\n  "x_name": "Invented item",\n  "statecode": 0\n}',
   },
 
+  time: {
+    intro:
+      'Two independent tools. The server time is what Mirage takes as now: schedules, expiry, sessions, tokens and relative filters follow it. Moving the dates of records makes old data look recent, overdue or spread over a window, without editing it. Preview shows what a change does and makes none.',
+    steps: [
+      'Set or freeze the server time, or let time pass so that due work runs.',
+      'Move the dates of some records and look at the pages that show them.',
+      'Undo a move, or go back to the settings.',
+    ],
+    doc: TIME,
+  },
+  'time.server': {
+    intro:
+      'Setting or shifting the time jumps: a flow with a recurrence runs once and skips the missed times. Let time pass runs what is due in between, each at its own time. The browser, C# code and your own application keep the time of the computer.',
+    doc: `${TIME}#server-time`,
+  },
+  'time.set': {
+    intro: 'Sets the server time.',
+    fields: {
+      at: 'A time (2026-12-31T22:00:00Z), a distance from the real time (+3d, -1h), or words such as tomorrow 09:00, next monday 08:30 and endOfYear.',
+    },
+  },
+  'time.advance': {
+    intro: 'Lets time pass at once.',
+    fields: {
+      by: 'For example 90s, 10m, 2h, 3d, 1mo or 1y.',
+      runs: 'A recurrence with more occurrences than this skips the rest. Default 100.',
+    },
+  },
+  'time.situation': {
+    intro:
+      'A situation is a named server time, a set of record moves, or both. The project declares them under time.situations; a data pack can declare them too.',
+    doc: `${TIME}#situations`,
+  },
+  'time.records': {
+    intro:
+      'Moves the date columns of the chosen records, createdon and modifiedon included. Birth dates, excluded columns and platform tables stay unless you name them. No plug-in or flow runs. Undo gives back the dates from before.',
+    doc: `${TIME}#dates-of-records`,
+    fields: {
+      value:
+        'Shift: +3d or -1mo. Newest and every record: an age (10m) or a time (+1d, 2026-12-31). Spread: 24h, or yesterday to today.',
+      table: 'Logical names, separated by commas. Empty with Shift: every table.',
+      column: 'Newest, every record and spread place this date column.',
+      filter: 'OData or FetchXML, for one table.',
+      ids: 'For one table, separated by commas.',
+      columns: 'Empty: every date column of the record.',
+      exclude: 'column or table.column.',
+      label: 'Shown in the list of active moves.',
+    },
+  },
+  'time.moves': {
+    intro:
+      'The moves that are in effect, the newest first. They are kept with the state, also after a restart. Undo leaves a value that somebody changed after the move. A move whose dates another move changed again has to wait: undo the newer move first.',
+    doc: `${TIME}#undo`,
+  },
+
   packs: {
     intro:
       'Data packs are trusted JavaScript modules of your project (pack/<id>.mjs) that add presets, test people, handlers, providers and DATA files. A registered pack is in use only when it matches this portal; one that matches nothing contributes nothing.',
@@ -322,6 +377,11 @@ const HELP = {
     intro:
       'One row per registered pack: whether it matched this portal and what it adds. Details lists its exports, presets, persona catalogue counts, DATA files and PACK_EXPORT_* diagnostics.',
     doc: `${PACKS}#recognized-exports`,
+  },
+  'packs.state': {
+    intro:
+      'The startup datasets and preset rules that this state keeps. Rules follow the loaded pack unless you edited them. Data stays as it was applied: a changed version or option is shown here until you refresh the dataset. A refresh replaces the dataset with what the running pack provides; restart first after editing a pack file.',
+    doc: `${PACKS}#changed-packs-and-kept-state`,
   },
   'packs.presets': {
     intro:
@@ -341,7 +401,7 @@ const HELP = {
   },
   'packs.diagnostics': {
     intro:
-      'Problems found in this pack’s exports. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked.',
+      'Problems found in this pack’s exports and rules. PACK_EXPORT_UNKNOWN flags an unrecognized export name (often a typo); the pack still loads. PACK_EXPORT_PENDING flags an export whose owning module has not loaded, so only its shape was checked. RULE_KEY_UNKNOWN names a key of a declarative rule that nothing reads, and the key it was probably meant to be.',
     doc: `${PACKS}#recognized-exports`,
   },
 
@@ -365,7 +425,7 @@ const HELP = {
   },
   'plugins.apply': {
     intro:
-      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. Its linked configuration preset is applied only when you tick the box.',
+      'Applying a preset replaces the records and rules it supplies in local data. A portal business-data preset keeps the organization-owned tables it omits, staff grants, credentials and imported schema. The datasets of the startup profile are then added again. Its linked configuration preset is applied only when you tick the box.',
     doc: `${PACKS}#pack-configuration-presets`,
     fields: {
       preset: 'The data preset to apply: it replaces the records and rules it supplies in local data.',
@@ -423,7 +483,7 @@ const HELP = {
       'The outside services your organization uses and their local stand-ins: storage, the local message bus, the outbox, connections, secret references, local services you run yourself and service fixtures. Only names, counts and status are shown; secrets and connection strings never are.',
     steps: [
       'Check each provider is ready or declared as expected.',
-      'Probe declared local services with preflight (Health, Blocking).',
+      'Probe declared local services with preflight (Health, Preflight).',
       'Change providers in /_setup/ (Providers & services) and restart.',
     ],
     doc: STACK,
@@ -435,17 +495,13 @@ const HELP = {
   },
   'services.messaging': {
     intro:
-      'The local message bus: first in, first out per queue, a 60 second lock while a message is read, retries and dead-lettering. Service endpoints (contracts 2, 5 and 6) send to the queue mapped under providers.messaging.endpoints; an unmapped endpoint records SERVICE_ENDPOINT_UNMAPPED. Purging a queue cannot be undone.',
+      'The local message bus: first in, first out per queue, with a lock during delivery, retries and dead-lettering. Service endpoints send to their mapped queue. You can peek at local queues and dead letters without changing them. Purging a local queue cannot be undone. Use the provider’s tools for external queues.',
     doc: `${MESSAGING}#local-message-bus`,
   },
   'services.outbox': {
     intro:
       'Email, Teams and Outlook messages your flows and pages would send, captured here for inspection; the outbox never sends anything. Filter by correlation id, channel or time; only the newest entries are kept (1000 by default).',
     doc: `${MESSAGING}#outbox`,
-    fields: {
-      channel:
-        'Only entries captured for this channel: email, teams, outlook or portal-email. Any channel lists all of them.',
-    },
   },
   'services.connectors': {
     intro:
@@ -501,7 +557,7 @@ const HELP = {
   },
   'flows.waits': {
     intro:
-      'Runs paused on an approval, a delay or a webhook. An approval offers its response options (Approve or Reject, or its custom responses), its assignees and who has responded; answering it with one option resumes the run (202). A delay or webhook wait takes outputs JSON. Overdue compares each timeout with the runtime clock.',
+      'Runs paused on an approval, delay or webhook. An approval shows its response options, assignees and responses. A run waiting for everyone stays paused until all required replies are recorded. A delay or webhook accepts a JSON object as its output. A wait becomes overdue when it passes its deadline on the runtime clock.',
     example: '{ "outcome": "Approve", "responder": "reviewer@example.test", "comments": "Looks right" }',
     doc: `${SIM}#flow-runs-and-waits`,
     fields: {
@@ -727,7 +783,7 @@ const HELP = {
       'What the signed-in person can reach, grant by grant: table, scope, operations, roles and how many local records each grant opens. A child grant needs an accessible parent record; unresolved relationships, parent cycles and missing roles stay disabled. Apply grant source also switches enforcement on.',
     fields: {
       source:
-        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions.',
+        'Which table permission grants count: your local rules, the grants imported from the portal export, or imported grants plus local additions. Rules that do not count are kept with your changes.',
     },
   },
   'access.raw-permissions': {
@@ -804,7 +860,7 @@ const HELP = {
   },
   'dataverse.reset': {
     intro:
-      'Restores the imported defaults: registrations and user passwords are kept, the security tables are seeded again, so users created here are removed.',
+      'Rebuilds the imported sources, the startup preset and the datasets of the startup profile: registrations, users with their passwords and role assignments are kept, the other security tables are seeded again.',
     doc: `${DATAVERSE}#endpoints`,
   },
   'dataverse.connect': {
@@ -843,7 +899,7 @@ const HELP = {
   },
   'scenarios.reset': {
     intro:
-      'Restores the imported records, configuration, identity and permissions of this workspace. Saved scenarios are kept.',
+      'Rebuilds this workspace as a new start makes it: the imported sources, the startup preset and the datasets of the startup profile. Local changes are replaced. Saved scenarios are kept.',
   },
 
   // ---- Runtime
@@ -920,7 +976,7 @@ const HELP = {
   },
   'setup.project.layers': {
     intro:
-      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value.',
+      'Settings resolve, highest first: CLI options, shell PAQVILO_* variables, .env beside the catalogue, paqvilo.config.local.yml (personal layer), the shared catalogue. Use the shared layer for team configuration and the personal layer for local overrides; deleting a personal override reveals the shared value. A Mirage project file takes personal values from <name>.local.yml beside it.',
     doc: `${CONFIG}#personal-settings-and-worktrees`,
   },
   'setup.runtime': {
@@ -998,6 +1054,11 @@ const HELP = {
     intro:
       'messaging.<id>.kind is local-queue, servicebus-emulator or pack:<packId>/<name>; endpoints map service endpoints to <provider>/<entity>.',
     doc: `${MESSAGING}#configuration-keys`,
+  },
+  'setup.providers.azureEndpoints': {
+    intro:
+      'azureEndpoints: true opens loopback Blob, Queue, Table and Service Bus endpoints for Azure SDK clients; the keys are generated locally and never shown. A startup profile can set it for its own starts.',
+    doc: 'mirage/docs/azure-sdk-endpoints.md',
   },
   'setup.providers.connections': {
     intro: 'connections.<id> names connector, provider, principal and settings; entries never hold credentials.',

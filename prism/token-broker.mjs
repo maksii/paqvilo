@@ -31,7 +31,7 @@ export class SecretVault {
 function secretFor(connection, vault, env) {
   if (connection.auth.type === 'mirage-application') {
     const entry = vault.get(connection.id);
-    if (!entry)
+    if (!entry || entry.appId !== connection.auth.clientId)
       throw prismError(
         'Prism holds no secret for this Mirage connection in this run. Reconnect it from Connections.',
         'connection_secret_missing',
@@ -41,7 +41,7 @@ function secretFor(connection, vault, env) {
   }
   if (connection.auth.type === 'client-secret') {
     const secret = env[connection.auth.secretEnvironmentVariable];
-    if (!secret)
+    if (typeof secret !== 'string' || !secret)
       throw prismError(
         `Set ${connection.auth.secretEnvironmentVariable} in the environment that runs Prism.`,
         'connection_secret_missing',
@@ -67,15 +67,25 @@ async function acquireToken(connection, { vault, env = process.env, signal } = {
     signal: signal ?? AbortSignal.timeout(30_000),
   });
   const body = await response.json().catch(() => null);
-  if (!response.ok || typeof body?.access_token !== 'string') {
-    const reason = body?.error ? ` (${body.error})` : '';
+  if (!response.ok || typeof body?.access_token !== 'string' || !body.access_token) {
     throw prismError(
-      `The authority refused the token request${reason}.`,
+      'The authority refused the token request.',
       'token_request_failed',
       response.status === 400 || response.status === 401 ? 401 : 502,
     );
   }
-  return { accessToken: body.access_token, expiresIn: Number(body.expires_in) || 3600 };
+  // Match Refract's bearer-token contract. In particular, never turn an absent or expired lifetime into a fresh hour.
+  const lifetime = body.expires_in;
+  const expiresIn = typeof lifetime === 'string' && /^\d+$/.test(lifetime) ? Number(lifetime) : lifetime;
+  if (
+    typeof body.token_type !== 'string' ||
+    body.token_type.toLowerCase() !== 'bearer' ||
+    !Number.isSafeInteger(expiresIn) ||
+    expiresIn <= 0 ||
+    /[\s\p{Cc}]/u.test(body.access_token)
+  )
+    throw prismError('The authority did not return a valid bearer token and expiry.', 'token_invalid_response', 502);
+  return { accessToken: body.access_token, expiresIn };
 }
 
 const oauthError = (res, status, error, description) => {
@@ -105,7 +115,7 @@ const sameKey = (value, key) => {
 
 /**
  * The OAuth token endpoint Refract calls for Prism-credentialed connections: `POST /_prism/oauth/<id>/token` with
- * client credentials, where the client id is the Prism connection id and the secret is this run's broker key.
+ * client credentials, where the client id tracks the connection's current sign-in and the secret is this run's broker key.
  * Returns false for any other route so the server can continue routing.
  */
 export function tokenBroker({ store, vault, key, env = process.env }) {
@@ -126,7 +136,7 @@ export function tokenBroker({ store, vault, key, env = process.env }) {
       oauthError(res, 400, 'unsupported_grant_type', 'Send a client_credentials form.');
       return true;
     }
-    if (values.get('client_id') !== match[1] || !sameKey(values.get('client_secret'), key)) {
+    if (!sameKey(values.get('client_secret'), key)) {
       oauthError(res, 401, 'invalid_client', 'Unknown client or secret.');
       return true;
     }
@@ -134,6 +144,10 @@ export function tokenBroker({ store, vault, key, env = process.env }) {
     try {
       connection = await store.get(match[1]);
     } catch {
+      oauthError(res, 401, 'invalid_client', 'Unknown client or secret.');
+      return true;
+    }
+    if (values.get('client_id') !== (connection.refract?.brokerClientId ?? connection.id)) {
       oauthError(res, 401, 'invalid_client', 'Unknown client or secret.');
       return true;
     }

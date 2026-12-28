@@ -39,5 +39,7 @@ export async function profileFixture(t) {
     dev: { pages: 'profiles/dev.yml', environmentVariables: 'profiles/dev-settings.json', connectionReferences: 'profiles/dev-settings.json' },
     test: { pages: 'profiles/test.json', environmentVariables: 'profiles/test-settings.json', connectionReferences: 'profiles/test-settings.json' },
   } };
-  return { root, sourceDir, solutionRoots: [solution], projectRoot: root, deploymentProfiles, files, stateFile: path.join(root, '.paqvilo', 'state.json'), onCleanup: (cleanup) => owner.add(cleanup) };
+  // createSimulator refuses names it does not know, so what it takes is apart from what only the tests read.
+  const options = { sourceDir, solutionRoots: [solution], projectRoot: root, deploymentProfiles, stateFile: path.join(root, '.paqvilo', 'state.json') };
+  return { ...options, options, root, files, onCleanup: (cleanup) => owner.add(cleanup) };
 }

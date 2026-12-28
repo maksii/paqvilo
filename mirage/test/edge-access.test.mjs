@@ -138,7 +138,7 @@ test('the observed edge settings are validated', () => {
     assert.throws(() => observedConfig({ ipRestrictions: bad, evidence: EVIDENCE }), /ipRestrictions/);
   for (const bad of [['203.0.113.300'], ['10.0.0.0/33'], ['host.example'], 'not a list'])
     assert.throws(() => observedConfig({ ipRestrictions: bad, evidence: EVIDENCE }), /ipRestrictions/);
-  assert.throws(() => observedConfig({ ipRestrictions: ['127.0.0.1'] }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ ipRestrictions: ['127.0.0.1'] }));
   // Lense's report: names and values of withheld variables are null.
   const firewall = {
     customRules: [

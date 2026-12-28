@@ -167,6 +167,24 @@ test('worker metadata cancellation terminates pending compilation and releases t
   );
 });
 
+test('an uncloneable initial catalogue releases its worker and response listener', async (t) => {
+  const { workers, exits } = pool(t);
+  const acquire = workers.acquire;
+  let entry;
+  workers.acquire = () => (entry = acquire());
+  // Even the leaking implementation must allow the test process to exit.
+  t.after(() => (entry && !entry.exited ? entry.worker.terminate() : undefined));
+  const res = new EventEmitter();
+  const source = { compilationContext: { invalid: () => {} } };
+  const chunks = metadataWorkerResponseChunks(source, { tables: {} }, () => ({}), res, { workers });
+  await assert.rejects(chunks.next(), { name: 'DataCloneError' });
+  assert.equal(res.listenerCount('close'), 0);
+  assert.deepEqual(
+    exits.map((exit) => exit.reason),
+    ['failed'],
+  );
+});
+
 test('worker compilation errors preserve the failure and terminate the worker', async (t) => {
   const source = await catalogue(t),
     { workers } = pool(t),

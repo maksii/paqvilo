@@ -70,6 +70,9 @@ class Node {
     const sent = { target: this, preventDefault() {}, ...event };
     for (const listener of this.listeners.get(type) ?? []) await listener(sent);
   }
+  scrollIntoView(options) {
+    this.scrolled = options;
+  }
   focus() {
     document.activeElement = this;
   }
@@ -111,10 +114,12 @@ const element = (tag, options, ...children) => {
 };
 
 function page() {
-  const command = element('div', { classes: ['cmd'] }, element('code', { text: 'npx paqvilo mirage demo' }));
+  const pre = element('pre', {}, element('code', { text: 'npx paqvilo mirage demo' }));
+  pre.setAttribute('aria-label', 'Run the sample portal');
+  const command = element('div', { classes: ['cmd'] }, pre);
   const link = element('a');
   link.hash = '#lense-panel';
-  const contents = element('nav', { classes: ['toc'] }, element('details', {}, link));
+  const contents = element('nav', { classes: ['toc'] }, element('details', {}, element('summary'), link));
   const view = (id, title) =>
     element(
       'section',
@@ -145,7 +150,9 @@ async function load({ hash = '', clipboard, narrow = false } = {}) {
   const parts = page();
   const media = { matches: narrow, addEventListener() {} };
   const observed = [];
+  const listeners = new Map();
   Object.assign(globalThis, {
+    addEventListener: (name, callback) => listeners.set(name, callback),
     document: {
       body: parts.body,
       activeElement: null,
@@ -171,7 +178,7 @@ async function load({ hash = '', clipboard, narrow = false } = {}) {
   });
   Object.defineProperty(globalThis, 'navigator', { value: { clipboard }, configurable: true });
   await import(pathToFileURL(script).href);
-  return { ...parts, observed };
+  return { ...parts, observed, listeners };
 }
 
 // A narrow screen, an address that names an explanation in the second view, and a clipboard whose answer a test chooses.
@@ -188,9 +195,11 @@ const main = await load({ clipboard, narrow: true, hash: '#lense-issues-2' });
 test('a command gets a copy button that copies its text and reports the result', async () => {
   const { command, body } = main;
   const button = command.querySelector('button');
+  assert.equal(button.getAttribute('aria-label'), 'Copy “Run the sample portal”');
   await button.fire('click');
   assert.deepEqual(copied, ['npx paqvilo mirage demo']);
   assert.equal(button.textContent, 'Copied');
+  assert.equal(button.getAttribute('aria-label'), 'Copied “Run the sample portal”');
   assert.equal(body.querySelector('.sr-only').textContent, 'Copied to clipboard');
 });
 
@@ -201,18 +210,24 @@ test('a refused copy tells the reader to select the text', async () => {
   await button.fire('click');
   refuseCopy = false;
   assert.equal(button.textContent, 'Select the text');
+  assert.equal(button.getAttribute('aria-label'), 'Select the text “Run the sample portal”');
   assert.equal(body.querySelector('.sr-only').textContent, 'Copy failed; select the text instead');
 });
 
 test('the contents list is closed on a narrow screen and marks the task in view', async () => {
   const { contents, link, observed } = main;
   const details = contents.querySelector('details');
+  assert.ok(contents.classList.contains('is-enhanced'));
   assert.equal(details.open, false);
   assert.equal(link.getAttribute('aria-current'), 'true');
   assert.deepEqual(
     observed.map((node) => node.id),
     ['lense-panel'],
   );
+  details.open = true;
+  await details.fire('keydown', { key: 'Escape' });
+  assert.equal(details.open, false);
+  assert.equal(document.activeElement, details.querySelector('summary'));
   details.open = true;
   await details.fire('click', { target: link });
   assert.equal(details.open, false);
@@ -231,8 +246,12 @@ test('the panel tour becomes tabs, opens the view the address names and shows on
   );
   assert.deepEqual([overrides.hidden, issues.hidden], [true, false]);
   assert.equal(tour.classList.contains('is-tabbed'), true);
+  assert.equal(issues.querySelector('.tour-caption').textContent, '2Issues second');
 
+  await tabs.fire('focusin');
+  assert.equal(tabs.scrolled, undefined, 'pointer focus does not move a tab before its click');
   await tabs.children[0].fire('click');
+  assert.equal(tabs.scrolled.block, 'start');
   assert.deepEqual([overrides.hidden, issues.hidden], [false, true]);
   assert.deepEqual([tabs.children[0].tabIndex, tabs.children[1].tabIndex], [0, -1]);
 
@@ -246,6 +265,20 @@ test('the panel tour becomes tabs, opens the view the address names and shows on
   assert.deepEqual([overrides.hidden, issues.hidden], [true, false]);
   await tabs.fire('keydown', { key: 'Enter' });
   assert.deepEqual([overrides.hidden, issues.hidden], [true, false]);
+});
+
+test('the tour follows a new fragment and supports the ends of the tab list', async () => {
+  const [tabs, overrides, issues] = main.tour.children;
+  globalThis.location.hash = '#lense-overrides-1';
+  main.listeners.get('hashchange')();
+  assert.deepEqual([overrides.hidden, issues.hidden], [false, true]);
+  tabs.children[0].focus();
+  await tabs.fire('keydown', { key: 'End' });
+  assert.equal(document.activeElement, tabs.children[1]);
+  assert.equal(issues.hidden, false);
+  await tabs.fire('keydown', { key: 'Home' });
+  assert.equal(document.activeElement, tabs.children[0]);
+  assert.equal(overrides.hidden, false);
 });
 
 test('a chip or a list item selects its part, shows its explanation and stops the pulse', async () => {

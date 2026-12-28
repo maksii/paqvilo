@@ -182,6 +182,84 @@ test('a single Power Pages hint retains its repo and assigned state after config
   await alive(otherState);
 });
 
+// The edits a developer makes while a runtime runs; each could change what the site or project selects.
+const SITE_EDITS = {
+  'the runtime kind': (site) => (site.mirage.runtime = { kind: 'dataverse-api' }),
+  'a Mirage-only site': (site) => {
+    site.mirage.runtime = { kind: 'dataverse-api' };
+    delete site.source;
+    delete site.environments;
+  },
+  'the source folder': (site) => (site.source = 'moved'),
+  'the startup profiles': (site) => (site.mirage.profiles = { other: {} }),
+  'a project with one portal': (site, { single }) => (site.mirage.project = single),
+  'a project with several portals': (site, { several }) => (site.mirage.project = several),
+};
+
+for (const [name, change] of Object.entries(SITE_EDITS))
+  test(`the short stop command stops exactly its runtime after an edit of the site: ${name}`, async (t) => {
+    const work = await workspace(t);
+    const config = path.join(work.directory, 'catalogue controls', 'custom.json');
+    await work.writeCatalogue(config, { all: true });
+    const document = JSON.parse(await fs.readFile(config, 'utf8'));
+    document.portals = 'selected';
+    await fs.writeFile(config, JSON.stringify(document));
+    const portals = (...ids) => ids.map((id) => ({ id, path: path.join(work.alternate, 'portal') }));
+    const projects = { single: path.join(work.directory, 'one.json'), several: path.join(work.directory, 'two.json') };
+    await fs.writeFile(projects.single, JSON.stringify({ version: 2, defaultPortal: 'a', portals: portals('a') }));
+    await fs.writeFile(
+      projects.several,
+      JSON.stringify({ version: 2, defaultPortal: 'a', portals: portals('a', 'b') }),
+    );
+    const start = (site, ...more) => work.start(['--config', config, '--site', site, '--port', '0', ...more]);
+    const [target, sibling, second] = await Promise.all([
+      start('first'),
+      start('first', '--state', path.join(work.directory, 'sibling state.json')),
+      start('second'),
+    ]);
+    const { commands } = hintCommands(target.stop);
+    assert.deepEqual(commands, [
+      ['mirage', 'stop', '--config', config, '--site', 'first', '--port', new URL(target.url).port],
+    ]);
+    change(document.sites.first, projects);
+    await fs.writeFile(config, JSON.stringify(document));
+
+    // A selector that contradicts the record, or the port of another site's runtime, selects nothing.
+    const stopArgs = commands[0].slice(0, -1);
+    const refused = [
+      [...commands[0], '--runtime', 'model-driven'],
+      [...commands[0], '--state', path.join(work.directory, 'sibling state.json')],
+      [...commands[0], '--source', path.join(work.alternate, 'elsewhere')],
+      [...stopArgs, new URL(second.url).port],
+    ];
+    for (const argv of refused) {
+      const result = await work.run([...argv, '--json']);
+      assert.deepEqual(JSON.parse(result.stdout).stopped ?? [], [], argv.join(' '));
+    }
+    await alive(target);
+
+    const [replayed] = await work.replay(target.stop);
+    assert.match(replayed.stdout, /^Stopped 1 toolkit-owned/);
+    assert.ok(replayed.stdout.includes(`stopped ${target.url}`), replayed.stdout);
+    await stopped(target);
+    await alive(sibling);
+    await alive(second);
+  });
+
+test('the short stop command of a project stops its runtime after the runtime kind of the project was edited', async (t) => {
+  const work = await workspace(t);
+  const project = path.join(work.directory, 'organization.json');
+  const write = (kind) => fs.writeFile(project, JSON.stringify({ version: 2, runtime: { kind }, solutions: [] }));
+  await write('model-driven');
+  const target = await work.start(['--project', project, '--port', '0']);
+  assert.deepEqual(hintCommands(target.stop).commands, [
+    ['mirage', 'stop', '--project', project, '--port', new URL(target.url).port],
+  ]);
+  await write('dataverse-api');
+  await work.replay(target.stop);
+  await stopped(target);
+});
+
 test('a broad site stop after configuration edits stops every runtime of that repo and site', async (t) => {
   const { work, config, edit, startPair } = await editedPowerPages(t);
   await edit();

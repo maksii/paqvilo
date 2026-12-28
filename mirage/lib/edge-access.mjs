@@ -9,12 +9,13 @@
 //
 // WAF custom rules: the rule shape is the Power Platform API's (Learn REST reference "Websites - Create Waf Rules",
 // api-version 2024-10-01) and its evaluation follows Azure Front Door's custom rules (priority order, conditions joined
-// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall never reached
-// Created), so this part is a local model. Where the local runtime cannot know the answer (a country match, match values
+// with and, values with or). Hosted enforcement of a custom rule was not observed (F5: the firewall reached Created
+// once, and no rule was tested then), so this part is a local model. Where the local runtime cannot know the answer (missing geography, match values
 // the read withheld, a request body, a comparison whose result depends on letter case) it fails closed: a Block rule
 // acts, an Allow rule does not, and the decision is logged. The managed rule set (DRS) is not modelled: its tuned rule
 // content and anomaly thresholds are not published.
 import net from 'node:net';
+import { expectedKeys } from './close-matches.mjs';
 
 const MODES = ['Prevention', 'Detection'];
 const ACTIONS = ['Allow', 'Block', 'Log'];
@@ -147,7 +148,8 @@ function observedValues(condition, matchVariable, selector, label) {
 function observedCondition(condition, label) {
   if (!plain(condition)) throw new Error(`${label} must be an object`);
   for (const key of Object.keys(condition))
-    if (!CONDITION_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'`);
+    if (!CONDITION_KEYS.has(key))
+      throw new Error(`${label} has an unknown key '${key}'${expectedKeys(CONDITION_KEYS)}`);
   const matchVariable = choice(condition.matchVariable, VARIABLES);
   if (!matchVariable) throw new Error(`${label}.matchVariable must be one of ${VARIABLES.join(', ')}`);
   const operator = choice(condition.operator, OPERATORS);
@@ -173,7 +175,8 @@ function observedCondition(condition, label) {
 
 function observedRule(rule, label) {
   if (!plain(rule)) throw new Error(`${label} must be an object`);
-  for (const key of Object.keys(rule)) if (!RULE_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'`);
+  for (const key of Object.keys(rule))
+    if (!RULE_KEYS.has(key)) throw new Error(`${label} has an unknown key '${key}'${expectedKeys(RULE_KEYS)}`);
   if (typeof rule.name !== 'string' || !rule.name.trim() || rule.name.length > 128)
     throw new Error(`${label}.name must be the rule's name`);
   if (!Number.isSafeInteger(rule.priority) || rule.priority < 0)
@@ -214,15 +217,59 @@ function observedRule(rule, label) {
   return normalized;
 }
 
+// Site-owned observations only. A request header cannot assert an original address or a country.
+// A mapped IPv6 socket and its IPv4 spelling identify the same observation.
+function addressKey(parsed) {
+  if (!parsed || parsed.address.includes('%')) return null;
+  if (parsed.family === 4) return parsed.address;
+  const canonical = new net.SocketAddress({ address: parsed.address, family: 'ipv6' }).address;
+  return normalAddress(canonical)?.address ?? null;
+}
+
+const COUNTRY = /^[a-z]{2}$/i;
+const FACT_KEYS = new Set(['socketAddr', 'socketCountry', 'remoteAddr', 'remoteCountry']);
+
+function observedAddress(entry, label) {
+  if (!plain(entry) || Object.keys(entry).some((key) => !FACT_KEYS.has(key)))
+    throw new Error(`${label} takes socketAddr, remoteAddr, socketCountry and remoteCountry`);
+  const fact = {};
+  for (const key of ['socketAddr', 'remoteAddr']) {
+    if (key === 'remoteAddr' && entry[key] === undefined) continue;
+    const address = typeof entry[key] === 'string' && addressKey(normalAddress(entry[key]));
+    if (!address) throw new Error(`${label}.${key} must be an exact IPv4 or IPv6 address`);
+    fact[key] = address;
+  }
+  for (const key of ['socketCountry', 'remoteCountry']) {
+    if (entry[key] === undefined) continue;
+    if (typeof entry[key] !== 'string' || !COUNTRY.test(entry[key]))
+      throw new Error(`${label}.${key} must be a two-letter country or region code`);
+    fact[key] = entry[key].toUpperCase();
+  }
+  const direct = !fact.remoteAddr || fact.remoteAddr === fact.socketAddr;
+  if (direct && fact.remoteCountry && fact.socketCountry && fact.remoteCountry !== fact.socketCountry)
+    throw new Error(`${label} gives two countries for the same address`);
+  return fact;
+}
+
+function observedAddresses(entries, label) {
+  if (!Array.isArray(entries) || entries.length > 1000)
+    throw new Error(`${label} must list at most 1000 address observations`);
+  const facts = entries.map((entry, i) => observedAddress(entry, `${label}[${i}]`));
+  if (new Set(facts.map((fact) => fact.socketAddr)).size !== facts.length)
+    throw new Error(`${label} must list each socket address once`);
+  return facts;
+}
+
 /**
- * observed.firewall: `{ mode?, customRules }`, the site's WAF policy mode (Prevention or Detection) and its custom
+ * observed.firewall: `{ mode?, customRules, addressFacts? }`, the site's WAF policy mode (Prevention or Detection) and its custom
  * rules in the shape Lense readPowerPagesEdge reports (`firewall.customRules.rules`) or the Power Platform API takes.
- * @returns {{ mode: string|null, customRules: object[] }} rules in evaluation order (priority, then listed order)
+ * @returns {{ mode: string|null, customRules: object[], addressFacts?: object[] }} rules in evaluation order (priority, then listed order)
  */
 export function observedFirewall(value, label) {
   if (!plain(value)) throw new Error(`${label} must be an object such as { mode: Prevention, customRules: [...] }`);
+  const keys = ['mode', 'customRules', 'addressFacts'];
   for (const key of Object.keys(value))
-    if (!['mode', 'customRules'].includes(key)) throw new Error(`${label} has an unknown key '${key}'`);
+    if (!keys.includes(key)) throw new Error(`${label} has an unknown key '${key}'${expectedKeys(keys)}`);
   const mode = value.mode == null ? null : choice(value.mode, MODES);
   if (value.mode != null && !mode) throw new Error(`${label}.mode must be Prevention or Detection`);
   if (!Array.isArray(value.customRules) || value.customRules.length > MAX_RULES)
@@ -232,6 +279,9 @@ export function observedFirewall(value, label) {
   if (new Set(names).size !== names.length) throw new Error(`${label}.customRules names must be unique`);
   return {
     mode,
+    ...(value.addressFacts !== undefined && {
+      addressFacts: observedAddresses(value.addressFacts, `${label}.addressFacts`),
+    }),
     customRules: rules
       .map((rule, index) => ({ rule, index }))
       .sort((left, right) => left.rule.priority - right.rule.priority || left.index - right.index)
@@ -239,11 +289,37 @@ export function observedFirewall(value, label) {
   };
 }
 
-// Why a condition cannot be decided locally for any request, or null.
+const UNKNOWN_COUNTRY = 'a country match needs the hosted geolocation of the address';
+
+// Why the recorded condition itself cannot be evaluated, or null.
 function staticUnknown(condition) {
-  if (condition.operator === 'GeoMatch') return 'a country match needs the hosted geolocation of the address';
   if (condition.values === null) return 'the read withheld its match values';
+  if (condition.operator !== 'GeoMatch') return null;
+  if (
+    !ADDRESSES.has(condition.matchVariable) ||
+    condition.transforms.length ||
+    !condition.values.every((value) => COUNTRY.test(value))
+  )
+    return 'geographic matching needs an address and two-letter country values';
   return null;
+}
+
+function countryOf(fact, variable) {
+  if (!fact) return null;
+  if (!fact.remoteAddr || fact.remoteAddr === fact.socketAddr) return fact.socketCountry ?? fact.remoteCountry;
+  return variable === 'RemoteAddr' ? fact.remoteCountry : fact.socketCountry;
+}
+
+function unavailableReason(condition, facts) {
+  const reason = staticUnknown(condition);
+  if (reason || condition.operator !== 'GeoMatch') return reason;
+  return facts?.some((fact) => countryOf(fact, condition.matchVariable)) ? null : UNKNOWN_COUNTRY;
+}
+
+function countryResult(condition, fact) {
+  const country = countryOf(fact, condition.matchVariable);
+  if (!country) return { result: 'unknown', reason: UNKNOWN_COUNTRY };
+  return { result: condition.values.some((value) => value.toUpperCase() === country) !== condition.negateCondition };
 }
 
 /** Load-time diagnostics of the observed edge controls. */
@@ -291,7 +367,11 @@ export function edgeDiagnostics(observed) {
     .filter((rule) => rule.enabledState === 'Enabled')
     .map((rule) => ({
       rule: rule.name,
-      reasons: [...new Set(rule.matchConditions.map(staticUnknown).filter(Boolean))],
+      reasons: [
+        ...new Set(
+          rule.matchConditions.map((condition) => unavailableReason(condition, firewall.addressFacts)).filter(Boolean),
+        ),
+      ],
     }))
     .filter((entry) => entry.reasons.length);
   if (undecided.length)
@@ -333,12 +413,12 @@ function cookieValues(header, name) {
 }
 
 // The request's values of a match variable, or null when the local runtime cannot read them before the site.
-function variableValues(condition, req, url, visitor) {
+function variableValues(condition, { req, url, visitor, fact }) {
   switch (condition.matchVariable) {
     case 'RemoteAddr':
+      return visitor ? [fact?.remoteAddr ?? addressKey(visitor) ?? visitor.address] : [];
     case 'SocketAddr':
-      // No proxy stands between the browser and the loopback listener: both are the connection's address.
-      return visitor ? [visitor.address] : [];
+      return visitor ? [addressKey(visitor) ?? visitor.address] : [];
     case 'RequestMethod':
       return [req.method];
     case 'RequestUri':
@@ -367,10 +447,11 @@ function compare(operator, candidate, value) {
 }
 
 // true, false or 'unknown' (with its reason) for one condition.
-function conditionResult(condition, req, url, visitor) {
+function conditionResult(condition, request) {
   const fixed = staticUnknown(condition);
   if (fixed) return { result: 'unknown', reason: fixed };
-  const read = variableValues(condition, req, url, visitor);
+  if (condition.operator === 'GeoMatch') return countryResult(condition, request.fact);
+  const read = variableValues(condition, request);
   if (!read) return { result: 'unknown', reason: 'the request body is not read before the site' };
   const candidates = read.map((value) =>
     condition.transforms.reduce((text, transform) => TRANSFORM[transform](text), String(value)),
@@ -398,10 +479,10 @@ function conditionResult(condition, req, url, visitor) {
 }
 
 // A rule's conditions joined with and: false wins, then unknown, then true.
-function ruleResult(rule, req, url, visitor) {
+function ruleResult(rule, request) {
   let unknown = null;
   for (const condition of rule.matchConditions) {
-    const { result, reason } = conditionResult(condition, req, url, visitor);
+    const { result, reason } = conditionResult(condition, request);
     if (result === false) return { result: false };
     if (result === 'unknown') unknown ??= reason;
   }
@@ -418,45 +499,52 @@ function rateCounters(now) {
   const counters = new Map();
   return (rule, visitor) => {
     const time = now();
-    const key = `${rule.name.toLowerCase()}\u0000${visitor?.address ?? ''}`;
+    const key = `${rule.name.toLowerCase()}\u0000${addressKey(visitor) ?? ''}`;
     const windowMs = rule.rateLimitDurationInMinutes * 60_000;
     let counter = counters.get(key);
-    if (!counter || time - counter.start >= windowMs) {
+    if (!counter || time >= counter.expiresAt) {
       if (!counter && counters.size >= MAX_COUNTERS)
-        for (const [name, entry] of counters) if (time - entry.start >= windowMs) counters.delete(name);
-      counter = { start: time, count: 0 };
+        for (const [name, entry] of counters) if (time >= entry.expiresAt) counters.delete(name);
+      counter = { expiresAt: time + windowMs, count: 0 };
       counters.set(key, counter);
     }
     counter.count += 1;
-    return counter.count > rule.rateLimitThreshold;
+    return counter.count > rule.rateLimitThreshold
+      ? { count: counter.count, threshold: rule.rateLimitThreshold, durationInMinutes: rule.rateLimitDurationInMinutes }
+      : null;
   };
 }
 
-// The outcome of a rule that admits the request.
-const ALLOWED = Object.freeze({ allowed: true });
-
-// One rule's outcome for the request: null when it does not apply, ALLOWED when it admits the request, else the event
-// to log (enforced: the rule blocks the request).
+// Each action, including Allow, applies only to matches above a rate rule's threshold.
+// Keep decisions auditable without retaining a client's address, geography or request data in the event.
 function ruleOutcome(rule, firewall, request, rateExceeded) {
   if (rule.enabledState !== 'Enabled') return null;
-  const { result, reason } = ruleResult(rule, request.req, request.url, request.visitor);
+  const { result, reason } = ruleResult(rule, request);
   if (result === false) return null;
-  // Fail closed: an undecided rule never allows, and blocks as if it matched.
-  if (rule.action === 'Allow')
-    return result === true ? ALLOWED : { rule: rule.name, action: 'Allow', decided: false, enforced: false, reason };
-  if (rule.ruleType === 'RateLimitRule' && !rateExceeded(rule, request.visitor)) return null;
-  const enforced = rule.action === 'Block' && firewall.mode !== 'Detection';
-  const event = { rule: rule.name, action: rule.action, decided: result === true, enforced };
-  return reason ? { ...event, reason } : event;
+  const event = { rule: rule.name, action: rule.action, decided: result === true, enforced: false };
+  if (reason) event.reason = reason;
+  // An uncertain Allow never grants access or contributes towards a later Allow decision.
+  if (!event.decided && rule.action === 'Allow') return event;
+  if (rule.ruleType === 'RateLimitRule') {
+    const rate = rateExceeded(rule, request.visitor);
+    if (!rate) return null;
+    event.rateLimit = rate;
+  }
+  event.enforced = rule.action === 'Block' && firewall.mode !== 'Detection';
+  return event;
 }
 
 // The rule that blocks the request, or null; `events` receives every rule that matched or might have.
 function firewallDecision(firewall, request, events, rateExceeded) {
+  if (firewall.addressFacts?.length) {
+    const key = addressKey(request.visitor);
+    request.fact = firewall.addressFacts.find((item) => item.socketAddr === key);
+  }
   for (const rule of firewall.customRules) {
     const outcome = ruleOutcome(rule, firewall, request, rateExceeded);
-    if (outcome === ALLOWED) return null;
     if (!outcome) continue;
     events.push(outcome);
+    if (outcome.decided && outcome.action === 'Allow') return null;
     if (outcome.enforced) return rule;
   }
   return null;

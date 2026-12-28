@@ -1,4 +1,8 @@
+import { printableText } from '../lense/printable.mjs';
+import { reportResult } from '../lense/cli-contract.mjs';
 import { isEntryPoint } from '../lense/entry-point.mjs';
+import { endOnLostReader } from '../lense/signal-forwarding.mjs';
+import { assertKnownOptions } from './lib/known-options.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import fs from 'node:fs/promises';
 import pathModule from 'node:path';
@@ -410,7 +414,7 @@ async function capturePage(label, target, options) {
   observation.formShapeSha256 = sha(JSON.stringify(observation.formShape));
   const bodyText = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
   observation.blockedPage =
-    /(?:access denied|permission denied|you (?:do not|don.t) have permission|portal rendering needs attention|sign in to (?:continue|your account))/i.test(
+    /(?:access denied|permission denied|you (?:do not|don.t) have permission|portal rendering needs attention|we're sorry, but something went wrong|sign in to (?:continue|your account))/i.test(
       bodyText,
     );
   observation.emptyPage =
@@ -556,8 +560,23 @@ export async function verifyParity(
     allowLoopbackLive = false,
     sessionStorageSeeds = {},
     requiredSelectors = [],
+    ...unknown
   } = requiredArgument('verifyParity(options)', 'an options object with localUrl, origin, cdpUrl and outputDir'),
 ) {
+  assertKnownOptions('verifyParity(options)', unknown, [
+    'localUrl',
+    'origin',
+    'cdpUrl',
+    'path',
+    'outputDir',
+    'viewport',
+    'timeout',
+    'readinessTimeout',
+    'settleMs',
+    'allowLoopbackLive',
+    'sessionStorageSeeds',
+    'requiredSelectors',
+  ]);
   const validated = validateParityInputs({
     localUrl,
     origin,
@@ -677,7 +696,8 @@ export async function verifyParity(
 }
 
 if (process.argv[1] && isEntryPoint(import.meta.url)) {
-  // `process.argv[1] &&` stays: a dismissed CodeQL alert above is matched by the text that follows its line.
+  // This condition stays as it is: a dismissed CodeQL alert above is matched by the text that follows its line.
+  endOnLostReader();
   try {
     const values = parseToolArgs('verify', toolArguments('verify'));
     const report = await verifyParity({
@@ -687,10 +707,10 @@ if (process.argv[1] && isEntryPoint(import.meta.url)) {
       path: values.path,
       outputDir: values.output,
     });
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify(reportResult(report, report.passed === true), null, 2));
     process.exitCode = report.passed ? 0 : 1;
   } catch (error) {
-    console.error(failureLine(plainMessage(error.message)));
+    console.error(printableText(failureLine(plainMessage(error.message))));
     process.exitCode = 1;
   }
 }

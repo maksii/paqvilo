@@ -19,7 +19,7 @@ const markupCache = new Map();
 let markupBytes = 0,
   markupParses = 0,
   markupHits = 0,
-  // Work done by markup scans: each node the walk visits and each selector looked up. Read-only for callers.
+  // Work done by markup scans: nodes visited, masked ranges checked and selectors looked up. Read-only for callers.
   markupVisits = 0;
 const scriptCache = new Map();
 let scriptBytes = 0;
@@ -107,6 +107,22 @@ function markupForInspection(text) {
   return { text: masked + text.slice(from), ranges };
 }
 
+// Masked ranges are disjoint and sorted by offset. Parser repairs can reorder nodes, so each
+// lookup finds the first range ending after the location starts, independent of traversal order.
+function intersectsLiquid(ranges, location) {
+  let low = 0,
+    high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    markupVisits++;
+    if (ranges[mid][1] <= location.startOffset) low = mid + 1;
+    else high = mid;
+  }
+  if (low === ranges.length) return false;
+  markupVisits++;
+  return ranges[low][0] < location.endOffset;
+}
+
 /** Static selectors provide candidates, never proof of which Liquid branch rendered a node. */
 const staticMarkupValue = (value) => value && value.length <= 160 && !/[{}%]/.test(value);
 const MARKUP_ATTRIBUTES = [
@@ -132,10 +148,7 @@ function collectMarkupNodes(tree, prepared) {
       (node.attrs ?? [])
         .filter((attr) => {
           const location = node.sourceCodeLocation?.attrs?.[attr.name];
-          return (
-            !location ||
-            !prepared.ranges.some(([start, end]) => start < location.endOffset && end > location.startOffset)
-          );
+          return !location || !intersectsLiquid(prepared.ranges, location);
         })
         .map((attr) => [attr.name, attr.value]),
     );
@@ -203,8 +216,7 @@ function markupLocation(source, node, attrs, ids, staticClasses) {
 function markupHint(source, node, attrs, id, ids, prepared) {
   if (!node.tagName || !/^[a-z][a-z0-9:_-]*$/.test(node.tagName)) return null;
   const opening = node.sourceCodeLocation?.startTag;
-  if (opening && prepared.ranges.some(([start, end]) => start < opening.endOffset && end > opening.startOffset))
-    return null;
+  if (opening && intersectsLiquid(prepared.ranges, opening)) return null;
   const staticClasses = replaceDelimitedAlternatives(
     attrs.class ?? '',
     [

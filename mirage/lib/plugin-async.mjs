@@ -13,12 +13,13 @@ import {
   traceJob,
   wholeSecond,
 } from './committed-work.mjs';
-import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
+import { clockFunction, isComputerClock, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
-import { multipleMessage } from './plugin-single-multiple.mjs';
+import { multipleMessage, writesTargets } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
 import { DataError } from './data-error.mjs';
+import { cloneStateData } from './state-clone.mjs';
 
 // Each run gets its own request context: the starting request's correlation (carried by the committed event, else the chain)
 // as the parent, mode async, the writer as principal; a plug-in trace log and nested events then carry that correlation.
@@ -48,6 +49,9 @@ const sameId = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLow
 // Native asyncRetry (two captures): a step that always throws OperationStatus.Retry executes five times and ends Failed
 // with retrycount 4.
 const PLUGIN_ATTEMPTS = 5;
+// defer() bounds: the organization's asyncStartDelayMs ceiling and a per-run follow-up count.
+const MAX_DEFER_MS = 600000,
+  MAX_FOLLOW_UPS = 10;
 const ISV_ABORTED = 0x80040265 | 0; // NOSONAR: bitwise coercion wraps to signed 32 bits on purpose
 const ORGANIZATION_SERVICE_FAULT = 'System.ServiceModel.FaultException`1[Microsoft.Xrm.Sdk.OrganizationServiceFault]';
 /** The failure columns of a plug-in job. Native asyncRetry: every plug-in exception (Retry, coded, plain) ends with
@@ -94,7 +98,7 @@ function jobColumns(store, item, event, chain) {
   }
   const recordId =
     // A bridged multiple job (plugin-single-multiple.mjs) concerns its single event's row.
-    idColumn && !['createmultiple', 'updatemultiple', 'retrievemultiple'].includes(event.operation)
+    idColumn && !(writesTargets(event.operation) || event.operation === 'retrievemultiple')
       ? (event.row?.[idColumn] ?? null)
       : null;
   return {
@@ -155,7 +159,7 @@ const TRACKED = { tracked: true };
 
 // UTC remains wall time. Only elapsed SYSTEM time is monotonic; a virtual clock owns its elapsed time.
 function executionTimer(clock, wallNow) {
-  const systemElapsed = (clock ?? systemClock) === systemClock;
+  const systemElapsed = isComputerClock(clock ?? systemClock);
   const elapsedNow = systemElapsed ? () => performance.now() : wallNow;
   let startedElapsedMs;
   return {
@@ -324,6 +328,8 @@ export function createAsyncPluginRunner({
   limits = {},
   acceptedChains = new Set(),
   systemJobs = () => false,
+  // False while the host still composes its steps and handlers: a registered step then looks like a placeholder.
+  ready = () => true,
   // Calibration knob: milliseconds a staged job waits before it may start (an internal start time in the job's data;
   // postponeuntil stays null, as natively). 0 starts it on the next scheduler turn; an organization's default is
   // ASYNC_START_DELAY_MS (dataverse-settings.mjs).
@@ -411,9 +417,9 @@ export function createAsyncPluginRunner({
           entity: event.entity,
           operation: event.operation,
           stage: 40,
-          target: structuredClone(event.target ?? {}),
-          record: structuredClone(event.row),
-          previous: structuredClone(event.previous ?? null),
+          target: cloneStateData(event.target ?? {}),
+          record: cloneStateData(event.row),
+          previous: cloneStateData(event.previous ?? null),
           identity: structuredClone(event.identity ?? {}),
           // The operation's portal caller (exported-plugins.mjs), as the synchronous web hook context reports it.
           portalCaller: event.frame?.portalCallerUserId ?? null,
@@ -461,10 +467,58 @@ export function createAsyncPluginRunner({
       own.delete(id);
     }
   };
+  // A pack handler's follow-ups (defer): later jobs of the same step, staged only when its run succeeds. A local model of
+  // work an external service finishes after the step (no native System Job of the step corresponds to them).
+  const stageFollowUps = (item, event, chain, followUps) => {
+    if (!followUps.length) return null;
+    const now = clockFunction(store.clock ?? systemClock)();
+    const entries = followUps.map(({ delayMs, data }) => {
+      const followUp = { ...event, deferred: { delayMs, data }, operationMark: undefined };
+      return {
+        id: (store.ids ?? systemIds).uuid(),
+        kind: 'plugin',
+        // A postponement, not a start latency (committed-work.mjs): settle and close do not wait for it, so a pending
+        // follow-up stays for the next start instead of running during shutdown.
+        columns: {
+          ...jobColumns(store, item, followUp, chain),
+          ...(delayMs > 0 ? { postponeuntil: new Date(now + delayMs).toISOString() } : {}),
+        },
+        itemId: item.id,
+        chain,
+        event: followUp,
+      };
+    });
+    return stageCommittedJobs(store, { entries, report: diagnostic, ledger: { runs, accepted: acceptedChains, own } });
+  };
+  const deferCollector =
+    (followUps) =>
+    (delayMs, data = null) => {
+      if (!Number.isInteger(delayMs) || delayMs < 0 || delayMs > MAX_DEFER_MS)
+        throw new DataError(
+          `defer(delayMs) takes whole milliseconds from 0 to ${MAX_DEFER_MS}.`,
+          400,
+          'LocalPluginDeferInvalid',
+        );
+      if (followUps.length >= MAX_FOLLOW_UPS)
+        throw new DataError(
+          `A handler run defers at most ${MAX_FOLLOW_UPS} follow-ups.`,
+          400,
+          'LocalPluginDeferInvalid',
+        );
+      let copy;
+      try {
+        copy = structuredClone(data);
+      } catch {
+        throw new DataError('defer(delayMs, data) needs cloneable data.', 400, 'LocalPluginDeferInvalid');
+      }
+      followUps.push({ delayMs, data: copy });
+    };
   const runStep = async ({ id, payload: { itemId, chain }, event }, span) => {
     const item = itemOf(itemId);
     let job = null,
-      retrying = false;
+      retrying = false,
+      startFollowUps = null;
+    const followUps = [];
     try {
       // Persist the claim/attempt before invoking external original code. A
       // restart cannot reset the four-attempt budget, even after a crash.
@@ -472,13 +526,19 @@ export function createAsyncPluginRunner({
         job = claimJob(store, id, item, systemJobs, diagnostic, { pluginAttempt: true });
       }, TRACKED);
       if (!job) return;
-      await store.transact(() => {
-        const previousChain = store.flowChain,
-          previousFlag = store.pluginInTransaction,
-          previousParent = store.pluginParentContext,
-          previousTag = store.pluginSdkTag,
-          previousExecution = store.pluginExecutionUserId,
-          previousPlatform = store.pluginPlatformUserId;
+      // A CLR job owns an operation context, not a transaction. The host waits for
+      // each SDK request to commit before answering it. Keep the step trace with
+      // the final status, including a failed attempt or a transition back to Ready.
+      const independent = item?.mode === 'clr';
+      const traces = [];
+      const finish = (transition) => {
+        if (!independent) return transition();
+        return store.transact(() => {
+          for (const write of traces) write();
+          transition();
+        }, TRACKED);
+      };
+      const execute = async () => {
         store.flowChain = { id: chain.id, depth: chain.depth + 1 };
         store.pluginInTransaction = false;
         store.pluginParentContext = null;
@@ -487,18 +547,14 @@ export function createAsyncPluginRunner({
         store.pluginExecutionUserId = event.executionUserId ?? undefined;
         store.pluginPlatformUserId = event.platformUserId ?? undefined;
         try {
-          if (!item) {
-            job.stepMissing();
-            return;
-          }
+          if (!item) return finish(() => job.stepMissing());
           const skipped = skippedRegistration(item, event, 'plugin', id);
-          if (skipped) {
-            job.cancel(...[skipped].flat());
-            return;
-          }
+          if (skipped) return finish(() => job.cancel(...[skipped].flat()));
           let executed = false;
-          runPluginPhase({
+          await runPluginPhase({
             store,
+            awaitIo: true,
+            stageTrace: independent ? (write) => traces.push(write) : undefined,
             items: [item],
             // The stage's Context4 image sets as they stood at this job's slot; a delegated record's job has none (native bulk).
             stageItems: event.fromBulk ? null : items(),
@@ -508,9 +564,9 @@ export function createAsyncPluginRunner({
             entity: event.entity,
             operation: event.operation,
             stage: 40,
-            target: structuredClone(event.target ?? {}),
-            record: structuredClone(event.row),
-            previous: structuredClone(event.previous ?? null),
+            target: cloneStateData(event.target ?? {}),
+            record: cloneStateData(event.row),
+            previous: cloneStateData(event.previous ?? null),
             identity: structuredClone(event.identity ?? {}),
             changedAttributes: event.submittedAttributes,
             customApi: event.customApi,
@@ -530,52 +586,58 @@ export function createAsyncPluginRunner({
             ...(event.fromBulk || event.omitConcurrencyBehavior ? { concurrencyBehavior: null } : {}),
             bridgedMessage: event.bridgedMessage ?? null,
             asyncExecution: true,
+            deferJob: deferCollector(followUps),
+            deferred: event.deferred ?? null,
             diagnostic,
             onStepExecuted: () => {
               executed = true;
             },
           });
-          // A run that executed nothing (an unsupported registration, or a placeholder) never reports success: its System Job is Canceled.
-          if (!executed) job.cancel('Simulator: this asynchronous step completed without executing a handler or mock.');
-          else job.finish(null);
-          diagnostic({
-            code: 'PLUGIN_ASYNC_COMPLETED',
-            ...stepFacts(item, itemId, event, skipped ? 'was canceled: nothing was executed' : 'completed'),
-            stepId: itemId,
-            chainId: chain.id,
-            sourceFile: item.sourceFile,
-            mode: item.mode,
+          return finish(() => {
+            // A run that executed nothing (an unsupported registration, or a placeholder) never reports success: its System Job is Canceled.
+            if (!executed)
+              job.cancel('Simulator: this asynchronous step completed without executing a handler or mock.');
+            else {
+              job.finish(null);
+              startFollowUps = stageFollowUps(item, event, chain, followUps);
+            }
+            diagnostic({
+              code: 'PLUGIN_ASYNC_COMPLETED',
+              ...stepFacts(item, itemId, event, 'completed'),
+              stepId: itemId,
+              chainId: chain.id,
+              sourceFile: item.sourceFile,
+              mode: item.mode,
+            });
           });
         } catch (error) {
           span?.fail(error);
-          if (error.details?.sourceException?.operationStatus === 'Retry' && job.retry(error)) {
-            retrying = true;
+          return finish(() => {
+            if (error.details?.sourceException?.operationStatus === 'Retry' && job.retry(error)) {
+              retrying = true;
+              diagnostic({
+                code: 'PLUGIN_ASYNC_RETRY_REQUESTED',
+                stepId: itemId,
+                chainId: chain.id,
+                attempt: job.attempt,
+                maxAttempts: PLUGIN_ATTEMPTS,
+              });
+              return;
+            }
+            job.finish(error);
             diagnostic({
-              code: 'PLUGIN_ASYNC_RETRY_REQUESTED',
+              code: 'PLUGIN_ASYNC_FAILED',
+              ...stepFacts(item, itemId, event, `failed: ${error.message}`),
               stepId: itemId,
               chainId: chain.id,
-              attempt: job.attempt,
-              maxAttempts: PLUGIN_ATTEMPTS,
+              error: { code: error.code ?? 'LocalPluginAsyncError', message: error.message },
             });
-            return;
-          }
-          job.finish(error);
-          diagnostic({
-            code: 'PLUGIN_ASYNC_FAILED',
-            ...stepFacts(item, itemId, event, `failed: ${error.message}`),
-            stepId: itemId,
-            chainId: chain.id,
-            error: { code: error.code ?? 'LocalPluginAsyncError', message: error.message },
           });
-        } finally {
-          store.flowChain = previousChain;
-          store.pluginInTransaction = previousFlag;
-          store.pluginParentContext = previousParent;
-          store.pluginSdkTag = previousTag;
-          store.pluginExecutionUserId = previousExecution;
-          store.pluginPlatformUserId = previousPlatform;
         }
-      }, TRACKED);
+      };
+      if (independent) await store.withOperationContext(execute, { fresh: true });
+      else await store.transact(execute, TRACKED);
+      startFollowUps?.();
       return retrying ? retryCommittedJob : undefined;
     } catch (error) {
       if (job) await store.transact(() => job.recover(), TRACKED);
@@ -590,8 +652,10 @@ export function createAsyncPluginRunner({
     }
   };
   // The job span (committed-work.mjs traceJob) parents explicitly by the staging span; the request context names it too.
-  const inContext = (run) => (job) =>
-    traceJob(
+  const inContext = (run) => (job) => {
+    // A step the host has not registered yet is no placeholder: its job stays Ready, with no attempt counted.
+    if (!ready()) return retryCommittedJob;
+    return traceJob(
       store,
       job,
       (span) =>
@@ -604,6 +668,7 @@ export function createAsyncPluginRunner({
         ),
       { name: itemOf(job.payload.itemId)?.name ?? null },
     );
+  };
   // A rethrown transaction failure reaches the job runner, which counts the attempt (committed-work.mjs).
   const unregister = [
     jobs.register('plugin', inContext(runStep), { diagnostic }),
@@ -614,16 +679,18 @@ export function createAsyncPluginRunner({
   // SetStateDynamicEntity, sharing), also when a retry waits; jobs regarding other rows still run. Inside the deleting
   // transaction, every waiting plug-in and web hook job regarding the row ends Canceled (3/32) without errorcode or
   // message, with the platform's friendly message (native asyncDeletedRow, two captures).
+  // Answers the ids of those jobs. They stop waiting once the transaction committed: a rollback keeps them.
   const failWaitingWrites = (event) => {
     let idColumn;
     try {
       idColumn = store.resolveMapping(event.entity)?.idColumn;
     } catch {
-      return;
+      return [];
     }
     const rowId = idColumn && event.row?.[idColumn],
-      rows = store.state.tables?.asyncoperation ?? [];
-    if (!rowId) return;
+      rows = store.state.tables?.asyncoperation ?? [],
+      ended = [];
+    if (!rowId) return ended;
     for (let index = rows.length - 1; index >= 0; index--) {
       const job = rows[index];
       if (
@@ -633,10 +700,10 @@ export function createAsyncPluginRunner({
         !/"kind":"(?:plugin|webhook)"/.test(String(job.data ?? ''))
       )
         continue;
-      own.delete(job.asyncoperationid);
+      ended.push(job.asyncoperationid);
       if (!systemJobs()) store.removeRow('asyncoperation', rows, index);
       else
-        Object.assign(job, {
+        store.mutateRow('asyncoperation', rows, index, {
           statecode: 3,
           statuscode: 32,
           completedon: new Date(clockFunction(store.clock ?? systemClock)()).toISOString(),
@@ -645,6 +712,7 @@ export function createAsyncPluginRunner({
           errorcode: null,
         });
     }
+    return ended;
   };
   const selectAsyncSteps = (event) =>
     items()
@@ -653,7 +721,7 @@ export function createAsyncPluginRunner({
           item.enabled &&
           item.contract?.supportedDeployment !== 1 &&
           item.contract?.mode === 1 &&
-          pluginStepMatchesEntity(item, event.entity) &&
+          pluginStepMatchesEntity(item, event.entity, store) &&
           (String(item.message).toLowerCase() === event.operation ||
             (!event.fromBulk && String(item.message).toLowerCase() === multipleMessage(event.operation))) &&
           item.stage === 40 &&
@@ -733,14 +801,17 @@ export function createAsyncPluginRunner({
     if (closed) return null;
     const entries = [],
       notes = [],
+      ended = [],
       counts = new Map(),
       delay = Number(startDelayMs()) || 0,
       start = delay > 0 ? { startAfter: clockFunction(store.clock ?? systemClock)() + delay } : {};
     // Jobs are created in operation order, so an outer operation's jobs precede those of the nested operations its
     // PostOperation steps ran, although the nested ones committed their events first (native depth.json).
     const ordered = [...events].sort((a, b) => (a.operationMark?.sequence ?? 0) - (b.operationMark?.sequence ?? 0));
-    for (const event of ordered) {
-      if (event.operation === 'delete') failWaitingWrites(event);
+    for (const committed of ordered) {
+      // An elastic upsert commits a created or an updated row, but only the steps of its own message run.
+      const event = committed.pluginMessage ? { ...committed, operation: committed.pluginMessage } : committed;
+      if (event.operation === 'delete') ended.push(...failWaitingWrites(event));
       if (closing && sequence > stopSequence && !acceptedChains.has(event.chain?.id)) {
         notes.push({
           code: 'PLUGIN_ASYNC_STOPPED',
@@ -750,13 +821,18 @@ export function createAsyncPluginRunner({
       }
       for (const item of selectAsyncSteps(event)) queueAsyncStep(event, item, { counts, entries, notes, start });
     }
-    return stageCommittedJobs(store, {
+    const staged = stageCommittedJobs(store, {
       entries,
       diagnostics: notes,
       report: diagnostic,
       counts,
       ledger: { runs, accepted: acceptedChains, own },
     });
+    if (!ended.length) return staged;
+    return () => {
+      for (const id of ended) own.delete(id);
+      staged?.();
+    };
   };
   const unsubscribe = store.addCommitStager(stage);
   const drain = () => jobs.drain();

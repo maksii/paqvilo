@@ -8,6 +8,9 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { startPrism } from '../prism/server.mjs';
+import { refractClient } from '../prism/refract-client.mjs';
+import { refractMethods } from '../prism/rpc.mjs';
+import { prismHost } from '../prism/ui/adapters/prism-host.mjs';
 import { prismPaths } from '../prism/state.mjs';
 
 const TENANT = '0e1ee9bd-e8df-5175-83f1-85d3a33efc4d';
@@ -41,19 +44,30 @@ const send = (res, status, value) => (
 /** A stand-in Mirage authority: issues a token only for the expected client secret and scope. */
 async function authority(secret) {
   const requests = [];
+  const reply = {};
   const server = await listen(async (req, res) => {
     const form = new URLSearchParams(await readBody(req));
     requests.push(Object.fromEntries(form));
     if (req.url !== `/${TENANT}/oauth2/v2.0/token` || form.get('client_secret') !== secret)
       return send(res, 401, { error: 'invalid_client' });
-    send(res, 200, { access_token: `token-for-${form.get('scope')}`, token_type: 'Bearer', expires_in: 3600 });
+    send(res, 200, {
+      access_token: `token-for-${form.get('scope')}`,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      ...reply,
+    });
   });
-  return { ...server, requests };
+  return { ...server, requests, reply };
 }
 
 /** A stand-in Refract daemon with the /api/v1 shapes Prism uses; `test` exercises the profile's OAuth like Refract. */
 async function fakeRefract(env) {
   const state = { profiles: new Map(), sessions: [], closed: [], launched: [], openedDigest: SHA };
+  const status = {
+    runtime: '.NET test',
+    platform: 'test',
+    capabilities: { expectedPackageIdentity: true, expectedLegacyConnection: true },
+  };
   const openSession = (body) => {
     const session = {
       id: body.sessionId ?? crypto.randomUUID(),
@@ -68,8 +82,7 @@ async function fakeRefract(env) {
   const server = await listen(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const route = `${req.method} ${url.pathname}`;
-    if (route === 'GET /api/v1/status')
-      return send(res, 200, { runtime: '.NET test', platform: 'test', capabilities: {} });
+    if (route === 'GET /api/v1/status') return send(res, 200, status);
     if (route === 'POST /api/v1/connections') {
       const profile = { ...JSON.parse(await readBody(req)), id: crypto.randomUUID() };
       // Refract validates names itself; the stand-in refuses one marker so a refusal can be tested.
@@ -78,6 +91,7 @@ async function fakeRefract(env) {
       state.profiles.set(profile.id, profile);
       return send(res, 200, profile);
     }
+    if (url.pathname.includes('/device-auth/')) return send(res, 200, { status: state.deviceStatus });
     const connection = /^\/api\/v1\/connections\/([^/]+)(\/test)?$/.exec(url.pathname);
     if (connection && req.method === 'PATCH') {
       const profile = { ...state.profiles.get(connection[1]), ...JSON.parse(await readBody(req)) };
@@ -90,6 +104,7 @@ async function fakeRefract(env) {
       return (state.profiles.delete(connection[1]), send(res, 200, { removed: true }));
     if (connection?.[2] && req.method === 'POST') {
       const profile = state.profiles.get(connection[1]);
+      if (profile.deviceOAuth) return send(res, 200, { userId: 'earlier-user' });
       const reply = await fetch(profile.oauth.tokenEndpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -105,28 +120,51 @@ async function fakeRefract(env) {
         ? send(res, 200, { userId: 'u', organizationId: 'o', token: token.access_token })
         : send(res, 401, { code: 'oauth_token_request_failed', message: token.error_description, status: 401 });
     }
+    if (route === 'GET /api/v1/connections') return send(res, 200, [...state.profiles.values()]);
     if (route === 'GET /api/v1/plugins') return send(res, 200, [{ ...IDENTITY }]);
+    if (route === 'GET /api/v1/store/plugins/Pkg.One/versions')
+      return send(res, 200, Object.fromEntries(url.searchParams));
     if (route === 'GET /api/v1/plugins/Pkg.One/factories')
       return send(res, 200, [{ name: 'One', typeName: 'Pkg.One.Plugin' }]);
     if (route === 'POST /api/v1/legacy/parse')
-      return send(res, 200, { pluginName: JSON.parse(await readBody(req)).arguments[0] });
+      return send(res, 200, {
+        pluginName: JSON.parse(await readBody(req)).arguments[0],
+        connectionName: state.connectionName,
+      });
     if (route === 'POST /api/v1/legacy/launch') {
       const body = JSON.parse(await readBody(req));
+      if (state.legacyGate) {
+        state.legacyGate.reached.resolve();
+        await state.legacyGate.resume.promise;
+      }
+      const current = [...state.profiles.values()].find((profile) => profile.name === state.connectionName);
+      if (Object.hasOwn(body, 'expectedConnectionId') && body.expectedConnectionId !== (current?.id ?? null))
+        return send(res, 409, { code: 'legacy_connection_changed', message: 'Connection changed.' });
       state.launched.push(body);
       return send(res, 200, openSession({ packageId: 'Pkg.One', sessionId: body.sessionId }));
     }
     if (route === 'GET /api/v1/sessions') return send(res, 200, state.sessions);
-    if (route === 'POST /api/v1/sessions') return send(res, 200, openSession(JSON.parse(await readBody(req))));
+    if (url.pathname.includes('/files/')) return res.end('fixture');
+    if (route === 'POST /api/v1/sessions') {
+      state.opened = JSON.parse(await readBody(req));
+      if (state.openGate) {
+        state.openGate.reached.resolve();
+        await state.openGate.resume.promise;
+        if (res.destroyed) return;
+      }
+      return send(res, 200, openSession(state.opened));
+    }
     const session = /^\/api\/v1\/sessions\/([^/]+)(\/duplicate)?$/.exec(url.pathname);
     if (session?.[2] && req.method === 'POST')
       return send(res, 200, openSession({ ...JSON.parse(await readBody(req)), packageId: 'Pkg.One' }));
     if (session && req.method === 'DELETE') {
+      if (state.closeFailed) return send(res, 500, { code: 'close_failed', message: 'Cannot close session.' });
       state.closed.push(session[1]);
       return send(res, 200, { id: session[1], closed: true });
     }
     send(res, 404, { code: 'not_found', message: route, status: 404 });
   });
-  return { ...server, state };
+  return { ...server, state, status };
 }
 
 async function prism(t, { secret = 'mirage-secret' } = {}) {
@@ -147,7 +185,7 @@ async function prism(t, { secret = 'mirage-secret' } = {}) {
       return {
         endpoint: refract.origin,
         pid: process.pid,
-        status: { runtime: '.NET test' },
+        status: refract.status,
         stop: refract.close,
         exited: new Promise(() => {}),
       };
@@ -199,6 +237,36 @@ test('the API answers only a browser that opened the printed address', async (t)
   assert.equal((await fetch(`${origin}/api/prism/status`, { headers: { cookie: `${cookie}x` } })).status, 401);
 });
 
+// @test-kind contract: portable views enable optional actions only when their current host implements them.
+test('Prism advertises just the RPC operations implemented by the running server', async (t) => {
+  const { call, rpc } = await prism(t);
+  const { methods } = await (await call('/api/prism/status', { method: 'GET' })).json();
+  const { refract } = prismHost({ methods });
+  assert.equal(refract.supports('refract/unavailable'), false);
+  assert.equal((await rpc('refract/unavailable')).body.code, 'method_not_found');
+  assert.equal(refract.supports('refract/sessions/gridImage'), true);
+  assert.deepEqual(methods, Object.keys(refractMethods({})));
+});
+
+// @test-kind contract: malformed worker parameters must not read a different cell or erase the tool clipboard
+test('Prism rejects malformed control and clipboard arguments before dispatch', async (t) => {
+  const { rpc } = await prism(t);
+  const control = { sessionId: crypto.randomUUID(), controlId: 'original' };
+  for (const [operation, params] of [
+    ['gridImage', { row: 1 }],
+    ['gridImage', { column: 1, row: '2' }],
+    ['rows', { offset: 1.5 }],
+    ['listPaint', { row: '0' }],
+    ['embeddedBrowser', {}],
+    ['embeddedBrowser', { revision: -1 }],
+    ['clipboardWrite', { text: false }],
+  ]) {
+    const result = await rpc(`refract/sessions/${operation}`, { ...control, ...params });
+    assert.equal(result.status, 400, operation);
+    assert.equal(result.body.code, 'invalid_params', operation);
+  }
+});
+
 test('state-changing requests need the CSRF token, the own origin and a loopback host', async (t) => {
   const { origin, call, cookie } = await prism(t);
   const rpc = { method: 'refract/status' };
@@ -233,6 +301,89 @@ test('only a request in the owner’s state folder stops Prism', async (t) => {
   assert.equal(stopped, false);
   await fs.writeFile(paths.stop, '');
   await stopRequested;
+});
+
+// @test-kind contract: Prism forwards the requested refresh flag to the Refract package catalogue
+test('refreshing available package versions requests a fresh catalogue', async (t) => {
+  const { rpc } = await prism(t);
+  const versions = await rpc('refract/store/versions', { packageId: 'Pkg.One', refresh: true });
+  assert.equal(versions.body.result.refresh, 'true');
+});
+
+// @test-kind contract: the bridge API promises JSON domain responses and matching HTTP status codes
+test('the client distinguishes an empty daemon reply from JSON and uses the HTTP error status', async (t) => {
+  const fixture = await listen(async (req, res) => {
+    if (req.url.endsWith('/status')) return res.end();
+    return send(res, 409, { status: 200, code: 'fixture_refusal', message: 'Refused' });
+  });
+  ownedFixture(t).add(fixture.close);
+  const client = refractClient(fixture.origin);
+  await assert.rejects(client.status(), { code: 'refract_transport_error', status: 502 });
+  await assert.rejects(client.plugins.list(), { code: 'fixture_refusal', status: 409 });
+});
+
+test('an unsuccessful device-code attempt never tests the identity of a previous sign-in', async (t) => {
+  const { call, refract } = await prism(t);
+  const connection = await (
+    await call('/api/prism/connections', {
+      body: {
+        name: 'Device',
+        kind: 'dataverse',
+        url: 'https://invented.example',
+        auth: { type: 'device-code', tenantId: TENANT },
+      },
+    })
+  ).json();
+  for (const status of ['pending', 'slow_down', 'expired', 'denied', 'authorized']) {
+    refract().state.deviceStatus = status;
+    const result = await (await call(`/api/prism/connections/${connection.id}/device/${crypto.randomUUID()}`)).json();
+    assert.equal(result.status, status);
+    assert.equal(result.connection.health.state, status === 'authorized' ? 'ready' : 'signin');
+  }
+});
+
+test('original downloads preserve the selected filename and reject malformed paths', async (t) => {
+  const { call } = await prism(t);
+  const path = `/api/refract/files/${crypto.randomUUID()}/${crypto.randomUUID()}/`;
+  const downloaded = await call(path + encodeURIComponent('Résumé (A).zip'), { method: 'GET' });
+  assert.equal(await downloaded.text(), 'fixture');
+  assert.equal(
+    downloaded.headers.get('content-disposition'),
+    "attachment; filename*=UTF-8''R%C3%A9sum%C3%A9%20%28A%29.zip",
+  );
+  for (const invalid of ['%ZZ', 'folder%2Fname', 'folder%5Cname']) {
+    assert.equal((await call(path + invalid, { method: 'GET' })).status, 400);
+  }
+});
+
+test('a malformed CSRF token is refused without a byte length error', async (t) => {
+  const { call } = await prism(t);
+  const response = await call('/api/refract/rpc', {
+    body: { method: 'refract/status' },
+    headers: { 'x-paqvilo-prism-csrf': 'é'.repeat(64) },
+  });
+  assert.equal(response.status, 403);
+});
+
+test('original scripted documents are served once to a sandboxed frame with their own policy', async (t) => {
+  const { call, origin, cookie } = await prism(t);
+  const route = '/api/prism/scripted-document';
+  const html = '<!doctype html><p>Fixture</p>';
+  assert.equal((await call(route, { body: { html }, headers: { 'x-paqvilo-prism-csrf': '' } })).status, 403);
+  const prepared = await call(route, { body: { html } });
+  assert.equal(prepared.status, 201);
+  const { url } = await prepared.json();
+  assert.equal(new URL(url).origin, origin);
+  assert.equal((await fetch(url)).status, 401);
+  const response = await fetch(url, { headers: { cookie, 'sec-fetch-dest': 'iframe' } });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), html);
+  const policy = response.headers.get('content-security-policy');
+  assert.match(policy, /sandbox allow-scripts;/);
+  assert.doesNotMatch(policy, /allow-same-origin/);
+  assert.match(policy, /default-src 'none'/);
+  assert.match(policy, /frame-ancestors 'self'/);
+  assert.equal((await fetch(url, { headers: { cookie, 'sec-fetch-dest': 'iframe' } })).status, 404);
 });
 
 test('only allowlisted UI files are served, with a restrictive policy', async (t) => {
@@ -292,6 +443,28 @@ test('the token broker turns the per-run key into an upstream token without expo
   assert.equal((await token({ client_secret: 'x', grant_type: 'password' })).status, 400);
 });
 
+test('the broker never invents a token type or a lifetime for an invalid authority reply', async (t) => {
+  const { call, upstream } = await prism(t);
+  const connection = await (
+    await call('/api/prism/connections', { body: clientSecretConnection(upstream.origin) })
+  ).json();
+  for (const [field, value] of [
+    ['token_type', 'Other'],
+    ['expires_in', 0],
+    ['expires_in', undefined],
+    ['expires_in', true],
+    ['access_token', ''],
+  ]) {
+    upstream.reply[field] = value;
+    const result = await (await call(`/api/prism/connections/${connection.id}/check`, { body: {} })).json();
+    assert.notEqual(result.health.state, 'ready');
+    delete upstream.reply[field];
+  }
+  upstream.reply.expires_in = '3599';
+  const restored = await (await call(`/api/prism/connections/${connection.id}/check`, { body: {} })).json();
+  assert.equal(restored.health.state, 'ready');
+});
+
 test('a missing upstream secret fails the token request instead of reaching the authority', async (t) => {
   const { call, upstream } = await prism(t);
   const before = upstream.requests.length;
@@ -349,6 +522,210 @@ test('a session whose package changed while it opened is closed again', async (t
   assert.equal(result.status, 409);
   assert.equal(result.body.code, 'native_execution_consent_revoked');
   assert.deepEqual(refract().state.closed, [refract().state.sessions[0].id]);
+});
+
+test('Prism pins the approved identity in Refract before activation, including legacy launches', async (t) => {
+  const { rpc, refract } = await prism(t);
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  assert.equal((await rpc('refract/sessions/open', IDENTITY)).status, 200);
+  assert.equal((await rpc('refract/legacy/launch', { arguments: ['One'] })).status, 200);
+  assert.equal(refract().state.launched[0].expectedConnectionId, null);
+  for (const body of [refract().state.opened, refract().state.launched[0]]) {
+    assert.equal(body.expectedPackageId, IDENTITY.packageId);
+    assert.equal(body.expectedVersion, IDENTITY.version);
+    assert.equal(body.expectedSha256, IDENTITY.sha256);
+  }
+});
+
+test('revoking approval cancels a pending open before its session becomes visible', async (t) => {
+  const { rpc, refract } = await prism(t);
+  const { state } = refract();
+  state.openGate = { reached: Promise.withResolvers(), resume: Promise.withResolvers() };
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  const opening = rpc('refract/sessions/open', IDENTITY);
+  await state.openGate.reached.promise;
+  try {
+    assert.equal((await rpc('refract/plugins/revoke', IDENTITY)).status, 200);
+  } finally {
+    state.openGate.resume.resolve();
+  }
+  assert.equal((await opening).body.code, 'native_execution_consent_revoked');
+  assert.deepEqual(state.sessions, []);
+});
+
+test('revoking approval reports a failed close and still removes consent', async (t) => {
+  const { rpc, refract } = await prism(t);
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  await rpc('refract/sessions/open', IDENTITY);
+  refract().state.closeFailed = true;
+  const revoked = await rpc('refract/plugins/revoke', IDENTITY);
+  assert.equal(revoked.status, 500);
+  assert.equal(revoked.body.code, 'close_failed');
+  assert.equal((await rpc('refract/sessions/open', IDENTITY)).status, 409);
+});
+
+test('a session is closed if the approval record becomes unreadable during startup', async (t) => {
+  const { rpc, refract, paths } = await prism(t);
+  const { state } = refract();
+  state.openGate = { reached: Promise.withResolvers(), resume: Promise.withResolvers() };
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  const opening = rpc('refract/sessions/open', IDENTITY);
+  await state.openGate.reached.promise;
+  try {
+    await fs.writeFile(paths.approvals, '{');
+  } finally {
+    state.openGate.resume.resolve();
+  }
+  assert.equal((await opening).body.code, 'prism_state_invalid');
+  assert.deepEqual(state.closed, [state.sessions[0].id]);
+});
+
+test('a legacy launch cannot silently change the connection confirmed by the user', async (t) => {
+  const { rpc, refract } = await prism(t);
+  const { state } = refract();
+  const id = crypto.randomUUID();
+  state.profiles.set(id, { id, name: 'Local' });
+  state.connectionName = 'Local';
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  const params = { arguments: ['One'] };
+  const inspected = await rpc('refract/legacy/inspect', params);
+  assert.deepEqual(inspected.body.result, { ...IDENTITY, approved: true, connectionId: id });
+  assert.equal((await rpc('refract/legacy/launch', params)).body.code, 'legacy_connection_changed');
+  const launch = { ...params, ...inspected.body.result };
+  assert.equal((await rpc('refract/legacy/launch', launch)).status, 200);
+  state.connectionName = null;
+  assert.equal((await rpc('refract/legacy/launch', launch)).status, 409);
+  assert.equal((await rpc('refract/legacy/launch', { ...launch, connectionId: null, sha256: OTHER_SHA })).status, 409);
+  assert.equal(state.launched.length, 1);
+});
+
+test('Refract checks the legacy connection again after Prism has dispatched the launch', async (t) => {
+  const { rpc, refract } = await prism(t);
+  const { state } = refract();
+  const id = crypto.randomUUID();
+  state.connectionName = 'Selected';
+  state.profiles.set(id, { id, name: state.connectionName });
+  await rpc('refract/plugins/approve', { ...IDENTITY, confirmed: true });
+  state.legacyGate = { reached: Promise.withResolvers(), resume: Promise.withResolvers() };
+  const launch = rpc('refract/legacy/launch', { ...IDENTITY, connectionId: id, arguments: ['One'] });
+  await state.legacyGate.reached.promise;
+  const replacement = crypto.randomUUID();
+  state.profiles.delete(id);
+  state.profiles.set(replacement, { id: replacement, name: state.connectionName });
+  state.legacyGate.resume.resolve();
+  assert.equal((await launch).status, 409);
+  assert.deepEqual(state.launched, []);
+});
+
+test('a second workbench page cannot act on a session another page is rebinding or has rebound', async () => {
+  const sessionId = crypto.randomUUID();
+  const session = { id: sessionId, connectionId: crypto.randomUUID() };
+  const original = session.connectionId;
+  const target = crypto.randomUUID();
+  const reached = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const actions = [];
+  const firstAction = Promise.withResolvers();
+  const methods = refractMethods({
+    client: {
+      sessions: {
+        list: async () => [{ ...session }],
+        rebind: async (id, params) => {
+          reached.resolve();
+          await resume.promise;
+          session.connectionId = params.connectionId;
+          return { session: { ...session }, state: {} };
+        },
+        event: async () => {
+          actions.push(session.connectionId);
+          await firstAction.promise;
+        },
+        dialog: async () => ({ dialog: null }),
+        answer: async () => true,
+      },
+    },
+  });
+  const connections = [{ id: 'live', name: 'Live', environment: 'prod', refractConnectionId: target }];
+  const attachPage = async () => {
+    const [attach] = await methods['refract/sessions/list']();
+    return prismHost({
+      attach,
+      connections: () => connections,
+      request: async (_, path, { method, params }) => ({
+        result: await methods[method](params),
+      }),
+    }).refract;
+  };
+  const first = await attachPage();
+  const second = await attachPage();
+  const event = (page) =>
+    page.call('refract/sessions/event', { sessionId, action: { controlId: 'save', event: 'click' } });
+  const saving = event(first);
+  try {
+    await assert.rejects(second.call('refract/sessions/rebind', { sessionId, connectionId: target }), {
+      code: 'session_busy',
+    });
+  } finally {
+    firstAction.resolve();
+  }
+  await saving;
+  const rebind = first.call(
+    'refract/sessions/rebind',
+    { sessionId, connectionId: target },
+    { connection: connections[0] },
+  );
+  await reached.promise;
+  try {
+    await assert.rejects(event(second), { code: 'session_busy' });
+    await assert.rejects(second.call('refract/sessions/answer', { sessionId, dialogId: crypto.randomUUID() }), {
+      code: 'session_busy',
+    });
+    assert.deepEqual(await first.call('refract/sessions/dialog', { sessionId }), { dialog: null });
+  } finally {
+    resume.resolve();
+  }
+  await rebind;
+  await assert.rejects(event(second), { code: 'session_binding_changed' });
+  await assert.rejects(
+    methods['refract/sessions/event']({ sessionId, action: { controlId: 'save', event: 'click' } }),
+    { code: 'session_binding_changed' },
+  );
+  await assert.rejects(second.call('refract/sessions/rebind', { sessionId, connectionId: target }), {
+    code: 'session_binding_changed',
+  });
+  await event(first);
+  await event(await attachPage());
+  assert.deepEqual(actions, [original, target, target]);
+});
+
+test('a failed response after rebinding invalidates older views and exports survive the next close', async () => {
+  const sessionId = crypto.randomUUID();
+  const session = { id: sessionId, connectionId: crypto.randomUUID() };
+  const target = crypto.randomUUID();
+  const methods = refractMethods({
+    client: {
+      sessions: {
+        list: async () => [{ ...session }],
+        rebind: async (id, params) => {
+          session.connectionId = params.connectionId;
+          throw Object.assign(new Error('Could not save this selection.'), { status: 500 });
+        },
+        event: async () => ({}),
+        requestClose: async () => ({ closed: true }),
+        files: async () => [{ id: 'file' }],
+      },
+    },
+  });
+  const invoke = async (operation, bindingRevision, params) =>
+    methods['refract/sessions/' + operation]({ sessionId, bindingRevision, ...params });
+  await assert.rejects(invoke('rebind', 0, { connectionId: target }), /Could not save/);
+  assert.equal(session.connectionId, target);
+  await assert.rejects(invoke('event', 0, { action: { controlId: 'save', event: 'click' } }), {
+    code: 'session_binding_changed',
+  });
+  const [{ bindingRevision }] = await methods['refract/sessions/list']();
+  await invoke('requestClose', bindingRevision);
+  assert.deepEqual(await invoke('files', bindingRevision), [{ id: 'file' }]);
 });
 
 test('duplicating a session needs its package to be approved still', async (t) => {

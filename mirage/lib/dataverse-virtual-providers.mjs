@@ -197,6 +197,7 @@ function resolveTable(state, mapping) {
 
 // A virtual table without a provider: 501 unless the project declared fallback 'local' (then false: the caller stays local).
 function assertProvider(state, resolved) {
+  state.outsideRead?.();
   if (resolved.provider) return true;
   if (resolved.fallback) {
     report(state, {
@@ -646,6 +647,7 @@ function install(api, options = {}) {
     options.virtualTables ?? packOverrides(api, 'virtualTables') ?? undefined,
   );
   state.reporter = onceReporter(options.diagnostic ?? api.diagnostic ?? null);
+  state.outsideRead = () => api.store.noteOutsideRead?.();
   const resolve = (table) =>
     resolveTable(state, api.store.state.mappings?.[normalKey(table)] ?? { logicalName: normalKey(table) });
   api.virtualProviders = {

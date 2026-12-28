@@ -207,6 +207,26 @@ test('an unedited script the portal serves is identified by its content hash; a 
   assert.deepEqual(fx.losses, []);
 });
 
+test('an unedited script the portal serves with CRLF line ends is identified against the LF file on disk', async (t) => {
+  // A checkout normalizes line endings; the portal serves the web file as it was uploaded.
+  const onDisk = `window.first=1;\nwindow.made=document.createElement('section');\nmade.id='made';\ndocument.body.append(made);\n`;
+  const app = exportSource('web-files/app.js', onDisk);
+  const fx = await attributionPage(t, {
+    html: '<!doctype html><body><script src="/app.js"></script></body>',
+    scripts: { '/app.js': onDisk.replaceAll('\n', '\r\n') },
+    sources: () => ({ sourceRevision: scope.sourceRevision, sources: new Map([[app.id, app]]) }),
+  });
+  const packet = await fx.verdict('#made');
+  assert.equal(sourceFacts(packet).length, 1, JSON.stringify(packet));
+  assert.equal(packet.sourceRefs[0].ref, 'web-files/app.js');
+  // Offsets and lines are those of the file on disk.
+  const [creator] = sourceFacts(packet);
+  assert.equal(creator.region.start, onDisk.indexOf('createElement'));
+  assert.equal(creator.region.line, 2);
+  assert.equal(resolveInspectionEvidence(packet).source.status, 'exact');
+  assert.deepEqual(fx.losses, []);
+});
+
 test('inline scripts equal to custom JavaScript or to a template script body are admitted by hash with their own place', async (t) => {
   // The export keeps CRLF line ends; the HTML parser hands the script LF ones.
   const custom =

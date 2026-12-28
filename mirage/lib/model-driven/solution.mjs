@@ -345,6 +345,16 @@ function addEmbeddedComponents({ node, entity }, forms, views, lcid, file) {
 export function compileForm(form, fields, lcid = 1033) {
   if (!form?.xml) return null;
   const root = parseSolutionXml(form.xml);
+  // A subgrid can declare OnSave and OnChange on its own cell. Preserve this XML
+  // in dependencies without ever dispatching it against the parent record.
+  const events = descendants(root, 'event');
+  const gridEvents = new Set(
+    events.length
+      ? descendants(root, 'cell')
+          .filter((cell) => id(child(cell, 'control')?.attrs.classid) === SUBGRID_CLASS)
+          .flatMap((cell) => descendants(cell, 'event'))
+      : [],
+  );
   const controlOrdinals = new Map(descendants(root, 'control').map((control, index) => [control, index]));
   const custom = new Set(
     descendants(root, 'controlDescription')
@@ -422,29 +432,31 @@ export function compileForm(form, fields, lcid = 1033) {
     attributes,
     regionControls,
     source: 'solution',
-    hasScripts: descendants(root, 'Library').length > 0 || descendants(root, 'event').length > 0,
+    hasScripts: descendants(root, 'Library').length > 0 || events.length > 0,
     libraries: descendants(root, 'Library')
       .map((node) => node.attrs.name)
       .filter(Boolean),
-    clientEvents: descendants(root, 'event').map((node) => ({
-      name: String(node.attrs.name ?? '').toLowerCase(),
-      attribute: node.attrs.attribute,
-      active: formBoolean(node.attrs.active, true),
-      handlers: descendants(node, 'Handler').map((handler) => ({
-        ...(handler.attrs.handlerUniqueId !== undefined ? { handlerUniqueId: handler.attrs.handlerUniqueId } : {}),
-        library: handler.attrs.libraryName,
-        functionName: handler.attrs.functionName,
-        enabled: formBoolean(handler.attrs.enabled, true),
-        passExecutionContext: formBoolean(handler.attrs.passExecutionContext, false),
-        parameters: handler.attrs.parameters ?? '',
+    clientEvents: events
+      .filter((node) => !gridEvents.has(node))
+      .map((node) => ({
+        name: String(node.attrs.name ?? '').toLowerCase(),
+        attribute: node.attrs.attribute,
+        active: formBoolean(node.attrs.active, true),
+        handlers: descendants(node, 'Handler').map((handler) => ({
+          ...(handler.attrs.handlerUniqueId !== undefined ? { handlerUniqueId: handler.attrs.handlerUniqueId } : {}),
+          library: handler.attrs.libraryName,
+          functionName: handler.attrs.functionName,
+          enabled: formBoolean(handler.attrs.enabled, true),
+          passExecutionContext: formBoolean(handler.attrs.passExecutionContext, false),
+          parameters: handler.attrs.parameters ?? '',
+        })),
       })),
-    })),
     dependencies: {
       libraries: descendants(root, 'Library').map((node) => ({
         attributes: { ...node.attrs },
         xml: serializeXml(node),
       })),
-      events: descendants(root, 'event').map((node) => ({ attributes: { ...node.attrs }, xml: serializeXml(node) })),
+      events: events.map((node) => ({ attributes: { ...node.attrs }, xml: serializeXml(node) })),
     },
     xml: undefined,
   };
@@ -590,6 +602,49 @@ function layoutCells(section) {
   ];
 }
 
+// JavaScript actions and custom enable rules share the exported parameter syntax.
+function ribbonHandler(node) {
+  return {
+    type: node.name,
+    library: node.attrs.Library,
+    functionName: node.attrs.FunctionName,
+    parameters: node.children.map((parameter) => {
+      let kind;
+      if (parameter.name === 'CrmParameter') kind = 'crm';
+      else if (parameter.name === 'StringParameter') kind = 'string';
+      else if (parameter.name === 'IntParameter' || parameter.name === 'DecimalParameter') kind = 'number';
+      else if (parameter.name === 'BoolParameter') kind = 'boolean';
+      else kind = 'unsupported';
+      return { kind, value: parameter.attrs.Value };
+    }),
+  };
+}
+
+function supportedRibbonParameter({ kind, value }) {
+  if (kind !== 'crm') return kind !== 'unsupported';
+  return (
+    [
+      'PrimaryControl',
+      'SelectedControl',
+      'SelectedEntityTypeName',
+      'PrimaryEntityTypeName',
+      'FirstPrimaryItemId',
+      'PrimaryItemIds',
+    ].includes(value) || /^SelectedControl(?:Selected|All|Unselected)Item(?:Ids|Count|References)$/.test(value)
+  );
+}
+
+const supportedRibbonHandler = (handler) =>
+  handler.library && handler.functionName && handler.parameters.every(supportedRibbonParameter);
+
+// Button IDs are author-defined. Prefer the CustomAction placement when it names a known ribbon.
+function ribbonLocations(name) {
+  if (/SubGrid/i.test(name)) return [];
+  if (/HomePageGrid/i.test(name)) return ['grid'];
+  if (/Form|MainTab/i.test(name)) return ['form'];
+  return undefined;
+}
+
 /** Exported classic ribbon commands. Unsupported actions/rules remain visible and disabled. */
 export function parseRibbonCommands(root, { lcid = 1033 } = {}) {
   if (typeof root === 'string') root = parseSolutionXml(root);
@@ -604,73 +659,53 @@ export function parseRibbonCommands(root, { lcid = 1033 } = {}) {
   const ruleDefinitions = new Map(
     [...nodes(root, 'DisplayRule'), ...nodes(root, 'EnableRule')]
       .filter((node) => node.children.length)
-      .map((node) => [node.attrs.Id, node]),
+      .map((node) => [`${node.name}:${node.attrs.Id}`, node]),
   );
   const rules = (definition, kind) =>
     (child(definition, kind)?.children ?? []).map((reference) => {
-      const rule = ruleDefinitions.get(reference.attrs.Id);
-      return rule
-        ? { id: reference.attrs.Id, clauses: rule.children.map((clause) => ({ type: clause.name, ...clause.attrs })) }
-        : { id: reference.attrs.Id, clauses: [{ type: 'UnsupportedRule' }] };
+      const rule = ruleDefinitions.get(`${reference.name}:${reference.attrs.Id}`);
+      const clauses = rule?.children.map((clause) =>
+        clause.name === 'CustomRule'
+          ? { ...ribbonHandler(clause), InvertResult: clause.attrs.InvertResult }
+          : { type: clause.name, ...clause.attrs },
+      );
+      return { id: reference.attrs.Id, clauses: clauses ?? [{ type: 'UnsupportedRule' }] };
     });
+  const placements = new Map();
+  for (const action of nodes(root, 'CustomAction')) {
+    const locations = ribbonLocations(action.attrs.Location);
+    if (locations) for (const button of descendants(action, 'Button')) placements.set(button, locations);
+  }
+  const removed = new Set(
+    nodes(root, 'HideCustomAction')
+      .map((action) => action.attrs.Location)
+      .filter(Boolean),
+  );
   return nodes(root, 'Button')
-    .filter((button) => button.attrs.Command)
+    .filter((button) => button.attrs.Command && !removed.has(button.attrs.Id))
     .map((button) => {
       const definition = definitions.get(button.attrs.Command),
         actionNodes = child(definition, 'Actions')?.children ?? [];
-      const actions = actionNodes.map((action) => {
-        const parameters = action.children.map((parameter) => {
-          let kind;
-          if (parameter.name === 'CrmParameter') kind = 'crm';
-          else if (parameter.name === 'StringParameter') kind = 'string';
-          else if (parameter.name === 'IntParameter' || parameter.name === 'DecimalParameter') kind = 'number';
-          else if (parameter.name === 'BoolParameter') kind = 'boolean';
-          else kind = 'unsupported';
-          return { kind, value: parameter.attrs.Value };
-        });
-        return {
-          type: action.name,
-          library: action.attrs.Library,
-          functionName: action.attrs.FunctionName,
-          parameters,
-        };
-      });
+      const actions = actionNodes.map(ribbonHandler);
       const displayRules = rules(definition, 'DisplayRules'),
         enableRules = rules(definition, 'EnableRules');
       const supportedRules = [...displayRules, ...enableRules].every((rule) =>
         rule.clauses.every((clause) =>
-          ['FormStateRule', 'ValueRule', 'EntityRule', 'SelectionCountRule'].includes(clause.type),
+          clause.type === 'CustomRule'
+            ? enableRules.includes(rule) && supportedRibbonHandler(clause)
+            : ['FormStateRule', 'ValueRule', 'EntityRule', 'SelectionCountRule'].includes(clause.type),
         ),
       );
       const supported = Boolean(
         actions.length &&
-        actions.every(
-          (action) =>
-            action.type === 'JavaScriptFunction' &&
-            action.library &&
-            action.functionName &&
-            action.parameters.every(
-              (parameter) =>
-                parameter.kind !== 'unsupported' &&
-                (parameter.kind !== 'crm' ||
-                  ['PrimaryControl', 'SelectedControlSelectedItemIds', 'SelectedEntityTypeName'].includes(
-                    parameter.value,
-                  )),
-            ),
-        ) &&
+        actions.every((action) => action.type === 'JavaScriptFunction' && supportedRibbonHandler(action)) &&
         supportedRules,
       );
       const rawLabel = button.attrs.LabelText ?? button.attrs.Id;
-      let locations;
-      if (/SubGrid/i.test(button.attrs.Id)) locations = [];
-      else if (/HomePageGrid/i.test(button.attrs.Id)) locations = ['grid'];
-      else if (/Form|MainTab/i.test(button.attrs.Id)) locations = ['form'];
-      else locations = ['form', 'grid'];
       return {
         id: button.attrs.Id,
         label: rawLabel.startsWith('$LocLabels:') ? (labels.get(rawLabel.slice(11)) ?? button.attrs.Id) : rawLabel,
-        // Ribbon locations identify HomePageGrid, MainTab/Form or SubGrid; SubGrid is not hosted.
-        locations,
+        locations: placements.get(button) ?? ribbonLocations(button.attrs.Id) ?? ['form', 'grid'],
         actions,
         displayRules,
         enableRules,

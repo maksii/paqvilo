@@ -16,7 +16,9 @@ export { argsOf, idOf } from './dataverse-message-context.mjs';
 //
 // Default errors: aiUnavailable is the documented Predict error (403 0x80048d06), and featureNotEnabled is the web service
 // error 0x80061113. The HTTP status of featureNotEnabled is a guess.
+import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
+import { currentRequest } from './request-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { invokeTrustedHandler } from './trusted-handler-invocation.mjs';
@@ -85,15 +87,34 @@ export function addonHandlers(packs = []) {
   );
 }
 
+// Per API: the message names that look for a pack handler when they are called (registerAddon, declarePackAnswered).
+const packAnswered = new WeakMap();
+
+/** A message registered without registerAddon that reads api.addonHandlers itself. */
+export function declarePackAnswered(api, name) {
+  if (!packAnswered.has(api)) packAnswered.set(api, new Set());
+  packAnswered.get(api).add(name);
+}
+
 // Attaches the handlers to the API (api.addonHandlers). Install it after every add-on module: it fails when a pack names a
-// message that no module registered.
-export function addonHandlerExtension(handlers) {
+// message that no module registered, and reports a handler for a message that never calls one.
+export function addonHandlerExtension(handlers, { diagnostic } = {}) {
   return {
     name: 'dataverse-addon-handlers',
     install(api) {
       for (const [name, { pack }] of handlers) {
         if (!api.registry.has(name))
           throw new Error(`Data pack ${pack}: dataverseMessages names unknown message ${name}`);
+        if (!packAnswered.get(api)?.has(name))
+          diagnostic?.({
+            code: 'PACK_MESSAGE_HANDLER_UNUSED',
+            severity: 'warning',
+            pack,
+            operation: name,
+            message:
+              `Data pack ${pack}: the dataverseMessages handler for ${name} is never called. Only add-on and ` +
+              'internal-only messages call pack handlers; this message keeps its own behaviour.',
+          });
       }
       api.addonHandlers = handlers;
     },
@@ -133,13 +154,25 @@ export function addonLevel(api, name) {
   };
 }
 
+// The answer to a call on a bound row that does not exist.
+function answerAbsent(c, name, absentTarget) {
+  const answer = absentTarget(c);
+  if (answer instanceof Error) throw answer;
+  return answer && respond(c, name, answer);
+}
+
 // spec: { name, kind ("function" | "action"), binding ("unbound" | "entity" | "collection"), entity, signature, csdl?, handle?, fallback }.
 // signature is { params: [[name, type]], response: [[property, type]] } or { params, returns }, as in dataverse-operations.mjs.
-// fallback is a function that returns the error to throw when neither a pack handler nor handle answers.
+// fallback(c) answers when neither a pack handler nor handle does: an Error to throw, or the result of a service in its unconfigured
+// state. absentTarget(c), on an entity-bound message, answers a bound row that does not exist: an Error to throw, a response
+// body, or undefined for 204. It runs before any handler, so pack handlers still always receive an existing row.
+// absent(), when given, is true while the organization does not have the message; a pack handler makes it exist.
 export function registerAddon(api, spec) {
-  const { name, kind, binding, entity, signature, csdl, handle: own, fallback } = spec;
+  const { name, kind, binding, entity, signature, csdl, handle: own, fallback, absentTarget, collectionContext } = spec;
+  const { absent } = spec;
   if (!addonOwnHandlers.has(api)) addonOwnHandlers.set(api, new Map());
   addonOwnHandlers.get(api).set(name, Boolean(own));
+  declarePackAnswered(api, name);
   api.registry.register({
     name,
     kind,
@@ -147,7 +180,10 @@ export function registerAddon(api, spec) {
     entity,
     signature,
     csdl,
+    ...(absentTarget || spec.acceptsTargetReference ? { acceptsTargetReference: true } : {}),
+    ...(absent ? { absent: () => !api.addonHandlers?.has(name) && absent() } : {}),
     handle: async (c) => {
+      if (absentTarget && c.target && 'row' in c.target && !c.target.row) return answerAbsent(c, name, absentTarget);
       const packed = api.addonHandlers?.get(name);
       let result;
       if (packed) {
@@ -172,14 +208,22 @@ export function registerAddon(api, spec) {
           { label: `The data pack's dataverseMessages handler for "${name}"` },
         );
       } else if (own) result = await own(c);
-      else throw fallback();
+      else {
+        result = await fallback(c);
+        if (result instanceof Error) throw result;
+      }
       if (result === undefined || result === null) return undefined;
-      // A Collection(mscrm.crmbaseentity) return type answers its entities as an OData collection.
+      // A Collection(mscrm.crmbaseentity) return type answers its entities as an OData collection, named by the type the
+      // service gives them (collectionContext) or as crmbaseentity.
       if (Array.isArray(result))
         return {
           status: 200,
           body: {
-            '@odata.context': contextUrl(c.origin, c.version, 'Collection(Microsoft.Dynamics.CRM.crmbaseentity)'),
+            '@odata.context': contextUrl(
+              c.origin,
+              c.version,
+              collectionContext ?? 'Collection(Microsoft.Dynamics.CRM.crmbaseentity)',
+            ),
             value: result,
           },
         };
@@ -188,9 +232,11 @@ export function registerAddon(api, spec) {
   });
 }
 
-// An internal-only message with its native signature, a pack override and the "not simulated" default.
+// An internal-only message with its native signature, a pack override and the "not simulated" default. precheck(c), when
+// given, returns the error the platform answers before the internal message runs (an absent row), or nothing.
 export function registerInternalMessage(api, spec) {
-  registerAddon(api, { ...spec, fallback: () => notSimulated(spec.name) });
+  const { precheck, ...rest } = spec;
+  registerAddon(api, { ...rest, fallback: (c) => precheck?.(c) ?? notSimulated(spec.name) });
 }
 
 function notSimulated(name) {
@@ -207,6 +253,35 @@ export function aiUnavailable() {
     'EntitlementNotAvailable',
     { innerCode: '0x80048d06' },
   );
+}
+
+// The 404 of a Power Automate message on a bound row that does not exist.
+export const recordNotFound = (c) =>
+  serviceError(
+    404,
+    '0x80048d02',
+    'RecordNotFound',
+    `${c.target.mapping.logicalName} with ID '${c.target.id}' does not exist.`,
+  );
+
+// A service that reads the caller's user token refuses an application user, which has none; null for a user.
+export const userTokenMissing = (c) =>
+  c.user?.applicationid
+    ? new DataError(
+        'AccessToken not found. Please make sure plugin is registered as synchronous and not called with app credentials.',
+        400,
+        'InvalidRequest',
+        { innerCode: '0x80040216' },
+      )
+    : null;
+
+// The JSON error body of the Power Automate and Copilot services: { errorCode, message, correlationId }, the correlationId
+// the request's own id (live operations-functions ListFlowsInFlowGroup.flowgroup.empty.absent: x-ms-service-request-id).
+export function serviceError(status, innerCode, errorCode, message) {
+  const correlationId = currentRequest()?.requestId ?? randomUUID();
+  return new DataError(JSON.stringify({ errorCode, message, correlationId }), status, errorCode, {
+    innerCode,
+  });
 }
 
 // A message that needs a feature the organization has not enabled (web service error 0x80061113).
@@ -246,3 +321,9 @@ export function onceReporter(diagnostic = null) {
     },
   };
 }
+
+/**
+ * Runs `fn`, which writes rows but no form, view, mapping or solution component, with one reading of the metadata
+ * (withReadEpoch in dataverse-solution-metadata.mjs). Each row written alone would compare every form and view again.
+ */
+export const withUnchangedMetadata = (api, fn) => (api.readMetadata ? api.readMetadata(fn, { unchanged: true }) : fn());

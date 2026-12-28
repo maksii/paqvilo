@@ -1,0 +1,553 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "upstream-response-types",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with an HTTP request trigger",
+    "version": "make.powerautomate.com, 2026-12-22",
+    "scope": "The Response action without a Content-Type header: a text, a text that looks like JSON and a text beside another header, an object, an array, a number, a yes/no value, null and no body, and a text with a Content-Type of its own: the status, the content type and the text the caller of the trigger received. The recorded trigger let anyone call it (triggerAuthenticationType All); one case keeps that input, which the cases of the other flow suites leave out too. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-response-types-a",
+      "sha256": "f47cd82f35a68956dc0841ba72757471fae47fbf2ebb924be31771fa592d4ad0",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-response-types-b",
+      "sha256": "6dc2737c4687a181d881412a08feb0916d4f1e11c2c86147679374bbefd4b73a",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "text",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_text": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "plain words"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "text/plain; charset=utf-8",
+        "text": "plain words"
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-with-type",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_typed": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "headers": {
+                  "Content-Type": "text/plain"
+                },
+                "body": "plain words"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "text/plain",
+        "text": "plain words"
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-other-header",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_other": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "headers": {
+                  "X-Test": "1"
+                },
+                "body": "plain words"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "text/plain; charset=utf-8",
+        "text": "plain words"
+      },
+      "volatile": []
+    },
+    {
+      "id": "text-like-json",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_json": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "{\"a\":1}"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "text/plain; charset=utf-8",
+        "text": "{\"a\":1}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "object",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_object": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "a": 1
+                }
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "text": "{\"a\":1}"
+      },
+      "volatile": []
+    },
+    {
+      "id": "array",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_array": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": [1, 2]
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "text": "[1,2]"
+      },
+      "volatile": []
+    },
+    {
+      "id": "number",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_number": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@int('5')"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "text": "5"
+      },
+      "volatile": []
+    },
+    {
+      "id": "boolean",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_boolean": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@bool('true')"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "text": "true"
+      },
+      "volatile": []
+    },
+    {
+      "id": "null",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_null": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": "@null"
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": null,
+        "text": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "no-body",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {}
+              }
+            }
+          },
+          "actions": {
+            "R_none": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": null,
+        "text": ""
+      },
+      "volatile": []
+    },
+    {
+      "id": "object-anyone",
+      "input": {
+        "lane": "response",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            }
+          },
+          "triggers": {
+            "manual": {
+              "type": "Request",
+              "kind": "Http",
+              "inputs": {
+                "schema": {},
+                "triggerAuthenticationType": "All"
+              }
+            }
+          },
+          "actions": {
+            "R_object": {
+              "type": "Response",
+              "kind": "Http",
+              "inputs": {
+                "statusCode": 200,
+                "body": {
+                  "a": 1
+                }
+              },
+              "runAfter": {}
+            }
+          }
+        },
+        "body": {}
+      },
+      "output": {
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "text": "{\"a\":1}"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

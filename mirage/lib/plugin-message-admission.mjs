@@ -12,18 +12,13 @@ const messages = new Set([
   'associate',
   'disassociate',
 ]);
-// Native accepts steps on these messages but never executes them: the platform runs Upsert as Create/Update,
-// UpsertMultiple as CreateMultiple/UpdateMultiple and SetState as SetStateDynamicEntity (recorded native corpus).
+// Native accepts steps on these messages but does not execute them for a standard table: the platform runs Upsert as
+// Create/Update, UpsertMultiple as CreateMultiple/UpdateMultiple and SetState as SetStateDynamicEntity (recorded native corpus).
+// An upsert of an elastic table runs its Upsert and UpsertMultiple steps in the record pipeline (data.mjs elasticUpsertSteps).
 const NEVER_EXECUTED_MESSAGES = new Set(['upsert', 'upsertmultiple', 'setstate']);
 
-// Registrations the platform accepts but never executes: unfiltered steps on Upsert and UpsertMultiple (native
-// recordings show no execution while those messages ran). They are admitted and silently match nothing, never a refusal
-// native would not produce. Global Merge steps run on a mergeable table (recorded native mergeAccount; Merge refuses
-// other tables before any step) and asynchronous Retrieve steps once the read commits (recorded native readAsync).
-export function pluginStepInert(step) {
-  const name = String(step.message).toLowerCase();
-  return step.unfiltered === true && ['upsert', 'upsertmultiple'].includes(name);
-}
+/** Whether the step is registered on Upsert or UpsertMultiple. */
+export const pluginStepOnUpsert = (step) => ['upsert', 'upsertmultiple'].includes(String(step.message).toLowerCase());
 
 // Every other named message runs a generic pipeline at the entry points that perform it (Web API actions and functions,
 // the SOAP requests relayed to them, Web API sharing and Merge, SOAP Assign: plugin-platform-messages.mjs
@@ -58,7 +53,7 @@ export function assertPluginMessageAdmission(store, message, context = {}, entit
 
 /**
  * The registered step a named message's entry point would execute for the request (context: request body/params,
- * bypass choices; entity: the request table), or null: enabled, server-deployed, not inert, not a record, custom API or
+ * bypass choices; entity: the request table), or null: enabled, server-deployed, not a record, custom API or
  * never-executed message. resolved: answer { step, logical } with the canonical table.
  */
 export function pluginEntryStep(store, message, context = {}, entity, { resolved = false } = {}) {
@@ -73,8 +68,7 @@ export function pluginEntryStep(store, message, context = {}, entity, { resolved
       String(item.message).toLowerCase() === name &&
       !item.customApi &&
       !messages.has(name) &&
-      !/^onexternal(created|updated|deleted)$/.test(name) &&
-      !pluginStepInert(item),
+      !/^onexternal(created|updated|deleted)$/.test(name),
   );
   if (!candidates.length) return null;
   const target =

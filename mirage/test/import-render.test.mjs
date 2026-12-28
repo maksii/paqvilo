@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { importPortal } from '../lib/importer.mjs';
 import { createPortalRenderer, renderShellResource } from '../lib/liquid.mjs';
 import { observedHeaderNotifications } from '../lib/header-notification-capture.mjs';
@@ -68,9 +69,9 @@ test('knowledge categories load lazily through the current data provider and fol
       return {
         entities: [
           {
-            categoryid: 'pms',
+            categoryid: 'catalogue',
             categorynumber: 'CAT-01003',
-            title: 'PMS guidance',
+            title: 'Catalogue guidance',
           },
         ],
         more_records: false,
@@ -82,14 +83,14 @@ test('knowledge categories load lazily through the current data provider and fol
   const allowed = await renderer.renderPage('/work/', {
     user: { id: 'allowed' },
   });
-  assert.match(allowed.html, /<h1>PMS guidance<\/h1>/);
+  assert.match(allowed.html, /<h1>Catalogue guidance<\/h1>/);
   assert.match(allowed.html, /CAT-01001 CAT-01003/);
   assert.equal(reads.length, 2);
   assert.ok(reads.every((read) => read.user.id === 'allowed'));
   const denied = await renderer.renderPage('/work/', {
     user: { id: 'denied' },
   });
-  assert.doesNotMatch(denied.html, /PMS guidance|CAT-01003/);
+  assert.doesNotMatch(denied.html, /Catalogue guidance|CAT-01003/);
   assert.equal(reads.length, 3);
   portal.templates.content.source = '<h1>Ordinary page</h1>';
   await renderer.renderPage('/work/', { user: { id: 'allowed' } });
@@ -222,6 +223,31 @@ test('header queries own custom audience rules and invalid presentation rows are
   assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_QUERY_INVALID')?.count, 3);
 });
 
+test('a page with more than 100 authored notifications still renders and reports the ones it does not list', async (t) => {
+  registerShellConventions('presentation-fixture', { headerNotificationQuery: 'Authored notices' });
+  const header = '<header><ul><li class="userProfileHolder">Profile</li></ul></header>';
+  const notifications = Array.from({ length: 130 }, (_, n) => ({
+    notificationText: `Authored ${n + 1}.`,
+    visible: true,
+    severity: 'info',
+  }));
+  const dir = await fixture(t, {
+    ...standard,
+    'web-templates/header/Header.webtemplate.source.html': header,
+    'web-templates/notices/Notices.webtemplate.yml': 'adx_webtemplateid: authored-notices\nadx_name: Authored notices',
+    'web-templates/notices/Notices.webtemplate.source.html': JSON.stringify({ notifications }),
+  });
+  const profile = observedHeaderNotifications(
+    '<li class="userProfileHolder"><a href="#"><svg><path d="M0 0"/></svg><span class="notificationsCount">99</span></a></li>',
+    { headerSource: header, origin: 'https://example.invalid' },
+  );
+  const renderer = createPortalRenderer(await importPortal(dir), { shellProfile: { headerNotifications: profile } });
+  const result = await renderer.renderPage('/work/', { user: { id: 'current', roles: [] } });
+  assert.equal(result.status, 200);
+  assert.match(result.html, /notificationsCount[^>]*>130</);
+  assert.equal(result.diagnostics.find((entry) => entry.code === 'HEADER_NOTIFICATION_LIMIT')?.count, 30);
+});
+
 test('portal date formats support single numeric tokens and literal text', async (t) => {
   const renderer = createPortalRenderer(await importPortal(await fixture(t, standard)));
   assert.equal(
@@ -273,10 +299,11 @@ test('standard PAC names, language copy, URL, annotation attachment, and rendere
   // (lib/footer-spacing-compat.js) is part of the app bundle's local equivalent.
   assert.match(rendered.html, /<footer>2026<\/footer>/);
   assert.doesNotMatch(rendered.html, /data-sim-footer-spacing/);
-  // The platform's after-footer bundles follow the footer; the page script comes last.
+  // The platform's after-footer bundles and the layout master's breadcrumb title script follow the footer; the page
+  // script comes last.
   assert.match(
     rendered.html,
-    /<footer>2026<\/footer>(?:<script(?: onerror="[^"]*")? src="\/resource\/powerappsportal\/dist\/[^"]+"[^>]*><\/script>){4}<script>window\.work = true;[\s\S]*?<\/script><\/body>/,
+    /<footer>2026<\/footer>(?:<script(?: onerror="[^"]*")? src="\/resource\/powerappsportal\/dist\/[^"]+"[^>]*><\/script>){4}<script>\(function \(\) \{\n {2}var suffix = [\s\S]*?<\/script><script>window\.work = true;[\s\S]*?<\/script><\/body>/,
   );
   assert.doesNotMatch(rendered.html, /\/__sim-static\//);
   assert.match(rendered.html, /\.work \{color: red\}/);
@@ -725,6 +752,55 @@ test('browser title suffix renders exported Liquid and retains entities without 
   );
 });
 
+// @test-kind observation: hosted Bootstrap 3 site pages (2026-12 capture, signed in) whose server title was "<page title> <suffix>" showed "<active breadcrumb text><suffix>" in the browser once loaded; the home page without a visible breadcrumb kept the server title.
+test('the after-footer title script retitles a page from its visible active breadcrumb and the title suffix', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  portal.snippets['Browser Title Suffix'] = '&nbsp;· {{ website.name }}';
+  const titleScript = async () => {
+    const { html } = await createPortalRenderer(portal).renderPage('/work/');
+    const scripts = [...html.matchAll(/<script>\(function \(\) \{\n {2}var suffix = [\s\S]*?<\/script>/g)];
+    assert.equal(scripts.length, 1);
+    // It follows the footer.
+    assert.ok(html.indexOf('<header>Hello</header>') < scripts[0].index);
+    return scripts[0][0].slice('<script>'.length, -'</script>'.length);
+  };
+  const run = (source, { visible = true } = {}) => {
+    const title = { innerHTML: 'Work title' };
+    const crumb = (text, active) => ({ tagName: 'LI', textContent: text, classList: { contains: () => active } });
+    const crumbs = {
+      children: [crumb('Home', false), crumb('Work', true)],
+      getClientRects: () => (visible ? [{}] : []),
+    };
+    const document = {
+      readyState: 'complete',
+      querySelector: (selector) => ({ '.breadcrumb': crumbs, title })[selector] ?? null,
+    };
+    const window = { location: { origin: 'https://site.test', pathname: '/work/', search: '?id=1', href: '' } };
+    vm.runInNewContext(source, { document, window });
+    return { title: title.innerHTML, window };
+  };
+  const source = await titleScript();
+  const shown = run(source);
+  assert.equal(shown.title, 'Work&nbsp;· Test');
+  shown.window.GoToNewEditor();
+  assert.equal(shown.window.location.href, 'https://site.test/EditInCms/work/?id=1');
+  assert.equal(run(source, { visible: false }).title, 'Work title');
+  // A suffix cannot close the script element or escape its string literal.
+  portal.snippets['Browser Title Suffix'] = '" + x + "</script><b>';
+  const hostile = await titleScript();
+  assert.doesNotMatch(hostile, /<\/script/i);
+  assert.equal(run(hostile).title, 'Work" + x + "</script><b>');
+});
+
+// @test-kind unproven: the breadcrumb retitling was observed on a Bootstrap 3 site only; a Bootstrap 5 site keeps its server title
+test('a Bootstrap 5 site gets no breadcrumb title script', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  portal.settings = { ...portal.settings, 'Site/BootstrapV5Enabled': 'true' };
+  const { html } = await createPortalRenderer(portal).renderPage('/work/');
+  assert.doesNotMatch(html, /GoToNewEditor/);
+  assert.match(html, /<title>Work title/);
+});
+
 test('metadata-only managed Page Copy renders source scripts and custom templates own landmarks', async (t) => {
   const files = {
     ...standard,
@@ -766,8 +842,9 @@ test('inherited DataTable layout treats missing components as nil and preserves 
   );
 });
 
-test('query filters preserve relative navigation paths and fragment spelling', async (t) => {
-  const renderer = createPortalRenderer(await importPortal(await fixture(t, standard)));
+test('query filters preserve relative navigation paths and fragment spelling when a project keeps them', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  const renderer = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'preserve' } });
   assert.equal(
     await renderer.renderString(
       '{{ "itemselection/#step" | add_query: "id", "record" | add_query: "orderId", 1 }}',

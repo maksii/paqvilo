@@ -59,6 +59,7 @@ test('observed runtime preserves hosted parse and parenthesized-condition behavi
   );
 });
 
+// @test-kind observation: hosted Power Pages captures (2026-12-22, recorded at least twice): an assigned request value prints encoded once and `| escape` on it encodes twice, a direct value prints encoded once, and a capture of the assigned value holds the encoded text; restated with another query value in the observed runtime mode.
 test('observed request encoding follows direct aliases and resets after literal assignment and capture', async () => {
   const engine = renderer('observed');
   const context = engine.contextForPage(
@@ -66,10 +67,10 @@ test('observed request encoding follows direct aliases and resets after literal 
     '/?probe=a%26b%22c',
   );
   const source =
-    "{{ params.probe }}|{{ request.params.probe }}|{% assign alias = request.params.probe %}{{ alias }}|{{ alias | escape }}|{% assign alias = 'literal & text' %}{{ alias }}|{% capture alias %}{{ params.probe }}{% endcapture %}{{ alias }}";
+    "{{ params.probe }}|{{ request.params.probe }}|{% assign alias = request.params.probe %}{{ alias }}|{{ alias | escape }}|{% assign alias = 'literal & text' %}{{ alias }}|{% assign value = params.probe %}{% capture alias %}{{ value }}{% endcapture %}{{ alias }}";
   assert.equal(
     await engine.renderString(source, context),
-    'a&amp;b&quot;c|a&amp;b&quot;c|a&amp;b&quot;c|a&amp;b&quot;c|literal & text|a&amp;b&quot;c',
+    'a&amp;b&quot;c|a&amp;b&quot;c|a&amp;b&quot;c|a&amp;amp;b&amp;quot;c|literal & text|a&amp;b&quot;c',
   );
 });
 
@@ -103,20 +104,18 @@ test('current-page editable rendering derives distinct root and content metadata
   );
 });
 
-test('observed request pairs keep known parameters but reject numeric entry indexing', async () => {
+// @test-kind observation: hosted Power Pages captures of 2026-12-22 (two equal runs): p[0], p.key and p of an entry of request.params print nothing, whatever the runtime compatibility; other dictionaries keep their pairs.
+test('request pairs keep known parameters but reject entry indexing in every runtime', async () => {
   const source =
     '[{{ request.params.size }}]|{% for pair in request.params %}[{{ pair[0] | escape }}:{{ pair | size }}]{% endfor %}|{{ params.probe }}';
   const page = { id: '00000000-0000-4000-8000-000000000001', url: '/', metadata: {} };
   const observed = renderer('observed'),
     defaults = renderer('dotliquid');
-  assert.equal(
-    await observed.renderString(source, observed.contextForPage(page, '/?probe=synthetic')),
-    '[1]|[:0]|synthetic',
-  );
-  assert.equal(
-    await defaults.renderString(source, defaults.contextForPage(page, '/?probe=synthetic')),
-    '[1]|[probe:0]|synthetic',
-  );
+  for (const engine of [observed, defaults])
+    assert.equal(
+      await engine.renderString(source, engine.contextForPage(page, '/?probe=synthetic')),
+      '[1]|[:0]|synthetic',
+    );
   assert.equal(
     await observed.renderString('{% for pair in fixture %}{{ pair[0] }}{% endfor %}', {
       fixture: new LiquidHash({ probe: 'synthetic' }),
@@ -158,16 +157,9 @@ test('parameter capabilities leave ordinary dictionary pairs and their formattin
   assert.equal(hash.namedPairLookup, true);
 });
 
-test('parameter observation leaves general loop assignment and direct default parameter pairs unchanged', async () => {
+test('the parameter rule leaves general loops and assignments unchanged', async () => {
   const control =
     "{% assign flag = false %}{% for item in (1..1) %}RANGE;{% assign flag = true %}{% endfor %}|{{ flag }}|{% assign items = 'synthetic' | split: ',' %}{% for item in items %}{% if item == 'synthetic' %}BARE;{% endif %}{% endfor %}";
   for (const mode of ['observed', 'dotliquid'])
     assert.equal(await renderer(mode).renderString(control), 'RANGE;|true|BARE;');
-  assert.equal(
-    await renderer('dotliquid').renderString(
-      '{% for pair in params %}{{ pair[0] }}|{{ pair.Key }}|{{ pair[1] }}|{{ pair.Value }}{% endfor %}',
-      { params: { probe: 'synthetic' } },
-    ),
-    'probe|probe|synthetic|synthetic',
-  );
 });

@@ -78,7 +78,7 @@ test('paged FetchXML projects only returned rows while preserving counts, cookie
 import { settleFileTimes } from './support/file-times.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
-test('unchanged isolated composition clones each business graph once and owned replacement saves zero bytes', async (t) => {
+test('unchanged isolated composition clones no business graph and owned replacement saves zero bytes', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-copy-count-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   for (const count of [32, 4096]) {
@@ -106,8 +106,7 @@ test('unchanged isolated composition clones each business graph once and owned r
     });
     try {
       await store.transact(() => undefined, { isolated: true, cloneResult: false, skipSaveIfUnchanged: true });
-      assert.equal(graphClones, 1, `Only one business graph clone for ${count} rows.`);
-      graphClones = 0;
+      assert.equal(graphClones, 0, `No business graph clone for ${count} rows: a table is copied when it is taken.`);
       await store.replaceState(candidate, { cloneInput: false, returnSnapshot: false, skipSaveIfUnchanged: true });
       assert.equal(graphClones, 0, 'The detached composition candidate is adopted directly.');
       assert.equal(saves, 0);

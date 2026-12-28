@@ -1,10 +1,88 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { jsonErrorLocation } from './json-diagnostics.mjs';
+
+// Windows starts no program in a folder whose path is longer than 258 characters, also with long paths enabled. Node
+// reports it as a missing program and, for piped output, raises an unhandled stream error that ends the process.
+const WINDOWS_FOLDER_LIMIT = 258;
+
+/** Refuses `folder` as the working folder of a child process where Windows could not start one in it. */
+export function assertProcessFolder(folder, platform = process.platform) {
+  if (platform !== 'win32' || path.resolve(folder).length <= WINDOWS_FOLDER_LIMIT) return;
+  throw Object.assign(
+    new Error(
+      `Windows cannot start a program in a folder whose path is longer than ${WINDOWS_FOLDER_LIMIT} characters: ${path.resolve(folder)}. Move it to a shorter path.`,
+    ),
+    { code: 'ENAMETOOLONG' },
+  );
+}
 
 // The legacy Windows resolver walks every path component with synchronous lstat.
 // Native resolution keeps the same canonical-path boundary without that walk.
 export function realLocalPath(file) {
   return process.platform === 'win32' ? fs.realpathSync.native(file) : fs.realpathSync(file);
+}
+
+/** The real path of `file`. A part that does not exist yet keeps its name below the real path of its closest folder. */
+export function nearestRealPath(file) {
+  const absolute = path.resolve(file);
+  for (let existing = absolute; ; existing = path.dirname(existing)) {
+    try {
+      return path.join(fs.realpathSync.native(existing), path.relative(existing, absolute));
+    } catch {
+      if (path.dirname(existing) === existing) return absolute;
+    }
+  }
+}
+
+/** A path for comparison: a link, a substituted or mapped drive, a short name and, on Windows, letter case change nothing. */
+export function canonicalPath(file) {
+  const real = nearestRealPath(file);
+  return process.platform === 'win32' ? real.toLowerCase() : real;
+}
+
+/**
+ * The other computer whose share holds `file`, by its spelling alone, or null. A drive letter mapped to one is not seen.
+ * Asking a server that does not answer holds the whole process until Windows gives up, which takes about twenty seconds.
+ */
+export function otherServer(file) {
+  const server = /^\\\\(?:\?\\UNC\\)?([^\\?.][^\\]*)/i.exec(path.resolve(file))?.[1].toLowerCase();
+  if (!server || ['localhost', os.hostname().toLowerCase()].includes(server) || /^127(?:\.\d+){3}$/.test(server))
+    return null;
+  return server;
+}
+
+/** The volume and number the file system keeps `file` under, or null for a missing file or one without a number. */
+function fileNumber(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.ino ? identity(stat) : null;
+}
+
+/** Whether a folder, or a link to one, is at `file`; false for what cannot be read. */
+export function isFolder(file) {
+  try {
+    return fs.statSync(file).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether two spellings name one file or folder. A share of this computer keeps its own spelling of a path, so two existing
+ * paths are also compared by the number of the file. Numbers of different computers say nothing about each other.
+ */
+export function samePath(a, b) {
+  if (!a || !b) return false;
+  const paths = [canonicalPath(a), canonicalPath(b)];
+  if (paths[0] === paths[1]) return true;
+  if (paths.some(otherServer)) return false;
+  try {
+    const [first, second] = paths.map(fileNumber);
+    return first !== null && first === second;
+  } catch {
+    return false;
+  }
 }
 
 // Read-only, never following a final link. The mode only applies to a created file, and these flags never create one.
@@ -24,6 +102,41 @@ const settled = (result) => {
 function checkSize(stat, maxBytes) {
   if (!stat.isFile() || stat.size > maxBytes || !Number.isSafeInteger(Number(stat.size)))
     throw new Error('Local file is not regular or exceeds its read limit');
+}
+
+/** Editors write a UTF-8 byte order mark; it is not content, and parsers refuse it or read it into the first name. */
+export function stripByteOrderMark(text) {
+  return text.startsWith(String.fromCodePoint(0xfeff)) ? text.slice(1) : text;
+}
+
+/** The refusal of savedText, for a reader that can go on without the file. */
+export class EncodingError extends Error {}
+
+/**
+ * The content of a file a person saves, given its bytes decoded as UTF-8: the text without its byte order mark. UTF-16,
+ * which Windows PowerShell 5.1 writes for `>` and `>>`, is refused by name: its mark decodes to two replacement
+ * characters and its text to NUL characters, which no other text holds.
+ */
+export function savedText(text, file) {
+  const marked = text.startsWith('\uFFFD\uFFFD');
+  const wide = text.includes('\0');
+  if (marked && (wide || text.length === 2)) throw new EncodingError(`${file} is saved as UTF-16. Save it as UTF-8.`);
+  if (wide) throw new EncodingError(`${file} holds UTF-16 text or other NUL characters. Save it as UTF-8.`);
+  return stripByteOrderMark(text);
+}
+
+/** The package.json of `directory`. A refusal names the file and the position, never the content. */
+export function readPackageManifest(directory) {
+  const file = path.join(directory, 'package.json');
+  const text = savedText(fs.readFileSync(file, 'utf8'), file);
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const { line, column } = jsonErrorLocation(text);
+    // eslint-disable-next-line preserve-caught-error -- The parser's message quotes the content of the file.
+    throw new Error(`${file} is not valid JSON (line ${line}, column ${column}). Fix the file.`);
+  }
 }
 
 /** Read one validated file descriptor, bounded even if a writer grows the file.

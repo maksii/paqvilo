@@ -166,7 +166,7 @@ test("a portal's own Sign in button signs in through the local identity provider
   assert.deepEqual([session.contactId, session.provider?.id], ['alex', TENANT]);
   // Sign out (external logout is off): local sign-out; the protected page asks to sign in again.
   await Promise.all([
-    tab.waitForURL((url) => url.pathname === '/signin' && url.searchParams.get('ReturnUrl') === '/members/'),
+    tab.waitForURL((url) => url.pathname === '/SignIn' && url.searchParams.get('ReturnUrl') === '/members/'),
     tab.locator('#sign-out').click(),
   ]);
   // The platform's sign-in page lists the site's provider with its caption, and no local personas.

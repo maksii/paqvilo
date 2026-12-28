@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Entity>
+  <Name>Contact</Name>
+  <EntityInfo>
+    <entity Name="Contact">
+      <EntitySetName>contacts</EntitySetName>
+      <PrimaryIdAttribute>contactid</PrimaryIdAttribute>
+      <PrimaryNameAttribute>fullname</PrimaryNameAttribute>
+      <attributes>
+        <attribute PhysicalName="ContactId">
+          <Type>primarykey</Type>
+          <Name>contactid</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="FirstName">
+          <Type>nvarchar</Type>
+          <Name>firstname</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="LastName">
+          <Type>nvarchar</Type>
+          <Name>lastname</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="FullName">
+          <Type>nvarchar</Type>
+          <Name>fullname</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="EMailAddress1">
+          <Type>nvarchar</Type>
+          <Name>emailaddress1</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="StateCode">
+          <Type>state</Type>
+          <Name>statecode</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="StatusCode">
+          <Type>status</Type>
+          <Name>statuscode</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+        </attribute>
+        <attribute PhysicalName="pqdemo_AllowAction">
+          <Type>bit</Type>
+          <Name>pqdemo_allowaction</Name>
+          <ValidForReadApi>1</ValidForReadApi>
+          <ValidForCreateApi>1</ValidForCreateApi>
+          <ValidForUpdateApi>1</ValidForUpdateApi>
+          <displaynames>
+            <displayname description="Can open the secure guide" languagecode="1033" />
+          </displaynames>
+        </attribute>
+      </attributes>
+    </entity>
+  </EntityInfo>
+</Entity>

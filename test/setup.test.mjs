@@ -78,6 +78,30 @@ test('repair cleanup preserves a replacement lock even when its bytes match the 
   assert.deepEqual(JSON.parse(fs.readFileSync(lock, 'utf8')), { snapshot: true });
 });
 
+test('repair cleanup distinguishes matching locks with file IDs beyond number precision', (t) => {
+  const { root, write } = project(t);
+  write('paqvilo-lock.json', { snapshot: true });
+  const lock = path.join(root, 'package-lock.json');
+  const fstat = fs.fstatSync;
+  const originalId = 2n ** 60n;
+  let fileId = originalId;
+  t.mock.method(fs, 'fstatSync', (descriptor, options) => {
+    const stat = fstat(descriptor, options);
+    stat.ino = options?.bigint ? fileId : Number(fileId);
+    return stat;
+  });
+  assert.throws(
+    () =>
+      withNpmInstallLock(root, () => {
+        fs.renameSync(lock, path.join(root, 'previous-lock.json'));
+        write('package-lock.json', { snapshot: true });
+        fileId = originalId + 1n;
+      }),
+    /has been preserved/,
+  );
+  assert.deepEqual(JSON.parse(fs.readFileSync(lock, 'utf8')), { snapshot: true });
+});
+
 // @test-kind security: controlled cleanup ordering proves dependency repair cannot delete a concurrently replaced lock.
 test('repair cleanup leaves a lock created after its ownership check untouched', (t) => {
   const { root, write } = project(t);

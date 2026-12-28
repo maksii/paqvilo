@@ -134,3 +134,27 @@ test('notification counts follow visible rows and literal text remains safely es
   assert.match(allHidden.html, /notificationsCount[^>]*>0</);
   assert.doesNotMatch(allHidden.html, /Hidden notice|class="description"/);
 });
+
+test('a page lists at most 100 visible notifications, counts all of them and says so', () => {
+  const profile = observedHeaderNotifications(native, { headerSource: source, origin: 'https://portal.example' });
+  const rows = (count, visible) =>
+    Array.from({ length: count }, (_, n) => ({ visible, severity: 'info', notificationText: `Notice ${n + 1}.` }));
+  const shown = (notifications) => {
+    const result = reconcileHeaderNotifications(source, source, profile, { notifications });
+    return {
+      badge: Number(/notificationsCount[^>]*>(\d+)</.exec(result.html)[1]),
+      listed: (result.html.match(/Notice \d+\./g) ?? []).length,
+      diagnostic: result.diagnostic ?? null,
+      html: result.html,
+    };
+  };
+  const { diagnostic: none, ...full } = shown(rows(100, true));
+  assert.deepEqual([full.badge, full.listed, none], [100, 100, null]);
+  const over = shown(rows(101, true));
+  assert.deepEqual([over.badge, over.listed], [101, 100]);
+  assert.deepEqual([over.diagnostic.code, over.diagnostic.count], ['HEADER_NOTIFICATION_LIMIT', 1]);
+  assert.doesNotMatch(over.html, /Notice 101\./);
+  // Hidden rows take no place in the list.
+  const hidden = shown([...rows(500, false), ...rows(3, true)]);
+  assert.deepEqual([hidden.badge, hidden.listed, hidden.diagnostic], [3, 3, null]);
+});

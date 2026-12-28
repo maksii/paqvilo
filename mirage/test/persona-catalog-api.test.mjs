@@ -7,6 +7,7 @@ import { personaFixture, contactId } from './fixtures/persona-catalog.mjs';
 import { createSimulator } from '../server.mjs';
 import { connectRuntime } from '../testing/runtime.mjs';
 import { createPersonaSession } from '../testing/personas.mjs';
+import { assertRuntimeClosed, mirageInstance } from './support/closed-listener.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 test('catalogue API joins pack/state entries, native groups work without JavaScript and state management uses CAS', async (t) => {
@@ -36,7 +37,7 @@ test('catalogue API joins pack/state entries, native groups work without JavaScr
   assert.equal(saved.response.status, 200);
   assert.equal(saved.value.personas.find((p) => p.key === 'person-1').label, 'Local label');
   await app.close();
-  const restarted = await createSimulator({ ...f, stateFile: f.stateFile, packs: [f.pack], watch: false });
+  const restarted = await createSimulator({ ...f.options, initial: f.initial, packs: [f.pack], watch: false });
   f.onCleanup(() => restarted.close());
   const again = await fetch(restarted.url + '/_sim/api/personas').then((r) => r.json());
   assert.equal(again.personas.find((p) => p.key === 'person-1').label, 'Local label');
@@ -138,14 +139,16 @@ test(
     const full = await call('/personas/launch', 'POST', { personaKey: 'person-2', instanceKey: 'test-3' });
     assert.equal(full.response.status, 409);
     assert.equal((await call('/persona-runtimes')).value.items.length, 2);
+    const [oneInstance, separateInstance] = await Promise.all([one.origin, separate.origin].map(mirageInstance));
     assert.equal((await call('/persona-runtimes/' + one.id, 'DELETE')).response.status, 200);
-    await assert.rejects(fetch(one.origin));
+    await assertRuntimeClosed(one.origin, oneInstance);
     const again = await call('/personas/launch', 'POST', { scenario: 'review-flow' });
     assert.equal(again.response.status, 200);
     assert.equal(again.value.path, '/?scenario=review');
+    const againInstance = await mirageInstance(again.value.origin);
     await app.close();
-    await assert.rejects(fetch(separate.origin));
-    await assert.rejects(fetch(again.value.origin));
+    await assertRuntimeClosed(separate.origin, separateInstance);
+    await assertRuntimeClosed(again.value.origin, againInstance);
   },
 );
 

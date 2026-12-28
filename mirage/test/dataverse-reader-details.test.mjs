@@ -1,3 +1,4 @@
+// @test-kind unproven: local model of the payload reader's structured errors; the numeric literal follows the recorded native reading of a long JSON number as a double (shortest round-trip text)
 import { specimenApi, ID, API } from './support/specimen-api.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,7 +58,11 @@ test('Dataverse HTTP structured reader errors retain causes without touching int
     body: '{"quantity":' + lexeme + '}',
   });
   assert.equal(exact.status, 400);
-  assert.ok((await exact.json()).error.message.includes(lexeme), 'raw numeric literal preserved');
+  // The service reads a JSON number that is not an integer as a double and names it by its shortest round-trip text.
+  assert.ok(
+    (await exact.json()).error.message.includes("literal '1.2345678901234567'"),
+    'the literal is read as a double',
+  );
   const mapping = store.state.mappings.specimen;
   assert.throws(
     () => store.coerceRecord(mapping, { quantity: [] }, { dataverseWebApi: true }),

@@ -158,6 +158,13 @@ test('an unknown enum value is a 400 InvalidTraceFilter naming its parameter on 
     parameter: 'format',
   });
   assert.equal((await call('GET', '/_sim/api/trace/export?limit=0')).body.error.parameter, 'limit');
+  // An export has no pages, but a page the list refuses is refused rather than ignored.
+  for (const parameter of ['page', 'pageSize'])
+    for (const value of ['0', 'x', '1.5']) {
+      const refused = await call('GET', `/_sim/api/trace/export?${parameter}=${value}`);
+      assert.deepEqual([refused.status, refused.body.error.parameter], [400, parameter]);
+    }
+  assert.equal((await call('GET', '/_sim/api/trace/export?page=9&pageSize=1')).status, 200);
   // Every status of the vocabulary is accepted, case-insensitively.
   for (const status of ['OK', 'error', 'denied', 'cancelled', 'running'])
     assert.equal((await call('GET', `/_sim/api/trace?status=${status}`)).status, 200, status);

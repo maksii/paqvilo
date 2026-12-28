@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { BROKER_KEY_VARIABLE, ConnectionStore, refractProfile, upstreamTokenEndpoint } from '../prism/connections.mjs';
-import { fromPptbConnection, toolConnection } from '../prism/ui/tools/connection-shape.mjs';
+import { fromPptbConnection, isProtected, toolConnection } from '../prism/ui/tools/connection-shape.mjs';
 
 const TENANT = '0e1ee9bd-e8df-5175-83f1-85d3a33efc4d';
 const CLIENT = '11111111-1111-1111-1111-111111111111';
@@ -38,6 +38,17 @@ test('a Mirage connection is local, keeps its origin and starts unbound from Ref
   assert.equal(connection.url, 'http://127.0.0.1:53124');
   assert.deepEqual(connection.refract, { connectionId: null });
   assert.match(connection.id, /^[0-9a-f-]{36}$/);
+});
+
+test('a change of upstream identity invalidates the Refract token cache even at the same organization', async (t) => {
+  const { store: connections } = await store(t);
+  const broker = { brokerOrigin: 'http://127.0.0.1:8797' };
+  const auth = { type: 'client-secret', tenantId: TENANT, clientId: CLIENT, secretEnvironmentVariable: 'FIRST' };
+  const current = await connections.create(online(auth));
+  const edited = await connections.update(current.id, { auth: { ...auth, secretEnvironmentVariable: 'SECOND' } });
+  const renamed = await connections.update(current.id, { name: 'Renamed' });
+  assert.notDeepEqual(refractProfile(edited, broker).oauth, refractProfile(current, broker).oauth);
+  assert.deepEqual(refractProfile(renamed, broker).oauth, refractProfile(edited, broker).oauth);
 });
 
 test('an online origin is normalized and interactive auth gets the public client and organizations tenant', async (t) => {
@@ -203,7 +214,12 @@ test('tool views see identity and environment only; a PPTB connection maps onto 
     refractConnectionId: null,
   });
   assert.equal(fromPptbConnection({ id: 'x', url: 'not a url' }), null);
-  assert.equal(fromPptbConnection({ id: 'x', url: 'https://a.example', environment: 'Other' }).environment, 'dev');
+  const other = fromPptbConnection({ id: 'x', url: 'https://a.example', environment: 'Other' });
+  assert.equal(other.environment, 'unknown');
+  assert.equal(isProtected(other), true);
+  assert.equal(isProtected(toolConnection({ environment: 'none' })), true);
+  assert.equal(isProtected(pptb), true);
+  assert.equal(isProtected(fromPptbConnection({ ...pptb, environment: 'Dev' })), false);
 });
 
 test('the store writes atomically, refuses duplicate names and keeps Prism facts apart from the definition', async (t) => {

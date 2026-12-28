@@ -284,6 +284,93 @@ test('an identity without a systemuser id is audited as the SYSTEM user', async 
   assert.equal(auditRows(api)[0].userid.id, uuidV5(ORG, 'systemuser:SYSTEM'));
 });
 
+test('owner and customer columns read as lookups with the navigation of the referenced table', async () => {
+  const api = await setup();
+  const { mappings, tables } = api.store.state;
+  Object.assign(mappings.widget.fields, {
+    ownerid: { dataverseType: 'owner' },
+    buyerid: { dataverseType: 'Customer' },
+    secretid: { dataverseType: 'customer' },
+  });
+  for (const [logical, id] of [
+    ['company', USER],
+    ['person', CALLER],
+  ]) {
+    mappings[logical] = { logicalName: logical, entitySet: `${logical}s`, idColumn: `${logical}id`, fields: {} };
+    tables[logical] = [{ [`${logical}id`]: id }];
+    mappings.widget.relationships[`buyerid_${logical}`] = { entity: logical, from: 'buyerid', many: false };
+  }
+  api.fieldSecurity = { mask: (user, logical, row) => ({ ...row, secretid: undefined }) };
+  const reference = (logical, id) => ({ id, logical_name: logical, name: '' });
+  await api.store.create(
+    'widget',
+    { name: 'A', ownerid: reference('systemuser', USER), secretid: reference('company', USER) },
+    IDENTITY,
+  );
+  const id = widgetId(api);
+  for (const change of [
+    { ownerid: reference('team', CALLER), buyerid: reference('company', USER) },
+    { buyerid: reference('person', CALLER) },
+    { buyerid: null },
+  ]) {
+    await api.store.update('widget', id, change, IDENTITY);
+    await flush(api);
+  }
+  const annotated = (column, value, logical, navigation) =>
+    value == null
+      ? { [`_${column}_value`]: null }
+      : {
+          [`_${column}_value`]: value,
+          [`_${column}_value@Microsoft.Dynamics.CRM.lookuplogicalname`]: logical,
+          [`_${column}_value@Microsoft.Dynamics.CRM.associatednavigationproperty`]: navigation,
+        };
+  const type = { '@odata.type': '#Microsoft.Dynamics.CRM.widget' };
+  const details = (page) => page.body.AuditDetailCollection.AuditDetails.map((d) => [d.OldValue, d.NewValue]);
+  const [cleared, person, assigned, created] = details(await history(api, id));
+  assert.deepEqual(cleared, [
+    { ...type, ...annotated('buyerid', CALLER, 'person', 'buyerid_person') },
+    { ...type, ...annotated('buyerid', null) },
+  ]);
+  assert.deepEqual(person, [
+    { ...type, ...annotated('buyerid', USER, 'company', 'buyerid_company') },
+    { ...type, ...annotated('buyerid', CALLER, 'person', 'buyerid_person') },
+  ]);
+  assert.deepEqual(assigned, [
+    { ...type, ...annotated('ownerid', USER, 'systemuser', 'ownerid'), ...annotated('buyerid', null) },
+    {
+      ...type,
+      ...annotated('ownerid', CALLER, 'team', 'ownerid'),
+      ...annotated('buyerid', USER, 'company', 'buyerid_company'),
+    },
+  ]);
+  assert.equal(created[1]._secretid_value, null);
+  assert.equal(Object.hasOwn(created[1], 'secretid'), false);
+  // A value stored as a plain id belongs to the table that holds the row.
+  const row = tables.audit.at(-2);
+  api.store.state.dataverse.auditDetails[row.auditid].newValue.buyerid = CALLER;
+  const attribute = await op(api, 'RetrieveAttributeChangeHistory').handle({
+    origin: ORIGIN,
+    version: VERSION,
+    user: allowed(...READ),
+    params: { Target: { '@odata.id': `widgets(${id})` }, AttributeLogicalName: 'buyerid' },
+  });
+  assert.deepEqual(details(attribute)[1][1], {
+    ...type,
+    ...annotated('buyerid', CALLER, 'person', 'buyerid_person'),
+  });
+  const single = await op(api, 'RetrieveAuditDetails').handle({
+    origin: ORIGIN,
+    version: VERSION,
+    user: allowed(...READ),
+    params: {},
+    target: { id: row.auditid, row },
+  });
+  assert.equal(
+    single.body.AuditDetail.NewValue['_buyerid_value@Microsoft.Dynamics.CRM.associatednavigationproperty'],
+    'buyerid_person',
+  );
+});
+
 test('secured columns read as null in change history, and the history carries its @odata.context', async () => {
   const api = await setup();
   api.store.state.mappings.widget.fields.secret = text;
@@ -498,6 +585,20 @@ test('user access rows need the organization flags and are written once per inte
   assert.equal(await recordUserAccess(api, who, 'web'), false);
 });
 
+// @test-kind contract: a project's platform values come before the organization row
+test('user access auditing and its interval follow the platform values of the project', async () => {
+  const api = await setup({ org: false });
+  const platformDefaults = { IsAuditEnabled: true, IsUserAccessAuditEnabled: true, UserAccessAuditingInterval: 1 };
+  api.store.state.simulator = { platformDefaults };
+  const who = { systemUserId: CALLER };
+  assert.equal(await recordUserAccess(api, who, 'web'), true);
+  assert.equal(await recordUserAccess(api, who, 'web'), false);
+  api.clock = () => CLOCK + 3600000;
+  assert.equal(await recordUserAccess(api, who, 'web'), true);
+  api.store.state.simulator.platformOverrides = { IsUserAccessAuditEnabled: false };
+  assert.equal(await recordUserAccess(api, { systemUserId: USER }, 'web'), false);
+});
+
 test('change history checks read on the target row, and a denied row is refused', async () => {
   const api = await setup();
   await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
@@ -584,11 +685,14 @@ test('DeleteAuditData deletes the audit rows older than EndDate, and a caller wi
   assert.equal(auditRows(api).length, 0);
 });
 
-test('GetAuditStorageDetails answers Completed with the organization and each audited table, and needs the audit read privileges', async () => {
+// The first answer is recorded natively (operations-actions GetAuditStorageDetails.empty): Pending without details.
+test('GetAuditStorageDetails answers Pending first, then Completed with the organization and each audited table, and needs the audit read privileges', async () => {
   const api = await setup();
   await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
   await flush(api);
   const storage = op(api, 'GetAuditStorageDetails');
+  const pending = await storage.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
+  assert.deepEqual(pending.body.Result, { Status: 'Pending', AuditStorageDetails: null });
   const res = await storage.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
   assert.equal(res.body.Result.Status, 'Completed');
   const details = res.body.Result.AuditStorageDetails;
@@ -599,14 +703,72 @@ test('GetAuditStorageDetails answers Completed with the organization and each au
   await assert.rejects(storage.handle({ origin: ORIGIN, version: VERSION, user: allowed() }), (e) => e.status === 403);
 });
 
-test('RetrieveAuditPartitionList lists one synthetic partition and needs the audit read privileges', async () => {
+// No partition without audit rows is recorded natively (operations-functions RetrieveAuditPartitionList.empty).
+test('RetrieveAuditPartitionList lists no partition without audit rows, then one synthetic partition, and needs the audit read privileges', async () => {
   const api = await setup();
   const partitions = op(api, 'RetrieveAuditPartitionList');
+  const none = await partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
+  assert.deepEqual(none.body.AuditPartitionDetailCollection, []);
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  await flush(api);
   const res = await partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed(...READ) });
   assert.equal(res.body.AuditPartitionDetailCollection.length, 1);
   assert.equal(res.body.AuditPartitionDetailCollection[0].PartitionNumber, 1);
   await assert.rejects(
     partitions.handle({ origin: ORIGIN, version: VERSION, user: allowed() }),
     (e) => e.status === 403,
+  );
+});
+
+// @test-kind observation: RetrieveRecordChangeHistory of a row without history, recorded on the developer environment
+test('an empty record history has an empty cookie and no total', async () => {
+  const api = await setup();
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  api.store.state.tables.audit = [];
+  const { body } = await history(api, widgetId(api));
+  assert.deepEqual(body.AuditDetailCollection, {
+    MoreRecords: false,
+    PagingCookie: '',
+    TotalRecordCount: -1,
+    AuditDetails: [],
+  });
+});
+
+// @test-kind observation: operations-functions RetrieveAttributeChangeHistory.absent and .success and
+// RetrieveAuditDetails.audit.empty.absent of the developer environment
+test('an empty attribute history has a null cookie and a total of 0; an unknown attribute and an absent audit row answer the recorded errors', async () => {
+  const api = await setup();
+  await api.store.create('widget', { name: 'A', statecode: 0 }, IDENTITY);
+  await flush(api);
+  const id = widgetId(api);
+  const attribute = (AttributeLogicalName) =>
+    op(api, 'RetrieveAttributeChangeHistory').handle({
+      origin: ORIGIN,
+      version: VERSION,
+      user: allowed(...READ),
+      params: {
+        Target: { '@odata.id': `widgets(${id})` },
+        AttributeLogicalName,
+        PagingInfo: { PageNumber: 1, Count: 10 },
+      },
+    });
+  const empty = (await attribute('code')).body.AuditDetailCollection;
+  assert.deepEqual(empty, { MoreRecords: false, PagingCookie: null, TotalRecordCount: 0, AuditDetails: [] });
+  await assert.rejects(
+    attribute('contoso_absent'),
+    (e) => e.status === 400 && e.details?.innerCode === '0x80041103' && e.message === 'Invalid Attribute Specified',
+  );
+  const details = op(api, 'RetrieveAuditDetails');
+  assert.equal(details.acceptsTargetReference, true);
+  const absent = '0d7c1e2b-3a4c-4d5e-8f9a-0b1c2d3e4f5a';
+  await assert.rejects(
+    details.handle({ user: allowed(...READ), target: { id: absent, row: null } }),
+    (e) =>
+      e.status === 404 &&
+      e.details?.innerCode === '0x80048d02' &&
+      e.message.startsWith(
+        'The HTTP status code of the response was not expected (404).\n\nStatus: 404\nResponse: \n',
+      ) &&
+      JSON.parse(e.message.slice(e.message.indexOf('{'))).error.message === `Could not find item '${absent}'.`,
   );
 });

@@ -1,3 +1,4 @@
+// @test-kind contract: online comparison of local web files with the copies a portal serves (addresses, bounded requests, redirects, text normalization)
 import { makeTemporaryDirectorySync } from '../mirage/testing/owned-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -186,6 +187,59 @@ test('async local comparison preserves newline normalization and releases the fi
   try {
     assert.equal((await compareWebFile('https://portal.example', { url: '/source.js', file })).state, 'same');
     fs.renameSync(file, path.join(dir, 'moved.js'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// @test-kind contract: an exported web file saved without an extension is text when the address it is served at names a text type; line endings and a BOM are then no difference, a real change still is, and a binary keeps the byte comparison
+test('an extensionless local web file served as .js or .css is compared as text', async (t) => {
+  const dir = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo-online-extensionless-'));
+  let served = 'one\ntwo\n';
+  t.mock.method(globalThis, 'fetch', async () => new Response(served));
+  try {
+    const script = path.join(dir, 'Sample-Script-JS');
+    fs.writeFileSync(script, '﻿one\r\ntwo\r\n');
+    assert.equal(
+      (await compareWebFile('https://portal.example', { url: '/scripts/sample.js', file: script })).state,
+      'same',
+    );
+    const style = path.join(dir, 'Sample-Style-CSS');
+    fs.writeFileSync(style, 'one\r\ntwo\r\n');
+    assert.equal(
+      (await compareWebFile('https://portal.example', { url: '/sample.css?v=2', file: style })).state,
+      'same',
+    );
+    fs.writeFileSync(script, '﻿one\r\ntwX\r\n');
+    assert.equal(
+      (await compareWebFile('https://portal.example', { url: '/scripts/sample.js', file: script })).state,
+      'different',
+    );
+    const image = path.join(dir, 'Sample-Image');
+    fs.writeFileSync(image, 'one\r\ntwo\r\n');
+    assert.equal(
+      (await compareWebFile('https://portal.example', { url: '/sample.png', file: image })).state,
+      'different',
+    );
+    served = 'one\ntwo\n';
+    assert.equal(
+      (await compareWebFile('https://portal.example', { url: '/sample-page', file: image })).state,
+      'different',
+      'an address without a text extension keeps the byte comparison',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// @test-kind contract: a '#' or '?' in the local file path is part of the path, not a query or fragment, so a .js file in such a folder stays a text comparison whatever address serves it
+test("a text file in a folder whose name holds '#' is compared as text at an extensionless address", async (t) => {
+  const dir = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo-online-hash#folder-'));
+  t.mock.method(globalThis, 'fetch', async () => new Response('one\ntwo\n'));
+  try {
+    const script = path.join(dir, 'app.js');
+    fs.writeFileSync(script, 'one\r\ntwo\r\n');
+    assert.equal((await compareWebFile('https://portal.example', { url: '/app', file: script })).state, 'same');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

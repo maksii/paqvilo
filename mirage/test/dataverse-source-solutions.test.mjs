@@ -4,11 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { createSimulator } from '../server.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
+import { descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { readStateFile } from '../lib/state-storage.mjs';
+import { findDanglingLookups } from '../fixtures.mjs';
 
 const MANIFEST = `<ImportExportXml><SolutionManifest><UniqueName>InventedTools</UniqueName>
 <LocalizedNames><LocalizedName description="Invented tools" languagecode="1033" /></LocalizedNames>
@@ -92,7 +96,7 @@ async function clientOf(sim, roles) {
     assert.equal(response.status, 200, response.text);
     return response.json;
   };
-  return { get, call };
+  return { get, call, origin };
 }
 
 test('a Solution source is listed with its publisher and root tables, under stable ids', async (t) => {
@@ -226,11 +230,14 @@ async function exportOf({ call }, name = 'InventedOrders', managed = false) {
   assert.equal(exported.status, 200, exported.text);
   return exported.json.ExportSolutionFile;
 }
+// ImportSolution declares ImportJobId Nullable="false" as well; the service refuses a body without it (0x80048d19, "One or
+// more parameters of the operation ... are missing from the request payload").
 const importInto = ({ call }, file) =>
   call('POST', 'ImportSolution', {
     CustomizationFile: file,
     OverwriteUnmanagedCustomizations: false,
     PublishWorkflows: false,
+    ImportJobId: randomUUID(),
   });
 async function emptyOrganization(t) {
   return start(t, await sources(t, {}), { persist: true });
@@ -360,6 +367,7 @@ test('the export of a source solution carries the changes made since, and a remo
     FormatName: { Value: 'Text' },
   });
   await send('PATCH', `savedqueries(${VIEW})`, { name: 'All orders' });
+  await send('POST', 'PublishAllXml', {}); // the export has the published name (recorded 2026-12-24, two runs)
   const expected = await definitionOf(source);
   assert.deepEqual(expected.level, [
     [1, 'Low'],
@@ -671,7 +679,10 @@ test('a global choice that a source declares is deleted unless it is managed or 
   assert.equal((await remove('xx_free'))[0], 204);
   assert.deepEqual(await choices(), ['xx_color']);
   assert.equal(await listed(), 0, 'a deleted choice leaves its solutions');
-  assert.equal((await org.call('GET', `RetrieveDependentComponents(ObjectId=${freeId},ComponentType=9)`)).status, 404);
+  // A deleted component has no dependents left: an empty collection, as the platform answers an unknown component.
+  const dependents = await org.call('GET', `RetrieveDependentComponents(ObjectId=${freeId},ComponentType=9)`);
+  assert.equal(dependents.status, 200, dependents.text);
+  assert.deepEqual(JSON.parse(dependents.text).value, []);
   assert.equal((await remove('xx_free'))[0], 404);
   await org.sim.close();
   org = await start(t, fixture, { persist: true });
@@ -1157,7 +1168,7 @@ test('the first start on the state of an earlier version keeps what the user cha
   await org.sim.close();
   // What an earlier version wrote: the rows, without a record of what the source listed.
   const file = path.join(fixture.root, 'state.json');
-  const state = JSON.parse(await fs.readFile(file, 'utf8'));
+  const state = await readStateFile(file);
   assert.ok(state.dataverse.sourceSolutions);
   delete state.dataverse.sourceSolutions;
   await fs.writeFile(file, JSON.stringify(state));
@@ -1185,9 +1196,9 @@ const statesOf = (reasons) =>
     [1, 'Inactive', `defaultstatus="${reasons[0][0]}"`],
   ]) +
   stateColumn('status', [[1, 'Active', 'state="0"'], ...reasons.map(([value, label]) => [value, label, 'state="1"'])]);
-const statusFile = ({ version = '1.0.0.0', managed = 0, reasons, name = 'InventedStates' }) => {
+const statusFile = ({ version = '1.0.0.0', managed = 0, reasons, name = 'InventedStates', behavior = 0 }) => {
   const parts = {
-    'solution.xml': `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName>${labels('LocalizedName', 'States')}<Version>${version}</Version><Managed>${managed}</Managed><Publisher><UniqueName>InventedPublisher</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="1" schemaName="xx_state" behavior="0" /></RootComponents></SolutionManifest></ImportExportXml>`,
+    'solution.xml': `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName>${labels('LocalizedName', 'States')}<Version>${version}</Version><Managed>${managed}</Managed><Publisher><UniqueName>InventedPublisher</UniqueName><CustomizationPrefix>xx</CustomizationPrefix></Publisher><RootComponents><RootComponent type="1" schemaName="xx_state" behavior="${behavior}" /></RootComponents></SolutionManifest></ImportExportXml>`,
     'customizations.xml': `<ImportExportXml><Entities>${entity('xx_state', statesOf(reasons))}</Entities></ImportExportXml>`,
   };
   return zipOf(Object.entries(parts).map(([file, data]) => ({ name: file, data: Buffer.from(data) }))).toString(
@@ -1228,8 +1239,8 @@ test('an import over an existing table adds and updates its status reasons and d
   );
   assert.equal(closed.json.statuscode, 777, 'the new default of the inactive state');
 
-  // A managed solution's status reasons leave with it.
-  await bring(statusFile({ name: 'InventedManaged', managed: 1, reasons: [[888, 'Managed']] }));
+  // A managed solution's status reasons leave with it. It has the table as a shell: a whole one would go too.
+  await bring(statusFile({ name: 'InventedManaged', managed: 1, behavior: 2, reasons: [[888, 'Managed']] }));
   assert.ok((await reasonsOf(org)).includes('888 Managed'));
   const removed = await org.call('POST', 'UninstallSolutionAsync', { SolutionUniqueName: 'InventedManaged' });
   let job;
@@ -1275,7 +1286,8 @@ test('UpdateStateValue changes the status reason that records of the state get, 
     Label: localized('Archived'),
   };
   assert.equal((await org.call('POST', 'InsertStatusValue', reason)).status, 200);
-  const state = { ...table, AttributeLogicalName: 'statecode', Value: 1, DefaultStatusCode: 777 };
+  // UpdateStateValue declares MergeLabels Nullable="false": the service refuses a body without it (0x80048d19).
+  const state = { ...table, AttributeLogicalName: 'statecode', Value: 1, DefaultStatusCode: 777, MergeLabels: false };
   const updated = await org.call('POST', 'UpdateStateValue', state);
   assert.equal(updated.status, 204, updated.text);
   const check = async () => {
@@ -1363,7 +1375,7 @@ test('a Solution in several sources is exported with the files of all', async (t
     'WebResources/xx_more.js.data.xml':
       '<WebResource><WebResourceId>{11111111-1111-4111-8111-1111111111f9}</WebResourceId><Name>xx_more.js</Name><WebResourceType>3</WebResourceType><FileName>/WebResources/xx_more1111</FileName></WebResource>',
   };
-  const source = await start(t, await sources(t, { solution: ORDERS, second }), { persist: true });
+  const source = await start(t, await sources(t, { second, solution: ORDERS }), { persist: true });
   const parts = partsOf(await exportOf(source));
   assert.equal(parts['WebResources/xx_more1111'], 'more();');
   assert.equal(parts['WebResources/xx_settingsxml1111'], ORDERS['WebResources/xx_settings.xml']);
@@ -1416,6 +1428,7 @@ test('an imported solution is exported again with everything it came with', asyn
       CustomizationFile: file,
       OverwriteUnmanagedCustomizations: true,
       PublishWorkflows: false,
+      ImportJobId: randomUUID(),
     });
     assert.equal(imported.status, 204, imported.text);
     const parts = partsOf(await exportOf(target));
@@ -1441,6 +1454,38 @@ test('an imported solution is exported again with everything it came with', asyn
   }
   const { 'customizations.xml': after } = partsOf(await exportOf(target));
   assert.ok(after.includes('description="Low"') && !/description="(?:High|Red)"/.test(after));
+});
+
+// @test-kind contract: the line that the 1.0.0 release note gives for an application that acts for a portal's users
+test('a role of a Solution gives an application the privilege to act for the users of a portal', async (t) => {
+  const role = (id, name, privileges) =>
+    `<Role id="{11111111-1111-4111-8111-1111111111${id}}" name="${name}"><RolePrivileges>${privileges.map((item) => `<RolePrivilege name="${item}" level="Global" />`).join('')}</RolePrivileges></Role>`;
+  const act = 'prvActOnBehalfOfAnotherUser';
+  const solution = {
+    'Other/Solution.xml': manifest({ roots: ['xx_item'] }),
+    'Entities/xx_item/Entity.xml': entity('xx_item', text('xx_Note')),
+    'Roles/Invented agent.xml': role('c1', 'Invented agent', [act]),
+    'Roles/Invented portal agent.xml': role('c2', 'Invented portal agent', [act, 'prvPortalApplication']),
+  };
+  const org = await start(t, await sources(t, { solution }));
+  const visitor = '11111111-1111-4111-8111-1111111111c3';
+  await org.sim.store.transact(() => {
+    org.sim.store.state.tables.systemuser.push({
+      systemuserid: visitor,
+      fullname: 'Invented visitor',
+      systemmanagedusertype: 1,
+      accessmode: 0,
+      isdisabled: false,
+    });
+  });
+  const as = async (name) => {
+    const { json } = await (
+      await clientOf(org.sim, [name])
+    ).call('GET', 'WhoAmI', undefined, { MSCRMCallerID: visitor });
+    return json.UserId ?? json.error.code;
+  };
+  assert.equal(await as('Invented agent'), '0x8004d24b');
+  assert.equal(await as('Invented portal agent'), visitor);
 });
 
 test('the field security profiles of an unpacked solution decide who reads a secured column', async (t) => {
@@ -1489,7 +1534,8 @@ test('the field security profiles of an unpacked solution decide who reads a sec
   const secret = async () => (await clerk.get('xx_items?$select=xx_name,xx_secret')).value[0].xx_secret;
   const join = async (name) => {
     const joined = await org.call('POST', `fieldsecurityprofiles(${ids[name]})/systemuserprofiles_association/$ref`, {
-      '@odata.id': `systemusers(${UserId})`,
+      // An entity reference link names an absolute URI: the OData reader refuses a relative one without @odata.context.
+      '@odata.id': `${clerk.origin}/api/data/v9.2/systemusers(${UserId})`,
     });
     assert.equal(joined.status, 204, joined.text);
   };
@@ -1504,4 +1550,252 @@ test('the field security profiles of an unpacked solution decide who reads a sec
     assert.equal(parts['customizations.xml'].split(`name="${name}"`).length, 2, `${name} is exported once`);
     assert.equal(parts['solution.xml'].split(id).length, 2);
   }
+});
+
+test('changed names of a table of a source and of a standard table are in the export', async (t) => {
+  const french = '<LocalizedName description="Commande" languagecode="1036" /></LocalizedNames><attributes>';
+  const solution = {
+    ...ORDERS,
+    'Entities/xx_order/Entity.xml': ORDERS['Entities/xx_order/Entity.xml'].replace(
+      '</LocalizedNames><attributes>',
+      french,
+    ),
+    'Entities/Account/Entity.xml': `<Entity><Name LocalizedName="Account" OriginalName="Account">Account</Name><EntityInfo><entity Name="Account" unmodified="1"><attributes>${text('xx_Region')}</attributes></entity></EntityInfo></Entity>`,
+    'Other/Solution.xml': manifest({ roots: ['xx_order', 'xx_line', 'account'] }),
+  };
+  const source = await start(t, await sources(t, { solution }), { persist: true });
+  const names = {
+    xx_order: ['Parcel', 'Parcels', 'What is sent'],
+    account: ['Firm', 'Firms', 'Who buys'],
+  };
+  for (const [table, [DisplayName, DisplayCollectionName, Description]] of Object.entries(names)) {
+    const changed = await source.call(
+      'PUT',
+      `EntityDefinitions(LogicalName='${table}')`,
+      {
+        ...{ '@odata.type': 'Microsoft.Dynamics.CRM.EntityMetadata', LogicalName: table },
+        ...{ DisplayName: localized(DisplayName), DisplayCollectionName: localized(DisplayCollectionName) },
+        Description: localized(Description),
+      },
+      { 'MSCRM.MergeLabels': 'true' },
+    );
+    assert.equal(changed.status, 204, changed.text);
+  }
+  const file = await exportOf(source);
+  const root = parseSolutionXml(partsOf(file)['customizations.xml']);
+  const labelled = (node, tag) =>
+    Object.fromEntries(descendants(node, tag).map(({ attrs }) => [attrs.languagecode, attrs.description]));
+  for (const [table, expected] of Object.entries(names)) {
+    const node = descendants(root, 'Entity').find(
+      (item) => item.children.find(({ name }) => name === 'Name').text.toLowerCase() === table,
+    );
+    const definition = { ...descendants(node, 'entity')[0] };
+    definition.children = definition.children.filter(({ name }) => name !== 'attributes');
+    assert.deepEqual(
+      ['LocalizedName', 'LocalizedCollectionName', 'Description'].map((tag) => labelled(definition, tag)[1033]),
+      expected,
+      table,
+    );
+    assert.equal(labelled(definition, 'LocalizedName')[1036], table === 'xx_order' ? 'Commande' : undefined);
+  }
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  const found = await target.get("EntityDefinitions(LogicalName='xx_order')?$select=DisplayName,DisplayCollectionName");
+  assert.deepEqual(
+    [found.DisplayName, found.DisplayCollectionName].map((block) => block.UserLocalizedLabel.Label),
+    ['Parcel', 'Parcels'],
+  );
+});
+
+test('an added text column is exported with its length, and an import keeps its DatabaseLength', async (t) => {
+  const source = await start(t, await sources(t, { solution: ORDERS }), { persist: true });
+  const added = await source.call('POST', "EntityDefinitions(LogicalName='xx_order')/Attributes", {
+    ...{ '@odata.type': 'Microsoft.Dynamics.CRM.StringAttributeMetadata', SchemaName: 'xx_Label', MaxLength: 60 },
+    DisplayName: localized('Label'),
+  });
+  assert.equal(added.status, 204, added.text);
+  const file = await exportOf(source);
+  const root = parseSolutionXml(partsOf(file)['customizations.xml']);
+  // As Dataverse writes it: twice MaxLength on a text column, and none on a multiple-line one.
+  const lengthOf = (column) => {
+    const node = descendants(root, 'attribute').find((item) => item.attrs.PhysicalName?.toLowerCase() === column);
+    return ['MaxLength', 'Length'].map((tag) => node.children.find(({ name }) => name === tag)?.text);
+  };
+  assert.deepEqual(
+    [lengthOf('xx_label'), lengthOf('xx_note')],
+    [
+      ['60', '120'],
+      ['2000', undefined],
+    ],
+  );
+
+  const target = await emptyOrganization(t);
+  const imported = await importInto(target, file);
+  assert.equal(imported.status, 204, imported.text);
+  const label =
+    "Attributes(LogicalName='xx_label')/Microsoft.Dynamics.CRM.StringAttributeMetadata?$select=DatabaseLength";
+  for (const organization of [source, target])
+    assert.equal((await organization.get(`EntityDefinitions(LogicalName='xx_order')/${label}`)).DatabaseLength, 120);
+});
+
+const LOOKUP = (name) =>
+  `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>lookup</Type><LookupStyle>single</LookupStyle><LookupTypes/></attribute>`;
+const itemWith = (header, columns = '') =>
+  ENTITY.replace('<PrimaryIdAttribute>', `${header}<PrimaryIdAttribute>`).replace(
+    '</attributes>',
+    `${columns}</attributes>`,
+  );
+
+test('functions bound to a user answer when a Solution has a lookup to the user table', async (t) => {
+  const relationship =
+    '<EntityRelationship Name="x_item_agent"><EntityRelationshipType>OneToMany</EntityRelationshipType><IsCustomizable>1</IsCustomizable><ReferencingEntityName>x_item</ReferencingEntityName><ReferencedEntityName>SystemUser</ReferencedEntityName><ReferencingAttributeName>x_agentid</ReferencingAttributeName></EntityRelationship>';
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Other/Relationships/SystemUser.xml': `<EntityRelationships>${relationship}</EntityRelationships>`,
+      'Entities/x_item/Entity.xml': itemWith('', LOOKUP('x_agentid')),
+    },
+  });
+  const { get } = await start(t, fixture);
+  const { UserId: user } = await get('WhoAmI');
+  const { Targets: targets } = await get(
+    "EntityDefinitions(LogicalName='x_item')/Attributes(LogicalName='x_agentid')/Microsoft.Dynamics.CRM.LookupAttributeMetadata?$select=Targets",
+  );
+  assert.deepEqual(targets, ['systemuser']);
+  const { RolePrivileges: held } = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.RetrieveUserPrivileges()`);
+  assert.ok(held.some(({ PrivilegeName }) => PrivilegeName === 'prvReadx_item'));
+  const cast = await get(`systemusers(${user})/Microsoft.Dynamics.CRM.systemuser?$select=systemuserid`);
+  assert.equal(cast.systemuserid, user);
+});
+
+test('bulk writes of organization-owned rows need no privilege on the organization', async (t) => {
+  const role = (names) =>
+    `<Role id="{5b000000-0000-4000-8000-000000000001}" name="Item editor"><RolePrivileges>${names.map((name) => `<RolePrivilege name="${name}" level="Global" />`).join('')}</RolePrivileges></Role>`;
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Entities/x_item/Entity.xml': itemWith('<OwnershipTypeMask>OrgOwned</OwnershipTypeMask>'),
+      'Roles/Item editor.xml': role(['prvReadx_item', 'prvCreatex_item', 'prvWritex_item']),
+    },
+  });
+  const { sim } = await start(t, fixture);
+  const { call, get } = await clientOf(sim, ['Item editor']);
+  const target = { '@odata.type': 'Microsoft.Dynamics.CRM.x_item' };
+  const bulk = async (message, rows) => {
+    const answer = await call('POST', `x_items/Microsoft.Dynamics.CRM.${message}`, {
+      Targets: rows.map((row) => ({ ...target, ...row })),
+    });
+    assert.ok([200, 204].includes(answer.status), answer.text);
+    return answer.json;
+  };
+  const { Ids: rows } = await bulk('CreateMultiple', [{ x_name: 'one' }, { x_name: 'two' }]);
+  for (const message of ['UpdateMultiple', 'UpsertMultiple']) {
+    await bulk(
+      message,
+      rows.map((x_itemid) => ({ x_itemid, x_name: message })),
+    );
+    const { value } = await get('x_items?$select=x_name');
+    assert.deepEqual(
+      value.map((row) => row.x_name),
+      [message, message],
+    );
+  }
+});
+
+// @test-kind observation: live list-bg-enhanced c-look, 2026-12-25, two runs: a note's regarding column targets exactly the tables with HasNotes, and the values of IsOptimisticConcurrencyEnabled.
+test('table definitions name the tables with notes and with optimistic concurrency', async (t) => {
+  const fixture = await sources(t, {
+    solution: {
+      'Other/Solution.xml': MANIFEST,
+      'Entities/x_item/Entity.xml': itemWith('<HasRelatedNotes>True</HasRelatedNotes>'),
+    },
+  });
+  const { get } = await start(t, fixture);
+  const { value: tables } = await get(
+    'EntityDefinitions?$select=LogicalName,HasNotes,IsOptimisticConcurrencyEnabled,TableType',
+  );
+  const { Targets: targets } = await get(
+    "EntityDefinitions(LogicalName='annotation')/Attributes(LogicalName='objectid')/Microsoft.Dynamics.CRM.LookupAttributeMetadata?$select=Targets",
+  );
+  const withNotes = tables.filter((table) => table.HasNotes).map((table) => table.LogicalName);
+  assert.ok(targets.includes('x_item') && targets.includes('account') && !targets.includes('role'));
+  assert.deepEqual(targets, withNotes);
+  const concurrency = Object.fromEntries(
+    tables.map((table) => [table.LogicalName, table.IsOptimisticConcurrencyEnabled]),
+  );
+  for (const name of ['account', 'annotation', 'contact', 'role', 'systemuser', 'x_item'])
+    assert.equal(concurrency[name], true, name);
+  for (const name of ['asyncoperation', 'audit', 'duplicaterule', 'importjob', 'post', 'serviceendpoint'])
+    assert.equal(concurrency[name], false, name);
+});
+
+// @test-kind observation: live list-bg-enhanced c-look and c-roles, 2026-12-25, two runs: the built-in roles name their template by the same id in every organization.
+test('the built-in roles name their role template', async (t) => {
+  const { get } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));
+  const { value: roles } = await get('roles?$select=name,_roletemplateid_value&$orderby=name');
+  assert.deepEqual(
+    roles.map((role) => [role.name, role._roletemplateid_value]),
+    [
+      ['Basic User', '236750cd-45ae-4939-ab12-b24b920ced93'],
+      ['System Administrator', '627090ff-40a3-4053-8790-584edc5be201'],
+      ['System Customizer', '119f245c-3cc8-4b62-b31c-d1a046ced15d'],
+    ],
+  );
+});
+
+// @test-kind contract: a new organization has no broken link of its own, so findDanglingLookups finds those of a project.
+test('the role templates are rows, so only a broken link of a project is reported', async (t) => {
+  const { sim, get, call } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));
+  const { value: templates } = await get('roletemplates?$select=name&$orderby=name');
+  assert.deepEqual(
+    templates.map(({ name, roletemplateid }) => [name, roletemplateid]),
+    [
+      ['Basic User', '236750cd-45ae-4939-ab12-b24b920ced93'],
+      ['System Administrator', '627090ff-40a3-4053-8790-584edc5be201'],
+      ['System Customizer', '119f245c-3cc8-4b62-b31c-d1a046ced15d'],
+    ],
+  );
+  // Nobody changes them: the table has no privileges of its own.
+  const [first] = templates;
+  for (const [method, path, body] of [
+    ['POST', 'roletemplates', { name: 'Invented' }],
+    ['PATCH', `roletemplates(${first.roletemplateid})`, { name: 'Invented' }],
+    ['DELETE', `roletemplates(${first.roletemplateid})`],
+  ])
+    assert.equal((await call(method, path, body)).status, 403, method);
+  const definition = await get(
+    "EntityDefinitions(LogicalName='roletemplate')?$select=SchemaName,OwnershipType,Privileges",
+  );
+  assert.deepEqual(
+    [definition.SchemaName, definition.OwnershipType, definition.Privileges],
+    ['RoleTemplate', 'None', []],
+  );
+  const state = sim.store.snapshot();
+  assert.deepEqual(findDanglingLookups(state), []);
+  state.tables.x_item = [{ x_itemid: 'one', x_other: { id: 'absent', logical_name: 'x_item' } }];
+  assert.deepEqual(
+    findDanglingLookups(state).map(({ table, field }) => [table, field]),
+    [['x_item', 'x_other']],
+  );
+});
+
+test('the account hierarchy works when a Solution contains only a part of the account table', async (t) => {
+  const account =
+    '<Entity><Name>Account</Name><EntityInfo><entity Name="Account"><EntitySetName>accounts</EntitySetName><attributes><attribute PhysicalName="x_extra"><Name>x_extra</Name><LogicalName>x_extra</LogicalName><Type>nvarchar</Type></attribute></attributes></entity></EntityInfo></Entity>';
+  const { get, call } = await start(
+    t,
+    await sources(t, { solution: { 'Other/Solution.xml': MANIFEST, 'Entities/Account/Entity.xml': account } }),
+  );
+  const parent = randomUUID();
+  assert.equal((await call('POST', 'accounts', { accountid: parent, name: 'Parent' })).status, 204);
+  const child = { name: 'Child', 'parentaccountid@odata.bind': `/accounts(${parent})` };
+  assert.equal((await call('POST', 'accounts', child)).status, 204);
+  const { value: below } = await get(
+    `accounts?$select=name&$filter=Microsoft.Dynamics.CRM.Under(PropertyName='accountid',PropertyValue='${parent}')`,
+  );
+  assert.deepEqual(
+    below.map((row) => row.name),
+    ['Child'],
+  );
 });

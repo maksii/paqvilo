@@ -92,6 +92,11 @@ export function button(label, handler, { variant = 'secondary', size = 'sm', ico
 }
 
 /** A small label; `tone` is neutral, ok, warn, bad or info. */
+export function writeBadge(featured, qualified, iconName) {
+  if (featured?.writes) return badge('Changes data', 'warn', iconName);
+  return qualified ? null : badge('May change data', 'warn', iconName);
+}
+
 export const badge = (text, tone = 'neutral', iconName = null) =>
   h(
     'span',
@@ -130,8 +135,16 @@ export function statusPill(health = {}, { withTime = true } = {}) {
     { class: `prism-status prism-tone-${status.tone}`, title: health.message ?? status.label },
     icon(status.icon, { size: 14 }),
     h('span', { text: status.label }),
-    age ? h('span', { class: 'prism-status-age', text: `· checked ${age}` }) : null,
+    age ? h('time', { class: 'prism-status-age', datetime: health.checkedAt, text: `· checked ${age}` }) : null,
   );
+}
+
+/** Keep elapsed times current even when the status and the last check have not changed. */
+export function refreshStatusAges() {
+  for (const node of document.querySelectorAll('time.prism-status-age')) {
+    const text = `· checked ${relativeTime(node.dateTime)}`;
+    if (node.textContent !== text) node.textContent = text;
+  }
 }
 
 let openPopover = null;
@@ -156,15 +169,21 @@ export function popover(anchor, content, { label = 'Details', align = 'start', c
   panel.style.top = `${below + panel.offsetHeight > window.innerHeight - 8 ? Math.max(8, rect.top - panel.offsetHeight - 6) : below}px`;
   anchor.setAttribute('aria-expanded', 'true');
   const onPointer = (event) => {
-    if (!panel.contains(event.target) && !anchor.contains(event.target)) close();
+    if (!panel.contains(event.target) && !anchor.contains(event.target)) close(false);
   };
   const onKey = (event) => {
+    if (event.key === 'Tab') {
+      // The final Tab can move to browser chrome and leave relatedTarget null.
+      setTimeout(() => {
+        if (!panel.contains(document.activeElement)) close(false);
+      });
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       close(true);
     }
   };
-  function close(focus = false) {
+  function close(focus = panel.contains(document.activeElement)) {
     if (openPopover !== handle) return;
     openPopover = null;
     panel.remove();
@@ -178,12 +197,14 @@ export function popover(anchor, content, { label = 'Details', align = 'start', c
   const onResize = () => close();
   const handle = { close, panel };
   openPopover = handle;
-  setTimeout(() => {
-    document.addEventListener('pointerdown', onPointer, true);
-    document.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', onResize);
+  panel.addEventListener('focusout', (event) => {
+    if (event.relatedTarget && !panel.contains(event.relatedTarget) && !anchor.contains(event.relatedTarget))
+      close(false);
   });
-  panel.querySelector('button, a, input, select, [tabindex]')?.focus();
+  document.addEventListener('pointerdown', onPointer, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('resize', onResize);
+  panel.querySelector('button:enabled, a, input:enabled, select:enabled, textarea:enabled, [tabindex]')?.focus();
   return handle;
 }
 
@@ -239,6 +260,7 @@ export function menu(
     }
     list.addEventListener('keydown', (event) => {
       const entries = [...list.querySelectorAll('[role=menuitem]:not([disabled])')];
+      if (!entries.length) return;
       const index = entries.indexOf(document.activeElement);
       if (event.key === 'ArrowDown') entries[(index + 1) % entries.length]?.focus();
       else if (event.key === 'ArrowUp') entries[(index - 1 + entries.length) % entries.length]?.focus();

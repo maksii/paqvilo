@@ -1,7 +1,14 @@
 // @test-kind contract: Paqvilo simulator Dataverse settings: defaults, normalization and refusals
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { GRANT_TYPES, dataverseSettings, dataverseStatus, grantAllowed } from '../lib/dataverse-settings.mjs';
+import {
+  GRANT_TYPES,
+  dataverseNameFindings,
+  readWorkerFindings,
+  dataverseSettings,
+  dataverseStatus,
+  grantAllowed,
+} from '../lib/dataverse-settings.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 const APP = '22222222-2222-2222-2222-222222222222';
 const USER_OBJECT = '33333333-3333-3333-3333-333333333333';
@@ -119,6 +126,11 @@ test('absent and false disable the simulator; true enables defaults', () => {
     organizationId: null,
     uniqueName: 'orgsim',
     friendlyName: 'Simulated environment',
+    organizationUniqueName: null,
+    environmentId: null,
+    datacenterId: null,
+    geo: null,
+    clusterCategory: null,
     version: '9.2.25041.00000',
     applications: [],
     users: [],
@@ -130,6 +142,8 @@ test('absent and false disable the simulator; true enables defaults', () => {
     pluginTimeoutSeconds: 120,
     // The native floor of the asynchronous start latency (dataverse-settings.mjs ASYNC_START_DELAY_MS).
     asyncStartDelayMs: 1000,
+    readCache: false,
+    readWorkers: 0,
     currencyCode: 'USD',
     currencySymbol: '$',
     localeId: 1033,
@@ -462,7 +476,7 @@ test('managed identity endpoint modes are validated and survive configuration no
     [true, /dataverse\.managedIdentity must be an object$/],
     [[], /dataverse\.managedIdentity must be an object$/],
     [{ mode: 'remote' }, /dataverse\.managedIdentity\.mode must be appservice, imds or arc$/],
-    [{ unknown: true }, /Unknown dataverse\.managedIdentity key 'unknown'$/],
+    [{ unknown: true }, /Unknown dataverse\.managedIdentity key 'unknown'; expected mode, resourceAliases$/],
   ])
     assert.throws(() => dataverseSettings({ managedIdentity }), message);
 });
@@ -506,4 +520,119 @@ test('spaRedirectUris are http(s) URLs without a fragment or a wildcard, and nee
       }),
     /dataverse\.applications\[0\]\.spaRedirectUris requires publicClient: true/,
   );
+});
+
+const TENANT = '44444444-4444-4444-4444-444444444444';
+const LOGIN = 'https://login.microsoftonline.com';
+const ORG = 'https://org.crm.example.com';
+const GRAPH = 'https://graph.microsoft.com';
+const KEYS_URL = `http://127.0.0.1:9010/${TENANT}/discovery/v2.0/keys`;
+
+test('public names and linked authorities are absent by default and survive normalization', () => {
+  const names = ['publicOrigins', 'publicAuthority', 'authorityFor', 'trustedAuthority'];
+  const plain = dataverseSettings(true);
+  assert.deepEqual(
+    names.filter((name) => name in plain || name in dataverseStatus(plain)),
+    [],
+  );
+  assert.deepEqual(dataverseSettings({ publicOrigins: [], publicAuthority: null }), plain);
+  for (const input of [
+    { publicOrigins: [ORG, 'https://org.crm.example.com:8443', 'http://localhost:9000'], publicAuthority: LOGIN },
+    { publicOrigins: [ORG, GRAPH], graphUsers: true },
+    { tenantId: TENANT, authorityFor: { organizations: ['http://127.0.0.1:9002', ORG], keysFile: './keys.json' } },
+    { tenantId: TENANT, trustedAuthority: { issuers: ['http://127.0.0.1:9001', LOGIN], keysUrl: KEYS_URL } },
+    { tenantId: TENANT, trustedAuthority: { issuers: [LOGIN], keysFile: './keys.json' } },
+  ]) {
+    const settings = dataverseSettings(input);
+    assert.deepEqual(dataverseSettings(JSON.parse(JSON.stringify(settings))), settings);
+    for (const [name, value] of Object.entries(input)) assert.deepEqual(settings[name], fullValue(name, value), name);
+  }
+});
+const fullValue = (name, value) =>
+  ({
+    authorityFor: () => ({ keysFile: null, ...value }),
+    trustedAuthority: () => ({ keysUrl: null, keysFile: null, ...value }),
+  })[name]?.() ?? value;
+
+test('a public origin is exact: no wildcard, path, query, credentials, default port or plain http', () => {
+  for (const origin of [
+    'https://*.crm.example.com',
+    `${ORG}/`,
+    `${ORG}/path`,
+    `${ORG}?x=1`,
+    `${ORG}#x`,
+    'https://user@org.crm.example.com',
+    'https://ORG.crm.example.com',
+    `${ORG}:443`,
+    'http://org.crm.example.com',
+    'ftp://org.crm.example.com',
+    'org.crm.example.com',
+    'null',
+    '',
+    null,
+    7,
+  ]) {
+    const exact = /must be an exact origin such as https:\/\/org\.crm\.example\.com/;
+    assert.throws(() => dataverseSettings({ publicOrigins: [origin] }), exact, String(origin));
+    if (origin !== null) assert.throws(() => dataverseSettings({ publicAuthority: origin }), exact, String(origin));
+  }
+});
+
+test('public names and linked authorities refuse what cannot work, and say what to change', () => {
+  const linked = (value) => ({ tenantId: TENANT, ...value });
+  const trusted = (value) => linked({ trustedAuthority: { issuers: [LOGIN], ...value } });
+  const cases = [
+    [{ publicOrigins: ORG }, /publicOrigins must be an array of origins/],
+    [{ publicOrigins: [ORG, ORG] }, /publicOrigins\[1\] repeats the host org\.crm\.example\.com/],
+    [{ publicOrigins: [ORG], publicAuthority: ORG }, /publicAuthority must have a host of its own/],
+    [{ publicOrigins: [GRAPH] }, /needs dataverse\.graphUsers: true/],
+    [
+      linked({ publicOrigins: [GRAPH], graphUsers: true, trustedAuthority: { issuers: [LOGIN], keysUrl: KEYS_URL } }),
+      /at the runtime that is the authority/,
+    ],
+    [linked({ authorityFor: {} }), /authorityFor\.organizations/],
+    [linked({ authorityFor: { organizations: [ORG], other: 1 } }), /Unknown dataverse\.authorityFor key 'other'/],
+    [linked({ authorityFor: { organizations: [GRAPH] } }), /is not an organization/],
+    [{ authorityFor: { organizations: [ORG] } }, /tenantId/],
+    [trusted({}), /exactly one of keysUrl and keysFile/],
+    [trusted({ keysUrl: KEYS_URL, keysFile: './keys.json' }), /exactly one of keysUrl and keysFile/],
+    [trusted({ issuers: [], keysUrl: KEYS_URL }), /issuers must name at least one origin/],
+    [trusted({ keysUrl: `${LOGIN}/keys` }), /keysUrl must be an http URL on a loopback name/],
+    [trusted({ keysUrl: 'http://keys.example.com/keys' }), /keysUrl must be an http URL on a loopback name/],
+    [trusted({ keysUrl: KEYS_URL, jwks: {} }), /Unknown dataverse\.trustedAuthority key 'jwks'/],
+    [{ trustedAuthority: { issuers: [LOGIN], keysUrl: KEYS_URL } }, /tenantId/],
+    [
+      linked({ authorityFor: { organizations: [ORG] }, trustedAuthority: { issuers: [LOGIN], keysUrl: KEYS_URL } }),
+      /authorityFor.*trustedAuthority|trustedAuthority.*authorityFor/,
+    ],
+    [linked({ publicAuthority: LOGIN, trustedAuthority: { issuers: [LOGIN], keysUrl: KEYS_URL } }), /publicAuthority/],
+  ];
+  for (const [input, pattern] of cases) assert.throws(() => dataverseSettings(input), pattern, JSON.stringify(input));
+});
+
+test('a preflight names the opened origins and the authority, and nothing for a loopback runtime', () => {
+  const codes = (input) => dataverseNameFindings(dataverseSettings(input)).map(({ code }) => code);
+  assert.deepEqual(codes(true), []);
+  assert.deepEqual(codes({ enabled: false, publicOrigins: [ORG] }), []);
+  assert.deepEqual(codes({ publicOrigins: [ORG, GRAPH], graphUsers: true, publicAuthority: LOGIN }), [
+    'DATAVERSE_PUBLIC_ORIGINS',
+    'DATAVERSE_PUBLIC_GRAPH',
+    'DATAVERSE_PUBLIC_AUTHORITY',
+  ]);
+  assert.deepEqual(codes({ tenantId: TENANT, authorityFor: { organizations: [ORG] } }), ['DATAVERSE_AUTHORITY_FOR']);
+  assert.deepEqual(codes({ tenantId: TENANT, trustedAuthority: { issuers: [LOGIN], keysUrl: KEYS_URL } }), [
+    'DATAVERSE_TRUSTED_AUTHORITY',
+  ]);
+});
+
+test('dataverse.readWorkers is a number from 0 to 8, and a preflight names the workers', () => {
+  assert.equal(dataverseSettings({ readWorkers: 8 }).readWorkers, 8);
+  for (const readWorkers of [-1, 9, 1.5, '2', true])
+    assert.throws(() => dataverseSettings({ readWorkers }), /dataverse\.readWorkers/, String(readWorkers));
+  assert.deepEqual(readWorkerFindings(dataverseSettings(true)), []);
+  assert.deepEqual(readWorkerFindings({ enabled: false, readWorkers: 2 }), []);
+  const message = (status) => readWorkerFindings({ readWorkers: 2 }, status)[0].message;
+  assert.match(message(null), /^2 worker threads answer record reads\. Each one holds a copy/);
+  assert.match(message({ workers: 2, ready: 1, memoryBytes: 3 * 1024 * 1024 }), /1 of them are ready and use 3 MB/);
+  assert.match(message({ workers: 2, stopped: 'a reason' }), /a reason\. The main thread answers all record reads/);
 });

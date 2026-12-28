@@ -180,7 +180,7 @@ test('Protocol delivery latency cannot turn a proven authored cancellation into 
 test('Authored DataTables polling aborts of redirected portal fetch pages are intentional reads; other failures stay failures', () => {
   const origin = 'http://127.0.0.1:8888',
     start = Date.parse('2026-10-07T12:00:00.000Z');
-  const query = '?id=change&type=getProducts&isAppId=false';
+  const query = '?id=alpha&type=getItems&flag=false';
   const scenario = () => {
     const failure = {
       kind: 'network',
@@ -291,4 +291,71 @@ test("The runner's request record may trail the browser's send by the measured l
     startedAt: new Date(Date.parse(f.cdpRecords[0].startedAt) - 1000).toISOString(),
   });
   assert.equal(reconcileIntentionalReadAbort(f.failure, f), null);
+});
+
+test("An authored reload with jQuery's cache: false sends its replacement with the next `_` value; other differences stay failures", () => {
+  const origin = 'http://127.0.0.1:8888',
+    start = Date.parse('2026-10-07T12:00:00.000Z');
+  const scenario = (replacementQuery) => {
+    const query = '?id=alpha&type=getItems&_=1700000000790';
+    const failure = {
+      kind: 'network',
+      requestKey: '53',
+      url: origin + '/fetchactivities' + query,
+      method: 'GET',
+      errorText: 'net::ERR_ABORTED',
+    };
+    const read = { method: 'GET', frameId: 'frame', loaderId: 'document', type: 'XHR' };
+    return {
+      failure,
+      origin,
+      resources: [{ order: 53, type: 'xhr', started: start + 70, finished: false }],
+      cdpRecords: [
+        {
+          ...read,
+          requestId: 'aborted',
+          path: '/fetchactivities' + query,
+          startedAt: new Date(start).toISOString(),
+          failure: 'net::ERR_ABORTED',
+          failedAt: start + 860,
+        },
+        // Redirected to the trailing-slash page, sent by the reload 4 ms after the abort.
+        {
+          ...read,
+          requestId: 'replacement',
+          path: '/fetchactivities/' + replacementQuery,
+          startedAt: new Date(start + 870).toISOString(),
+          status: 200,
+          finishedTimestamp: 50,
+        },
+        {
+          path: '/scripts/datatables.min.js',
+          type: 'Script',
+          startedAt: new Date(start - 2000).toISOString(),
+          status: 200,
+          finishedTimestamp: 10,
+        },
+      ],
+      sourceAborts: [
+        {
+          method: 'GET',
+          url: failure.url,
+          sentAt: start,
+          at: start + 4,
+          readyState: 1,
+          stack: `Error: Authored XHR abort\n at De (${origin}/scripts/datatables.min.js:30:48604)`,
+        },
+      ],
+    };
+  };
+  const proven = scenario('?id=alpha&type=getItems&_=1700000000791');
+  assert.equal(reconcileIntentionalReadAbort(proven.failure, proven)?.replacementRequestId, 'replacement');
+  for (const other of [
+    '?id=other&type=getItems&_=1700000000791',
+    '?id=alpha&type=getItems&_=next',
+    '?id=alpha&type=getItems&_=1700000000791&_=1700000000792',
+  ]) {
+    const changed = scenario(other);
+    assert.equal(reconcileIntentionalReadAbort(changed.failure, changed), null, other);
+  }
 });

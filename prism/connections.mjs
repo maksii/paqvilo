@@ -74,7 +74,8 @@ function authorityUrl(value) {
   } catch {
     throw invalid('authority must be an absolute URL.');
   }
-  if (url.search || url.hash) throw invalid('authority must not have a query or fragment.');
+  if (url.username || url.password || url.search || url.hash)
+    throw invalid('authority must not have credentials, a query or a fragment.');
   // A client secret is only ever sent to a local authority or a Microsoft Entra sign-in host.
   if (!loopback(url.hostname) && !(url.protocol === 'https:' && ENTRA_HOSTS.has(url.hostname)))
     throw invalid(`authority must be a loopback authority or one of ${[...ENTRA_HOSTS].join(', ')}.`);
@@ -89,7 +90,14 @@ function loopbackAdminUrl(value) {
   } catch {
     throw invalid('mirage.adminUrl must be an absolute URL.');
   }
-  if (!['http:', 'https:'].includes(url.protocol) || !loopback(url.hostname) || url.username || url.password)
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    !loopback(url.hostname) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  )
     throw invalid('mirage.adminUrl must be a loopback address.');
   return url.href;
 }
@@ -147,6 +155,17 @@ function normalizeConnection(input, existing = null) {
   if (!ENVIRONMENTS.includes(environment)) throw invalid(`environment must be one of ${ENVIRONMENTS.join(', ')}.`);
   const now = new Date().toISOString();
   const mirage = kind === 'mirage' ? (input.mirage ?? existing?.mirage ?? {}) : null;
+  const auth = authFor(kind, input.auth ?? existing?.auth, url);
+  const refract = { ...existing?.refract, connectionId: existing?.refract?.connectionId ?? null };
+  // Refract keys its token cache and active session binding on the projected OAuth credentials.
+  // Rotate the broker client when the upstream identity changes at the same organization.
+  if (
+    existing &&
+    (url !== existing.url ||
+      environment !== existing.environment ||
+      JSON.stringify(auth) !== JSON.stringify(existing.auth))
+  )
+    refract.brokerClientId = randomUUID();
   return {
     id: existing?.id ?? randomUUID(),
     name: text(input.name ?? existing?.name, 'a connection name', { max: 80 }),
@@ -157,18 +176,19 @@ function normalizeConnection(input, existing = null) {
     color: matching(Object.hasOwn(input, 'color') ? input.color : (existing?.color ?? null), COLOR, 'color', {
       optional: true,
     }),
-    auth: authFor(kind, input.auth ?? existing?.auth, url),
+    auth,
     ...(mirage
       ? {
           mirage: {
             adminUrl: loopbackAdminUrl(mirage.adminUrl),
             site: text(mirage.site, 'site', { optional: true }),
             stateFile: text(mirage.stateFile, 'stateFile', { optional: true, max: 4096 }),
+            projectFolder: text(mirage.projectFolder, 'projectFolder', { optional: true, max: 4096 }),
             uniqueName: text(mirage.uniqueName, 'uniqueName', { optional: true }),
           },
         }
       : {}),
-    refract: { connectionId: existing?.refract?.connectionId ?? null },
+    refract,
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
     lastUsedAt: existing?.lastUsedAt ?? null,
@@ -215,7 +235,7 @@ export function refractProfile(connection, { brokerOrigin }) {
       ...base,
       oauth: {
         tokenEndpoint: `${brokerOrigin}/_prism/oauth/${connection.id}/token`,
-        clientId: connection.id,
+        clientId: connection.refract?.brokerClientId ?? connection.id,
         clientSecretEnvironmentVariable: BROKER_KEY_VARIABLE,
       },
     };
@@ -283,13 +303,14 @@ export class ConnectionStore {
     });
   }
 
-  update(id, patch) {
-    return this.change((connections) => {
+  update(id, patch, bind) {
+    return this.change(async (connections) => {
       const index = connections.findIndex((item) => item.id === id);
       if (index === -1) throw prismError('Connection was not found.', 'connection_not_found', 404);
       const connection = normalizeConnection({ ...patch, kind: connections[index].kind }, connections[index]);
       if (connections.some((item, other) => other !== index && sameName(item.name, connection.name)))
         throw prismError(`A connection named ${connection.name} exists.`, 'connection_exists', 409);
+      if (bind) connection.refract.connectionId = await bind(connection, connections[index]);
       connections[index] = connection;
       return connection;
     });
@@ -310,7 +331,9 @@ export class ConnectionStore {
     return this.change((connections) => {
       const connection = connections.find((item) => item.id === id);
       if (!connection) throw prismError('Connection was not found.', 'connection_not_found', 404);
-      if (facts.refractConnectionId !== undefined) connection.refract = { connectionId: facts.refractConnectionId };
+      if (facts.refractConnectionId !== undefined)
+        connection.refract = { ...connection.refract, connectionId: facts.refractConnectionId };
+      if (facts.rotateBroker) connection.refract.brokerClientId = randomUUID();
       if (facts.lastUsedAt) connection.lastUsedAt = facts.lastUsedAt;
       if (facts.url) connection.url = organizationOrigin(facts.url);
       if (facts.mirage) connection.mirage = { ...connection.mirage, ...facts.mirage };

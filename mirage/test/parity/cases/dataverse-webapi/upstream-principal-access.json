@@ -1,0 +1,71 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-principal-access",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "RetrievePrincipalAccess of the administrator over the Dataverse Web API for a known row, an empty id and an id without a row. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-principal-access-a",
+      "sha256": "7f395ab6d2d0a5555676bcc7ce27ba286d2099737982dd9044d3b0713007adc6",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-principal-access-b",
+      "sha256": "d44df3fea5e513c3799d526c88a0e3a59f07d3f7cbfd4586b59ffa30935e8e2a",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "access",
+      "input": {
+        "lane": "access",
+        "path": "systemusers(<administrator>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t=%7B%22%40odata.id%22%3A%22ctso_upparents(c5c5c5c5-0000-4000-8000-000000000031)%22%7D"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rights": "ReadAccess, WriteAccess, AppendAccess, AppendToAccess, CreateAccess, DeleteAccess, ShareAccess, AssignAccess"
+      },
+      "volatile": []
+    },
+    {
+      "id": "access-empty",
+      "input": {
+        "lane": "access",
+        "path": "systemusers(<administrator>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t=%7B%22%40odata.id%22%3A%22ctso_upparents(00000000-0000-0000-0000-000000000000)%22%7D"
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "0x80040203",
+          "message": "objectId=Guid.Empty for entity=ctso_upparent"
+        },
+        "rights": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "access-unknown",
+      "input": {
+        "lane": "access",
+        "path": "systemusers(<administrator>)/Microsoft.Dynamics.CRM.RetrievePrincipalAccess(Target=@t)?@t=%7B%22%40odata.id%22%3A%22ctso_upparents(c5c5c5c5-0000-4000-8000-000000000999)%22%7D"
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upparent' With Id = c5c5c5c5-0000-4000-8000-000000000999 Does Not Exist"
+        },
+        "rights": null
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

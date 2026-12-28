@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import readline from 'node:readline';
 import { ownedFixture, ownedClose, removeFixtureDirectory, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { assertListenerClosed } from './support/closed-listener.mjs';
 
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
 const CLI_HANG_GUARD_MS = 170_000;
@@ -151,6 +153,18 @@ test('a listener started by a body that outlived its timeout is closed and the t
   assert.doesNotMatch(output, /UNEXPECTED_BODY_CONTINUED/);
 });
 
+function watchHeldFixture(t, child, directory) {
+  const closed = once(child, 'close');
+  const lines = readline.createInterface({ input: child.stdout });
+  ownedFixture(t).add(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+    lines.close();
+    await removeFixtureDirectory(directory);
+  });
+  return { closed, lines };
+}
+
 test(
   'fixture removal permits a scheduled Windows exclusive log-handle release',
   {
@@ -172,14 +186,7 @@ test(
         windowsHide: true,
       },
     );
-    const closed = once(child, 'close');
-    const lines = readline.createInterface({ input: child.stdout });
-    ownedFixture(t).add(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-      lines.close();
-      await removeFixtureDirectory(directory);
-    });
+    const { closed, lines } = watchHeldFixture(t, child, directory);
     assert.equal((await once(lines, 'line', { signal: t.signal }))[0], 'holding-log');
     await assert.rejects(fs.rm(directory, { recursive: true, force: true }), (error) =>
       ['EBUSY', 'EPERM'].includes(error.code),
@@ -208,14 +215,7 @@ test(
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const closed = once(child, 'close');
-    const lines = readline.createInterface({ input: child.stdout });
-    ownedFixture(t).add(async () => {
-      if (child.exitCode === null && child.signalCode === null) child.kill();
-      await closed;
-      lines.close();
-      await removeFixtureDirectory(directory);
-    });
+    const { closed, lines } = watchHeldFixture(t, child, directory);
     assert.equal((await once(lines, 'line', { signal: t.signal }))[0], 'holding-directory');
     await assert.rejects(fs.rm(directory, { recursive: true, force: true }), (error) =>
       ['EBUSY', 'EPERM', 'EACCES'].includes(error.code),
@@ -284,7 +284,9 @@ test('several close failures retain all original causes in registration order', 
 
 test('a directory failure occurs after listener shutdown and cannot retain its process handle', async () => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-listener-'));
-  const server = http.createServer((request, response) => response.end('invented'));
+  // A body of its own: after the close, an answer from another listener on the freed port is told apart.
+  const marker = randomUUID();
+  const server = http.createServer((request, response) => response.end(marker));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = 'http://127.0.0.1:' + server.address().port,
     hooks = [],
@@ -300,7 +302,12 @@ test('a directory failure occurs after listener shutdown and cannot retain its p
   });
   try {
     await assert.rejects(hooks[0], (error) => error === failure);
-    await assert.rejects(fetch(url), /fetch failed/);
+    await assertListenerClosed(url, () =>
+      fetch(url).then(
+        async (response) => (await response.text()) === marker,
+        () => false,
+      ),
+    );
     assert.ok((await fs.stat(root)).isDirectory());
   } finally {
     server.closeAllConnections();

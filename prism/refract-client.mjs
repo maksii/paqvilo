@@ -45,7 +45,7 @@ export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
     const status = response.statusCode;
     let value;
     try {
-      value = text ? JSON.parse(text) : null;
+      value = JSON.parse(text);
     } catch {
       throw prismError(`Refract answered HTTP ${status} without JSON.`, 'refract_transport_error', 502);
     }
@@ -53,7 +53,7 @@ export function refractClient(endpoint, { timeoutMs = 180_000 } = {}) {
       throw prismError(
         value?.message ?? `Refract refused the request (HTTP ${status}).`,
         value?.code ?? 'refract_error',
-        value?.status ?? status,
+        status,
         value?.details ?? null,
       );
     return value;

@@ -1,0 +1,430 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-form-postback",
+  "suite": "upstream-required-fields",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Insert postbacks of a basic form and of a multistep form's first step with required columns left empty after the page's own validators were removed, and the rows they left: required text, choice, date and number are refused by the server, an empty required lookup is saved and an unticked required yes/no saves false. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-required-fields-a",
+      "sha256": "1ee70da2a076286d13e1fdca4a31da1d73502828d76136bcf5bef335cc1aa218",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-required-fields-b",
+      "sha256": "0dba1887a1801c02e52ecaf16d15713c5f4a1efde2fcdd3df17ceccd9cb2d7ba",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "basic:both",
+      "input": {
+        "page": "/ctso-up-basic/",
+        "query": {},
+        "fields": {
+          "ctso_note": "basic both <run>",
+          "ctso_reqtext": "",
+          "ctso_region_name": "",
+          "ctso_region": "",
+          "ctso_region_entityname": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "basic both <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required text is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "basic:lookup",
+      "input": {
+        "page": "/ctso-up-basic/",
+        "query": {},
+        "fields": {
+          "ctso_note": "basic lookup <run>",
+          "ctso_reqtext": "filled",
+          "ctso_region_name": "",
+          "ctso_region": "",
+          "ctso_region_entityname": ""
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "basic lookup <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Request Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_reqtext": "filled",
+            "ctso_region": null
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "basic:text",
+      "input": {
+        "page": "/ctso-up-basic/",
+        "query": {},
+        "fields": {
+          "ctso_note": "basic text <run>",
+          "ctso_reqtext": "",
+          "ctso_region_name": "First \"quoted\" order",
+          "ctso_region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "ctso_region_entityname": "ctso_upregion"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "basic text <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required text is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "steps:both",
+      "input": {
+        "page": "/ctso-up-steps/",
+        "query": {},
+        "fields": {
+          "ctso_note": "steps both <run>",
+          "ctso_reqtext": "",
+          "ctso_region_name": "",
+          "ctso_region": "",
+          "ctso_region_entityname": ""
+        },
+        "action": "NextButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "steps both <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required text is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "steps:lookup",
+      "input": {
+        "page": "/ctso-up-steps/",
+        "query": {},
+        "fields": {
+          "ctso_note": "steps lookup <run>",
+          "ctso_reqtext": "filled",
+          "ctso_region_name": "",
+          "ctso_region": "",
+          "ctso_region_entityname": ""
+        },
+        "action": "NextButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "steps lookup <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 302,
+        "redirect": {
+          "site": true,
+          "path": "/ctso-up-steps/",
+          "query": {
+            "stepid": "<record id>",
+            "sessionid": "<record id>"
+          }
+        },
+        "message": null,
+        "validation": [],
+        "rows": [
+          {
+            "ctso_reqtext": "filled",
+            "ctso_region": null
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "steps:text",
+      "input": {
+        "page": "/ctso-up-steps/",
+        "query": {},
+        "fields": {
+          "ctso_note": "steps text <run>",
+          "ctso_reqtext": "",
+          "ctso_region_name": "First \"quoted\" order",
+          "ctso_region": "c5c5c5c5-0000-4000-8000-000000000003",
+          "ctso_region_entityname": "ctso_upregion"
+        },
+        "action": "NextButton",
+        "readBack": {
+          "table": "ctso_upreq",
+          "match": {
+            "ctso_note": "steps text <run>"
+          },
+          "columns": ["ctso_reqtext", "ctso_region"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required text is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:all",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b all <run>",
+          "ctso_choice": "",
+          "ctso_date": "",
+          "ctso_number": "",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b all <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": [
+          "Required choice is a required field.",
+          "Required date is a required field.",
+          "Required number is a required field."
+        ],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:ctso_choice",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b ctso_choice <run>",
+          "ctso_choice": "",
+          "ctso_date": "2026-12-22T00:00:00.0000000Z",
+          "ctso_number": "5",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b ctso_choice <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required choice is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:ctso_date",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b ctso_date <run>",
+          "ctso_choice": "100000001",
+          "ctso_date": "",
+          "ctso_number": "5",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b ctso_date <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required date is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:ctso_flag",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b ctso_flag <run>",
+          "ctso_choice": "100000001",
+          "ctso_date": "2026-12-22T00:00:00.0000000Z",
+          "ctso_number": "5",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b ctso_flag <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Request B Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_choice": 100000001,
+            "ctso_date": "2026-12-22",
+            "ctso_number": 5,
+            "ctso_flag": false
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:ctso_number",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b ctso_number <run>",
+          "ctso_choice": "100000001",
+          "ctso_date": "2026-12-22T00:00:00.0000000Z",
+          "ctso_number": "",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b ctso_number <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": null,
+        "validation": ["Required number is a required field."],
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "types:none",
+      "input": {
+        "page": "/ctso-up-basic-b/",
+        "query": {},
+        "fields": {
+          "ctso_note": "b none <run>",
+          "ctso_choice": "100000001",
+          "ctso_date": "2026-12-22T00:00:00.0000000Z",
+          "ctso_number": "5",
+          "ctso_flag": "0"
+        },
+        "action": "InsertButton",
+        "readBack": {
+          "table": "ctso_upreqb",
+          "match": {
+            "ctso_note": "b none <run>"
+          },
+          "columns": ["ctso_choice", "ctso_date", "ctso_number", "ctso_flag"]
+        }
+      },
+      "output": {
+        "status": 200,
+        "redirect": null,
+        "message": {
+          "kind": "success",
+          "text": "ctso up Request B Insert saved"
+        },
+        "validation": [],
+        "rows": [
+          {
+            "ctso_choice": 100000001,
+            "ctso_date": "2026-12-22",
+            "ctso_number": 5,
+            "ctso_flag": false
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

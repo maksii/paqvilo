@@ -29,7 +29,8 @@ the module declares, or startup fails. Remove `dataPacks` if none are needed. So
 form, view and app definitions; packs supply your local data and trusted handlers. To run supported form JavaScript,
 command actions and standard field PCF controls, explicitly enable
 [trusted Solution extensions](model-driven-customizations.md). No `portals`, website record, portal origin or live
-reference is required.
+reference is required. To run several organizations with the same users, use
+[`tenants`](toolkit-integration.md#several-organizations-behind-one-authority) of a catalogue.
 
 ```sh
 npx --no-install paqvilo mirage inspect --project ./mirage.project.yml --json
@@ -60,8 +61,41 @@ A catalogue site whose `mirage.runtime.kind` is `model-driven` or `dataverse-api
 `solutionRoots` and `dataPacks`; without `--config`, `--site` and `--project` it starts an empty organization that
 belongs to the folder ([which runtimes status and stop select](toolkit-integration.md#which-runtimes-status-and-stop-select)).
 
+`mirage bootstrap-report` and `mirage preflight` accept the same project file or catalogue site
+([bootstrap report](bootstrap-and-sources.md#bootstrap-report)).
+
 A version 1 project file with an unknown key still loads; `inspect` and the runtime's diagnostics report
 `PROJECT_CONFIG_KEY_UNKNOWN` (`Unknown project configuration key '<key>' is ignored.`).
+
+## Companion services
+
+A version 2 `dataverse-api` or `model-driven` project can launch [trusted local companion services](data-packs.md#companion-services).
+Add a top-level `companionServices` list. Paths resolve from the project file's directory. This example assumes a
+worker that binds to `127.0.0.1` on the supplied `PORT` and a Solution defining `sample_ServiceUrl`.
+
+```yaml
+companionServices:
+  - name: worker
+    command: [node, index.mjs]
+    cwd: services/worker
+    readinessPath: /ready
+    admin: false
+    environmentVariables:
+      sample_ServiceUrl: '${origin}/messages'
+```
+
+`mirage start --project ./mirage.project.yml --json` waits for every service's readiness probe. Check
+`runtime.startupPreset.companionServices` for `ready`. The worker receives the local workspace origin in
+`MIRAGE_PORTAL_ORIGIN`, the administration origin in `MIRAGE_ORIGIN`, and the Dataverse and authority URLs when the
+HTTP API is enabled. Enable the API to use local Entra application credentials or a
+[managed identity](data-packs.md#companion-services) (`managedIdentity: true`). `inspect` does not start commands.
+With `logFile: true` the worker's output goes to `.paqvilo/mirage/companions/worker.log`.
+With `outbound: loopback-only` its [calls to other hosts are refused](data-packs.md#outbound-guard).
+
+The runtime owns these children. A failed launch closes started services. An unexpected exit stops the service
+group and marks the runtime unavailable for reuse. Stop the runtime before changing its service definitions.
+`mirage stop --project ./mirage.project.yml` closes the children and restores the previous environment values,
+operation modes, plug-in rule flags and outbound policy. Temporary overrides stay out of the checkpoint.
 
 ## Shared composition
 
@@ -84,7 +118,7 @@ still signs in.
 The standalone runtime loads `deploymentProfiles` like the Power Pages host: the default profile (or the pin saved in
 state) supplies environment variable values and connection reference bindings to the Solution data, the preflight source
 graph and `GET /_sim/api/environment` (`profileSelection`). Switching profiles at run time
-(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 here. Source reloads re-register
+(`PUT /_sim/api/environment/profiles`) is a Power Pages host feature and answers 501 `NotImplemented` here. Source reloads re-register
 Solution components and reject a scan with new errors, as described in
 [sources and bootstrap](bootstrap-and-sources.md); `reload()` rejects with `SOURCE_RELOAD_REJECTED` (409) and its
 `details.diagnostics` list the new errors.
@@ -109,7 +143,7 @@ omit it to use the available default. The Mirage Site Manager provider is availa
 its records from the selected export.
 
 Standalone projects accept a root `platform` block, for example
-`{ QueryLinkEntityLimit: 50, evidence: "Invented approved organization setting" }`. Settings and evidence are validated
+`{ QueryLinkEntityLimit: 50 }`. The settings are validated
 before startup and compose the same organization store as programmatic `platform` options.
 `GET /_sim/api/platform-settings`, runtime status and configuration expose effective values and origins. Local instance
 overrides use `PATCH /_sim/api/platform-settings`; delete a named override to return to the project value. The

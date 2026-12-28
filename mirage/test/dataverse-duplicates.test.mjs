@@ -32,6 +32,14 @@ const DENY = {
   },
 };
 
+// A stand-in for the record read of one row: its context, then its stored columns.
+function recordRead(store, url) {
+  const [, set, id] = /\/([a-z_]+)\(([^)]+)\)$/.exec(url.pathname);
+  const mapping = store.resolveMapping(set);
+  const row = store.tableRows(mapping.logicalName).find((r) => r[mapping.idColumn] === id);
+  return { '@odata.context': `${url.origin}/api/data/v9.2/$metadata#${set}/$entity`, ...row };
+}
+
 async function setup({ principals = ALLOW_ALL } = {}) {
   const state = emptyState();
   state.mappings.widget = {
@@ -52,6 +60,8 @@ async function setup({ principals = ALLOW_ALL } = {}) {
     log: () => {},
     registry: { register: (op) => ops.push(op) },
     recordHooks: { add: (name, fn) => (hooks[name] = fn) },
+    // The record read RetrieveDuplicates answers each duplicate through; its formatting is the records module's.
+    records: { handle: async (c) => ({ status: 200, body: recordRead(store, c.url) }) },
   };
   await install(api);
   assert.equal(typeof hooks.afterPreValidation, 'function');
@@ -109,6 +119,19 @@ const errorOf = (fn) => {
 const isDuplicate = (error) =>
   error instanceof DataError && error.status === 412 && error.details?.innerCode === '0x80040333';
 const target = (t, id) => ({ id, row: t.rules().find((r) => r.duplicateruleid === id) });
+
+// @test-kind observation: live cov-writes writes.bulk-create-suppress-duplicates-off: CreateMultiple with the gate off created the duplicate
+test('the bulk messages are not checked for duplicates even with the gate off', async () => {
+  const t = await setup();
+  addRule(t, { conditions: [{ base: 'code' }] });
+  t.rows().push({ widgetid: ID(10), code: 'A1', statecode: 0 });
+  const bulk = { headers: GATE, route: { kind: 'boundAction', name: 'CreateMultiple' } };
+  assert.equal(
+    errorOf(() => t.hooks.afterPreValidation(bulk, t.mapping, { operation: 'create', data: { code: 'A1' } })),
+    null,
+  );
+  assert.ok(isDuplicate(errorOf(() => write(t, 'create', { code: 'A1' }))));
+});
 
 // @test-kind contract: Paqvilo install seeds duplicate rule tables as dataverseOnly and leaves mappings it does not own
 test('install seeds the duplicate rule tables as dataverseOnly and leaves a mapping it does not own', async () => {
@@ -518,19 +541,12 @@ test('RetrieveDuplicates leaves out rows the caller cannot read, before paging',
   assert.deepEqual(empty.body.value, []);
 });
 
-test('RetrieveDuplicates formats rows as a normal read: lookups as _x_value, secured columns masked', async () => {
+// @test-kind observation: live gaps ops.retrieve-duplicates answers each duplicate as a table read with its table first and
+// no null columns
+test('RetrieveDuplicates answers each duplicate through the record read, its table first and without null columns', async () => {
   const t = await setup();
-  t.mapping.fields.ownerid = { dataverseType: 'lookup' };
-  t.mapping.fields.secret = text;
-  t.api.fieldSecurity = { mask: (user, logical, row) => ({ ...row, secret: undefined }) };
   addRule(t, { conditions: [{ base: 'code' }] });
-  t.rows().push({
-    widgetid: ID(10),
-    code: 'X',
-    statecode: 0,
-    ownerid: { id: ID(99), logical_name: 'systemuser', name: '' },
-    secret: 'S3CRET',
-  });
+  t.rows().push({ widgetid: ID(10), code: 'X', statecode: 0, name: null });
   const business = { LogicalName: 'widget', widgetid: ID(20), code: 'X' };
   const result = await t.op('RetrieveDuplicates').handle({
     user: ADMIN,
@@ -538,15 +554,9 @@ test('RetrieveDuplicates formats rows as a normal read: lookups as _x_value, sec
     origin: ORIGIN,
     version: VERSION,
   });
-  const [row] = result.body.value;
-  assert.equal(row._ownerid_value, ID(99));
-  assert.equal(
-    row._ownerid_value_associatednavigationproperty ??
-      row['_ownerid_value@Microsoft.Dynamics.CRM.associatednavigationproperty'],
-    'ownerid',
-  );
-  assert.equal(row.ownerid, undefined);
-  assert.equal(row.secret ?? null, null);
+  assert.deepEqual(result.body.value, [
+    { '@odata.type': '#Microsoft.Dynamics.CRM.widget', widgetid: ID(10), code: 'X', statecode: 0 },
+  ]);
 });
 
 // @test-kind contract: Paqvilo a standalone organization holds standard tables (account) without a declared mapping; the create check and RetrieveDuplicates must still find them
@@ -580,9 +590,10 @@ test('a standard table held without a mapping is checked on create and answered 
     version: VERSION,
   });
   assert.equal(result.status, 200);
+  // The row's columns are the record read's (stubbed here); the duplicate found is the unmapped table's row.
   assert.deepEqual(
-    result.body.value.map((r) => [r.accountid, r._ownerid_value]),
-    [[ID(10), ID(99)]],
+    result.body.value.map((r) => [r['@odata.type'], r.accountid]),
+    [['#Microsoft.Dynamics.CRM.account', ID(10)]],
   );
 });
 

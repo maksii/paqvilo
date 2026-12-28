@@ -93,7 +93,7 @@ export function customTablePermissionFilter(source, table) {
 }
 
 /** Use the same typed literals and collation as authored FetchXML predicates. */
-export function compileCustomTablePermission(filter, { table, definition, settings }) {
+export function compileCustomTablePermission(filter, { table, definition, settings, now }) {
   const compile = (node) => {
     if (node.name === 'filter') {
       const tests = node.children.map(compile);
@@ -110,6 +110,7 @@ export function compileCustomTablePermission(filter, { table, definition, settin
       values,
       definition: field,
       settings,
+      now,
     });
     return (row) => predicate(fieldValue(row, attribute));
   };

@@ -19,19 +19,22 @@ export function modelDrivenActionsUi(data) {
     .actions-tabs{margin-bottom:8px}.actions-head>.ib{margin-left:auto}
     .actions-inline{padding:0 8px 8px;border-bottom:1px solid var(--line)}
     .actions-input{display:flex;flex-direction:column;gap:3px;margin:6px 0;font-size:12px;color:var(--muted)}
-    .actions-detail h3{margin:0 0 4px;font-size:13px}.actions-reason{color:var(--warn);font-size:12px}.actions-muted{color:var(--muted);font-size:12px}
-    .actions-status{color:var(--link);font-size:12px}.actions-result{margin-top:6px}.actions-result:focus{outline:none}
+    .actions-detail h3,.actions-group h3{margin:6px 0 4px;font-size:13px}.actions-reason{color:var(--warn-text);font-size:12px}.actions-muted{color:var(--muted);font-size:12px}
+    .actions-status,.actions-command-status{color:var(--link);font-size:12px}.actions-result{margin-top:6px}
+    .actions-panel{overflow-wrap:anywhere}.actions-panel .btn{white-space:normal}
     .actions-result h3{margin:0;font-size:13px}.actions-head{display:flex;align-items:flex-start;gap:8px}
     .actions-head>:first-child:not(.ib){flex:1;min-width:0}
     .actions-result p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}.actions-head>p{margin:5px 0}
-    .actions-result-tools{display:flex;align-items:center;gap:6px;margin:6px 0}.actions-result-tools>.search{margin:0}
+    .actions-result-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0}.actions-result-tools>.search{margin:0;min-width:120px}
     .actions-table-wrap{max-height:25vh;overflow:auto}.actions-result table{border-collapse:collapse;width:100%;font-size:12px}
+    .actions-result th{position:sticky;top:0;background:var(--head-bg)}
     .actions-result th,.actions-result td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left;vertical-align:top;white-space:pre-wrap;overflow-wrap:break-word;max-width:360px}
     .actions-result pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:28dvh;overflow:auto;font:12px/1.5 Consolas,monospace}
     .actions-users{max-height:28dvh;overflow:auto}.actions-users button{display:block;width:100%;text-align:left;margin:4px 0}
-    .actions-label{width:100%;margin-bottom:6px}.actions-code{width:100%;min-height:180px;font:12px/1.5 Consolas,monospace!important;tab-size:2;resize:vertical}
-    .actions-identity{padding:8px;margin-bottom:8px;background:var(--warn-bg);border-radius:var(--radius)}.actions-identity:empty{display:none}.actions-identity button{margin-left:8px}
-    .actions-bar-identity{display:flex;align-items:center;gap:8px;margin:6px 10px;padding:8px;background:var(--warn-bg);border:1px solid var(--warn);border-radius:var(--radius)}
+    .actions-label{width:100%}.actions-code{width:100%;min-height:clamp(84px,calc(100dvh - 490px),180px);font:12px/1.5 Consolas,monospace!important;tab-size:2;resize:vertical}
+    .actions-bar-identity{display:flex;align-items:center;gap:8px;margin:6px 10px;padding:8px;background:var(--warn-bg);border:1px solid var(--warn);border-radius:var(--radius);max-width:calc(100vw - 44px)}
+    .panel>.actions-bar-identity{position:sticky;top:0;z-index:2}
+    .panel:has(>.actions-bar-identity:not([hidden])){scroll-padding-top:56px}
     .actions-bar-identity>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.actions-bar-identity>button{flex:none}
   `);
   root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
@@ -70,12 +73,9 @@ export function modelDrivenActionsUi(data) {
   panel.hidden = true;
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Model-driven actions');
-  const acting = make('div', null, 'actions-identity');
-  acting.setAttribute('role', 'status');
   const actingBar = make('div', null, 'actions-bar-identity');
   actingBar.hidden = true;
   actingBar.setAttribute('role', 'status');
-  root.querySelector('.wrap')?.prepend(actingBar);
   // The view switch is the kit's segmented control; the filter chips below it filter the Built-in list.
   const tabs = make('div', null, 'seg actions-tabs');
   tabs.setAttribute('role', 'group');
@@ -89,7 +89,7 @@ export function modelDrivenActionsUi(data) {
   results.hidden = true;
   results.tabIndex = -1;
   results.setAttribute('aria-label', 'Action results');
-  panel.append(acting, tabs, content, status, waiting, results);
+  panel.append(tabs, content, status, waiting, results);
   let current = data,
     view = 'Actions',
     selectedAction,
@@ -127,23 +127,34 @@ export function modelDrivenActionsUi(data) {
       return fallback;
     }
   };
-  const writeStore = (key, value) => {
+  const writeStore = (key, value, feedback = status) => {
     try {
       localStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch {
-      status.textContent = 'Browser storage is unavailable. Changes remain in this panel.';
+      feedback.textContent = 'Browser storage is unavailable. Changes remain in this panel.';
       return false;
     }
   };
-  const preferences = readStore(preferenceKey, {}),
-    labels = (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string').slice(0, 100) : []),
-    favorites = new Set(labels(preferences.favorites)),
+  const labels = (value) =>
+    Array.isArray(value) ? value.filter((item) => typeof item === 'string').slice(0, 100) : [];
+  let favorites, hidden, recent;
+  const readLabels = () => {
+    const preferences = readStore(preferenceKey, {});
+    favorites = new Set(labels(preferences.favorites));
     // Actions this person hid from the list; the Hidden filter lists them to show again.
     hidden = new Set(labels(preferences.hidden));
-  let recent = labels(preferences.recent).slice(0, 12);
-  const persistLabels = () =>
-    writeStore(preferenceKey, { version: 1, favorites: [...favorites], hidden: [...hidden], recent });
+    recent = labels(preferences.recent).slice(0, 12);
+  };
+  readLabels();
+  let labelsStored = true;
+  // Another tab may have saved its labels since this panel read them: apply the one change to the stored labels.
+  // After a failed write the labels live in this panel only, so they are not read again.
+  const changeLabels = (change) => {
+    if (labelsStored) readLabels();
+    change();
+    labelsStored = writeStore(preferenceKey, { version: 1, favorites: [...favorites], hidden: [...hidden], recent });
+  };
   const validateCommands = (value) => {
     if (value?.version !== 1 || !Array.isArray(value.commands) || value.commands.length > 50)
       throw new Error('Use version 1 JSON with at most 50 commands.');
@@ -166,12 +177,113 @@ export function modelDrivenActionsUi(data) {
       return { id: item.id, label: item.label.trim(), description: item.description ?? '', code: item.code };
     });
   };
-  let commands;
-  try {
-    commands = validateCommands(readStore(commandKey, { version: 1, commands: [] }));
-  } catch {
-    commands = [];
+  let commands = [],
+    commandRevision = 0,
+    panelOnly = false;
+  // Never turn a failed read into an empty list that a subsequent Save could persist. Once a write is
+  // panel-only, keep the entire list local until reload so later saves cannot lose the temporary changes.
+  const commandWarning = make('p', null, 'actions-reason');
+  commandWarning.setAttribute('role', 'status');
+  commandWarning.hidden = true;
+  const temporaryCommands = (reason = 'Browser storage is unavailable.') => {
+    panelOnly = true;
+    commandWarning.textContent = reason + ' Changes stay in this panel. Export a copy before reloading.';
+    commandWarning.hidden = false;
+  };
+  const readCommands = () => {
+    if (panelOnly) return commands;
+    let raw;
+    try {
+      raw = localStorage.getItem(commandKey);
+    } catch {
+      temporaryCommands();
+      return commands;
+    }
+    try {
+      return raw === null ? [] : validateCommands(JSON.parse(raw));
+    } catch {
+      temporaryCommands('The saved command data is invalid and has been left untouched.');
+      return commands;
+    }
+  };
+  commands = readCommands();
+  // A browser hands a localStorage write to the other tabs' processes some time after it was made, and a Web Lock can
+  // reach the next tab earlier. That tab would compare with the text before the last save and overwrite the save. So
+  // each save numbers its text and, before it releases the lock, records it in Cache storage, which every tab reads in
+  // the order of the writes.
+  const commandRecord = `${location.origin}/${commandKey}`;
+  const openedAt = Date.now();
+  // The highest revision known, and the highest that this tab has had in its own localStorage.
+  let lastRevision = 0,
+    seenRevision = 0;
+  const textRevision = (text) => {
+    try {
+      const { revision } = JSON.parse(text);
+      return Number.isSafeInteger(revision) ? revision : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const sawCommandText = (text) => {
+    seenRevision = Math.max(seenRevision, textRevision(text));
+  };
+  // A text without a number comes from an earlier release or was written by hand, or nothing is stored. It is older than
+  // the record only if it is the one the record replaced and the recorded save has not reached this tab yet. Otherwise
+  // another tab went back to that text. A save made before this panel opened has reached it.
+  const olderThanRecord = (text, record) => {
+    const revision = textRevision(text),
+      recorded = textRevision(record.text);
+    if (revision) return revision < recorded;
+    return text === record.replaced && seenRevision < recorded && record.savedAt > openedAt;
+  };
+  // Only with the lock held. Without Cache storage the text of this tab is all there is.
+  async function readCommandRecord() {
+    try {
+      const record = await (await (await caches.open(commandKey)).match(commandRecord))?.json();
+      if (typeof record?.text !== 'string') return undefined;
+      lastRevision = Math.max(lastRevision, textRevision(record.text));
+      const text = localStorage.getItem(commandKey);
+      sawCommandText(text);
+      if (olderThanRecord(text, record)) {
+        localStorage.setItem(commandKey, record.text);
+        sawCommandText(record.text);
+      }
+      return record;
+    } catch {
+      return undefined;
+    }
   }
+  async function writeCommandRecord(before, record) {
+    try {
+      const text = localStorage.getItem(commandKey);
+      if (text === before) return;
+      sawCommandText(text);
+      const replaced = textRevision(before) ? record?.replaced : before;
+      await (await caches.open(commandKey)).put(commandRecord, Response.json({ text, replaced, savedAt: Date.now() }));
+    } catch {
+      // The save itself is in localStorage.
+    }
+  }
+  const storedCommandText = () => {
+    try {
+      return localStorage.getItem(commandKey);
+    } catch {
+      return undefined;
+    }
+  };
+  const writeCommands = (next) => {
+    lastRevision = Math.max(lastRevision, textRevision(storedCommandText())) + 1;
+    return writeStore(commandKey, { version: 1, revision: lastRevision, commands: next }, commandStatus);
+  };
+  sawCommandText(storedCommandText());
+  // A save of another tab can come and be undone while this tab only waits.
+  globalThis.addEventListener(
+    'storage',
+    (event) => {
+      if (event.key === commandKey) sawCommandText(event.newValue);
+    },
+    { signal },
+  );
   const availability = (action) =>
     current.availability?.find((entry) => entry.id === action.id) ?? {
       available: false,
@@ -181,22 +293,16 @@ export function modelDrivenActionsUi(data) {
     globalThis.crypto?.randomUUID?.() ?? `action-${Date.now()}-${Math.random().toString(36).slice(2)}`; // NOSONAR: pseudo-random value for simulation, not a secret
   const busy = () => requests.size > 0;
   const remember = (label) => {
-    recent = [label, ...recent.filter((value) => value !== label)].slice(0, 12);
-    persistLabels();
+    changeLabels(() => {
+      recent = [label, ...recent.filter((value) => value !== label)].slice(0, 12);
+    });
   };
   function renderIdentity() {
-    acting.replaceChildren();
     actingBar.replaceChildren();
     actingBar.hidden = !identity.active;
     if (identity.active) {
-      acting.append(
-        make('span', `Acting as ${identity.label || 'the selected user'} for this tab’s Dataverse requests.`),
-        button('Stop', () => startIdentity(null)),
-      );
-    }
-    if (identity.active) {
-      const label = make('span', `Acting as ${identity.label || 'selected user'}`);
-      label.title = label.textContent;
+      const label = make('span', `Acting as ${accountLabel() || 'selected user'}`);
+      label.title = `${label.textContent} for this tab’s Dataverse requests.`;
       actingBar.append(
         label,
         button('Stop', () => startIdentity(null)),
@@ -244,11 +350,25 @@ export function modelDrivenActionsUi(data) {
       results.append(heading);
     }
     if (titled && value.message) results.append(make('p', String(value.message)));
-    if (table) appendResultTable(value, heading.isConnected ? null : close);
+    // Only bind a choice to its displayed row when both the name and the directory ID agree.
+    const { users, rows } = value;
+    const directory =
+      table &&
+      Array.isArray(users) &&
+      users.length === rows.length &&
+      users.every(
+        (user, index) =>
+          typeof user?.label === 'string' &&
+          typeof user.objectId === 'string' &&
+          Array.isArray(rows[index]) &&
+          rows[index][0] === user.label &&
+          rows[index][3] === user.objectId,
+      );
+    if (table) appendResultTable(value, heading.isConnected ? null : close, directory);
     if (value.text != null) results.append(make('pre', String(value.text)));
     appendResultCopy(value);
     appendResultLinks(value);
-    appendResultUsers(value);
+    if (!directory) appendResultUsers(value);
   }
   // Close removes the result; a Built-in result also folds its action's card, so no empty card stays, and the focus
   // goes back to that action's Run, or in another view to its first control.
@@ -268,10 +388,13 @@ export function modelDrivenActionsUi(data) {
     });
     return node;
   };
-  function appendResultTable(value, close) {
+  function appendResultTable(value, close, directory) {
     const wrap = make('div', null, 'actions-table-wrap'),
       table = make('table'),
       header = make('tr');
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'region');
+    wrap.setAttribute('aria-label', 'Result table');
     for (const label of value.columns.slice(0, 30)) {
       const th = cell('th', String(label));
       th.scope = 'col';
@@ -283,11 +406,14 @@ export function modelDrivenActionsUi(data) {
     const body = make('tbody');
     // hideEmpty: rows whose values (every cell after the name) are empty or [NULL] fold behind Show empty.
     const blank = (item) => item == null || item === '' || item === '[NULL]';
+    const searchable = new Map();
     let emptyRows = 0;
-    for (const row of value.rows.slice(0, 200)) {
+    for (const [index, row] of value.rows.slice(0, 200).entries()) {
       const tr = make('tr'),
         cells = (Array.isArray(row) ? row : [row]).slice(0, 30);
       for (const item of cells) tr.append(cell('td', String(item ?? '')));
+      searchable.set(tr, cells.join(' ').toLocaleLowerCase());
+      if (directory) tr.firstElementChild.replaceChildren(userButton(value.users[index], true));
       if (value.hideEmpty === true && cells.length > 1 && cells.slice(1).every(blank)) {
         tr.dataset.empty = 'true';
         emptyRows++;
@@ -299,17 +425,19 @@ export function modelDrivenActionsUi(data) {
     let showEmpty = false;
     const filter = make('input');
     filter.type = 'search';
-    filter.setAttribute('aria-label', 'Filter results');
-    filter.placeholder = 'Filter results';
+    filter.placeholder = directory ? 'Filter returned users' : 'Filter results';
+    filter.setAttribute('aria-label', filter.placeholder);
+    if (directory) navigateChoices(filter, body, 'tr:not([hidden]) button');
     const apply = (announce) => {
-      const term = filter.value.toLocaleLowerCase();
+      const term = filter.value.trim().toLocaleLowerCase();
       let count = 0;
-      for (const row of body.children) {
-        row.hidden =
-          (!showEmpty && row.dataset.empty === 'true') || !row.textContent.toLocaleLowerCase().includes(term);
+      for (const [row, text] of searchable) {
+        row.hidden = (!showEmpty && row.dataset.empty === 'true') || !text.includes(term);
         if (!row.hidden) count++;
       }
-      if (announce) status.textContent = `${count} result rows shown.`;
+      if (!announce) return;
+      const summary = `${count} result ${count === 1 ? 'row' : 'rows'} shown.`;
+      status.textContent = directory ? `${count} of ${searchable.size} users shown.` : summary;
     };
     filter.addEventListener('input', () => apply(true), { signal });
     const tools = make('div', null, 'actions-result-tools');
@@ -321,7 +449,7 @@ export function modelDrivenActionsUi(data) {
           showEmpty = !showEmpty;
           empty.classList.toggle('on', showEmpty);
           empty.setAttribute('aria-pressed', String(showEmpty));
-          apply(false);
+          apply(true);
         },
         false,
         'f',
@@ -372,28 +500,53 @@ export function modelDrivenActionsUi(data) {
       /* Untrusted result links remain inert. */
     }
   }
+  function accountLabel({ label, account } = identity) {
+    return account && account !== label ? `${label} (${account})` : label;
+  }
+  function userButton(user, inTable = false) {
+    const name = user.label || user.domain || user.objectId;
+    const account = user.domain && user.domain !== '[NULL]' ? user.domain : user.objectId;
+    const label = inTable ? accountLabel({ label: name, account }) : name;
+    const pick = button(name, () => {
+      selectedUser = { objectId: user.objectId, label, account: inTable ? account : undefined };
+      view = 'Identity';
+      renderView();
+      content.querySelector('.actions-selected')?.focus();
+    });
+    pick.setAttribute('aria-label', label);
+    return pick;
+  }
   function appendResultUsers(value) {
     if (!Array.isArray(value.users)) return;
     const list = make('div', null, 'actions-users');
     for (const user of value.users.slice(0, 200))
-      if (typeof user.objectId === 'string' && typeof user.label === 'string')
-        list.append(
-          button(user.label, () => {
-            selectedUser = { objectId: user.objectId, label: user.label };
-            view = 'Identity';
-            renderView();
-          }),
-        );
+      if (typeof user?.objectId === 'string' && typeof user.label === 'string') list.append(userButton(user));
     results.append(list);
   }
   const OUTCOMES = { ok: '', cancelled: 'Cancelled.', unsupported: 'Not available here.' };
+  function showRequestResult(request, value) {
+    const shown = { ...(value ?? { message: 'The action completed without a result.' }) };
+    if (request.actionId === 'identity:users' && shown.status === 'ok' && shown.users?.length === 0)
+      shown.message = 'No enabled users matched. Try a different name or domain.';
+    // The editor can show a different command before this one finishes. Keep its original name with its output.
+    if (request.kind === 'command')
+      shown.title = shown.title && shown.title !== request.label ? `${shown.title} · ${request.label}` : request.label;
+    else if (shown.title === request.label) delete shown.title;
+    renderResult(shown);
+  }
   function receive(id, value) {
     const request = requests.get(id);
     if (disposed || !request || location.origin !== current.origin) return;
     requests.delete(id);
     resultView = request.view;
     if (request.kind === 'identity' && identityRequest === id && value?.identity) {
-      identity = { active: Boolean(value.identity.active), label: value.identity.label ?? selectedUser?.label };
+      // The eligibility check returns a display name only. Keep the account from the request that started it,
+      // even if a page change already cleared the directory picker.
+      identity = {
+        active: Boolean(value.identity.active),
+        label: value.identity.label || request.label,
+        account: value.identity.label ? request.account : undefined,
+      };
       renderIdentity();
     }
     if (request.undo && value?.status === 'ok') {
@@ -402,8 +555,7 @@ export function modelDrivenActionsUi(data) {
     }
     if (value?.status === 'ok' && !request.undo && current.actions?.find((item) => item.id === request.actionId)?.undo)
       applied.add(request.actionId);
-    const shown = value ?? { message: 'The action completed without a result.' };
-    renderResult(shown.title === request.label ? { ...shown, title: undefined } : shown);
+    showRequestResult(request, value);
     lastResultRequest = id;
     // A completed run shows only its result; a status line names the other outcomes.
     status.textContent = Object.hasOwn(OUTCOMES, value?.status ?? '') ? OUTCOMES[value.status] : 'Failed.';
@@ -419,26 +571,23 @@ export function modelDrivenActionsUi(data) {
     // Reset is Run again, in the same place.
     if (request.view === 'Actions') focusRun(request.undo);
   }
-  // Redraws the view and keeps the focus, with its selection, in the field the user was typing in.
+  // An availability update replaces controls even when the focused action and its inputs have not changed.
+  const controlKey = (node) =>
+    node.dataset.key ?? node.getAttribute('aria-label') ?? node.getAttribute('name') ?? node.textContent;
   function rerender() {
-    const focused = root.activeElement,
-      anchor =
-        focused && content.contains(focused)
-          ? {
-              label: focused.getAttribute('aria-label'),
-              name: focused.getAttribute('name'),
-              start: focused.selectionStart,
-              end: focused.selectionEnd,
-            }
-          : undefined;
+    const focused = root.activeElement;
+    const anchor = panel.contains(focused)
+      ? { key: controlKey(focused), start: focused.selectionStart, end: focused.selectionEnd }
+      : undefined;
     renderView();
     if (!anchor) return;
-    const replacement = [...content.querySelectorAll('input,textarea,select')].find((node) =>
-      anchor.label
-        ? node.getAttribute('aria-label') === anchor.label
-        : anchor.name && node.getAttribute('name') === anchor.name,
-    );
-    if (!replacement) return;
+    const replacement = panel.contains(focused)
+      ? focused
+      : [...panel.querySelectorAll(focused.localName)].find((node) => controlKey(node) === anchor.key);
+    if (!replacement || replacement.disabled) {
+      tabs.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true });
+      return;
+    }
     replacement.focus({ preventScroll: true });
     if (anchor.start != null)
       try {
@@ -447,14 +596,13 @@ export function modelDrivenActionsUi(data) {
         /* A field type without a text selection keeps only the focus. */
       }
   }
-  // The result scrolls into view in the panel, message included. Its heading takes the focus unless the user is typing
-  // in a field, in the panel or on the page.
+  // A delayed result must not scroll the field being edited out of view, in the panel or on the page.
   function showResult() {
     if (panel.hidden || results.hidden) return;
-    results.scrollIntoView?.({ block: 'nearest' });
     const focused = root.activeElement ?? document.activeElement;
-    if (!['INPUT', 'TEXTAREA', 'SELECT'].includes(focused?.tagName) && !focused?.isContentEditable)
-      results.focus({ preventScroll: true });
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(focused?.tagName) || focused?.isContentEditable) return;
+    results.scrollIntoView?.({ block: 'nearest' });
+    results.focus({ preventScroll: true });
   }
   async function dispatch(kind, label, invoke, actionId, extra = {}) {
     const id = requestId();
@@ -495,6 +643,8 @@ export function modelDrivenActionsUi(data) {
     const values = given === undefined ? { ...defaults(action), ...params.get(action.id) } : given;
     const supported = availability(action);
     if (!supported.available || busy()) return;
+    // Starting a new directory lookup retires the prior choice, even if the next lookup finds nobody.
+    if (action.id === 'identity:users') selectedUser = undefined;
     // A Reset is not a choice to list under Recent.
     if (!undoOf) remember(action.label);
     return dispatch(
@@ -515,8 +665,12 @@ export function modelDrivenActionsUi(data) {
   }
   function startIdentity(objectId) {
     const label = objectId ? selectedUser?.label : 'Stop acting as another user';
-    return dispatch('identity', label || 'Act as selected user', (id) =>
-      globalThis.__paqviloModelIdentity?.({ token: current.token, requestId: id, objectId }),
+    return dispatch(
+      'identity',
+      label || 'Act as selected user',
+      (id) => globalThis.__paqviloModelIdentity?.({ token: current.token, requestId: id, objectId }),
+      undefined,
+      { account: objectId ? selectedUser?.account : undefined },
     );
   }
   // inline: the inputs under the action's own row, whose name, description and Run button (submitting this form)
@@ -581,6 +735,14 @@ export function modelDrivenActionsUi(data) {
       { signal },
     );
     label.append(input);
+    if (input.title) {
+      const hint = make('span', input.title, 'actions-muted');
+      hint.id = `actions-hint-${spec.name}`;
+      // The hint describes the field separately from the required label.
+      input.setAttribute('aria-label', spec.label);
+      input.setAttribute('aria-describedby', hint.id);
+      label.append(hint);
+    }
     return label;
   }
   // The panel's search box: its icon and border around the input.
@@ -588,7 +750,34 @@ export function modelDrivenActionsUi(data) {
     const box = make('label', null, 'search actions-search');
     box.innerHTML = icon('search');
     box.append(input);
+    input.addEventListener(
+      'keydown',
+      (event) => {
+        if (event.key !== 'Escape' || event.isComposing || !input.value) return;
+        event.preventDefault();
+        event.stopPropagation();
+        input.value = '';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      },
+      { signal },
+    );
     return box;
+  }
+  // Arrow keys skip secondary controls. Tab still reaches every control, and only activation runs an action.
+  function navigateChoices(search, list, selector) {
+    search.setAttribute('aria-description', 'Use the up and down arrow keys to move between available choices.');
+    const move = (event) => {
+      if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      if (event.target !== search && !event.target.matches(selector)) return;
+      const choices = [search, ...list.querySelectorAll(selector)];
+      if (choices.length === 1) return;
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      choices[(choices.indexOf(event.target) + step + choices.length) % choices.length].focus();
+    };
+    search.addEventListener('keydown', move, { signal });
+    list.addEventListener('keydown', move, { signal });
   }
   function inFilter(action) {
     if (actionFilter === 'hidden') return hidden.has(action.label);
@@ -601,11 +790,20 @@ export function modelDrivenActionsUi(data) {
     const search = make('input');
     search.type = 'search';
     search.placeholder = 'Find actions';
+    search.title =
+      'Search actions, groups and reasons an action is unavailable. Use arrow keys to move between actions.';
+    search.dataset.actionsFind = '';
+    search.setAttribute('aria-keyshortcuts', '/');
     search.setAttribute('aria-label', 'Find actions');
     search.value = actionSearch;
     const list = make('div', null, 'actions-list'),
       detail = make('div', null, 'actions-inline');
-    content.append(searchBox(search));
+    const box = searchBox(search);
+    box.append(make('kbd', '/'));
+    navigateChoices(search, list, 'details[open] .actions-run:enabled');
+    const count = make('span', '', 'sr');
+    count.setAttribute('role', 'status');
+    content.append(box, count);
     const controls = make('div', null, 'filters actions-toolbar'),
       filters = [
         ['All', 'all', 'Every action except the ones you hid'],
@@ -637,6 +835,7 @@ export function modelDrivenActionsUi(data) {
     const showDetail = (action, row) => {
       detail.replaceChildren();
       if (needsInput(action)) actionForm(action, detail, true);
+      results.hidden = resultView !== 'Actions' || !results.childElementCount;
       detail.append(status, waiting, results);
       row.after(detail);
     };
@@ -651,7 +850,7 @@ export function modelDrivenActionsUi(data) {
     };
     // The panel's row: name and description in .main, Run (or Reset) and the icon buttons in .acts.
     function actionRow(action) {
-      const row = make('div', null, 'row actions-item'),
+      const row = make('div', null, 'row wrapt actions-item'),
         support = availability(action),
         inputs = needsInput(action),
         open = selectedAction === action.id,
@@ -660,12 +859,20 @@ export function modelDrivenActionsUi(data) {
       name.append(make('span', action.label));
       main.append(
         name,
-        make('div', support.available ? action.description : support.reason || 'Not available on this page.', 'sub'),
+        make(
+          'div',
+          support.available || support.needsRecord
+            ? action.description
+            : support.reason || 'Not available on this page.',
+          'sub',
+        ),
       );
       main.dataset.action = action.id;
       main.dataset.key = `${action.id}:main`;
       if (inputs) {
         main.type = 'button';
+        // A pending result belongs to its original row until it finishes or the user stops waiting.
+        main.disabled = busy();
         main.setAttribute('aria-expanded', String(open));
         main.title = open ? 'Hide the inputs of this action' : 'Show the inputs of this action';
         main.addEventListener('click', () => select(action, !open), { signal });
@@ -716,8 +923,7 @@ export function modelDrivenActionsUi(data) {
           `Favorite ${action.label}`,
           starred ? 'Remove from Favorites' : 'Add to Favorites',
           () => {
-            starred ? favorites.delete(action.label) : favorites.add(action.label);
-            persistLabels();
+            changeLabels(() => (starred ? favorites.delete(action.label) : favorites.add(action.label)));
             draw();
           },
         );
@@ -730,8 +936,7 @@ export function modelDrivenActionsUi(data) {
           `${isHidden ? 'Show' : 'Hide'} ${action.label}`,
           isHidden ? 'Show this action in the list again' : 'Hide this action from the list',
           () => {
-            isHidden ? hidden.delete(action.label) : hidden.add(action.label);
-            persistLabels();
+            changeLabels(() => (isHidden ? hidden.delete(action.label) : hidden.add(action.label)));
             draw();
           },
         );
@@ -795,12 +1000,37 @@ export function modelDrivenActionsUi(data) {
         unavailableOpen = section.open;
       });
       section.append(groupHeading('Not available here', unusable.length));
-      if (unusable.some((action) => availability(action).needsRecord))
-        section.append(
-          make('p', 'Open a record of this table (or any table) to use the form actions.', 'actions-muted'),
-        );
-      appendRows(section, unusable, rows);
+      const formActions = unusable.filter((action) => availability(action).needsRecord);
+      if (formActions.length) {
+        const group = make('div');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', 'Actions that require a record form');
+        group.append(make('h3', 'Open a record form to use these actions.'));
+        appendRows(group, formActions, rows);
+        section.append(group);
+      }
+      appendRows(
+        section,
+        unusable.filter((action) => !availability(action).needsRecord),
+        rows,
+      );
       return section;
+    }
+    function noMatches(term, hiddenCount) {
+      const tips = {
+        favorites: 'Select All and star an action to add it to Favorites.',
+        recent: 'Select All and run an action to see it here.',
+        all: hiddenCount
+          ? 'Check Hidden for actions you removed from the list.'
+          : 'No actions are available in this session.',
+      };
+      const empty = make(
+        'p',
+        term ? 'No matching actions. Clear the search or change the filter.' : tips[actionFilter],
+        'actions-muted',
+      );
+      empty.setAttribute('role', 'status');
+      return empty;
     }
     function draw() {
       // The row control that had the focus is redrawn; the focus moves to its new copy (the same action's toggle,
@@ -812,24 +1042,29 @@ export function modelDrivenActionsUi(data) {
       const listed = (current.actions ?? []).filter((action) => !undoOnly.has(action.id)),
         hiddenCount = listed.filter((action) => hidden.has(action.label)).length;
       drawFilters(hiddenCount);
-      const term = search.value.toLocaleLowerCase(),
+      const term = search.value.trim().toLocaleLowerCase(),
         entries = listed.filter(
           (action) =>
-            `${action.label} ${action.description} ${action.group}`.toLocaleLowerCase().includes(term) &&
-            inFilter(action),
+            `${action.label} ${action.description} ${action.group} ${availability(action).reason ?? ''}`
+              .toLocaleLowerCase()
+              .includes(term) && inFilter(action),
         );
       // Groups show only what the current page supports, using the same requirement checks the action runner applies;
       // the rest stays reachable, with each reason, in one collapsed group at the end.
       const usable = entries.filter((action) => availability(action).available),
         unusable = entries.filter((action) => !availability(action).available);
+      count.textContent = entries.length ? `${usable.length} available, ${unusable.length} unavailable.` : '';
       const rows = new Map();
       for (const group of new Set(usable.map((action) => action.group)))
         list.append(groupSection(group, usable, term, rows));
       if (unusable.length) list.append(unavailableSection(unusable, term, rows));
-      if (!entries.length) list.append(make('p', 'No matching actions.', 'actions-muted'));
+      if (!entries.length) list.append(noMatches(term, hiddenCount));
       const action = current.actions?.find((entry) => entry.id === selectedAction);
       if (action && rows.has(action.id)) showDetail(action, rows.get(action.id));
-      else detail.remove();
+      else {
+        detail.remove();
+        if (waiting.childElementCount) controls.after(status, waiting);
+      }
       if (focusKey && !root.activeElement?.isConnected)
         (list.querySelector(`[data-key="${CSS.escape(focusKey)}"]`) ?? search).focus({ preventScroll: true });
     }
@@ -847,7 +1082,9 @@ export function modelDrivenActionsUi(data) {
     content.append(
       make(
         'p',
-        'Pick a user, then Start to send this tab’s Dataverse Web API requests as that user. Server permissions still apply; you stay signed in as yourself.',
+        identity.active
+          ? `Acting as ${accountLabel()} for this tab’s Dataverse Web API requests. Select Stop before starting another identity.`
+          : 'Pick a user, then Start to send this tab’s Dataverse Web API requests as that user. Server permissions still apply; you stay signed in as yourself.',
         'actions-muted',
       ),
     );
@@ -862,7 +1099,9 @@ export function modelDrivenActionsUi(data) {
               available: false,
               reason: 'This app does not expose the security role privileges of the signed-in user.',
             };
-      content.append(make('p', `Selected user: ${selectedUser.label}`));
+      const selected = make('p', `Selected user: ${selectedUser.label}`, 'actions-selected');
+      selected.tabIndex = -1;
+      content.append(selected);
       const start = button('Start acting as selected user', () => startIdentity(selectedUser.objectId), 'btn');
       start.disabled = busy() || identity.active || !support.available;
       content.append(start);
@@ -874,16 +1113,115 @@ export function modelDrivenActionsUi(data) {
             'actions-reason',
           ),
         );
-      if (identity.active)
-        content.append(make('p', 'Stop acting as the current user before you choose another.', 'actions-muted'));
     }
-    if (identity.active) content.append(button('Stop acting as another user', () => startIdentity(null)));
+  }
+  // Command edits can follow a result in another view, whose status stays with that result.
+  const commandStatus = make('div', null, 'actions-command-status'),
+    savedMessage = 'Command saved in this browser.';
+  commandStatus.setAttribute('role', 'status');
+  function replaceCommands(latest, change) {
+    if (change.imported) return change.imported;
+    if (!change.entry) return latest.filter((item) => item.id !== change.base.id);
+    const next = change.base
+      ? latest.map((item) => (item.id === change.entry.id ? change.entry : item))
+      : [...latest, change.entry];
+    return validateCommands({ version: 1, commands: next });
+  }
+  function redrawCommands(change, conflict) {
+    if (view !== 'Custom') return;
+    if (root.activeElement !== change.focused || !content.contains(change.focused)) {
+      rerender();
+      return;
+    }
+    renderView();
+    if (conflict && !change.imported) content.querySelector('[data-command-copy]')?.focus();
+    else content.querySelector(change.entry ? 'button[type=submit]' : 'select')?.focus();
+  }
+  // Compare the validated fields the user started from, including code and description. Import replaces
+  // the whole set. Other operations must carry forward independent edits, additions and deletions.
+  function commandConflict(change, latest) {
+    if (change.imported) {
+      if (JSON.stringify(commands) !== JSON.stringify(latest))
+        return 'Import stopped because saved commands changed. Review the list before importing again.';
+      return;
+    }
+    const id = change.base?.id ?? change.entry.id;
+    const saved = latest.find((item) => item.id === id);
+    if (JSON.stringify(change.base) !== JSON.stringify(saved))
+      return `This command was ${saved ? 'changed' : 'removed'} in another tab. Your edits are still here.`;
+  }
+  function refreshCommandDrafts() {
+    for (const [key, draft] of drafts) if (key !== selectedCommand && !draft.dirty) drafts.delete(key);
+    commandRevision++;
+  }
+  function commitCommands(change) {
+    if (disposed || location.origin !== current.origin) return;
+    if (change.revision !== commandRevision) {
+      commandStatus.textContent = 'The editor changed while waiting. Check your edits and try again.';
+      return;
+    }
+    const latest = readCommands();
+    const conflict = commandConflict(change, latest);
+    refreshCommandDrafts();
+    if (conflict) {
+      commands = latest;
+      commandStatus.textContent = conflict;
+      redrawCommands(change, true);
+      return;
+    }
+    const next = replaceCommands(latest, change);
+    if (!panelOnly && !writeCommands(next)) temporaryCommands();
+    commands = next;
+    if (change.imported) drafts.clear();
+    else drafts.delete(selectedCommand);
+    selectedCommand = change.entry?.id;
+    commandStatus.textContent = panelOnly ? 'Updated in this panel only.' : change.message;
+    redrawCommands(change, false);
+  }
+  async function commitInTurn(change) {
+    const record = await readCommandRecord(),
+      before = storedCommandText();
+    commitCommands(change);
+    await writeCommandRecord(before, record);
+  }
+  // Web Locks serializes the read, comparison and write across same-origin tabs. Older or
+  // non-secure hosts without this API still compare against storage immediately before each write.
+  async function changeCommands(change) {
+    change.focused = root.activeElement;
+    commandStatus.textContent = 'Updating commands…';
+    try {
+      if (panelOnly || !navigator.locks) commitCommands(change);
+      else await navigator.locks.request(commandKey, { signal }, () => commitInTurn(change));
+    } catch (error) {
+      if (!disposed) commandStatus.textContent = error.message || 'Could not update commands. Try again.';
+    }
+  }
+  function recoverCommand(saved) {
+    refreshCommandDrafts();
+    // Another tab can edit or remove the command again while the user considers the conflict.
+    if (saved) {
+      commands = readCommands();
+      if (panelOnly || !commands.some((entry) => entry.id === saved.id)) {
+        commandStatus.textContent = panelOnly
+          ? 'Could not load the saved version. Save a copy and export it to keep your edits.'
+          : 'This command was removed in another tab. Your edits are still here.';
+        renderView();
+        content.querySelector('[data-command-copy]')?.focus();
+        return;
+      }
+    }
+    drafts.delete(selectedCommand);
+    selectedCommand = saved?.id;
+    commandStatus.textContent = '';
+    renderView();
+    content.querySelector('select')?.focus();
   }
   function renderCommands() {
     content.append(
       make(
         'p',
-        'Saved in this browser for this environment. Run executes the code in this app; it can use await and Xrm.',
+        (panelOnly ? '' : 'Save keeps commands in this browser for this environment. ') +
+          'Run executes JavaScript in the app and can change data. Only run code you trust.',
         'actions-muted',
       ),
     );
@@ -892,48 +1230,67 @@ export function modelDrivenActionsUi(data) {
     chooser.setAttribute('aria-label', 'Saved custom commands');
     chooser.append(new Option('New command', ''));
     for (const command of commands) chooser.append(new Option(command.label, command.id));
+    const savedIds = new Set(commands.map((item) => item.id));
+    for (const [id, draft] of drafts)
+      if (id && !savedIds.has(id)) chooser.append(new Option('Draft: ' + draft.label, id));
     chooser.value = selectedCommand ?? '';
     chooser.addEventListener(
       'change',
       () => {
+        commandRevision++;
         selectedCommand = chooser.value || undefined;
+        commandStatus.textContent = '';
         renderView();
+        content.querySelector('select')?.focus();
       },
       { signal },
     );
-    const command = commands.find((item) => item.id === selectedCommand),
-      draftKey = selectedCommand ?? '_new',
-      draft = drafts.get(draftKey) ?? { label: command?.label ?? '', code: command?.code ?? '' },
+    const saved = commands.find((item) => item.id === selectedCommand),
+      draftKey = selectedCommand,
+      draft = drafts.get(draftKey) ?? { label: saved?.label ?? '', code: saved?.code ?? '', base: saved },
+      command = draft.base,
+      conflict = JSON.stringify(command) !== JSON.stringify(saved),
       form = make('form'),
       labelInput = make('input', null, 'actions-label');
     drafts.set(draftKey, draft);
     labelInput.value = draft.label;
     labelInput.required = true;
+    labelInput.pattern = String.raw`.*\S.*`;
+    labelInput.title = 'Enter a command label with at least one non-space character.';
     labelInput.maxLength = 120;
     labelInput.setAttribute('aria-label', 'Command label');
-    labelInput.placeholder = 'Command label';
+    labelInput.placeholder = 'e.g. Read record ID';
     const code = make('textarea', null, 'actions-code');
     code.value = draft.code;
     code.maxLength = 65536;
     code.required = true;
     code.spellcheck = false;
     code.setAttribute('aria-label', 'Command JavaScript');
-    labelInput.addEventListener(
+    code.placeholder = 'JavaScript can use await and Xrm';
+    const draftStatus = make('span', null, 'actions-draft-status actions-muted'),
+      // A textarea normalizes imported Windows line endings to LF before the user types.
+      savedCode = (command?.code ?? '').replaceAll(/\r\n?/g, '\n');
+    draftStatus.setAttribute('role', 'status');
+    const updateDraft = () => {
+      draft.label = labelInput.value;
+      draft.code = code.value;
+      code.setCustomValidity(draft.code && !draft.code.trim() ? 'Enter JavaScript to save or run this command.' : '');
+      draft.dirty = draft.label !== (command?.label ?? '') || draft.code !== savedCode;
+      const message = draft.dirty ? 'Unsaved edits' : '';
+      if (draftStatus.textContent !== message) draftStatus.textContent = message;
+    };
+    updateDraft();
+    form.addEventListener(
       'input',
       () => {
-        draft.label = labelInput.value;
-      },
-      { signal },
-    );
-    code.addEventListener(
-      'input',
-      () => {
-        draft.code = code.value;
+        commandRevision++;
+        updateDraft();
+        if (commandStatus.textContent === savedMessage) commandStatus.textContent = '';
       },
       { signal },
     );
     // "New command" in the chooser starts a new command; no second control does the same.
-    toolbar.append(chooser);
+    toolbar.append(chooser, draftStatus);
     // The commands share one row: Run (the view's main button) first, then compact secondary buttons whose
     // accessible names say what they act on.
     const compact = (label, name, title, callback, cls) => {
@@ -943,28 +1300,27 @@ export function modelDrivenActionsUi(data) {
       return node;
     };
     const save = compact('Save', 'Save command', 'Save this command in this browser', () => {});
+    save.disabled = conflict;
     save.type = 'submit';
+    const store = (base) => {
+      if (!form.reportValidity()) return;
+      void changeCommands({
+        revision: commandRevision,
+        base,
+        entry: {
+          id: base?.id ?? requestId(),
+          label: labelInput.value.trim(),
+          description: command?.description ?? '',
+          code: code.value,
+        },
+        message: savedMessage,
+      });
+    };
     form.addEventListener(
       'submit',
       (event) => {
         event.preventDefault();
-        if (!form.reportValidity()) return;
-        try {
-          const entry = {
-            id: command?.id ?? requestId(),
-            label: labelInput.value.trim(),
-            description: command?.description ?? '',
-            code: code.value,
-          };
-          const next = command ? commands.map((item) => (item.id === entry.id ? entry : item)) : [...commands, entry];
-          commands = validateCommands({ version: 1, commands: next });
-          writeStore(commandKey, { version: 1, commands });
-          selectedCommand = entry.id;
-          status.textContent = 'Command saved in this browser.';
-          renderView();
-        } catch (error) {
-          status.textContent = error.message;
-        }
+        if (!conflict) store(command);
       },
       { signal },
     );
@@ -974,30 +1330,33 @@ export function modelDrivenActionsUi(data) {
     const remove = compact('Delete', 'Delete command', 'Delete this command from this browser', () => {
       if (!command) return;
       if (!remove.dataset.armed) {
+        remove.focus({ preventScroll: true });
         remove.dataset.armed = 'true';
         remove.textContent = 'Confirm delete';
         remove.setAttribute('aria-label', 'Confirm delete');
-        status.textContent = `Select Confirm delete to remove ${command.label} from this browser.`;
+        commandStatus.textContent = `Select Confirm delete to remove ${command.label} from this browser.`;
         return;
       }
       // Disarmed first: the redraw removes this focused button, and its blur must not clear the status below.
-      delete remove.dataset.armed;
-      commands = commands.filter((item) => item.id !== command.id);
-      writeStore(commandKey, { version: 1, commands });
-      selectedCommand = undefined;
-      status.textContent = `${command.label} deleted.`;
-      renderView();
-      content.querySelector('select')?.focus();
+      disarm();
+      void changeCommands({ revision: commandRevision, base: command, message: `${command.label} deleted.` });
     });
-    remove.disabled = !command;
+    remove.disabled = !command || conflict;
+    const disarm = () => {
+      if (!remove.dataset.armed) return;
+      delete remove.dataset.armed;
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', 'Delete command');
+      commandStatus.textContent = '';
+    };
+    remove.addEventListener('blur', disarm, { signal });
     remove.addEventListener(
-      'blur',
-      () => {
-        if (!remove.dataset.armed) return;
-        delete remove.dataset.armed;
-        remove.textContent = 'Delete';
-        remove.setAttribute('aria-label', 'Delete command');
-        status.textContent = '';
+      'keydown',
+      (event) => {
+        if (event.key !== 'Escape' || !remove.dataset.armed) return;
+        event.preventDefault();
+        event.stopPropagation();
+        disarm();
       },
       { signal },
     );
@@ -1007,6 +1366,7 @@ export function modelDrivenActionsUi(data) {
       'Run this code in the app',
       () => {
         if (!form.reportValidity() || busy()) return;
+        commandStatus.textContent = '';
         remember(labelInput.value.trim());
         void dispatch('command', labelInput.value.trim(), (id) =>
           host.__paqModelCommands?.token === current.token
@@ -1023,6 +1383,17 @@ export function modelDrivenActionsUi(data) {
     );
     run.disabled = busy();
     actions.append(run, save, remove);
+    if (conflict) {
+      const copy = button('Save a copy', () => store(undefined));
+      copy.dataset.commandCopy = '';
+      if (!commandStatus.textContent)
+        toolbar.append(
+          make('span', saved ? 'Command changed in another tab.' : 'Command removed in another tab.', 'actions-reason'),
+        );
+      const recover = button(saved ? 'Load saved version' : 'Discard draft', () => recoverCommand(saved));
+      recover.disabled = panelOnly && Boolean(saved);
+      toolbar.append(copy, recover);
+    }
     const file = make('input');
     file.type = 'file';
     file.accept = '.json,application/json';
@@ -1032,17 +1403,18 @@ export function modelDrivenActionsUi(data) {
       async () => {
         const selected = file.files?.[0];
         if (!selected) return;
+        const revision = commandRevision;
+        file.value = '';
         try {
           if (selected.size > 4 * 1024 * 1024) throw new Error('The import exceeds 4 MiB.');
           const imported = validateCommands(JSON.parse(await selected.text()));
-          commands = imported;
-          drafts.clear();
-          writeStore(commandKey, { version: 1, commands });
-          selectedCommand = undefined;
-          status.textContent = `Imported ${commands.length} commands. Nothing was executed.`;
-          renderView();
+          await changeCommands({
+            revision,
+            imported,
+            message: `Imported ${imported.length} commands. Nothing was executed.`,
+          });
         } catch (error) {
-          status.textContent = error.message || 'Invalid command JSON.';
+          commandStatus.textContent = error.message || 'Invalid command JSON.';
         }
       },
       { signal },
@@ -1051,7 +1423,7 @@ export function modelDrivenActionsUi(data) {
       compact('Import', 'Import JSON', 'Replace the saved commands with a JSON file; nothing runs', () => file.click()),
       compact('Export', 'Export JSON', 'Download the saved commands as JSON', () => {
         const url = URL.createObjectURL(
-            new Blob([JSON.stringify({ version: 1, commands }, null, 2)], { type: 'application/json' }),
+            new Blob([JSON.stringify({ version: 1, commands: readCommands() }, null, 2)], { type: 'application/json' }),
           ),
           link = make('a');
         link.href = url;
@@ -1060,8 +1432,23 @@ export function modelDrivenActionsUi(data) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }),
     );
-    form.append(labelInput, code, actions, file);
-    content.append(toolbar, form);
+    const field = (label, input) => {
+      const row = make('label', label, 'actions-input');
+      row.append(input);
+      return row;
+    };
+    form.append(field('Command label', labelInput), field('Command JavaScript', code), actions, file);
+    content.append(
+      commandWarning,
+      toolbar,
+      form,
+      commandStatus,
+      make(
+        'p',
+        'Import replaces all commands and drafts. Save edits first, then export a backup of your saved commands.',
+        'actions-muted',
+      ),
+    );
   }
   function renderView() {
     // Status and results return to the panel foot; the Actions view moves them under the selected action again.
@@ -1080,6 +1467,8 @@ export function modelDrivenActionsUi(data) {
           renderResult(null);
           status.textContent = 'Stopped waiting. The action may still finish in the app.';
           renderView();
+          if (view === 'Actions' && selectedAction) focusRun(selectedAction);
+          else content.querySelector('input,select,textarea')?.focus();
         }),
       );
     tabs.replaceChildren();
@@ -1117,8 +1506,18 @@ export function modelDrivenActionsUi(data) {
     focusRun(id);
   }
   function focusRun(id) {
-    content.querySelector(`.actions-run[data-action="${CSS.escape(id)}"]`)?.focus();
+    const run = content.querySelector(`.actions-run[data-action="${CSS.escape(id)}"]:enabled`);
+    (run ?? content.querySelector('[data-actions-find]'))?.focus();
   }
+  // The panel does not emit a render event on collapse. Keep Stop reachable beside the pill or in the open panel.
+  const wrapper = root.querySelector('.wrap');
+  const mountIdentity = () => {
+    const container = root.querySelector('.wrap.open:not(.hidden) .panel') ?? wrapper;
+    if (actingBar.parentNode !== container) container?.prepend(actingBar);
+  };
+  const visibility = new MutationObserver(mountIdentity);
+  if (wrapper) visibility.observe(wrapper, { attributeFilter: ['class'] });
+  mountIdentity();
   const mount = () => {
     const slot = root.querySelector('[data-panel-actions-host]');
     if (slot) {
@@ -1127,7 +1526,6 @@ export function modelDrivenActionsUi(data) {
       panel.hidden = false;
       if (wasHidden) renderView();
     } else panel.hidden = true;
-    if (!actingBar.isConnected) root.querySelector('.wrap')?.prepend(actingBar);
   };
   host.addEventListener(
     'paqvilo-panel-render',
@@ -1143,7 +1541,10 @@ export function modelDrivenActionsUi(data) {
       if (event.key !== 'Escape' || view !== 'Actions' || !content.querySelector('.actions-inline')) return;
       event.preventDefault();
       event.stopPropagation();
-      collapseAction();
+      // Run is disabled while waiting. Keep the card as the destination for its pending response.
+      const stop = waiting.querySelector('button');
+      if (stop) stop.focus();
+      else collapseAction();
     },
     { signal },
   );
@@ -1193,6 +1594,7 @@ export function modelDrivenActionsUi(data) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      visibility.disconnect();
       lifetime.abort();
       requests.clear();
       params.clear();

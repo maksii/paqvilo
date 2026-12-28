@@ -89,7 +89,15 @@ test('replayed role combinations grant exactly the union of independent single-r
     store,
     identity: actor,
     diagnostics,
-  } = replayStore({ schema, catalogue, nativeComponents, contactId: persona.contactId, roles: [runner.name] });
+  } = replayStore({
+    schema,
+    catalogue,
+    nativeComponents,
+    contactId: persona.contactId,
+    roles: [runner.name],
+    // The graph is about the rows that a parent reaches; by default a new row without a parent is admitted too.
+    observed: { parentScopeUnboundCreate: 'parent-required' },
+  });
   assert.deepEqual(
     diagnostics.filter((diagnostic) => diagnostic.code.startsWith('PERMISSION_')),
     [],

@@ -24,7 +24,7 @@ const skip =
 
 test('PowerApps-Samples WebAPIService replays against the simulator', { timeout: 600_000, skip }, async (t) => {
   assert.doesNotThrow(() => requireSdkSample(path.resolve(here, '../../..')));
-  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo'], {
+  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   });

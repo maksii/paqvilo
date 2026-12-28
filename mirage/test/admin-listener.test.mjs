@@ -119,7 +119,7 @@ test('a request whose Host is the portal host is refused on the admin origin', a
     headers: { host: new URL(app.url).host },
   });
   assert.equal(response.status, 403);
-  assert.equal(codeOf(response), 'INVALID_REQUEST');
+  assert.equal(codeOf(response), 'Forbidden');
   assert.equal(response.json?.error?.message, 'Invalid Host header.');
 });
 
@@ -142,13 +142,18 @@ test('a foreign Host with a foreign Origin is refused with the Host answer on th
     headers: { host: 'evil.invalid', origin: 'http://evil.invalid', 'sec-fetch-site': 'cross-site' },
   });
   assert.equal(response.status, 403);
-  assert.equal(codeOf(response), 'INVALID_REQUEST');
+  assert.equal(codeOf(response), 'Forbidden');
   assert.equal(response.json?.error?.message, 'Invalid Host header.');
 });
 
 test('after close the admin origin refuses connections', async (t) => {
   const app = await fixture(t);
   const adminOrigin = app.adminOrigin;
+  assert.equal((await send(adminOrigin, { target: '/_sim/api/status' })).json?.csrf, app.csrf);
   await app.close();
-  await assert.rejects(send(adminOrigin, { target: '/_sim/' }), { code: 'ECONNREFUSED' });
+  // The freed port can be handed to another listener of the machine at once (Windows reuses an ephemeral port): the
+  // connection is refused, or what answers there is not this runtime's administration.
+  const answer = await send(adminOrigin, { target: '/_sim/api/status' }).catch((error) => error);
+  if (answer instanceof Error) assert.equal(answer.code, 'ECONNREFUSED');
+  else assert.notEqual(answer.json?.csrf, app.csrf, 'the closed runtime still answers its administration');
 });

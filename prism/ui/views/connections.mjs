@@ -53,7 +53,7 @@ const targetTitle = (target) =>
 export async function connectionsView(ctx) {
   const [connections, found] = await Promise.all([
     ctx.loadConnections(),
-    ctx.loadTargets().catch(() => ({ targets: [], folders: [] })),
+    ctx.loadTargets().catch((error) => ({ targets: [], folders: [], error })),
   ]);
   const unconnected = found.targets.filter((target) => !target.connectionId);
   return h(
@@ -64,7 +64,7 @@ export async function connectionsView(ctx) {
       'Local Mirage organizations and online Dataverse environments. Secrets stay in your environment variables or in Prism’s memory, never on disk.',
       button('New connection', () => newConnection(ctx), { variant: 'primary', size: 'md', iconName: 'plus' }),
     ),
-    discovered(ctx, unconnected, found.folders),
+    discovered(ctx, unconnected, found),
     section(
       'Your connections',
       {
@@ -74,7 +74,7 @@ export async function connectionsView(ctx) {
       },
       connections.length
         ? h('ul', { class: 'prism-connection-list' }, ...connections.map((item) => connectionRow(ctx, item)))
-        : emptyConnections(ctx, unconnected.length),
+        : emptyConnections(ctx, unconnected.filter((item) => item.dataverse).length),
     ),
   );
 }
@@ -106,59 +106,109 @@ function emptyConnections(ctx, found) {
   );
 }
 
-function discovered(ctx, targets, folders) {
+function discovered(ctx, targets, found) {
+  const { folders, error } = found;
   const watch = button('Watch a folder…', () => watchFolder(ctx), { variant: 'quiet', iconName: 'folder' });
   const rescan = button('Rescan', async () => ctx.render(), { variant: 'quiet', iconName: 'refresh' });
+  const folderCount = `${folders.length} watched folder${folders.length === 1 ? '' : 's'}`;
   return section(
     'Found on this computer',
     {
-      text: `Mirage runtimes started in ${folders.length} watched folder${folders.length === 1 ? '' : 's'}. Prism keeps connected ones in step when they restart.`,
+      text: error
+        ? null
+        : `Mirage runtimes started in ${folderCount}. Prism keeps connected ones in step when they restart.`,
       actions: [rescan, watch],
     },
-    targets.length
-      ? h(
-          'ul',
-          { class: 'prism-target-list' },
-          ...targets.map((target) =>
-            h(
-              'li',
-              { class: 'prism-target' },
-              icon('database', { size: 20 }),
-              h(
-                'div',
-                { class: 'prism-target-text' },
-                h('strong', { text: targetTitle(target) }),
-                h('span', {
-                  class: 'prism-muted',
-                  text: target.dataverse
-                    ? `${target.dataverse.uniqueName ?? 'organization'} · ${target.dataverse.origin}`
-                    : 'The Dataverse API is off. Enable dataverse in its settings and restart it.',
-                }),
-              ),
-              target.dataverse
-                ? button('Connect', () => connectTarget(ctx, target), { variant: 'primary', onError: ctx.failed })
-                : badge('API off', 'warn'),
-            ),
-          ),
-        )
-      : h('p', {
-          class: 'prism-muted prism-inline-empty',
-          text: 'Every running Mirage organization in the watched folders is connected.',
-        }),
+    discoveryResults(ctx, targets, found),
+  );
+}
+
+function discoveryResults(ctx, targets, found) {
+  if (found.error)
+    return h('p', {
+      class: 'prism-callout',
+      'data-tone': 'bad',
+      text: `Mirage discovery failed. ${found.error.message}`,
+    });
+  if (!targets.length)
+    return h('p', {
+      class: 'prism-muted prism-inline-empty',
+      text: found.targets.length
+        ? 'Every running Mirage organization in the watched folders is connected.'
+        : 'No Mirage runtime is running in a watched folder.',
+    });
+  return h(
+    'ul',
+    { class: 'prism-target-list' },
+    ...targets.map((target) =>
+      h(
+        'li',
+        { class: 'prism-target' },
+        icon('database', { size: 20 }),
+        h(
+          'div',
+          { class: 'prism-target-text' },
+          h('strong', { text: targetTitle(target) }),
+          h('span', {
+            class: 'prism-muted',
+            text: target.dataverse
+              ? `${target.dataverse.uniqueName ?? 'organization'} · ${target.dataverse.origin}`
+              : 'The Dataverse API is off. Enable dataverse in its settings and restart it.',
+          }),
+        ),
+        target.dataverse
+          ? button('Connect', () => connectTarget(ctx, target), {
+              variant: 'primary',
+              onError: ctx.failed,
+              'data-focus-key': JSON.stringify([target.stateFile, target.site, target.adminUrl]),
+            })
+          : badge('API off', 'warn'),
+      ),
+    ),
   );
 }
 
 async function connectTarget(ctx, target) {
-  const connection = await ctx.api('POST', '/api/prism/mirage/connect', {
+  const selection = {
     adminUrl: target.adminUrl,
     site: target.site,
-  });
-  if (!ctx.activeConnection()) ctx.setActive(connection.id);
-  ctx.notify({
-    title: `Connected to ${connection.name}.`,
-    body: 'Prism registered its own app in the simulator.',
-    type: 'success',
-  });
+    stateFile: target.stateFile,
+    pid: target.pid,
+  };
+  const { trustedAuthority, tenantId, origin } = target.dataverse;
+  if (trustedAuthority) {
+    if (!trustedAuthority.length)
+      throw new Error(
+        'This Mirage organization needs a sign-in authority on this computer. Configure a loopback issuer in Mirage.',
+      );
+    return connectionForm(ctx, {
+      mode: 'secret',
+      selection,
+      notice:
+        'This simulator signs in through another Mirage runtime. Check its address and use an app registered in both runtimes.',
+      draft: {
+        name: `Mirage · ${targetTitle(target)}`,
+        kind: 'mirage',
+        url: origin,
+        auth: { tenantId, authority: `${trustedAuthority[0]}/${tenantId}` },
+      },
+    });
+  }
+  const connection = await ctx.api('POST', '/api/prism/mirage/connect', selection);
+  ctx.defaultFirstConnection(connection.id);
+  ctx.notify(
+    connection.health.state === 'ready'
+      ? {
+          title: `Connected to ${connection.name}.`,
+          body: 'Prism registered its own app in the simulator.',
+          type: 'success',
+        }
+      : {
+          title: `${connection.name} was saved but could not connect.`,
+          body: connection.health.message,
+          type: 'error',
+        },
+  );
   await ctx.render();
 }
 
@@ -200,6 +250,12 @@ function watchFolder(ctx) {
 }
 
 function primaryAction(ctx, connection, active) {
+  const action = connectionAction(ctx, connection, active);
+  if (action) action.dataset.focusKey = `${connection.id}:${action.textContent}`;
+  return action;
+}
+
+function connectionAction(ctx, connection, active) {
   const state = connection.health?.state;
   if (state === 'signin')
     return connection.auth.type === 'device-code'
@@ -295,7 +351,14 @@ function connectionMenu(ctx, connection, active) {
       ? { label: 'Other environments…', iconName: 'globe', run: () => environments(ctx, connection) }
       : null,
     { label: 'Edit', iconName: 'pencil', run: () => editConnection(ctx, connection) },
-    { label: 'Copy address', iconName: 'copy', run: () => navigator.clipboard.writeText(connection.url) },
+    {
+      label: 'Copy address',
+      iconName: 'copy',
+      run: async () => {
+        await navigator.clipboard.writeText(connection.url);
+        ctx.notify({ title: 'Address copied.', type: 'success' });
+      },
+    },
     'separator',
     { label: 'Remove', iconName: 'x', danger: true, run: () => removeConnection(ctx, connection) },
   ];
@@ -327,48 +390,68 @@ async function browserSignIn(ctx, connection) {
 }
 
 async function deviceSignIn(ctx, connection) {
-  const attempt = await ctx.api('POST', `/api/prism/connections/${connection.id}/device`, {});
   const status = h('p', { role: 'status', class: 'prism-muted', text: 'Waiting for you to sign in…' });
-  const dialog = ctx.editor(
-    `Sign in to ${connection.name}`,
+  const body = h('div', { class: 'prism-form' }, h('p', { role: 'status', text: 'Requesting a sign-in code…' }));
+  const dialog = ctx.editor(`Sign in to ${connection.name}`, body);
+  let attempt;
+  try {
+    attempt = await ctx.api('POST', `/api/prism/connections/${connection.id}/device`, {});
+  } catch (error) {
+    fill(body, h('p', { class: 'prism-field-error', role: 'alert', text: error.message }));
+    return;
+  }
+  if (!dialog.active) return;
+  fill(
+    body,
     h(
-      'div',
-      { class: 'prism-form' },
-      h(
-        'p',
-        {},
-        'Open ',
-        h('a', {
-          href: attempt.verificationUri,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          text: attempt.verificationUri,
-        }),
-        ' on any device and enter:',
-      ),
-      h('p', { class: 'prism-device-code' }, h('strong', { text: attempt.userCode })),
-      button('Copy code', () => navigator.clipboard.writeText(attempt.userCode), { iconName: 'file' }),
-      status,
+      'p',
+      {},
+      'Open ',
+      h('a', {
+        href: attempt.verificationUri,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: attempt.verificationUri,
+      }),
+      ' on any device and enter:',
     ),
+    h('p', { class: 'prism-device-code' }, h('strong', { text: attempt.userCode })),
+    button(
+      'Copy code',
+      async () => {
+        await navigator.clipboard.writeText(attempt.userCode);
+        status.textContent = 'Code copied. Waiting for you to sign in…';
+      },
+      {
+        iconName: 'copy',
+        onError: () => {
+          status.textContent = 'Could not copy. Enter the code shown above.';
+        },
+      },
+    ),
+    status,
   );
   let wait = (attempt.pollAfterSeconds ?? 5) * 1000;
-  while (!dialog.signal.aborted) {
+  while (dialog.active) {
     await new Promise((resolve) => setTimeout(resolve, wait));
-    if (dialog.signal.aborted) return;
+    if (!dialog.active) return;
     const result = await ctx
       .api('POST', `/api/prism/connections/${connection.id}/device/${attempt.attemptId}`, {})
       .catch((error) => ({ status: 'failed', error }));
-    if (dialog.signal.aborted) return;
+    if (!dialog.active) return;
     if (result.status === 'pending' || result.status === 'slow_down') {
       wait = (result.pollAfterSeconds ?? 5) * 1000;
       continue;
     }
-    if (result.connection?.health?.state === 'ready') {
+    if (result.status === 'authorized' && result.connection?.health?.state === 'ready') {
       dialog.close();
       ctx.notify({ title: `Signed in to ${connection.name}.`, type: 'success' });
       return ctx.render();
     }
-    status.textContent = result.error?.message ?? result.connection?.health?.message ?? `Sign-in ${result.status}.`;
+    status.textContent =
+      result.status === 'authorized'
+        ? (result.connection?.health?.message ?? 'The code was accepted but the connection check failed.')
+        : (result.error?.message ?? `Sign-in ${result.status}.`);
     return;
   }
 }
@@ -432,7 +515,7 @@ async function environments(ctx, connection) {
 async function removeConnection(ctx, connection) {
   const accepted = await ctx.confirm({
     title: `Remove ${connection.name}?`,
-    body: 'Prism forgets this connection and its sign-in. Tools open on it keep working until you close them.',
+    body: 'Prism forgets this connection and its sign-in. Close any tools that use it first.',
     confirm: 'Remove connection',
     danger: true,
   });
@@ -449,11 +532,11 @@ function newConnection(ctx, source = null) {
     'New connection',
     h(
       'div',
-      { class: 'prism-source-list', role: 'list' },
+      { class: 'prism-source-list' },
       ...SOURCES.map((item) =>
         h(
           'button',
-          { type: 'button', class: 'prism-source', role: 'listitem', onclick: () => showSource(ctx, item.id) },
+          { type: 'button', class: 'prism-source', onclick: () => showSource(ctx, item.id) },
           icon(item.icon, { size: 22 }),
           h(
             'span',
@@ -483,18 +566,29 @@ async function mirageSource(ctx) {
     h('p', { class: 'prism-muted', text: 'Looking for running Mirage runtimes…' }),
   );
   const dialog = ctx.editor('Connect a local Mirage organization', body, { wide: true });
+  const back = button('← Back', () => newConnection(ctx), { variant: 'quiet', size: 'md' });
+  back.classList.add('prism-back');
   let found;
   try {
     found = await ctx.loadTargets();
   } catch (error) {
     return fill(
       body,
-      h('div', { class: 'prism-callout', 'data-tone': 'bad' }, icon('alert'), h('span', { text: error.message })),
+      h(
+        'div',
+        { class: 'prism-callout', 'data-tone': 'bad', role: 'alert' },
+        icon('alert'),
+        h('span', { text: error.message }),
+      ),
+      h(
+        'div',
+        { class: 'prism-form-actions' },
+        back,
+        button('Retry', () => mirageSource(ctx), { variant: 'primary' }),
+      ),
     );
   }
   const allConnected = found.targets.length > 0 && found.targets.every((target) => target.connectionId);
-  const back = button('← Back', () => newConnection(ctx), { variant: 'quiet', size: 'md' });
-  back.classList.add('prism-back');
   fill(
     body,
     allConnected
@@ -585,12 +679,13 @@ function stringSource(ctx) {
   const text = h('textarea', {
     rows: 4,
     required: true,
+    autocomplete: 'off',
     spellcheck: 'false',
     'aria-describedby': 'string-help',
-    placeholder: 'AuthType=OAuth;Url=https://contoso.crm.dynamics.com;…',
+    placeholder: 'AuthType=OAuth;Url=https://yourorg.crm.dynamics.com;ClientId=…',
   });
   const error = h('p', { class: 'prism-field-error', role: 'alert', hidden: true });
-  ctx.editor(
+  const dialog = ctx.editor(
     'Import a connection string',
     h(
       'form',
@@ -598,9 +693,13 @@ function stringSource(ctx) {
         class: 'prism-form',
         onsubmit: async (event) => {
           event.preventDefault();
+          const submit = event.target.querySelector('button[type=submit]');
+          if (submit.disabled) return;
+          submit.disabled = true;
           try {
             const draft = await ctx.api('POST', '/api/prism/connections/parse', { connectionString: text.value });
             text.value = '';
+            if (!dialog.active) return;
             const mode = draft.authenticationType === 'clientSecret' ? 'secret' : 'browser';
             await connectionForm(ctx, {
               mode,
@@ -615,6 +714,8 @@ function stringSource(ctx) {
           } catch (error_) {
             error.textContent = error_.message;
             error.hidden = false;
+          } finally {
+            submit.disabled = false;
           }
         },
       },
@@ -622,11 +723,16 @@ function stringSource(ctx) {
       h('p', {
         id: 'string-help',
         class: 'prism-muted',
-        text: 'Prism reads the address and sign-in settings. A password or secret in the string is never stored.',
+        text: 'Include the organization URL and application (client) ID. Client secret sign-in also needs a tenant ID. Prism never stores a password or secret from the string.',
       }),
       error,
       formActions('Read connection string', { back: () => newConnection(ctx) }),
     ),
+    {
+      onClose() {
+        text.value = '';
+      },
+    },
   );
 }
 
@@ -656,6 +762,7 @@ function formActions(label, { back } = {}) {
 function field(label, control, { help, required = false } = {}) {
   const id = `field-${crypto.randomUUID()}`;
   control.id = id;
+  if (help) control.setAttribute('aria-describedby', `${id}-help`);
   if (required) control.required = true;
   return h(
     'div',
@@ -667,14 +774,20 @@ function field(label, control, { help, required = false } = {}) {
       required ? h('span', { class: 'prism-required', 'aria-hidden': 'true', text: ' *' }) : null,
     ),
     control,
-    help ? h('p', { class: 'prism-field-help', text: help }) : null,
+    help ? h('p', { id: `${id}-help`, class: 'prism-field-help', text: help }) : null,
   );
 }
 
 function environmentPicker(selected, { local = true } = {}) {
   const group = h('div', { class: 'prism-environments', role: 'radiogroup', 'aria-label': 'Environment type' });
   for (const value of ENVIRONMENTS.filter((item) => local || item !== 'local')) {
-    const input = h('input', { type: 'radio', name: 'environment', value, checked: value === selected });
+    const input = h('input', {
+      type: 'radio',
+      name: 'environment',
+      value,
+      required: true,
+      checked: value === selected,
+    });
     group.append(
       h(
         'label',
@@ -697,13 +810,14 @@ const nameFromUrl = (value) => {
   }
 };
 
-async function connectionForm(ctx, { mode, draft = {}, existing = null, notice = null }) {
+async function connectionForm(ctx, { mode, draft = {}, existing = null, notice = null, selection = null }) {
   const auth = { ...existing?.auth, ...draft.auth };
   const kind = existing?.kind ?? draft.kind ?? 'dataverse';
   const managed = existing?.auth.type === 'mirage-application';
+  const followsRuntime = Boolean(managed || selection || existing?.mirage?.adminUrl);
   const url = h('input', {
     type: 'url',
-    readonly: managed,
+    readonly: followsRuntime,
     value: existing?.url ?? draft.url ?? '',
     placeholder: kind === 'mirage' ? 'http://127.0.0.1:5000' : 'https://yourorg.crm4.dynamics.com',
     autocomplete: 'off',
@@ -714,14 +828,14 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
   url.addEventListener('input', () => !nameTouched && (name.value = nameFromUrl(url.value)));
   if (!nameTouched && url.value) name.value = nameFromUrl(url.value);
   const environment = environmentPicker(
-    existing?.environment ?? draft.environment ?? (kind === 'mirage' ? 'local' : 'dev'),
+    existing?.environment ?? draft.environment ?? (kind === 'mirage' ? 'local' : null),
     { local: kind === 'mirage' },
   );
   const inputs = {
     ...authInputs(kind, mode, auth),
-    browserSelect: mode === 'browser' ? await browserChoices(ctx, auth.browser) : h('select', {}),
+    browserSelect: mode === 'browser' ? browserChoices(ctx, auth.browser) : h('select', {}),
   };
-  const progress = h('ol', { class: 'prism-progress', hidden: true, 'aria-live': 'polite' });
+  const progress = h('ol', { class: 'prism-progress', hidden: true, tabindex: -1, 'aria-live': 'polite' });
   const step = (text, tone = 'info') =>
     progress.append(
       h('li', { 'data-tone': tone }, icon(STEP_ICONS[tone] ?? 'refresh', { size: 14 }), h('span', { text })),
@@ -736,18 +850,20 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
   );
   async function save(type, body) {
     step(savedId ? 'Saving changes…' : 'Saving the connection…');
-    const saved = savedId
-      ? await ctx.api('PATCH', `/api/prism/connections/${savedId}`, body)
-      : await ctx.api('POST', '/api/prism/connections', body);
+    let saved;
+    if (savedId) saved = await ctx.api('PATCH', `/api/prism/connections/${savedId}`, body);
+    else if (selection) saved = await ctx.api('POST', '/api/prism/mirage/connect', { ...selection, ...body });
+    else saved = await ctx.api('POST', '/api/prism/connections', body);
     savedId = saved.id;
-    if (!ctx.activeConnection()) ctx.setActive(saved.id);
+    if (!dialog.active) return ctx.render();
+    ctx.defaultFirstConnection(saved.id);
     if (saved.health.state === 'ready') return finish(saved);
     if (type === 'browser') {
       step('Waiting for you to sign in in your browser…');
       return finish(await ctx.api('POST', `/api/prism/connections/${saved.id}/sign-in`, {}));
     }
     if (type === 'device-code') {
-      dialog.close();
+      void ctx.render();
       return deviceSignIn(ctx, saved);
     }
     return finish(saved);
@@ -761,22 +877,29 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
         novalidate: true,
         onsubmit: async (event) => {
           event.preventDefault();
-          if (!event.target.reportValidity()) return;
+          const submit = event.target.querySelector('button[type=submit]');
+          if (submit.disabled || !event.target.reportValidity()) return;
           const type = authTypeFor(mode, existing);
           const body = {
             name: name.value.trim(),
             url: url.value.trim(),
             environment: environment.querySelector('input:checked')?.value,
             kind,
-            ...(type === 'mirage-application' ? {} : { auth: authBody(type, inputs) }),
+            ...(type === 'mirage-application' ? {} : { auth: authBody(type, inputs, auth.authority) }),
           };
+          if (followsRuntime) delete body.url;
           fill(progress);
+          fixLater.remove();
           progress.hidden = false;
+          submit.disabled = true;
           try {
             await save(type, body);
           } catch (error_) {
             step(error_.message, 'bad');
-            await ctx.render();
+            if (dialog.active) progress.focus();
+            if (savedId && !existing) await ctx.render();
+          } finally {
+            submit.disabled = false;
           }
         },
       },
@@ -785,13 +908,13 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
         : null,
       field(kind === 'mirage' ? 'Organization address' : 'Environment URL', url, {
         required: true,
-        help: urlHelp(managed, kind),
+        help: urlHelp(followsRuntime, kind),
       }),
       field('Name', name, { required: true, help: 'How the connection appears in Prism.' }),
       h(
         'fieldset',
         { class: 'prism-field' },
-        h('legend', { text: 'Environment type' }),
+        h('legend', {}, 'Environment type', h('span', { class: 'prism-required', 'aria-hidden': 'true', text: ' *' })),
         environment,
         h('p', {
           class: 'prism-field-help',
@@ -820,8 +943,11 @@ async function connectionForm(ctx, { mode, draft = {}, existing = null, notice =
     );
     if (ok) {
       ctx.notify({ title: `${connection.name} is ready.`, type: 'success' });
-      setTimeout(() => dialog.close(), 700);
-    } else progress.after(fixLater);
+      dialog.close();
+    } else {
+      progress.after(fixLater);
+      if (dialog.active) progress.focus();
+    }
     await ctx.render();
   }
   return dialog;
@@ -850,40 +976,64 @@ function urlHelp(managed, kind) {
 }
 
 /** The auth section sent to Prism; blank optional fields are left out. */
-function authBody(type, { tenant, clientId, loginHint, browserSelect, variable }) {
+function authBody(type, { tenant, clientId, loginHint, browserSelect, variable, localAuthority }, authority) {
   const body = { type, tenantId: tenant.value.trim() || undefined, clientId: clientId.value.trim() || undefined };
   if (type === 'browser')
     Object.assign(body, {
       loginHint: loginHint.value.trim() || undefined,
       browser: JSON.parse(browserSelect.value || '{"browser":"default"}'),
     });
-  if (type === 'client-secret') body.secretEnvironmentVariable = variable.value.trim();
+  if (type === 'client-secret') {
+    body.secretEnvironmentVariable = variable.value.trim();
+    const chosen = localAuthority ? localAuthority.value.trim() : authority;
+    if (chosen) body.authority = chosen;
+  }
   return body;
 }
 
 /** The browsers and profiles Refract can sign in with, the current choice selected. */
-async function browserChoices(ctx, current) {
+function browserChoices(ctx, current) {
   const select = h('select', {});
-  const browsers = await ctx
+  // Keep the saved choice even while discovery runs, or when that profile is unavailable.
+  const selected = current ?? { browser: 'default' };
+  const saved = h('option', {
+    value: JSON.stringify(selected),
+    text:
+      selected.browser === 'default'
+        ? 'System browser'
+        : [selected.browser, selected.profile].filter(Boolean).join(' · '),
+  });
+  select.append(saved);
+  select.disabled = true;
+  void ctx
     .api('GET', '/api/prism/browsers')
-    .catch(() => [{ id: 'default', name: 'System browser', profiles: [] }]);
-  for (const item of browsers) {
-    select.append(
-      h('option', {
-        value: JSON.stringify({ browser: item.id }),
-        selected: current?.browser === item.id && !current?.profile,
-        text: item.name,
-      }),
-    );
-    for (const profile of item.profiles ?? [])
-      select.append(
-        h('option', {
-          value: JSON.stringify({ browser: item.id, profile: profile.id }),
-          selected: current?.browser === item.id && current?.profile === profile.id,
-          text: `${item.name} · ${profile.name}`,
-        }),
-      );
-  }
+    .catch(() => [{ id: 'default', name: 'System browser', profiles: [] }])
+    .then((browsers) => {
+      const options = [];
+      for (const item of browsers) {
+        options.push(
+          h('option', {
+            value: JSON.stringify({ browser: item.id }),
+            selected: selected.browser === item.id && !selected.profile,
+            text: item.name,
+          }),
+        );
+        for (const profile of item.profiles ?? [])
+          options.push(
+            h('option', {
+              value: JSON.stringify({ browser: item.id, profile: profile.id }),
+              selected: selected.browser === item.id && selected.profile === profile.id,
+              text: `${item.name} · ${profile.name}`,
+            }),
+          );
+      }
+      if (!options.some((item) => item.selected)) {
+        saved.textContent += ' (unavailable)';
+        options.unshift(saved);
+      }
+      fill(select, options);
+      select.disabled = false;
+    });
   return select;
 }
 
@@ -893,6 +1043,8 @@ const MODE_FOR_AUTH = { browser: 'browser', 'device-code': 'device' };
 /** The sign-in fields, filled from the connection being edited or imported. */
 function authInputs(kind, mode, auth) {
   return {
+    localAuthority:
+      kind === 'mirage' ? h('input', { type: 'url', value: auth.authority ?? '', autocomplete: 'off' }) : null,
     tenant: h('input', {
       value: auth.tenantId ?? '',
       placeholder: kind === 'mirage' ? '' : 'organizations',
@@ -920,7 +1072,7 @@ function authInputs(kind, mode, auth) {
 }
 
 /** The app registration (open for a client secret) or the optional sign-in settings (closed). */
-function advancedSettings(mode, { tenant, clientId, loginHint, browserSelect }) {
+function advancedSettings(mode, { tenant, clientId, loginHint, browserSelect, localAuthority }) {
   const secret = mode === 'secret';
   const browser = mode === 'browser';
   return h(
@@ -935,6 +1087,11 @@ function advancedSettings(mode, { tenant, clientId, loginHint, browserSelect }) 
         required: secret,
       }),
       field('Application (client) id', clientId, { required: secret }),
+      localAuthority
+        ? field('Sign-in authority', localAuthority, {
+            help: 'For linked runtimes, enter the sign-in server URL including the tenant ID. Otherwise leave it blank.',
+          })
+        : null,
       browser ? field('Account', loginHint, { help: 'Pre-fills the sign-in page.' }) : null,
       browser
         ? field('Browser', browserSelect, { help: 'The system browser, or a specific Edge or Chrome profile.' })
@@ -950,4 +1107,4 @@ function editConnection(ctx, connection) {
 }
 
 // The Home page offers the same entry points.
-export { newConnection };
+export { newConnection, primaryAction };

@@ -10,7 +10,6 @@
   --p-ink: #1b2536;
   --p-ink-2: #3a475c;
   --p-muted: #566377;
-  --p-placeholder: #8a94a6;
   --p-accent: #3d4fd6;
   --p-accent-ink: #ffffff;
   --p-accent-soft: #e9ecff;
@@ -76,7 +75,6 @@
   --p-ink: #e5eaf2;
   --p-ink-2: #c3ccda;
   --p-muted: #9aa6b8;
-  --p-placeholder: #6f7b8f;
   --p-accent: #7d8cf5;
   --p-accent-ink: #0c1222;
   --p-accent-soft: #232c4d;
@@ -268,7 +266,7 @@ body {
   border-bottom: 1px solid var(--p-line);
 }
 body:not([data-view='workbench']) .prism-topbar-title {
-  visibility: hidden;
+  display: none;
 }
 .prism-topbar-title {
   margin: 0;
@@ -277,6 +275,8 @@ body:not([data-view='workbench']) .prism-topbar-title {
   color: var(--p-ink);
 }
 .prism-connection-chip {
+  margin-inline-start: auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -387,7 +387,7 @@ body:not([data-view='workbench']) .prism-topbar-title {
 }
 .prism-button-danger {
   background: var(--p-bad);
-  color: #fff;
+  color: var(--p-bad-bg);
 }
 .prism-button:disabled {
   opacity: 0.55;
@@ -557,22 +557,37 @@ body:not([data-view='workbench']) .prism-topbar-title {
   min-width: 200px;
 }
 .prism-stopped {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: grid;
-  place-items: center;
-  background: rgba(8, 12, 20, 0.72);
-}
-.prism-stopped > div {
-  max-width: 440px;
+  width: min(440px, calc(100vw - 32px));
   padding: 24px;
+  border: 1px solid var(--p-line);
   border-radius: 12px;
   background: var(--p-raised);
   color: var(--p-ink);
 }
+.prism-stopped h2 {
+  margin: 0;
+}
+.prism-stopped::backdrop {
+  background: rgba(8, 12, 20, 0.72);
+}
 
 /* ---- pages */
+.prism-page,
+.prism-popover-body,
+.prism-section,
+.prism-source-list,
+.prism-connection-menu ul,
+.prism-connection-menu-list,
+.prism-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.prism-page,
+.prism-dialog,
+.prism-popover,
+.prism-feedback,
+.prism-tool-alert {
+  overflow-wrap: anywhere;
+}
 .prism-page {
   display: grid;
   gap: 28px;
@@ -657,6 +672,12 @@ body:not([data-view='workbench']) .prism-topbar-title {
 .prism-card[data-environment='dev'] {
   border-left-color: var(--env-dev);
 }
+.prism-card[data-environment='test'] {
+  border-left-color: var(--env-test);
+}
+.prism-card[data-environment='uat'] {
+  border-left-color: var(--env-uat);
+}
 .prism-card[data-environment='prod'] {
   border-left-color: var(--env-prod);
 }
@@ -679,7 +700,7 @@ body:not([data-view='workbench']) .prism-topbar-title {
 }
 .prism-home-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
 }
 .prism-steps {
@@ -689,6 +710,20 @@ body:not([data-view='workbench']) .prism-topbar-title {
   padding: 0;
   list-style: none;
   font-size: 14px;
+}
+.prism-step-index {
+  display: grid;
+  place-items: center;
+  height: 24px;
+  width: 24px;
+  border-radius: 50%;
+  font-size: 12px;
+  font-weight: 650;
+  background: var(--p-accent-soft);
+  color: var(--p-accent);
+}
+.prism-steps li[data-done='true'] .prism-step-index {
+  background: var(--p-ok-bg);
 }
 .prism-steps li {
   display: flex;
@@ -703,11 +738,24 @@ body:not([data-view='workbench']) .prism-topbar-title {
 }
 .prism-steps a {
   color: inherit;
+  text-decoration: none;
+}
+.prism-steps a:hover {
+  color: var(--p-accent);
+  text-decoration: underline;
 }
 .prism-tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   gap: 12px;
+}
+.prism-popular-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (min-width: 1440px) {
+  .prism-popular-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 .prism-tool-tile {
   display: flex;
@@ -879,6 +927,7 @@ a.prism-tool-tile:hover {
   list-style: none;
 }
 .prism-connection-option {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -906,12 +955,17 @@ a.prism-tool-tile:hover {
 .prism-connection-option-name {
   flex: 1;
   font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: min(115px, 100%);
 }
 
 /* ---- tools */
+.prism-catalogue-list:not(:empty) {
+  max-height: 45dvh;
+  overflow: auto;
+  padding: 4px;
+  margin: -4px;
+}
+
 .prism-installed-row {
   display: flex;
   align-items: center;
@@ -937,7 +991,7 @@ a.prism-tool-tile:hover {
 }
 .prism-featured-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
   gap: 12px;
 }
 .prism-featured {
@@ -989,7 +1043,12 @@ a.prism-tool-tile:hover {
 .prism-featured-foot .prism-link {
   white-space: nowrap;
 }
+.prism-featured:focus {
+  outline: 2px solid var(--p-focus);
+  outline-offset: 3px;
+}
 .prism-featured-foot {
+  flex-wrap: wrap;
   margin-top: auto;
   display: flex;
   align-items: center;
@@ -1031,6 +1090,8 @@ a.prism-tool-tile:hover {
 /* ---- popovers and menus */
 .prism-popover {
   position: fixed;
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
   z-index: 60;
   min-width: 220px;
   max-width: min(420px, calc(100vw - 16px));
@@ -1226,7 +1287,7 @@ a.prism-tool-tile:hover {
 }
 ::placeholder {
   color: var(--p-muted);
-  opacity: 0.85;
+  opacity: 1;
   font-weight: 400;
 }
 .prism-field-help {
@@ -1325,11 +1386,13 @@ a.prism-tool-tile:hover {
   color: var(--p-muted);
 }
 .prism-source-text {
+  min-width: 0;
   display: grid;
   gap: 3px;
   flex: 1;
 }
 .prism-source-text strong {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1407,6 +1470,13 @@ details.prism-card > summary {
 }
 
 /* ---- workbench: the tool fills the window */
+body[data-view='workbench'] .prism-shell {
+  height: 100dvh;
+  min-height: 0;
+}
+body[data-view='workbench'] .workspace {
+  min-height: 0;
+}
 body[data-view='workbench'] .prism-shell main {
   max-width: none;
   /* The shared shell pads main with !important on wide screens; the workbench is edge to edge. */
@@ -1414,8 +1484,7 @@ body[data-view='workbench'] .prism-shell main {
   display: flex;
   flex-direction: column;
   /* A flex item grows to its content unless its minimum is released: the tool scrolls inside the window. */
-  flex: 0 0 auto;
-  height: calc(100vh - 61px);
+  flex: 1;
   min-height: 0;
   overflow: hidden;
 }
@@ -1436,7 +1505,12 @@ body[data-view='workbench'] .prism-shell main {
   overflow-y: hidden;
   flex: none;
 }
+.prism-tab-number {
+  color: var(--p-muted);
+  font-variant-numeric: tabular-nums;
+}
 .prism-tab {
+  flex: none;
   display: flex;
   align-items: center;
   max-width: 300px;
@@ -1532,6 +1606,7 @@ body[data-view='workbench'] .prism-shell main {
   background: var(--p-surface);
 }
 .prism-workbench-empty {
+  overflow: auto;
   margin: 40px auto;
   width: min(560px, calc(100% - 32px));
 }
@@ -1684,7 +1759,7 @@ body[data-view='workbench'] .prism-shell main {
 /* Prism's own fields: a lighter, italic hint so an example never reads as a value. */
 .prism-dialog ::placeholder,
 .prism-field ::placeholder {
-  color: var(--p-placeholder) !important;
+  color: var(--p-muted) !important;
   font-style: italic;
   opacity: 1;
 }
@@ -1746,7 +1821,11 @@ body[data-view='workbench'] .prism-shell main {
   }
   .prism-shell .prism-nav-label,
   .prism-brand-text {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .prism-shell .brand {
     justify-content: center;
@@ -1785,7 +1864,136 @@ body[data-view='workbench'] .prism-shell main {
     justify-content: flex-start;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 700px) {
+  .prism-shell {
+    background: var(--p-page);
+    display: flex;
+    flex-direction: column;
+  }
+  .prism-shell .sidebar {
+    width: 100%;
+    padding: 5px 6px;
+  }
+  .prism-shell .brand,
+  .prism-runtime {
+    display: none;
+  }
+  .prism-shell .nav-group {
+    grid-template-columns: 1fr 1fr 1.4fr 1.4fr 1fr;
+    gap: 0;
+  }
+  .prism-shell .nav-item {
+    flex-direction: column;
+    gap: 4px;
+    min-height: 52px;
+    font-size: clamp(10px, 2.7vw, 12px);
+  }
+  .prism-shell .nav-item .prism-nav-label {
+    position: static;
+    width: auto;
+    height: auto;
+    flex: none;
+    clip-path: none;
+    overflow: visible;
+  }
+  .prism-shell .nav-item.active {
+    box-shadow: inset 0 -3px 0 #8f9cff;
+  }
+  .prism-topbar {
+    padding: 6px 12px;
+    min-height: 52px;
+    gap: 6px;
+  }
+  .prism-shell main {
+    padding: 18px 14px 28px;
+  }
+  .prism-connection-chip {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+  .prism-chip-value .prism-status {
+    display: none;
+  }
+  .prism-page {
+    gap: 20px;
+  }
+  .prism-setting {
+    grid-auto-flow: row;
+    justify-content: stretch;
+  }
+  .prism-segmented {
+    flex-wrap: wrap;
+  }
+  .prism-segmented button {
+    padding: 6px 8px;
+    flex: auto;
+  }
+  .prism-inline-form {
+    flex-wrap: wrap;
+  }
+  .prism-inline-form input {
+    flex-basis: 160px;
+  }
+  .prism-popular-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .prism-workbench-empty {
+    margin: 16px auto;
+  }
+  .prism-tool-title,
+  .prism-connection-pill,
+  .prism-tool-request select {
+    max-width: 100%;
+  }
+  .prism-tool-bar {
+    max-height: 35dvh;
+    overflow: auto;
+    flex: none;
+  }
+  .prism-dialog {
+    padding: 16px;
+  }
+  .prism-source {
+    gap: 8px;
+    padding: 12px;
+  }
+  .prism-form :is(input, textarea, select) {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .prism-connection-option-name {
+    flex-basis: 100%;
+  }
+  .prism-installed-row .prism-row-actions {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+  .prism-connection-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .prism-connection-row > .prism-status {
+    justify-self: start;
+  }
+  .prism-card,
+  .prism-empty {
+    padding: 16px;
+  }
+  .prism-connection-actions,
+  .prism-card-actions,
+  .prism-form-actions {
+    min-width: 0;
+  }
+  .prism-button:not(.prism-button-icon) {
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+    padding-block: 8px;
+  }
+  .prism-callout > span {
+    min-width: min(100%, 180px);
+  }
+
   .prism-installed-row,
   .prism-target {
     flex-wrap: wrap;
@@ -1793,6 +2001,26 @@ body[data-view='workbench'] .prism-shell main {
   .prism-kv-row {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+}
+@media (max-width: 460px) {
+  .prism-connection-chip:not([data-environment='none']) .prism-chip-label,
+  body[data-view='workbench'] .prism-chip-label {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .prism-connection-chip {
+    max-width: 100%;
+  }
+  .prism-connection-chip:not([data-environment='none']) .prism-chip-value {
+    flex-wrap: wrap;
+    gap: 2px 6px;
+  }
+  .prism-topbar {
+    flex-wrap: wrap;
+  }
+  .prism-topbar-title {
+    font-size: 14px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

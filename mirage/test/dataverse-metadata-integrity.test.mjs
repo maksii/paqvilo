@@ -152,7 +152,7 @@ test('the complete extension catalogue declares every referenced CSDL type', asy
     assert.equal((await request('/RetrieveAppsWithDelegatedAccessPermissions', { cloud: 0 })).status, 200);
     assert.equal(
       (await request('/RetrieveAppsWithDelegatedAccessPermissions(cloud=0)')).status,
-      404,
+      400,
       'an action does not acquire a function route',
     );
     const translation = await request('/solutions/Microsoft.Dynamics.CRM.ExportTranslation', {

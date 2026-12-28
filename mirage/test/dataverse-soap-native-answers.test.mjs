@@ -167,6 +167,50 @@ describe('Organization Service answers as captured', () => {
     assert.match(xml, /attribute=(?:"|&quot;)quantity/);
   });
 
+  // @test-kind compatibility: Plugin Trace Viewer sends FetchXML Builder a joined query and accepts the converted result.
+  it('converts an aliased outer join with a GUID list and an explicit default order mode', async () => {
+    const fetchXml =
+      '<fetch distinct="false" useraworderby="false" no-lock="false" top="100" mapping="logical">' +
+      '<entity name="widget"><attribute name="owninggroup"/>' +
+      '<filter type="and"><condition attribute="owninggroup" operator="in">' +
+      `<value>${OTHER}</value><value>{${WIDGET}}</value></condition></filter>` +
+      '<order attribute="owninggroup" descending="false"/>' +
+      '<link-entity name="gadget" to="widgetid" from="widgetid" link-type="outer" alias="step">' +
+      '<attribute name="name"/></link-entity></entity></fetch>';
+    const text = await execute('FetchXmlToQueryExpression', pair('FetchXml', string(fetchXml)));
+    assert.match(text, /<a:Operator>In<\/a:Operator>/);
+    assert.ok(text.includes(`<f:anyType i:type="e:guid">${OTHER}</f:anyType>`));
+    assert.ok(text.includes(`<f:anyType i:type="e:guid">${WIDGET}</f:anyType>`));
+    assert.match(text, /<a:EntityAlias>step<\/a:EntityAlias><a:JoinOperator>LeftOuter<\/a:JoinOperator>/);
+    assert.match(text, /<a:LinkFromEntityName>widget<.*<a:LinkToEntityName>gadget</);
+    assert.match(text, /<a:OrderType>Ascending</);
+    assert.match(text, /<a:TopCount>100</);
+  });
+
+  // @test-kind compatibility: original SDK clients send typed ConditionExpression.Values to QueryExpressionToFetchXml
+  it('keeps typed condition values in FetchXML converted from an SDK query', async () => {
+    const item = (type, text) => `<f:anyType i:type="${type}">${text}</f:anyType>`;
+    const condition = (column, operator, values) =>
+      `<a:ConditionExpression><a:AttributeName>${column}</a:AttributeName><a:Operator>${operator}</a:Operator>` +
+      `<a:Values>${values}</a:Values></a:ConditionExpression>`;
+    const criteria =
+      condition('name', 'Equal', item('c:string', 'Typed &amp; original #')) +
+      condition('quantity', 'In', item('c:int', 0) + item('c:int', 3)) +
+      condition('widgetid', 'Equal', item('e:guid', WIDGET)) +
+      condition('iscustomizable', 'Equal', item('c:boolean', false));
+    const query =
+      '<a:Criteria><a:Conditions>' + criteria + '</a:Conditions></a:Criteria><a:EntityName>widget</a:EntityName>';
+    const back = await execute(
+      'QueryExpressionToFetchXml',
+      pair('Query', `<b:value i:type="a:QueryExpression">${query}</b:value>`),
+    );
+    const xml = /<b:key>FetchXml<\/b:key><b:value[^>]*>(.*?)<\/b:value>/s.exec(back)[1].replaceAll('&quot;', '"');
+    assert.match(xml, /attribute="name" operator="eq" value="Typed &amp;amp; original #"/);
+    assert.match(xml, /&lt;value&gt;0&lt;\/value&gt;&lt;value&gt;3&lt;\/value&gt;/);
+    assert.ok(xml.includes(`attribute="widgetid" operator="eq" value="{${WIDGET}}"`), xml);
+    assert.match(xml, /attribute="iscustomizable" operator="eq" value="0"/);
+  });
+
   it('answers the deprecated ExecuteFetch with a resultset', async () => {
     const text = await execute(
       'ExecuteFetch',

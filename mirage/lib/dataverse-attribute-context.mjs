@@ -1,4 +1,5 @@
 import { templateDataRecord } from './error-template-data.mjs';
+import { expectedKeys } from './close-matches.mjs';
 
 const logicalName = /^[a-z][a-z0-9_]{0,127}$/;
 const guid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -13,8 +14,9 @@ export function validateDataverseAttributeErrorContexts(value, label = 'datavers
     if (typeof name !== 'string' || !logicalName.test(name)) throw new Error(`${label} has an invalid entity name`);
     const context = value[name];
     templateDataRecord(context, `${label}.${name}`);
-    if (Reflect.ownKeys(context).some((key) => !['organizationIndex', 'metadataId'].includes(key)))
-      throw new Error(`${label}.${name} has an unknown context key`);
+    const known = ['organizationIndex', 'metadataId'];
+    if (Reflect.ownKeys(context).some((key) => !known.includes(key)))
+      throw new Error(`${label}.${name} has an unknown context key${expectedKeys(known)}`);
     if (
       !Number.isInteger(context.organizationIndex) ||
       context.organizationIndex < 0 ||

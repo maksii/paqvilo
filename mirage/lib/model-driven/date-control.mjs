@@ -1,5 +1,5 @@
 import { icon } from './icons.mjs';
-import { isDateOnlyFormat } from '../date-only-format.mjs';
+import { clientDate, isCalendarDate, isDateOnlyFormat, isDayValue, storedDate } from '../date-only-format.mjs';
 
 const pad = (value) => String(value).padStart(2, '0');
 const keyOf = (date) =>
@@ -22,7 +22,7 @@ function parseDate(text) {
     ? date
     : null;
 }
-const dateText = (date) => `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+export const dateText = (date) => `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
 function parseTime(text) {
   const match = /^(\d{1,2}):(\d{2})(?:\s*([AP]M))?$/i.exec(text.trim());
   if (!match) return null;
@@ -36,12 +36,10 @@ function parseTime(text) {
 const timeText = ({ hour, minute }) => `${hour % 12 || 12}:${pad(minute)} ${hour < 12 ? 'AM' : 'PM'}`;
 let nextId = 0;
 
-function dateForValue(value, instant, wall, valid, onlyDate, independent) {
+function dateForValue(value, instant, wall, valid, calendar) {
+  if (valid && calendar && !(value instanceof Date)) return parseDate(String(value).slice(0, 10));
   if (wall) return localDate(wall.getUTCFullYear(), wall.getUTCMonth(), wall.getUTCDate());
-  if (!valid) return null;
-  if (value instanceof Date) return instant;
-  if (onlyDate || independent) return parseDate(String(value).slice(0, 10));
-  return instant;
+  return valid ? instant : null;
 }
 
 function timeForValue(value, instant, wall, valid, independent) {
@@ -111,8 +109,10 @@ function dateForCalendarKey(event, date) {
 export function renderDate(field, initialValue, context = {}) {
   const onlyDate = isDateOnlyFormat(field.format) || field.dateTimeBehavior === 'DateOnly';
   const independent = field.dateTimeBehavior === 'TimeZoneIndependent';
+  // A User Local column with a date format still stores an instant: midnight of the day in the user's time zone.
+  const calendarDate = isCalendarDate(field);
   const offset = context.formatting?.timeZoneOffsetMinutes,
-    staffTimeZone = !onlyDate && !independent && Number.isInteger(offset);
+    staffTimeZone = !calendarDate && !independent && Number.isInteger(offset);
   const element = document.createElement('div');
   element.className = `date-control${onlyDate ? '' : ' date-with-time'}`;
   const dateHost = document.createElement('div');
@@ -180,7 +180,8 @@ export function renderDate(field, initialValue, context = {}) {
     timeError = '',
     externalDateError = '',
     externalTimeError = '',
-    rendering = false;
+    rendering = false,
+    given = null;
   const nativeDateValidity = primary.setCustomValidity.bind(primary),
     nativeTimeValidity = time.setCustomValidity.bind(time);
   primary.setCustomValidity = (message) => {
@@ -212,10 +213,15 @@ export function renderDate(field, initialValue, context = {}) {
     const instant = value == null || value === '' ? null : new Date(value);
     const valid = instant && Number.isFinite(instant.getTime());
     const wall = valid && staffTimeZone ? new Date(instant.getTime() + offset * 60000) : null;
-    const date = dateForValue(value, instant, wall, valid, onlyDate, independent);
+    const day = isDayValue(value, field);
+    const date = dateForValue(value, instant, wall, valid, day || independent);
     primary.value = date ? dateText(date) : '';
     const localTime = timeForValue(value, instant, wall, valid, independent);
     time.value = localTime ? timeText(localTime) : '';
+    given =
+      valid && !day
+        ? { value: storedDate(clientDate(value, field), field), day: primary.value, clock: time.value }
+        : null;
     updateValidity();
   }
   const emit = () => {
@@ -609,8 +615,10 @@ export function renderDate(field, initialValue, context = {}) {
       const date = updateValidity();
       if (!primary.value) return null;
       if (!date) throw new Error(`Enter a valid date for ${field.label ?? field.name}.`);
-      if (onlyDate) return keyOf(date);
-      const clock = time.value ? parseTime(time.value) : { hour: 0, minute: 0 };
+      // The control shows no seconds, and a date format no time: a value nobody edited keeps them.
+      if (given?.day === primary.value && given.clock === time.value) return given.value;
+      if (onlyDate && (calendarDate || independent)) return keyOf(date);
+      const clock = time.value && !onlyDate ? parseTime(time.value) : { hour: 0, minute: 0 };
       if (!clock) throw new Error(`Enter a valid time for ${field.label ?? field.name}.`);
       if (independent) return `${keyOf(date)}T${pad(clock.hour)}:${pad(clock.minute)}:00.000Z`;
       if (staffTimeZone) {

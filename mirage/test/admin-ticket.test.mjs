@@ -185,7 +185,7 @@ test('a sign-in ticket for an inactive contact is refused with 404', async (t) =
   const { app } = await fixture(t);
   const response = await mint(app, { action: 'sign-in', contactId: 'carol' });
   assert.equal(response.status, 404, response.text);
-  assert.equal(JSON.parse(response.text).error.code, 'PERSONA_CONTACT_UNAVAILABLE');
+  assert.equal(JSON.parse(response.text).error.code, 'PersonaContactUnavailable');
 });
 
 test('a ticket with a malformed return fragment is refused with 400', async (t) => {

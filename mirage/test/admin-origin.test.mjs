@@ -45,6 +45,7 @@ const ALLOW_LIST = [
   ['POST', '/__sim/sign-in', ''],
   ['GET', '/__sim/frame-ready/frame-1', ''],
   ['POST', '/__sim/frame-ready/frame-1', '?reason=dom-ready'],
+  ['POST', '/__sim/footer-overlap', ''],
   ['GET', '/__sim/persona-picker.css', ''],
   ['GET', '/__sim/persona-picker.mjs', ''],
   ['GET', '/__sim/persona-search.mjs', ''],

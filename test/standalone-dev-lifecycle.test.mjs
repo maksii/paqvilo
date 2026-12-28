@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { developStandalone } from '../lense/standalone-mirage.mjs';
 import { startupProgress } from '../lense/startup-progress.mjs';
 
-test('standalone dev prints the administration address before it opens the page', async (t) => {
+test('standalone dev prints the administration address and what the runtime runs before it opens the page', async (t) => {
   const lines = [];
   const controller = new AbortController();
   t.mock.method(console, 'log', (line) => {
@@ -20,7 +20,11 @@ test('standalone dev prints the administration address before it opens the page'
   const run = developStandalone(
     { runtime: { kind: 'dataverse-api' }, browser: {} },
     { startup: startupProgress({ write() {} }) },
-    { url: 'http://127.0.0.1:4321', adminUrl: 'http://127.0.0.1:4322/_sim/' },
+    {
+      url: 'http://127.0.0.1:4321',
+      adminUrl: 'http://127.0.0.1:4322/_sim/',
+      runtime: { running: { profile: 'team-a', companions: { state: 'ready', services: ['worker'] } } },
+    },
     {
       open: async () => ({ context, attached: false, close: async () => {} }),
       signal: controller.signal,
@@ -30,6 +34,8 @@ test('standalone dev prints the administration address before it opens the page'
   const admin = lines.indexOf('admin       http://127.0.0.1:4322/_sim/');
   const opening = lines.findIndex((line) => line.startsWith('Opening http://127.0.0.1:4321/_sim/'));
   assert.ok(admin >= 0 && admin < opening, lines.join('\n'));
+  const running = lines.indexOf('running     profile team-a · companions ready (worker)');
+  assert.ok(running > admin && running < opening, lines.join('\n'));
 });
 
 for (const phase of ['navigation', 'application'])

@@ -6,9 +6,9 @@
 // a string list, so numeric lists compare as text.
 import { DataError } from './data-error.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
-import { standardGlobalOptionSets } from './dataverse-standard.mjs';
+import { mergedGlobalOptionSets } from './dataverse-standard.mjs';
 import { DATA_CONTRACTS, ENUM_MEMBERS, MANAGED_MEMBERS } from './dataverse-soap-contracts.mjs';
-import { NS, decodeValue, encodeValue } from './dataverse-soap-xml.mjs';
+import { NS, SOAP_VALUE_TYPES, decodeValue, encodeValue } from './dataverse-soap-xml.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { handleMetadataWrite } from './dataverse-metadata-tables.mjs';
 import { metadataWriteRoutes } from './dataverse-metadata-relationships.mjs';
@@ -238,16 +238,6 @@ const notFound = (what, key) =>
 const LOGICAL_OPERATORS = ['And', 'Or'];
 // Microsoft.Xrm.Sdk.Metadata.Query.MetadataConditionOperator: Equals 0, NotEquals 1, In 2, NotIn 3, GreaterThan 4, LessThan 5.
 const CONDITION_OPERATORS = ['Equals', 'NotEquals', 'In', 'NotIn', 'GreaterThan', 'LessThan'];
-const VALUE_TYPES = {
-  string: 'System.String',
-  int: 'System.Int32',
-  long: 'System.Int64',
-  decimal: 'System.Decimal',
-  double: 'System.Double',
-  boolean: 'System.Boolean',
-  dateTime: 'System.DateTime',
-  guid: 'System.Guid',
-};
 const SUB_QUERIES = ['AttributeQuery', 'RelationshipQuery', 'KeyQuery'];
 const isNilNode = (node) => node.attrs.some((a) => a.name === 'nil' && ['true', '1'].includes(a.value));
 const member = (node, name) => node?.children.find((c) => c.name === name && !isNilNode(c)) ?? null;
@@ -263,7 +253,7 @@ function conditionValueOf(node) {
   if (node.children.length) return { Type: 'System.String[]', Value: node.children.map((c) => c.text.trim()) };
   const decoded = decodeValue(node);
   if (!decoded || decoded.type === 'Raw') return { Type: 'System.String', Value: node.text.trim() };
-  return { Type: VALUE_TYPES[decoded.type] ?? 'System.String', Value: decoded.value };
+  return { Type: SOAP_VALUE_TYPES[decoded.type] ?? 'System.String', Value: decoded.value };
 }
 const conditionOf = (node) => ({
   PropertyName: textOfNode(member(node, 'PropertyName')),
@@ -355,6 +345,10 @@ function typedReply(name, results = []) {
   };
 }
 
+// The SolutionUniqueName parameter of a request, as the header the Web API takes for it.
+export const solutionHeaders = (s) =>
+  s.solutionUniqueName == null ? {} : { 'mscrm.solutionuniquename': s.solutionUniqueName };
+
 // The Web API route for one metadata write, called in process with the SOAP caller.
 async function metadataWriteCall(api, s, method, path, body, headers = {}) {
   const url = new URL(`/api/data/${s.version}/${path}`, s.origin);
@@ -365,7 +359,7 @@ async function metadataWriteCall(api, s, method, path, body, headers = {}) {
     version: s.version,
     route: parseDataverseRoute(url.pathname),
     prefer: parsePrefer(''),
-    headers,
+    headers: { ...solutionHeaders(s), ...headers },
     body,
     user: s.user,
     caller: s.caller,
@@ -608,7 +602,7 @@ export function metadataRequests(api) {
     schema: api.schema ?? null,
     mappings: () => api.store.state.mappings,
     virtualTables: () => api.store.virtualTables?.() ?? {},
-    globalOptionSets: () => ({ ...standardGlobalOptionSets(), ...api.store.state.dataverse?.globalOptionSets }),
+    globalOptionSets: () => mergedGlobalOptionSets(api.store.state),
     deletedChoices: () => api.store.state.dataverse?.deletedChoices ?? [],
   });
 
@@ -696,10 +690,20 @@ export function metadataRequests(api) {
       (p) => {
         // The Query is an EntityQueryExpression parameter (typed, so Raw); an absent or nil one is a full read.
         const query = p.get('Query');
-        const changes = svc.retrieveMetadataChanges(query?.type === 'Raw' && query.node ? queryOf(query.node) : null, {
+        const expression = query?.type === 'Raw' && query.node ? queryOf(query.node) : null;
+        const changes = svc.retrieveMetadataChanges(expression, {
           clientVersionStamp: textOf(p.get('ClientVersionStamp')),
           deletedMetadataFilters: scalarOf(p.get('DeletedMetadataFilters')),
         });
+        // The Web API fills unselected collections with []. In the SDK this would tell tools that the collection
+        // has already been loaded. Preserve explicitly selected empty collections and the other member defaults.
+        const properties = expression?.Properties;
+        if (properties && !properties.AllProperties) {
+          const selected = new Set(properties.PropertyNames);
+          for (const entity of changes.EntityMetadata)
+            for (const [name, value] of Object.entries(entity))
+              if (Array.isArray(value) && !selected.has(name)) delete entity[name];
+        }
         return {
           name: 'RetrieveMetadataChanges',
           responseType: 'RetrieveMetadataChangesResponse',

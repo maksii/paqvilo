@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { environmentOrigin, tokenProvider } from './connection.mjs';
+import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -55,6 +56,19 @@ const exactInteger = (_key, value, context) =>
     ? context.source
     : value;
 
+const CLIENT_OPTIONS = [
+  'environmentUrl',
+  'token',
+  'fetchImpl',
+  'allowLoopback',
+  'timeoutMs',
+  'mutationTimeoutMs',
+  'signal',
+  'sleep',
+];
+
+const REQUEST_OPTIONS = ['method', 'body', 'solution', 'prefer', 'ifMatch', 'ifNoneMatch', 'mergeLabels', 'signal'];
+
 export class DataverseClient {
   constructor(
     {
@@ -66,11 +80,13 @@ export class DataverseClient {
       mutationTimeoutMs = 180_000,
       signal,
       sleep = (ms, waitSignal) => delay(ms, undefined, { signal: waitSignal }),
+      ...unknown
     } = requiredArgument(
       'new DataverseClient({ environmentUrl, token })',
       'an options object with environmentUrl and token',
     ),
   ) {
+    assertKnownOptions('new DataverseClient(options)', unknown, CLIENT_OPTIONS);
     const url = new URL(environmentUrl);
     const testOrigin = allowLoopback && url.protocol === 'http:' && isLoopbackOrigin(url);
     this.origin = testOrigin ? url.origin : environmentOrigin(environmentUrl);
@@ -98,6 +114,7 @@ export class DataverseClient {
 
   // Only reads are retried: a throttled or unavailable mutation may already have been applied.
   async request(relative, options = {}) {
+    assertKnownOptions('client.request(relative, options)', options, REQUEST_OPTIONS);
     const method = options.method ?? 'GET',
       signal = options.signal ?? this.signal;
     for (let attempt = 0; ; attempt++) {
@@ -205,8 +222,9 @@ export class DataverseClient {
 
 export function connectedClient(
   connection = requiredArgument('connectedClient(connection)', 'a connection loaded with loadConnection'),
-  { allowLoopback = false } = {},
+  { allowLoopback = false, ...unknown } = {},
 ) {
+  assertKnownOptions('connectedClient(connection, options)', unknown, ['allowLoopback']);
   return new DataverseClient({
     environmentUrl: connection.environmentUrl,
     token: tokenProvider(connection, { allowLoopback }),

@@ -16,6 +16,8 @@ let racyStamps = 0;
  * no later stamp equals, so the entry is read again once instead of hiding a same-tick rewrite.
  */
 export const recordedStamp = (stat, value) => (racyStat(stat) ? `racy:${racyStampNamespace}:${++racyStamps}` : value);
+/** True for a stamp that proves nothing: the file was too recent when it was read. */
+export const unsettledStamp = (value) => String(value).startsWith(`racy:${racyStampNamespace}:`);
 
 const stamp = (stat) =>
   [stat.dev, stat.ino, stat.size, stat.mtimeNs ?? stat.mtimeMs, stat.ctimeNs ?? stat.ctimeMs].join(':');

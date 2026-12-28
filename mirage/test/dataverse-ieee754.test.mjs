@@ -1,3 +1,4 @@
+// @test-kind observation: live cov8-writes/1797664601445 writes.r8-ieee754-decimal-on-row (Decimal, Money and BigInt writes with a string and a number under each IEEE754Compatible form, the lenient money spelling, 29 digits and the $batch part) on an invented table
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -184,7 +185,9 @@ test('Dataverse Decimal/Money request representations follow Content-Type indepe
       headers: { 'content-type': ct },
       body: '{"big":"9223372036854775807"}',
     });
-    assert.equal(r.status, 204, 'existing Int64 string path unchanged');
+    // An Int64 string needs IEEE754Compatible as a Decimal one does (live cov8-writes/1797664601445
+    // writes.r8-ieee754-decimal-on-row.big.none.patch.string 400, .big.ct.patch.string 204).
+    assert.equal(r.status, ct === 'application/json' ? 400 : 204, 'an Int64 string follows IEEE754Compatible');
   }
   const parts = [
     {

@@ -54,3 +54,27 @@ test('a re-import gives a configured mapping the Solution navigations added sinc
     (error) => error.status === 400 && error.details?.innerCode === '0x80048d19',
   );
 });
+
+test('a Solution N:N intersect table that a data pack mapped first keeps its intersect declaration', () => {
+  const state = {
+    mappings: {
+      // A data pack's own mapping of the intersect table: not imported, not user configured.
+      x_item_tag: { entitySet: 'x_item_tagset', idColumn: 'x_item_tagid', relationships: {} },
+      x_free: { entitySet: 'x_frees', idColumn: 'x_freeid', relationships: {} },
+    },
+    tables: {},
+  };
+  const metadata = {
+    diagnostics: [],
+    mappings: {
+      x_item: { entitySet: 'x_items', idColumn: 'x_itemid', relationships: {} },
+      x_item_tag: { entitySet: 'x_item_tagset', idColumn: 'x_item_tagid', relationships: {}, intersect: true },
+      x_free: { entitySet: 'x_frees', idColumn: 'x_freeid', relationships: {} },
+    },
+  };
+  const result = applySolutionData(state, metadata);
+  const store = new DataStore({ state: result });
+  assert.equal(store.resolveMapping('x_item_tag').intersect, true);
+  assert.equal(store.resolveMapping('x_item_tag').entitySet, 'x_item_tagset');
+  assert.equal(store.resolveMapping('x_free').intersect, undefined);
+});

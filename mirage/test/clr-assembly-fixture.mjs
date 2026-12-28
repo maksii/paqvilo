@@ -1,9 +1,18 @@
 // Builds a minimal managed assembly image (DOS and PE headers, one .NET section pair, CLI header and the #~, #Strings, #GUID
 // and #Blob streams) for the reader and registration tests. It writes only the tables the reader reads (Module, TypeRef,
-// TypeDef, InterfaceImpl, NestedClass, Assembly) with 2-byte indexes, so the image is small and deterministic.
+// TypeDef, InterfaceImpl, MemberRef, CustomAttribute, NestedClass, Assembly) with 2-byte indexes, so the image is small and deterministic.
 
 const BSJB = 0x424a5342;
-const TABLE = { Module: 0, TypeRef: 1, TypeDef: 2, InterfaceImpl: 9, NestedClass: 41, Assembly: 32 };
+const TABLE = {
+  Module: 0,
+  TypeRef: 1,
+  TypeDef: 2,
+  InterfaceImpl: 9,
+  MemberRef: 10,
+  CustomAttribute: 12,
+  NestedClass: 41,
+  Assembly: 32,
+};
 
 const le = (value, width) => {
   const bytes = Buffer.alloc(width);
@@ -46,6 +55,7 @@ function blobLength(length) {
  * An assembly image. typeRefs are full names of external types. typeDefs are { full, base, interfaces, nestedIn? } where
  * full is the CLR name (a nested type is written as Outer+Inner, with nestedIn set to the outer's full name). base and the
  * interfaces name a local typeDef first, then a typeRef, so a local `Microsoft.Xrm.Sdk.IPlugin` is possible.
+ * targetFramework is the value of the TargetFrameworkAttribute that an SDK build adds; null leaves the attribute out.
  * noCli drops the CLI header; strongName sets the CLI flag; publicKey (a Buffer) is the strong-name key blob.
  */
 export function buildAssembly({
@@ -56,6 +66,7 @@ export function buildAssembly({
   strongName = publicKey !== null,
   pe32 = false,
   noCli = false,
+  targetFramework = '.NETFramework,Version=v4.6.2',
   typeRefs = [],
   typeDefs = [],
   metadataSignature = BSJB,
@@ -76,21 +87,36 @@ export function buildAssembly({
     if (ref < 0) throw new Error(`fixture: unknown type ${full}`);
     return ((ref + 1) << 2) | 1;
   };
+  // The attribute (§23.3): prolog, the framework name, no named arguments. Its constructor takes one string.
+  const frameworkRef = typeRefs.length + 1;
+  const frameworkValue =
+    targetFramework === null
+      ? null
+      : Buffer.concat([
+          Buffer.from([1, 0]),
+          blobLength(Buffer.byteLength(targetFramework)),
+          Buffer.from(targetFramework),
+          Buffer.alloc(2),
+        ]);
   // Column widths per table. A TypeRef's scope is the Module row (tag 0, row 1), which is 1 << 2.
   const widths = {
     Module: [2, 2, 2, 2, 2],
     TypeRef: [2, 2, 2],
     TypeDef: [4, 2, 2, 2, 2, 2],
     InterfaceImpl: [2, 2],
+    MemberRef: [2, 2, 2],
+    CustomAttribute: [typeDefs.length + 1 < 2 ** 11 ? 2 : 4, 2, 2], // the parent index has five tag bits
     NestedClass: [2, 2],
     Assembly: [4, 2, 2, 2, 2, 4, 2, 2, 2],
   };
   const rows = {
     Module: [[0, str(name), 1, 0, 0]],
-    TypeRef: typeRefs.map((full) => {
-      const [namespace, short] = split(full);
-      return [1 << 2, str(short), str(namespace)];
-    }),
+    TypeRef: [...typeRefs, ...(frameworkValue ? ['System.Runtime.Versioning.TargetFrameworkAttribute'] : [])].map(
+      (full) => {
+        const [namespace, short] = split(full);
+        return [1 << 2, str(short), str(namespace)];
+      },
+    ),
     TypeDef: [
       [0, str('<Module>'), str(''), 0, 1, 1],
       ...typeDefs.map((typeDef) => {
@@ -101,6 +127,8 @@ export function buildAssembly({
     InterfaceImpl: typeDefs.flatMap((typeDef, index) =>
       (typeDef.interfaces ?? []).map((iface) => [index + 2, resolve(iface)]),
     ),
+    MemberRef: frameworkValue ? [[(frameworkRef << 3) | 1, str('.ctor'), blob(Buffer.from([0x20, 1, 1, 0x0e]))]] : [],
+    CustomAttribute: frameworkValue ? [[(1 << 5) | 14, (1 << 3) | 3, blob(frameworkValue)]] : [],
     NestedClass: typeDefs
       .filter((typeDef) => typeDef.nestedIn)
       .map((typeDef) => [rowOfLocal(typeDef.full), rowOfLocal(typeDef.nestedIn)]),

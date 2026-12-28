@@ -836,11 +836,11 @@ test('a stage-20 step request under a bare PATCH has the tagged Upsert main oper
   assertTaggedUpsert(chain(create10).at(-1));
 });
 
-// @test-kind unproven: native has no capture of an SDK request from a PreValidation step inside a bare PATCH
-test('a stage-10 step request keeps its own step as parent', () => {
+// @test-kind unproven: a direct store call stands in for the bare PATCH; the parent itself is recorded 2026-12-24, two runs (plugin-request-context.test.mjs)
+test('a stage-10 step request under a bare PATCH has the Upsert main operation as parent', () => {
   const seen = nestedCreateUnder('update/10');
   const create10 = seen.find((entry) => entry.label === 'create/10' && entry.context.Depth === 2).context;
-  assert.equal(chain(create10).map(label)[1], 'Update/10/d1');
+  assert.deepEqual(chain(create10).map(label), ['Create/10/d2', 'Upsert/30/d1']);
 });
 
 // Native ownerAndState: a PATCH statecode's SetStateDynamicEntity at stage 10 and 20 runs under the Upsert/30 frame of

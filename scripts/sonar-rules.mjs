@@ -3,7 +3,7 @@
 // eslint-plugin-sonarjs recommended rules whose SonarJS scope covers it: the scope each rule declares in the package's
 // generated metadata (Main for sources, Tests for test files, All for both), as the server applies a rule only to the
 // files of its scope. Sources also get the eslint-plugin-unicorn rules, a `typeof` check for S7764, the parameter limit
-// of S107 and the typed promise and optional-chain rules that matched server findings on sources. Only findings that
+// of S107 and the typed promise, optional-chain and startsWith/endsWith rules that matched server findings on sources. Only findings that
 // exist in the current version alone are reported; the base version (the renamed-from path for a rename) is linted only
 // when the current version has findings. A finding is keyed by its rule and the trimmed text of its line, so a moved
 // line is not new.
@@ -36,6 +36,13 @@ const UNICORN_RULES = [
   'prefer-top-level-await',
   'prefer-global-this',
   'prefer-includes',
+  'prefer-array-some', // S7754
+  'prefer-code-point', // S7758
+  'no-object-as-default-parameter', // S7737
+  'prefer-class-fields', // S7757
+  'prefer-math-trunc', // S7767
+  'prefer-structured-clone', // S7784
+  'no-thenable', // S7739
 ];
 
 /** The SonarJS key (S<number>) of a sonarjs rule, from its documentation link; undefined for other plugins. */
@@ -149,7 +156,12 @@ function lintOptions(cwd, profile) {
     main: () => ({
       ...sonarjsRules('Main', false),
       ...Object.fromEntries(UNICORN_RULES.map((rule) => [`unicorn/${rule}`, 'error'])),
+      'unicorn/prefer-export-from': ['error', { checkUsedVariables: false }], // S7763
+      'unicorn/prefer-number-properties': ['error', { checkInfinity: false, checkNaN: true }], // S7773
+      // S7721 reports function declarations and expressions only: the server left every arrow function alone.
+      'unicorn/consistent-function-scoping': ['error', { checkArrowFunctions: false }],
       'max-params': ['error', 7], // S107
+      'no-lonely-if': 'error', // S6660
       // unicorn/prefer-global-this leaves `typeof window` alone; SonarQube S7764 reports it.
       // ponytail: selector is scope-blind (a local named window/self/global is reported too); a scope-aware rule if that ever happens.
       'no-restricted-syntax': [
@@ -163,7 +175,9 @@ function lintOptions(cwd, profile) {
     typed: () => ({
       ...sonarjsRules('Main', true),
       '@typescript-eslint/no-floating-promises': 'error',
+      '@typescript-eslint/await-thenable': 'error', // S4123
       '@typescript-eslint/prefer-optional-chain': 'error',
+      '@typescript-eslint/prefer-string-starts-ends-with': 'error', // S6557
     }),
   }[profile]();
   return {

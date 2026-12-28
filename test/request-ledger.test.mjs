@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { OverlaySession } from '../lense/session.mjs';
-import { interceptOrigin } from '../lense/intercept.mjs';
+import { interceptOrigin, MAX_ANSWER_BYTES } from '../lense/intercept.mjs';
 import { PortalModel } from '../lense/portal-model.mjs';
 import { Resolver } from '../lense/resolver.mjs';
 import {
@@ -166,6 +166,33 @@ test('the ledger names every request of the document and where it came from', as
   );
 });
 
+test('a page of the export that a script requests is one of the pages, not an unidentified address', async (t) => {
+  const fx = fixture(t);
+  const session = overlay(fx);
+  const page = { headers: { 'content-type': 'text/html' }, body: '<!doctype html><p>Invented page</p>' };
+  const { tab, load } = await tabOn(t, session, { [`${ORIGIN}/`]: page });
+  await load('/', { type: 'Document' });
+  // A web template page that answers JSON, asked by a script, with and without its trailing slash (the portal
+  // redirects the bare address), in another letter case.
+  await load('/about-us/?filter=1', { type: 'XHR' });
+  await load('/About-Us', { type: 'Fetch', status: 301 });
+  await load('/en-US/about-us/', { type: 'XHR' });
+  await load('/not-a-page/', { type: 'XHR' });
+  const summary = session.requestSummary(tab.page);
+  assert.deepEqual(
+    summary.items.map((entry) => [entry.url.slice(ORIGIN.length), entry.class, entry.kind ?? null]),
+    [
+      ['/', 'document', null],
+      ['/about-us/?filter=%5Bredacted%5D', 'document', 'page'],
+      ['/About-Us', 'document', 'page'],
+      ['/en-US/about-us/', 'document', 'page'],
+      ['/not-a-page/', 'unidentified', null],
+    ],
+  );
+  assert.equal(summary.counts.document, 4);
+  assert.equal(summary.counts.unidentified, 1);
+});
+
 // @test-kind security: the ledger never keeps query values, fragments, credentials, cookies or headers of a request
 test('the ledger keeps no query values, fragments, credentials or headers', async (t) => {
   const fx = fixture(t);
@@ -325,15 +352,11 @@ test('a multipart form post that navigates is sent once by the browser and its p
     method: 'POST',
     headers: { 'content-type': 'multipart/form-data; boundary=invented' },
   });
-  assert.equal(
-    b.fetched.length,
-    1,
-    'the overlay itself fetched only the first GET: the post is never sent a second time',
-  );
+  assert.equal(b.fetched.length, 0, 'the overlay itself fetched nothing: the post is never sent a second time');
   assert.deepEqual(
-    b.staged.map((entry) => entry.url),
-    [`${ORIGIN}/`],
-    'the browser sent the post itself, with its response paused',
+    b.staged.map((entry) => entry.requestId),
+    ['r1', 'r2'],
+    'the browser sent the first GET and the post itself, each once, with its response paused',
   );
   // The answer of the post is the portal's page: it is read from the paused response and handled like a GET page.
   assert.ok(['Fetch.fulfillRequest', 'Fetch.continueRequest'].includes(answer.method));
@@ -468,7 +491,8 @@ test('a web file at the URL of a page never answers the page navigation', async 
   const online = { headers: { 'content-type': 'text/html' }, body: '<!doctype html><p>About page</p>' };
   const { tab, load } = await tabOn(t, session, { [`${ORIGIN}/about-us`]: online, [`${ORIGIN}/about-us/`]: online });
   const navigation = await load('/about-us', { type: 'Document' });
-  assert.equal(body(navigation.answer).toString(), online.body);
+  // The portal's page: laid over nowhere, so its response goes on as the browser holds it.
+  assert.deepEqual(navigation.answer, { method: 'Fetch.continueRequest', requestId: navigation.id });
   const slash = await load('/about-us/', { type: 'Fetch' });
   assert.equal(slash.answer.method, 'Fetch.continueRequest');
   assert.equal(item(session.requestSummary(tab.page), '/about-us/').reason, 'page-first');
@@ -518,6 +542,25 @@ test('in front of Mirage catalogue routes answer from local files and the ledger
     ],
   );
   assert.equal(item(summary, 'bundle/bundle.js').kind, 'route');
+});
+
+test("in front of Mirage the runtime's own /__sim/ addresses are its runtime files; a live portal's are not", async (t) => {
+  const fx = fixture(t);
+  const paths = ['/__sim/events', '/__sim/frame-ready/invented-frame', '/__sim/invented-pack/endpoint.js'];
+  const mirageSession = overlay(fx, { mirage: true });
+  const mirage = await tabOn(t, mirageSession);
+  await mirage.load('/', { type: 'Document' });
+  for (const address of paths) await mirage.load(address, { type: address.endsWith('.js') ? 'Script' : 'XHR' });
+  const local = mirageSession.requestSummary(mirage.tab.page);
+  assert.deepEqual(
+    paths.map((address) => [item(local, address).class, item(local, address).platform]),
+    paths.map(() => ['platform-asset', 'mirage-runtime']),
+  );
+  const liveSession = overlay(fx);
+  const live = await tabOn(t, liveSession);
+  await live.load('/', { type: 'Document' });
+  await live.load('/__sim/events', { type: 'XHR' });
+  assert.equal(item(liveSession.requestSummary(live.tab.page), '/__sim/events').class, 'unidentified');
 });
 
 test('the panel state lists frames, blocks that differ but are not applied, page-scoped pauses and the requests', async (t) => {
@@ -647,4 +690,80 @@ test('the agent page state carries the request ledger and the panel rows it used
   assert.equal(item(state.requests, 'Logo.svg').rel, 'web-files/Site-Logo');
   assert.equal(JSON.stringify(state.requests).includes('SECRET'), false);
   assert.equal(JSON.stringify(state).includes(discovery.token), false);
+});
+
+test('a download goes on to the browser unread and is asked of the portal once', async (t) => {
+  const session = overlay(fixture(t));
+  const attachment = {
+    headers: { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="a.bin"' },
+    body: 'invented bytes',
+  };
+  const { b, tab, load } = await tabOn(t, session, {
+    [`${ORIGIN}/export`]: attachment,
+    [`${ORIGIN}/large`]: { headers: { 'content-type': 'text/html', 'content-length': String(80 * 1024 * 1024) } },
+  });
+  for (const [address, options, reason] of [
+    ['/export', {}, 'download'],
+    ['/export', { method: 'POST', headers: { 'content-type': 'multipart/form-data; boundary=invented' } }, 'download'],
+    ['/export', { frameId: 'child' }, 'download'],
+    ['/large', {}, 'too-large'],
+  ]) {
+    const { id } = await load(address, { type: 'Document', ...options });
+    assert.deepEqual(
+      b.answers(id).map((answer) => [answer.method, Boolean(answer.interceptResponse)]),
+      [
+        ['Fetch.continueRequest', true],
+        ['Fetch.continueRequest', false],
+      ],
+    );
+    const entry = session.requestSummary(tab.page)?.items.find((item) => item.url.includes(address));
+    if (!options.frameId) assert.equal(entry.reason, reason);
+  }
+  assert.equal(b.fetched.length, 0);
+});
+
+test('a page of a frame that the browser refuses to load itself is asked for once by the overlay, a tab is not', async (t) => {
+  const page = { headers: { 'content-type': 'text/html' }, body: '<!doctype html><p>Inner page</p>', blocked: true };
+  const { b, load } = await tabOn(t, overlay(fixture(t)), { [`${ORIGIN}/inner`]: page });
+  const frame = await load('/inner', { type: 'Document', frameId: 'child' });
+  assert.equal(b.fetched.length, 1);
+  assert.equal(frame.answer.method, 'Fetch.fulfillRequest');
+  assert.equal(body(frame.answer).toString(), page.body);
+  const tab = await load('/inner', { type: 'Document' });
+  assert.equal(b.fetched.length, 1);
+  assert.deepEqual(tab.answer, { method: 'Fetch.continueRequest', requestId: tab.id });
+});
+
+test('a local file too large for one answer is a fault and a ledger entry, and the portal answers every request for it', async (t) => {
+  const fx = fixture(t, {
+    'web-files/film.bin': '',
+    'web-files/film.bin.webfile.yml': `adx_name: film.bin\nadx_partialurl: film.bin\nadx_parentpageid: ${HOME_ID}\n`,
+  });
+  const resize = (size) => fs.truncateSync(fx.file('web-files/film.bin'), size);
+  const session = overlay(fx);
+  const faults = [];
+  session.on('fault', (error) => faults.push(error.message));
+  const read = t.mock.method(session.fileBodies, 'read');
+  const { tab, load } = await tabOn(t, session);
+  resize(MAX_ANSWER_BYTES + 1024 * 1024);
+  for (const options of [{}, { method: 'HEAD' }, { headers: { range: 'bytes=0-99' } }, { type: 'Document' }]) {
+    const { answer } = await load('/film.bin', { type: 'Media', ...options });
+    assert.equal(answer.method, 'Fetch.continueRequest');
+  }
+  assert.equal(read.mock.callCount(), 0, 'the file is not read');
+  assert.deepEqual(
+    faults,
+    [
+      'The local file web-files/film.bin is too large to lay over (73 MB, the limit is 72 MB); the portal answered /film.bin instead',
+    ],
+    'said once, however many parts of the file are asked for',
+  );
+  const { answer } = await load('/film.bin', { type: 'Media' });
+  assert.equal(answer.method, 'Fetch.continueRequest');
+  const entry = item(session.requestSummary(tab.page), 'film.bin');
+  assert.deepEqual([entry.class, entry.reason], ['export', 'too-large']);
+  // Within the limit it is served as before.
+  resize(1024);
+  const small = await load('/film.bin', { type: 'Media', headers: { range: 'bytes=0-99' } });
+  assert.deepEqual([small.answer.responseCode, body(small.answer).length], [206, 100]);
 });

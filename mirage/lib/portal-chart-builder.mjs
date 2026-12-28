@@ -2,14 +2,16 @@
 // the platform chart script requests for each `div.crm-chart` (hosted session F3, summary-F3.md PAGE-06b, runs a and b).
 // The answer is built from the exported system chart (Entities/<table>/Visualizations) and view (SavedQueries) and
 // the visitor's rows:
-// - FetchXml: the chart's aggregate fetch with the view's root filters added, written as the platform writes it (two-space
+// - FetchXml: the chart's aggregate fetch with the view's root filters added (the view's linked tables are not:
+//   PORTAL_CHART_VIEW_LINKS_SKIPPED), written as the platform writes it (two-space
 //   indent, CRLF, " />"); OuterQuery.Query: the chart's own fetch the same way.
 // - Query, ChartDefinition.Fetch and ChartDefinition.DataDescription: the merged fetch as the platform's query object.
 //   Mapped values are the captured ones (aggregate sum, condition eq, filter and, ascending order) and the fetch.xsd
 //   orders they come from (aggregates count, countcolumn, sum, avg, min, max; filter and, or); another operator is null
 //   (PORTAL_CHART_QUERY_MODEL_PARTIAL).
 // - Data and DataJson: the aggregate rows the visitor may read (table permissions apply). DataJson carries the captured
-//   for(;;); prefix, each measure as a two-decimal string with its number in <alias>_Value.
+//   for(;;); prefix, each measure as a two-decimal string with its number in <alias>_Value. A group of a choice, Yes/No or
+//   lookup column has its label or name as text and the stored value in <alias>_Value.
 // - AttributeMetadata and EntityMetadata: the chart's columns and table from the solution metadata;
 //   ChartDefinition.PrimaryEntityMetadata: the RetrieveEntity metadata (attributes and relationships) Mirage derives
 //   for the table.
@@ -189,15 +191,37 @@ function queryModel(fetch, { chart, partial }) {
   };
 }
 
-/** The chart's aggregate fetch with the view's root filters appended to its entity (the captured merge). */
-function mergedFetch(chartFetch, viewFetch, partial) {
+// A view filter without its conditions on a linked table (entityname), each read as true: it leaves an "and", and makes the
+// whole "or" that holds it true. Null when nothing is left. The chart then counts at least the rows of the view.
+function rootFilter(node) {
+  const children = [];
+  for (const child of elements(node)) {
+    let kept = child;
+    if (child.name === 'filter') kept = rootFilter(child);
+    else if (child.name === 'condition' && child.attrs.entityname != null) kept = null;
+    if (kept) children.push(kept);
+    else if (String(node.attrs.type ?? 'and').toLowerCase() === 'or') return null;
+  }
+  return children.length || !elements(node).length ? { ...node, children } : null;
+}
+const hasLinkCondition = (node) =>
+  elements(node).some(
+    (child) => (child.name === 'condition' && child.attrs.entityname != null) || hasLinkCondition(child),
+  );
+
+/**
+ * The chart's aggregate fetch with the view's root filters appended to its entity (the captured merge), and whether linked
+ * tables that narrow the view are left out: their merge is not captured. An outer link narrows nothing by itself.
+ */
+function mergedFetch(chartFetch, viewFetch) {
   const merged = structuredClone(chartFetch);
-  const entity = descendant(merged, 'entity');
   const viewEntity = descendant(viewFetch, 'entity');
-  entity.children.push(...structuredClone(elements(viewEntity, 'filter')));
-  // A view's linked-table conditions are not merged (not captured); the chart reads the view's root filters only.
-  if (elements(viewEntity, 'link-entity').length) partial.add('view link-entity');
-  return merged;
+  const filters = structuredClone(elements(viewEntity, 'filter'));
+  descendant(merged, 'entity').children.push(...filters.map(rootFilter).filter(Boolean));
+  const skipsLinks =
+    filters.some(hasLinkCondition) ||
+    elements(viewEntity, 'link-entity').some((link) => String(link.attrs['link-type']).toLowerCase() !== 'outer');
+  return { merged, skipsLinks };
 }
 
 const withoutODataTypes = (value) => {
@@ -259,6 +283,54 @@ const FORMATTED = '@OData.Community.Display.V1.FormattedValue';
 const rawValue = (value) =>
   value && typeof value === 'object' ? (value.value ?? value.id ?? value.Id ?? null) : value;
 
+// The column types whose groups show a text beside the stored value.
+const NAMED_TYPES = new Set(['picklist', 'state', 'status', 'lookup', 'owner', 'customer']);
+const columnType = (field) =>
+  String(field?.columnMetadata?.type ?? field?.dataverseType ?? field?.type ?? '').toLowerCase();
+// The label of a Yes/No column in a language, else its first label, else the platform's words.
+function booleanLabel(field, value, lcid) {
+  const code = value === true || Number(value) === 1 ? 1 : 0;
+  const ofCode = (options) => (options ?? []).find((option) => Number(option.value) === code);
+  return (
+    ofCode(field?.columnMetadata?.optionSet?.options)?.labels?.[lcid] ??
+    ofCode(field?.options)?.label ??
+    (code ? 'Yes' : 'No')
+  );
+}
+
+// Values named in one read of groupLabels.
+const LABEL_BATCH = 500;
+/**
+ * The text of each value of a grouped column (value -> text). A choice label or a lookup name comes from an ordinary secured
+ * read of the chart's table, so a chart shows no name that the visitor could not read there. A value without one has no entry.
+ */
+async function groupLabels(rows, { alias, name }, { table, field, fetchXml, lcid }) {
+  const values = [...new Set(rows.map((row) => rawValue(row[alias])).filter((value) => value != null))];
+  const type = columnType(field);
+  if (['bit', 'boolean'].includes(type))
+    return new Map(values.map((value) => [value, booleanLabel(field, value, lcid)]));
+  const labels = new Map();
+  if (!NAMED_TYPES.has(type) && !/^(?:statecode|statuscode)$/.test(name)) return labels;
+  const keys = new Map(values.map((value) => [canonical(value), value]));
+  const node = (tag, attrs, children = [], text = '') => ({ name: tag, attrs, children, text });
+  for (let from = 0; from < values.length; from += LABEL_BATCH) {
+    const wanted = values.slice(from, from + LABEL_BATCH).map((value) => node('value', {}, [], String(value)));
+    const query = node('fetch', { mapping: 'logical', distinct: 'true' }, [
+      node('entity', { name: table }, [
+        node('attribute', { name }),
+        node('filter', { type: 'and' }, [node('condition', { attribute: name, operator: 'in' }, wanted)]),
+      ]),
+    ]);
+    const result = await fetchXml(writeFetchXml(query, { indent: false }));
+    for (const row of result?.entities ?? result?.value ?? []) {
+      const text = row[name]?.name || row[name]?.label || row[`${name}${FORMATTED}`];
+      const value = keys.get(canonical(rawValue(row[name])));
+      if (text && value !== undefined) labels.set(value, String(text));
+    }
+  }
+  return labels;
+}
+
 /** Data (the platform's entity records) and DataJson rows of the aggregate result. */
 function chartRows(rows, { table, typeCode, columns }) {
   const data = [];
@@ -267,10 +339,10 @@ function chartRows(rows, { table, typeCode, columns }) {
     const attributes = [];
     const formatted = [];
     const entry = { RowId: `{${ZERO_ID}}`, RowType: String(typeCode) };
-    for (const { alias, name, measure } of columns) {
+    for (const { alias, name, measure, labels } of columns) {
       if (!Object.hasOwn(row, alias)) continue;
       const value = rawValue(row[alias]);
-      const label = row[`${alias}${FORMATTED}`];
+      const label = labels?.get(value) ?? row[`${alias}${FORMATTED}`];
       attributes.push({
         Key: alias,
         Value: { AttributeLogicalName: name, EntityLogicalName: table, Value: value, ExtensionData: {} },
@@ -340,7 +412,7 @@ export async function chartBuilderAnswer({
   const chartFetch = descendant(definition, 'fetch');
   const viewFetch = parseXmlDocument(view.fetchXml, { root: 'fetch' });
   const partial = new Set();
-  const merged = mergedFetch(chartFetch, viewFetch, partial);
+  const { merged, skipsLinks } = mergedFetch(chartFetch, viewFetch);
   const query = queryModel(merged, { chart: true, partial });
   const viewWithId = structuredClone(viewFetch);
   viewWithId.attrs = { ...viewWithId.attrs, savedqueryid: canonical(view.id) };
@@ -353,7 +425,12 @@ export async function chartBuilderAnswer({
     alias: node.attrs.alias ?? node.attrs.name,
     name: node.attrs.name,
     measure: node.attrs.aggregate != null,
+    // The text of a date group and of an empty group is not captured: they keep the value.
+    named: flag(node.attrs.groupby) === true && node.attrs.dategrouping == null,
   }));
+  for (const column of columns)
+    if (column.named)
+      column.labels = await groupLabels(rows, column, { table, field: fields[column.name], fetchXml, lcid });
   const code = typeCode ?? objectTypeCode(table);
   const { data, json } = chartRows(rows, { table, typeCode: code, columns });
   if (partial.size)
@@ -361,7 +438,14 @@ export async function chartBuilderAnswer({
       code: 'PORTAL_CHART_QUERY_MODEL_PARTIAL',
       severity: 'info',
       component: 'chart',
-      message: `The chart query object leaves ${[...partial].join(', ')} unmapped (null); FetchXml and the chart data are complete.`,
+      message: `The chart query object leaves ${[...partial].join(', ')} unmapped (null); FetchXml and the chart data do not depend on it.`,
+    });
+  if (skipsLinks)
+    diagnostic({
+      code: 'PORTAL_CHART_VIEW_LINKS_SKIPPED',
+      severity: 'warning',
+      component: 'chart',
+      message: `The chart '${chart.name}' does not apply the linked tables of the view '${view.name ?? view.id}', nor its conditions on them; it can count rows outside the view.`,
     });
   const tableInfo = metadata?.entities?.[table] ?? {};
   const primary = withoutODataTypes(entityMetadata?.(table) ?? null);

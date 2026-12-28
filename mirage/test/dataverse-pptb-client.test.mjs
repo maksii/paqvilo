@@ -6,6 +6,7 @@ import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { startGate, clientCredentialsToken } from '../test-sdk/harness.mjs';
+import { privilegeId } from '../lib/dataverse-security.mjs';
 
 // dataverseManager.ts makeHttpRequest: the headers of every Web API call.
 const pptbHeaders = (token, body, prefer = []) => ({
@@ -84,31 +85,34 @@ describe('Power Platform ToolBox request shapes', () => {
     const rows = await call(`privileges?$select=privilegeid,name&$filter=name eq 'prvReadWidget'`);
     assert.equal(rows.body.value[0].privilegeid, read.PrivilegeId);
 
-    // The property path, its $select and its context, and the same list in the select-less definition.
-    const path = await call(`EntityDefinitions(LogicalName='widget')/Privileges?$select=Name,PrivilegeType`);
-    assert.match(
-      path.body['@odata.context'],
-      /\$metadata#EntityDefinitions\('widget'\)\/Privileges\(Name,PrivilegeType\)$/,
-    );
-    assert.deepEqual(
-      path.body.value,
-      privileges.map(({ Name, PrivilegeType }) => ({ Name, PrivilegeType })),
-    );
+    // The property path and its context, which takes no query option (live open26 privileges.*), and the same list in the
+    // select-less definition.
+    const path = await call(`EntityDefinitions(LogicalName='widget')/Privileges`);
+    assert.match(path.body['@odata.context'], /\$metadata#EntityDefinitions\('widget'\)\/Privileges$/);
+    assert.deepEqual(path.body.value, privileges);
+    const selected = await call(`EntityDefinitions(LogicalName='widget')/Privileges?$select=Name`);
+    assert.equal(selected.status, 400);
+    assert.equal(selected.body.error.message, 'query parameters not supported on complex type.');
     assert.deepEqual((await call(`EntityDefinitions(LogicalName='widget')`)).body.Privileges, privileges);
     const listed = (await call('EntityDefinitions')).body.value.find((item) => item.LogicalName === 'widget');
     assert.deepEqual(listed.Privileges, privileges);
   });
 
-  it('refuses a keyed or deeper Privileges path, and an unknown table, as unknown resources', async () => {
-    assert.equal((await call(`EntityDefinitions(LogicalName='widget')/Privileges(1)`)).status, 404);
-    assert.equal((await call(`EntityDefinitions(LogicalName='widget')/Privileges/Name`)).status, 404);
+  it('refuses a keyed or deeper Privileges path, and an unknown table', async () => {
+    // A key after a list of values is a fault of the query syntax (live open27 path.023), and nothing but $count and
+    // $value may follow the list (live open43 below.*.Options/Label, below.*.DisplayName/LocalizedLabels/Nothing).
+    assert.equal((await call(`EntityDefinitions(LogicalName='widget')/Privileges(1)`)).status, 400);
+    const deeper = await call(`EntityDefinitions(LogicalName='widget')/Privileges/Name`);
+    assert.equal(deeper.status, 400);
+    assert.match(
+      deeper.body.error.message,
+      /^The request URI is not valid\. Since the segment 'Privileges' refers to a collection,/,
+    );
     assert.equal((await call(`EntityDefinitions(LogicalName='nosuchtable')/Privileges`)).status, 404);
   });
 
   it('keeps the organization-owned rights of a standard table', async () => {
-    const { body } = await call(
-      `EntityDefinitions(LogicalName='organization')/Privileges?$select=PrivilegeType,CanBeBasic`,
-    );
+    const { body } = await call(`EntityDefinitions(LogicalName='organization')/Privileges`);
     assert.ok(body.value.length > 0);
     assert.ok(body.value.every((item) => !['Assign', 'Share'].includes(item.PrivilegeType)));
     assert.ok(body.value.every((item) => item.CanBeBasic === false));
@@ -219,6 +223,8 @@ describe('Power Platform ToolBox metadata writes', () => {
     );
     return result;
   };
+  const levelSet = async () =>
+    `/GlobalOptionSetDefinitions(${(await ok("GlobalOptionSetDefinitions(Name='tbx_level')?$select=MetadataId")).body.MetadataId})`;
   const entityIdOf = (headers) => /\(([0-9a-f-]{36})\)$/i.exec(headers.get('odata-entityid'))[1];
 
   before(async () => {
@@ -284,7 +290,8 @@ describe('Power Platform ToolBox metadata writes', () => {
         SchemaName: 'tbx_level',
         DisplayName: label('Level'),
         RequiredLevel: { Value: 'None' },
-        'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='tbx_level')",
+        // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+        'GlobalOptionSet@odata.bind': await levelSet(),
       },
     });
   });
@@ -318,6 +325,7 @@ describe('Power Platform ToolBox metadata writes', () => {
     assert.equal(updated.body[`tbx_stage${formatted}`], 'Closed');
   });
 
+  // @test-kind observation: the recorded native ImportSolution with an empty payload names ImportJobId among the required parameters, so the import sends one
   it('writes the formatted value of choice columns that a Solution import brings, local and global', async () => {
     const publisher = await ok('publishers', {
       method: 'POST',
@@ -390,7 +398,8 @@ describe('Power Platform ToolBox metadata writes', () => {
         SchemaName: 'tbx_priority',
         DisplayName: label('Priority'),
         RequiredLevel: { Value: 'None' },
-        'GlobalOptionSet@odata.bind': "/GlobalOptionSetDefinitions(Name='tbx_level')",
+        // Bound by MetadataId, the form the service reads (live cov2-operations-defs 1797636574826 def-create-picklist-bound-to-global-choice: a Name key answers 500).
+        'GlobalOptionSet@odata.bind': await levelSet(),
       },
     });
     // The global set is a component of its own (type 9); without it the import misses a dependency.
@@ -418,6 +427,7 @@ describe('Power Platform ToolBox metadata writes', () => {
         CustomizationFile: exported.body.ExportSolutionFile,
         PublishWorkflows: false,
         OverwriteUnmanagedCustomizations: false,
+        ImportJobId: '7b7b7b7b-0000-4000-8000-000000000001',
       },
     });
     assert.equal(imported.status, 204, JSON.stringify(imported.body));
@@ -487,8 +497,8 @@ describe('Power Platform ToolBox metadata writes', () => {
     assert.equal((await call("RelationshipDefinitions(SchemaName='tbx_nosuch')", { method: 'DELETE' })).status, 404);
   });
 
-  // @test-kind unproven: assumes an N:N made through RelationshipDefinitions gets its intersect table's privileges as Mirage's model gives a Solution-defined N:N (no capture of a hosted environment), and that deleting the relationship revokes them.
-  it('lets System Administrator read through the intersect of an N:N made through the API, and revokes it on delete', async () => {
+  // @test-kind observation: online-behaviour-parity list-bh-notelinks facts and facts2 (2026-12-25): the definitions of many-to-many tables list no privilege.
+  it('lets System Administrator read through the intersect of an N:N made through the API, which has no privileges', async () => {
     await ok('RelationshipDefinitions', {
       method: 'POST',
       body: {
@@ -512,10 +522,30 @@ describe('Power Platform ToolBox metadata writes', () => {
       ['Gear'],
     );
 
-    const granted = await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')");
-    assert.ok(granted.body.value.length > 0, 'the intersect table has privileges while the relationship exists');
+    const own = async () =>
+      (await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')")).body.value.length;
+    assert.equal(await own(), 0);
+
+    // A state of an earlier release has them; they go with the relationship.
+    const { store } = gate;
+    await store.transact(() => {
+      const { privilege, roleprivileges } = store.state.tables;
+      const [row] = privilege;
+      const privilegeid = privilegeId(
+        store.state.tables.organization[0].organizationid,
+        'prvReadtbx_project_gadget',
+        store,
+      );
+      privilege.push({ ...row, privilegeid, name: 'prvReadtbx_project_gadget' });
+      roleprivileges.push({
+        ...roleprivileges[0],
+        roleprivilegeid: '99999999-0000-4000-8000-000000000001',
+        privilegeid: { id: privilegeid, logical_name: 'privilege' },
+      });
+    });
+    assert.equal(await own(), 1);
     await ok("RelationshipDefinitions(SchemaName='tbx_project_gadget')", { method: 'DELETE' });
-    const revoked = await ok("privileges?$select=name&$filter=contains(name,'tbx_project_gadget')");
-    assert.deepEqual(revoked.body.value, []);
+    assert.equal(await own(), 0);
+    assert.ok(!store.state.tables.roleprivileges.some((row) => row.roleprivilegeid.startsWith('99999999-')));
   });
 });

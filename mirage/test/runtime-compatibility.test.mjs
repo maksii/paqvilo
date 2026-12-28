@@ -1,3 +1,4 @@
+// @test-kind contract: runtime adapter selection and script order preserve the local compatibility contract.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -13,7 +14,7 @@ const COMPAT = {
   dialog: '/__sim-static/vendor/jqueryui-dialog-compat.js',
 };
 const page = (head, body = '') =>
-  `<!doctype html><html><head>${head}</head><body><a href="#" class="dropdown-toggle" data-toggle="dropdown">PMS</a>${body}</body></html>`;
+  `<!doctype html><html><head>${head}</head><body><a href="#" class="dropdown-toggle" data-toggle="dropdown">Catalogue</a>${body}</body></html>`;
 const script = (src) => `<script src="${src}"></script>`;
 const count = (html, text) => html.split(text).length - 1;
 
@@ -42,14 +43,14 @@ test('jQuery and Bootstrap core builds are recognised by file name, including ha
 test('compatibility adapters are added once after the last jQuery core include and never for a native bundle', () => {
   const dependencies = { bootstrapPlugins: true, dateTimePicker: true, jqueryUiDialog: true };
   const html = page(
-    `${script('/scripts/jquery.min.js')}${script('/rm.js')}${script('/scripts/jquery.min.js')}${script('/xrm-adx/js/jquery-ui-1.11.4.min.js')}`,
+    `${script('/scripts/jquery.min.js')}${script('/rm.js')}${script('/scripts/jquery.min.js')}${script('/js/jquery-ui-1.13.2.min.js')}`,
   );
   const output = injectRuntimeCompatibility(html, dependencies);
   // One copy of each adapter, directly after the second (last) jQuery include.
   assert.equal(count(output, COMPAT.bootstrap), 1);
   assert.equal(count(output, COMPAT.picker), 1);
   assert.ok(output.indexOf(COMPAT.bootstrap) > output.lastIndexOf('src="/scripts/jquery.min.js"'));
-  assert.ok(output.indexOf(COMPAT.bootstrap) < output.indexOf('jquery-ui-1.11.4'));
+  assert.ok(output.indexOf(COMPAT.bootstrap) < output.indexOf('jquery-ui-1.13.2'));
   // The page's own jQuery UI provides dialog; no local dialog adapter.
   assert.equal(count(output, COMPAT.dialog), 0);
   // Preparing the same document twice changes nothing.

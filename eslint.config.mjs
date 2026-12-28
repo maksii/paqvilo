@@ -62,10 +62,12 @@ const sources = [
   'site/**/*.{mjs,js}',
   'examples/project/{baseline,pack,test}/**/*.{mjs,js}',
   'examples/company-operations/**/*.{mjs,js}',
+  'examples/implicit-grant/**/*.{mjs,js}',
 ];
 const browsers = [
   'site/**/*.js',
   'lense/setup/{app,quick}.mjs',
+  'examples/implicit-grant/portal/**/*.js',
   'mirage/admin/**/*.mjs',
   'prism/{ui,pptb}/**/*.mjs',
   'mirage/lib/**/*.js',

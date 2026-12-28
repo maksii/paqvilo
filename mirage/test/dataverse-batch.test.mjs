@@ -115,16 +115,27 @@ test('rejects a missing boundary with 0x80048d19', () => {
   assert.throws(() => parseBatch('multipart/mixed', SAMPLE), check);
 });
 
-test('a JSON batch whose body is not a requests document is rejected with 0x80048d19 and the payload message', () => {
-  const check = {
-    status: 400,
-    code: 'InvalidBatch',
-    details: { innerCode: '0x80048d19' },
-    message: /^Error identified in Payload provided by the user for Entity :''/,
-  };
-  assert.throws(() => parseBatch('application/json', SAMPLE), check);
-  assert.throws(() => parseBatch('application/json', '{"requests":"WhoAmI"}'), check);
-  assert.throws(() => parseBatch('application/json', '{"requests":[{"method":"GET"}]}'), check);
+// @test-kind observation: recorded native POST $batch of a multipart body sent as application/json answers 400 0x80060888 "Invalid JSON. The value '--' is not a valid number."; requests that is no array and an item without its URL are refused as the reader reads them (live cov2-writes/1797636111104 writes.json-batch-requests-not-array.string and writes.json-batch-item-without-method.no-url)
+test('a JSON batch whose body is not a requests document is rejected with the reader message', () => {
+  const check = (message) => ({ status: 400, code: 'InvalidBatch', details: { innerCode: '0x80060888' }, message });
+  assert.throws(
+    () => parseBatch('application/json', SAMPLE),
+    (error) =>
+      error.status === 400 &&
+      error.code === 'InvalidBatch' &&
+      error.details.innerCode === '0x80060888' &&
+      error.message === "Invalid JSON. The value '--' is not a valid number.",
+  );
+  assert.throws(
+    () => parseBatch('application/json', '{"requests":"WhoAmI"}'),
+    check(
+      "An unexpected 'PrimitiveValue' node was found when reading from the JSON reader. A 'StartArray' node was expected.",
+    ),
+  );
+  assert.throws(
+    () => parseBatch('application/json', '{"requests":[{"method":"GET"}]}'),
+    check('Request property [URL] is required but is missing.'),
+  );
 });
 
 // JSON batch: {"requests":[...]} runs through the same dispatch as multipart; the answer keeps the multipart form.
@@ -148,35 +159,63 @@ test('a JSON batch runs its item through dispatch and answers in the multipart f
   assert.equal(count(res.body, /Content-ID/g), 0);
 });
 
-test('a JSON batch orders by dependsOn, resolves $id references and runs an atomicityGroup as one changeset', async () => {
+const jsonHeaders = { 'Content-Type': 'application/json' };
+
+// @test-kind observation: 2026-12-15 Dataverse v9.2 JSON grouped POST and bind, reversed group dependency and Content-ID echoes.
+test('a JSON batch requires earlier dependencies, resolves $id references and runs an atomicityGroup as one changeset', async () => {
   const { dispatch, calls } = fakeDispatch();
-  const body = jsonBatch([
+  const requests = [
     {
       id: 'child',
       method: 'POST',
+      headers: jsonHeaders,
       url: `${ODATA}/widgets`,
       body: { name: 'B', 'parent@odata.bind': '$root' },
       atomicityGroup: 'g',
       dependsOn: ['root'],
     },
-    { id: 'root', method: 'POST', url: `${ODATA}/widgets`, body: { name: 'A' }, atomicityGroup: 'g' },
-  ]);
+    {
+      id: 'root',
+      method: 'POST',
+      url: `${ODATA}/widgets`,
+      headers: jsonHeaders,
+      body: { name: 'A' },
+      atomicityGroup: 'g',
+    },
+  ];
+  assert.throws(() => parseBatch('application/json', jsonBatch(requests)), {
+    status: 400,
+    details: { innerCode: '0x80060888' },
+    message: /Forward reference is not allowed/,
+  });
+  const body = jsonBatch(requests.toReversed());
   const res = await run(parseBatch('application/json', body), dispatch);
   assert.equal(res.status, 200);
   assert.deepEqual(
     calls.map((c) => (c.body.includes('"name":"A"') ? 'root' : 'child')),
     ['root', 'child'],
   );
-  assert.match(calls[1].body, new RegExp(`"parent@odata.bind":"${ODATA}/widgets\\(`));
+  assert.match(calls[1].body, new RegExp(`"parent@odata.bind":"${ORIGIN}${ODATA}/widgets\\(`));
   assert.equal(count(res.body, /^HTTP\/1\.1 204/gm), 2);
   assert.equal(count(res.body, /boundary=changesetresponse_/g), 1);
+  assert.deepEqual(
+    [...res.body.matchAll(/Content-ID: (\w+)/g)].map((m) => m[1]),
+    ['root', 'child'],
+  );
 });
 
 test('a failing item of a JSON atomicityGroup rolls the group back and the batch answers that status', async () => {
   const { dispatch, calls } = fakeDispatch();
   const body = jsonBatch([
-    { id: 'a', method: 'POST', url: `${ODATA}/widgets`, body: { name: 'A' }, atomicityGroup: 'g' },
-    { id: 'b', method: 'POST', url: `${ODATA}/fail`, body: { name: 'B' }, atomicityGroup: 'g' },
+    {
+      id: 'a',
+      method: 'POST',
+      url: `${ODATA}/widgets`,
+      headers: jsonHeaders,
+      body: { name: 'A' },
+      atomicityGroup: 'g',
+    },
+    { id: 'b', method: 'POST', url: `${ODATA}/fail`, headers: jsonHeaders, body: { name: 'B' }, atomicityGroup: 'g' },
   ]);
   const res = await run(parseBatch('application/json', body), dispatch);
   assert.equal(res.status, 400);
@@ -184,7 +223,7 @@ test('a failing item of a JSON atomicityGroup rolls the group back and the batch
   assert.equal(calls.length, 2);
 });
 
-test('JSON batch dependencies are checked: unknown ids, cycles and a GET in a group answer 400 InvalidBatch', () => {
+test('JSON batch dependencies reject unknown ids and cycles', () => {
   const check = { status: 400, code: 'InvalidBatch' };
   assert.throws(
     () => parseBatch('application/json', jsonBatch([{ id: 'a', method: 'GET', url: 'WhoAmI', dependsOn: ['zz'] }])),
@@ -201,23 +240,51 @@ test('JSON batch dependencies are checked: unknown ids, cycles and a GET in a gr
       ),
     check,
   );
-  assert.throws(
-    () => parseBatch('application/json', jsonBatch([{ id: 'a', method: 'GET', url: 'WhoAmI', atomicityGroup: 'g' }])),
-    { ...check, message: 'GET requests are not allowed inside change sets.' },
+});
+
+// @test-kind observation: 2026-12-15 Dataverse v9.2 grouped GET with and without headers and POST without headers.
+test('JSON groups accept reads with headers and reject missing header objects before dispatch', async () => {
+  const item = { id: 'a', method: 'GET', url: 'WhoAmI', atomicityGroup: 'g' };
+  for (const method of ['GET', 'POST', 'DELETE'])
+    assert.throws(() => parseBatch('application/json', jsonBatch([{ ...item, method }])), {
+      status: 500,
+      details: { innerCode: '0x0' },
+      message: 'Object reference not set to an instance of an object.',
+    });
+  const parsed = parseBatch(
+    'application/json',
+    jsonBatch([
+      { ...item, headers: jsonHeaders },
+      { id: 'b', method: 'GET', url: 'WhoAmI', dependsOn: ['g'] },
+    ]),
   );
+  const { dispatch, calls } = fakeDispatch();
+  const res = await run(parsed, dispatch);
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, 2);
+  assert.match(res.body, /Content-ID: a\r\n\r\nHTTP\/1.1 200/);
+});
+
+// @test-kind security: JSON and multipart ids echoed in MIME headers cannot inject an additional header.
+test('change set content IDs must fit on one line', () => {
+  const item = { id: '1\r\nX-Extra: one', headers: jsonHeaders, method: 'POST', url: 'widgets', atomicityGroup: 'g' };
+  assert.throws(() => parseBatch('application/json', jsonBatch([item])), { status: 400 });
+  const cs = changeset('cs', [{ cid: '1\rX-Extra: one', request: httpReq('POST', '/api/data/v9.2/widgets', '{}') }]);
+  assert.throws(() => parseBatch(ct, batchOf([cs])), { status: 400 });
 });
 
 test('JSON dependency ordering preserves whole transactions and rejects separated or cyclic groups before dispatch', () => {
   const item = (id, group, dependsOn = []) => ({
     id,
     atomicityGroup: group,
+    headers: jsonHeaders,
     dependsOn,
     method: 'PATCH',
     url: `${ODATA}/widgets`,
   });
   const parsed = parseBatch(
     'application/json',
-    jsonBatch([item('a', 'g'), item('b', 'g', ['external']), item('external')]),
+    jsonBatch([item('external'), item('a', 'g'), item('b', 'g', ['external'])]),
   );
   assert.equal(parsed.parts.length, 2);
   assert.equal(parsed.parts[0].refId, 'external');
@@ -226,6 +293,7 @@ test('JSON dependency ordering preserves whole transactions and rejects separate
     ['a', 'b'],
   );
   for (const requests of [
+    [item('a', 'g'), item('b', 'g', ['external']), item('external')],
     [item('a', 'g'), item('external'), item('b', 'g')],
     [item('a', 'g'), item('b', 'g', ['external']), item('external', undefined, ['a'])],
     [item('a', 'g', ['b']), item('b', 'g', ['a'])],
@@ -242,16 +310,18 @@ test('parts for an unmatched boundary are skipped and the batch answers 200 with
   assert.equal(calls.length, 0);
 });
 
-test('an inner URL over 65,536 characters answers 400 0x80060888 for that part and runs nothing', async () => {
+// @test-kind observation: live cov3-cross 1797639350802 batch-part-url-over-64k, .control, batch-part-url-absolute-boundary and .path-only refuse the whole batch for part URLs of 65,530 characters and more; 52,825 is served; cov7-cross 1797658470274 cross.batch-part-url-resolved-limit-edge.path.65483 refuses one of 65,520 once resolved
+test('an inner URL of 0xFFF0 characters or more refuses the whole batch with 400 0x80060888 and runs nothing', async () => {
   const { dispatch, calls } = fakeDispatch();
   const prefix = '/api/data/v9.2/widgets?$filter=';
-  const exact = prefix + 'a'.repeat(65536 - prefix.length);
-  const tooLong = prefix + 'a'.repeat(65537 - prefix.length);
-  assert.equal(exact.length, 65536);
-  const res = await run(parseBatch(ct, batchOf([part(B, undefined, httpReq('GET', tooLong))])), dispatch);
-  assert.equal(res.status, 400);
-  assert.match(res.body, /0x80060888/);
-  assert.match(res.body, /Invalid URI: The Uri string is too long\./);
+  const exact = prefix + 'a'.repeat(0xfff0 - 1 - prefix.length);
+  const tooLong = prefix + 'a'.repeat(0xfff0 - prefix.length);
+  assert.equal(tooLong.length, 65520);
+  assert.throws(() => parseBatch(ct, batchOf([part(B, undefined, httpReq('GET', tooLong))])), {
+    status: 400,
+    message: 'Invalid URI: The Uri string is too long.',
+    details: { innerCode: '0x80060888', contentType: 'application/json; odata.metadata=minimal; odata.streaming=true' },
+  });
   assert.equal(calls.length, 0);
   const ok = await run(parseBatch(ct, batchOf([part(B, undefined, httpReq('GET', exact))])), dispatch);
   assert.equal(ok.status, 200);
@@ -311,7 +381,7 @@ test('a foreign-boundary part inside a change set is not executed and the change
     `--${B}`,
     'Content-Type: multipart/mixed; boundary=changeset_f',
     '',
-    part('changeset_f', undefined, httpReq('POST', '/api/data/v9.2/widgets', '{"name":"A"}')),
+    part('changeset_f', '1', httpReq('POST', '/api/data/v9.2/widgets', '{"name":"A"}')),
     foreign,
     '--changeset_f--',
   ].join(CRLF);
@@ -336,13 +406,63 @@ test('a change set boundary that starts with the batch boundary is a separate de
   assert.equal(calls.length, 1);
 });
 
-test('rejects LF-only framing as an unreadable stream', () => {
-  assert.throws(() => parseBatch(ct, SAMPLE.replace(/\r\n/g, '\n')), {
-    status: 400,
-    message: 'Stream was not readable.',
-  });
+// @test-kind observation: 2026-12-14 native Dataverse v9.2 batch probe, two GETs returned 200 for LF, CRLF, mixed and raw spaces
+test('batch delimiters accept mixed line breaks and raw spaces in relative and absolute request targets', async () => {
+  const urls = [
+    `${ODATA}/widgets?$filter=name ne null&$orderby=name desc`,
+    `${ORIGIN}${ODATA}/widgets?$expand=tags($filter=name eq 'Blue Green')`,
+  ];
+  const body = batchOf(urls.map((url) => part(B, undefined, httpReq('GET', url)))).trimEnd();
+  const mixed = body.replaceAll(`--${B}${CRLF}`, `--${B}\n`);
+  for (const raw of [body, body.replaceAll(CRLF, '\n'), mixed]) {
+    const { dispatch, calls } = fakeDispatch();
+    const res = await run(parseBatch(ct, raw), dispatch);
+    assert.equal(res.status, 200);
+    assert.equal(count(res.body, /^HTTP\/1\.1 200 OK/gm), 2);
+    assert.deepEqual(
+      calls.map((req) => req.url),
+      urls.map((url) => new URL(url, ORIGIN).href),
+    );
+  }
 });
 
+// Dataverse v9.2 answered every multipart batch it refused as a whole with the streaming media type (2026-12-15 batch captures);
+// a refused JSON batch had the plain one.
+const REFUSED_MULTIPART = {
+  innerCode: '0x80060888',
+  contentType: 'application/json; odata.metadata=minimal; odata.streaming=true',
+};
+
+// @test-kind observation: 2026-12-14 native Dataverse v9.2 batch probe returned 400 0x80060888 before dispatch for both malformed lines
+test('a missing HTTP version or unsupported method rejects the batch', () => {
+  for (const line of ['GET /widgets', 'GET /widgets?$filter=name ne null', 'BOGUS /widgets HTTP/1.1']) {
+    assert.throws(() => parseBatch(ct, batchOf([part(B, undefined, line)])), {
+      status: 400,
+      details: REFUSED_MULTIPART,
+    });
+  }
+});
+
+// @test-kind observation: live cov-writes writes.batch-no-closing-delimiter answered 200 and ran the last part of a batch without its closing delimiter; live cov6-cross cross.batch-boundary-mismatch.opening-only answered 200 for a body that ends after its opening delimiter
+test('an absent closing delimiter ends the last part at the end of the body for both line endings', () => {
+  for (const newline of [CRLF, '\n']) {
+    const { parts } = parseBatch(ct, SAMPLE.split(`--${B}--`)[0].replaceAll(CRLF, newline));
+    assert.deepEqual(
+      parts.map((part) => [part.method, part.url, part.body]),
+      [
+        ['POST', '/api/data/v9.2/tasks', parseBatch(ct, SAMPLE).parts[0].body],
+        [
+          'GET',
+          '/api/data/v9.2/accounts(00000000-0000-0000-0000-000000000001)/Account_Tasks?$select=subject',
+          undefined,
+        ],
+      ],
+    );
+  }
+  assert.deepEqual(parseBatch(ct, `--${B}${CRLF}`).parts, []);
+});
+
+// @test-kind observation: live cov-writes writes.batch-nested-changeset answered 400 0x80060888 with this text
 test('rejects nested change sets', () => {
   const nested = [
     `--${B}`,
@@ -360,16 +480,69 @@ test('rejects nested change sets', () => {
   ].join(CRLF);
   assert.throws(() => parseBatch(ct, batchOf([nested])), {
     status: 400,
-    message: 'Nested change sets are not allowed.',
+    message: 'Nested change sets in a batch payload are not supported.',
+    details: { innerCode: '0x80060888', contentType: 'application/json; odata.metadata=minimal; odata.streaming=true' },
   });
 });
 
+// @test-kind observation: 2026-12-15 Dataverse v9.2 multipart parser rejected GET with and without an operation Content-ID.
 test('rejects GET inside a change set', () => {
   const cs = changeset('cs1', [{ cid: '1', request: httpReq('GET', '/api/data/v9.2/widgets') }]);
   assert.throws(() => parseBatch(ct, batchOf([cs])), {
     status: 400,
-    message: 'GET requests are not allowed inside change sets.',
+    message: /An invalid HTTP method 'GET' was detected for a request in a change set/,
+    details: REFUSED_MULTIPART,
   });
+});
+
+// @test-kind observation: 2026-12-15 Dataverse v9.2 batch writes failed before dispatch on missing, duplicate or forward URL ids.
+test('multipart change sets require unique ids and references to earlier requests in the same set', () => {
+  const item = { cid: '1', request: httpReq('POST', '/api/data/v9.2/widgets', '{}') };
+  for (const [parts, message] of [
+    [[{ request: item.request }], /header with name 'Content-ID'/],
+    [[item, item], /content ID '1' was found more than once/],
+    [[{ cid: '2', request: httpReq('DELETE', '$1') }, item], /effective depends-on-Ids \[\]/],
+    [[item, { cid: '2', request: httpReq('DELETE', '$42') }], /effective depends-on-Ids \[1\]/],
+  ]) {
+    assert.throws(() => parseBatch(ct, batchOf([changeset('cs', parts)])), {
+      status: 400,
+      details: REFUSED_MULTIPART,
+      message,
+    });
+  }
+  assert.equal(parseBatch(ct, batchOf([changeset('a', [item]), changeset('b', [item])])).parts.length, 2);
+});
+
+// @test-kind observation: 2026-12-15 Dataverse v9.2 rejected PATCH $1?$select=name before any writes in JSON and multipart batches.
+test('a query attached directly to $1 is part of the dependency id during batch validation', () => {
+  const common = { atomicityGroup: 'g', headers: jsonHeaders };
+  const json = (url) =>
+    parseBatch(
+      'application/json',
+      jsonBatch([
+        { ...common, id: '1', method: 'POST', url: 'widgets', body: { name: 'A' } },
+        { ...common, id: '2', method: 'PATCH', url, dependsOn: ['1'], body: { name: 'B' } },
+      ]),
+    );
+  const multipart = (url) =>
+    parseBatch(
+      ct,
+      batchOf([
+        changeset('cs', [
+          { cid: '1', request: httpReq('POST', '/api/data/v9.2/widgets', '{"name":"A"}') },
+          { cid: '2', request: httpReq('PATCH', url, '{"name":"B"}') },
+        ]),
+      ]),
+    );
+  for (const parse of [multipart, json]) {
+    assert.doesNotThrow(() => parse('$1'));
+    assert.throws(() => parse('$1?$select=name'), {
+      status: 400,
+      details: parse === multipart ? REFUSED_MULTIPART : { innerCode: '0x80060888' },
+      message:
+        'Request Id reference [1?$select=name] in Uri [$1?$select=name] is not found in effective depends-on-Ids [1] of the request.',
+    });
+  }
 });
 
 test('rejects more than 1000 requests and accepts exactly 1000', () => {
@@ -377,6 +550,56 @@ test('rejects more than 1000 requests and accepts exactly 1000', () => {
   const sections = (n) => batchOf(Array.from({ length: n }, () => one));
   assert.equal(parseBatch(ct, sections(1000)).parts.length, 1000);
   assert.throws(() => parseBatch(ct, sections(1001)), { status: 400, code: 'InvalidBatch' });
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-batch-operations-over-1000-across-changesets (.cs1000-plus-1,
+// .control-1000) counts operations across change sets and refuses the batch as the reader does
+test('more than 1000 operations across change sets are refused with the reader text, 1000 are read', () => {
+  const item = (i) => ({ cid: String(i), request: httpReq('POST', '/api/data/v9.2/widgets', '{}') });
+  const sets = (...sizes) =>
+    batchOf(
+      sizes.map((size, n) =>
+        changeset(
+          `cs${n}`,
+          Array.from({ length: size }, (_, i) => item(i + 1)),
+        ),
+      ),
+    );
+  assert.equal(parseBatch(ct, sets(500, 500)).parts.length, 2);
+  for (const body of [sets(501, 501), sets(1000, 1)])
+    assert.throws(() => parseBatch(ct, body), {
+      status: 400,
+      details: {
+        innerCode: '0x80060888',
+        contentType: 'application/json; odata.metadata=minimal; odata.streaming=true',
+      },
+      message:
+        "The current batch message contains too many parts. Only batch messages with a maximum number of '1000' query operations, including changeset operations, are allowed.",
+    });
+});
+
+// @test-kind observation: live cov5-writes/1797648510646 writes.r5-json-batch-method-not-string (.url-object) reads a method or
+// URL that is no string as the JSON reader does
+test('a JSON batch item method or url that is no string is refused by the reader', () => {
+  const item = (fields) => ({ id: '1', headers: jsonHeaders, method: 'GET', url: 'widgets', ...fields });
+  assert.throws(() => parseBatch('application/json', jsonBatch([item({ method: 1 })])), {
+    status: 400,
+    details: { innerCode: '0x80060888' },
+    message: "Cannot read the value '1' as a quoted JSON string value.",
+  });
+  assert.throws(() => parseBatch('application/json', jsonBatch([item({ url: { path: 'widgets' } })])), {
+    status: 400,
+    details: { innerCode: '0x80060888' },
+    message:
+      "An unexpected 'StartObject' node was found when reading from the JSON reader. A 'PrimitiveValue' node was expected.",
+  });
+});
+
+// @test-kind security: a bare line feed in a change set member id would be written into the answer's Content-ID header; live
+// cov5-writes/1797648510646 writes.r5-json-batch-method-not-string.group-id-newline echoes it, Mirage refuses it on purpose
+test('a line feed in a JSON change set member id is refused although the live service echoes it', () => {
+  const item = { id: '1\n2', headers: jsonHeaders, method: 'POST', url: 'widgets', atomicityGroup: 'g' };
+  assert.throws(() => parseBatch('application/json', jsonBatch([item])), { status: 400 });
 });
 
 test('single POST response uses batchresponse framing with 204, OData-EntityId and Location', async () => {
@@ -396,6 +619,10 @@ test('single POST response uses batchresponse framing with 204, OData-EntityId a
   );
   assert.match(res.body, /OData-EntityId: http:\/\/127\.0\.0\.1:8080\/api\/data\/v9\.2\/widgets\([0-9a-f-]{36}\)/);
   assert.match(res.body, /Location: http:\/\/127\.0\.0\.1:8080\/api\/data\/v9\.2\/widgets\(/);
+  assert.match(
+    res.body,
+    /204 No Content\r\nOData-Version: 4\.0\r\nLocation: ([^\r]+)\r\nOData-EntityId: \1\r\nX-Content-Type-Options: nosniff\r\n\r\n/,
+  );
   assert.ok(res.body.endsWith(`--${id}--${CRLF}`));
   assert.equal(res.body.replace(/\r\n/g, '').includes('\n'), false);
 });
@@ -409,6 +636,7 @@ test('changeset response nests a changesetresponse part that echoes Content-ID',
   const res = await run(parseBatch(ct, batchOf([cs])), dispatch);
   assert.equal(res.status, 200);
   assert.match(res.body, /Content-Type: multipart\/mixed; boundary=changesetresponse_/);
+  assert.match(res.body, /--changesetresponse_[\da-f-]+--\r\n--batchresponse_[\da-f-]+--\r\n$/);
   assert.equal(count(res.body, /Content-ID: 1\r\n/g), 1);
   assert.equal(count(res.body, /Content-ID: 2\r\n/g), 1);
   assert.equal(count(res.body, /HTTP\/1\.1 204 No Content/g), 2);
@@ -437,10 +665,11 @@ test('$1 references resolve in an @odata.bind body value and in a URL', async ()
   ]);
   const res = await run(parseBatch(ct, batchOf([cs])), dispatch);
   assert.equal(res.status, 200);
-  assert.equal(calls[1].body, `{"widgetid@odata.bind": "/api/data/v9.2/widgets(${created[0]})"}`);
+  assert.equal(calls[1].body, `{"widgetid@odata.bind": "${ORIGIN}/api/data/v9.2/widgets(${created[0]})"}`);
   assert.equal(calls[2].url, `${ORIGIN}/api/data/v9.2/widgets(${created[0]})`);
 });
 
+// @test-kind observation: 2026-12-15 Dataverse v9.2 forward and unknown bind references failed in the part with 0x80060888.
 test('forward reference returns 400 with the batch-context message', async () => {
   const { dispatch, calls } = fakeDispatch();
   const cs = changeset('changeset_3', [
@@ -449,8 +678,24 @@ test('forward reference returns 400 with the batch-context message', async () =>
   ]);
   const res = await run(parseBatch(ct, batchOf([cs])), dispatch);
   assert.equal(res.status, 400);
-  assert.match(res.body, /Content-ID Reference: '\$2' does not exist in the batch context\./);
+  assert.match(
+    res.body,
+    /"code":"0x80060888","message":"Content-ID Reference: '\$2' does not exist in the batch context"/,
+  );
+  assert.match(res.body, /Content-ID: 1\r\n\r\nHTTP\/1\.1 400/);
   assert.equal(calls.length, 0);
+});
+
+// @test-kind observation: 2026-12-15 Dataverse v9.2 representation writes did not publish a reference for the following PATCH.
+test('a preceding request without an entity id leaves a URL reference as an unresolved route', async () => {
+  const cs = changeset('cs', [
+    { cid: '1', request: httpReq('POST', '/api/data/v9.2/widgets', '{}') },
+    { cid: '2', request: httpReq('PATCH', '$1', '{}') },
+  ]);
+  const res = await run(parseBatch(ct, batchOf([cs])), async () => ({ status: 201, body: {} }));
+  assert.equal(res.status, 404);
+  assert.match(res.body, /Resource not found for the segment '\$1'\./);
+  assert.doesNotMatch(res.body, /REQ_ID/);
 });
 
 test('without continue-on-error the batch stops at the failing part and keeps the parts that ran, with REQ_ID', async () => {
@@ -477,6 +722,8 @@ test('without continue-on-error the batch stops at the failing part and keeps th
 test('a part carries its own headers: no service envelope, and no REQ_ID or nosniff on a route failure', async () => {
   const envelope = {
     'x-ms-service-request-id': 'r1',
+    'x-ms-chunk-size': '4194304',
+    'Access-Control-Expose-Headers': 'x-ms-chunk-size',
     'x-ms-dop-hint': '4',
     Allow: 'OPTIONS,GET,HEAD,POST',
     expires: '-1',
@@ -500,16 +747,30 @@ test('a part carries its own headers: no service envelope, and no REQ_ID or nosn
     ]),
   );
   const res = await run(parsed, dispatch, { continueOnError: true });
-  for (const name of ['x-ms-service-request-id', 'x-ms-dop-hint', 'Allow:', 'expires:', 'Strict-Transport-Security'])
+  for (const name of [
+    'x-ms-service-request-id',
+    'x-ms-chunk-size',
+    'Access-Control-Expose-Headers',
+    'x-ms-dop-hint',
+    'Allow:',
+    'expires:',
+    'Strict-Transport-Security',
+  ])
     assert.equal(res.body.includes(name), false, name);
   // The success part: nosniff, the no-cache pair for an ETag, and the multipart JSON type (no streaming parameter).
-  assert.match(res.body, /X-Content-Type-Options: nosniff\r\nCache-Control: no-cache\r\nPragma: no-cache\r\n/);
+  assert.match(
+    res.body,
+    /ETag: W\/"7"\r\nCache-Control: no-cache\r\nPragma: no-cache\r\nX-Content-Type-Options: nosniff\r\nContent-Type: application\/json; odata\.metadata=minimal\r\nOData-Version: 4\.0\r\n/,
+  );
   assert.match(res.body, /Content-Type: application\/json; odata\.metadata=minimal\r\n/);
-  assert.equal(res.body.includes('odata.streaming'), false);
-  // The route failure carries no REQ_ID and no nosniff (native batch.continue-on-error).
   const routePart = res.body.slice(res.body.indexOf('HTTP/1.1 404'));
+  assert.equal(res.body.slice(0, res.body.indexOf('HTTP/1.1 404')).includes('odata.streaming'), false);
+  // The route failure of a part without headers answers streaming JSON (live cov5-cross
+  // cross.batch-total-over-1000-within-part-limits.control).
+  assert.match(routePart, /Content-Type: application\/json; odata\.metadata=minimal; odata\.streaming=true\r\n/);
+  // The route failure carries no REQ_ID and no nosniff (native batch.continue-on-error).
   assert.equal(routePart.includes('REQ_ID'), false);
-  assert.equal(routePart.includes('x-content-type-options'), false);
+  assert.doesNotMatch(routePart, /x-content-type-options/i);
   assert.equal(routePart.includes('Cache-Control'), false);
 });
 

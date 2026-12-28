@@ -13,6 +13,7 @@
 import { LiquidDrop, LIQUID_PROPERTIES } from './liquid-engine.mjs';
 import { NetDecimal, decimalDivide, decimalMultiply, parseNetDate } from './liquid-dotnet.mjs';
 import { systemClock } from './runtime-clock.mjs';
+import { portalRecordsOfKind } from './portal-records.mjs';
 import { setRecordSources } from './render-provenance.mjs';
 
 const GUID_KEY = /^\{?[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}\}?$/i;
@@ -100,11 +101,10 @@ class KeyedDrop extends LiquidDrop {
 /** Build the `polls` object for a render (now is the render's UTC time). */
 export function createPollsDrop(portal, { now = new Date(systemClock.now()), recordSource = null } = {}) {
   const entityDrop = recordDrops(recordSource);
-  const records = portal.records ?? [];
   const website = guidOf(portal.website?.id);
-  const polls = records.filter((record) => record.kind === 'poll');
-  const placements = records.filter((record) => record.kind === 'pollplacement');
-  const options = records.filter((record) => record.kind === 'polloption');
+  const polls = portalRecordsOfKind(portal, 'poll');
+  const placements = portalRecordsOfKind(portal, 'pollplacement');
+  const options = portalRecordsOfKind(portal, 'polloption');
   const time = now instanceof Date ? now.getTime() : Date.parse(now);
   const inWindow = (record) => {
     const release = dateOf(fieldOf(record, 'releasedate'), time)?.getTime() ?? time;
@@ -173,10 +173,9 @@ export function createAdsDrop(
   { now = new Date(systemClock.now()), previewUnpublished = false, recordSource = null } = {},
 ) {
   const entityDrop = recordDrops(recordSource);
-  const records = portal.records ?? [];
   const website = guidOf(portal.website?.id);
-  const ads = records.filter((record) => record.kind === 'ad');
-  const placements = records.filter((record) => record.kind === 'adplacement');
+  const ads = portalRecordsOfKind(portal, 'ad');
+  const placements = portalRecordsOfKind(portal, 'adplacement');
   const states = new Map((portal.publishingStates ?? []).map((state) => [guidOf(state.id), state]));
   const time = now instanceof Date ? now.getTime() : Date.parse(now);
   // PublishingStateAccessProvider: records in a hidden state need preview permission.

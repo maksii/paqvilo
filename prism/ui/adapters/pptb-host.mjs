@@ -43,6 +43,12 @@ const WORKER_METHODS = new Set([
   'refract/sessions/file',
   'refract/legacy/launch',
 ]);
+const SESSION_ACTIONS = new Set(
+  ['event', 'message', 'fetch', 'answer', 'clipboardWrite', 'load'].map((name) => `refract/sessions/${name}`),
+);
+const changed = (message = 'The selected PPTB connection changed. Reload controls and choose it again.') =>
+  new HostError(message, { code: 'connection_changed', status: 409 });
+const sameBinding = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Connects to the tool's Refract worker and builds the host. `workerId` is the worker id declared in the tool's
@@ -58,65 +64,161 @@ export async function pptbHost({
   if (!toolbox?.workers?.connect)
     throw new HostError('This page is not running inside PPTB.', { code: 'host_unavailable' });
   const worker = await toolbox.workers.connect(workerId, {});
-  await worker.ready;
-  await worker.request('platform/initialize', { protocol: 'jsonrpc-stdio-v1', protocolVersion: 1 });
+  // The PPTB broker reserves platform/initialize and resolves ready only after the handshake succeeds.
   const supported = new Set(methods);
 
-  // PPTB never hands a tool its tokens, so Refract signs in itself: each PPTB connection is matched to a Refract
-  // profile by organization URL (created with Refract's own browser sign-in on first use).
-  async function bind(connection) {
-    const tool = fromPptbConnection(connection);
-    if (!tool) return null;
+  // PPTB never hands a tool its tokens. Match the available slots to existing Refract profiles by organization URL.
+  async function bind(connections) {
+    const tools = connections.map(fromPptbConnection).filter(Boolean);
+    if (!tools.length) return [];
     const profiles = await worker.request('refract/connections/list', {});
-    const match = profiles.find((profile) => new URL(profile.organizationUrl).origin === tool.url);
-    return { ...tool, refractConnectionId: match?.id ?? null };
+    return tools.map((tool) => {
+      // The same organization can have several Refract identities. Never select one by list position.
+      const matches = profiles.filter((profile) => new URL(profile.organizationUrl).origin === tool.url);
+      const profile = matches.length === 1 ? matches[0] : null;
+      return { connection: { ...tool, refractConnectionId: profile?.id ?? null }, profile };
+    });
   }
-  let active = await bind(await toolbox.connections.getActiveConnection());
+  let active = null;
+  let theme;
   const listeners = new Set();
+  const themeListeners = new Set();
+  const checkListeners = new Set();
+  const additionalBindings = new Map();
+  let suspended = '';
+  function suspend(message) {
+    suspended = message;
+    for (const listener of checkListeners) listener();
+  }
   // Events can arrive faster than a lookup finishes: only the latest lookup is applied, and only a real change of
   // connection is announced.
   let lookup = 0;
-  const onConnection = async (_event, payload) => {
-    if (!['connection:updated', 'connection:created', 'connection:deleted'].includes(payload?.event)) return;
+  async function refresh(initial = false) {
     const sequence = ++lookup;
+    suspend('Checking the selected connection…');
+    let next;
+    let problem = '';
     try {
-      const next = await bind(await toolbox.connections.getActiveConnection());
-      if (sequence !== lookup) return;
-      const changed = next?.id !== active?.id || next?.refractConnectionId !== active?.refractConnectionId;
-      active = next;
-      if (changed) for (const listener of listeners) listener(active);
+      next = (await bind([await toolbox.connections.getActiveConnection()]))[0]?.connection ?? null;
+      // Refract cannot detach an additional organization from a live tool. Keep that session paused until
+      // its exact slots are restored or the user reopens the tool with the new selection.
+      if (additionalBindings.size) {
+        const slots = await bind(await toolbox.connections.getConnections());
+        for (const expected of additionalBindings.values())
+          if (!slots.some(({ connection }) => sameBinding(expected, connection)))
+            problem = 'An additional PPTB connection changed. Restore it or close and reopen this tool.';
+      }
     } catch (error) {
-      console.warn('Prism could not read the active PPTB connection.', error);
+      if (initial) throw error;
+      next = null;
+      problem = 'Could not check the PPTB connections. Select the connection again.';
     }
+    if (sequence !== lookup) return;
+    const different = !sameBinding(next, active);
+    active = next;
+    suspend(problem);
+    if (different) for (const listener of listeners) listener(active);
+  }
+  const onConnection = (_event, payload) => {
+    if (['connection:updated', 'connection:created', 'connection:deleted'].includes(payload?.event)) return refresh();
   };
-  toolbox.events.on(onConnection);
-  const themeListeners = new Set();
-  let theme = await toolbox.utils.getCurrentTheme();
+  let themeLookup = 0;
   const onSettings = async (_event, payload) => {
     if (payload?.event !== 'settings:updated') return;
+    const sequence = ++themeLookup;
     try {
       const next = await toolbox.utils.getCurrentTheme();
-      if (next === theme) return;
+      if (sequence !== themeLookup || next === theme) return;
       theme = next;
       for (const listener of themeListeners) listener(theme);
     } catch (error) {
       console.warn('Prism could not read the PPTB theme.', error);
     }
   };
-  toolbox.events.on(onSettings);
+  const dispose = async () => {
+    ++lookup;
+    ++themeLookup;
+    toolbox.events.off?.(onConnection);
+    toolbox.events.off?.(onSettings);
+    listeners.clear();
+    checkListeners.clear();
+    themeListeners.clear();
+    await worker.dispose();
+  };
+  try {
+    await worker.ready;
+    theme = await toolbox.utils.getCurrentTheme();
+    toolbox.events.on(onConnection);
+    toolbox.events.on(onSettings);
+    await refresh(true);
+  } catch (error) {
+    await dispose().catch(() => {});
+    throw error;
+  }
+
+  const ui = {
+    notify: ({ title, body = '', type = 'info' }) => toolbox.utils.showNotification({ title, body, type }),
+    confirm: confirmInPage,
+  };
+  const signedIn = new Set();
+  async function prepareConnection({ connectionId, additional }, picked, sequence) {
+    async function selected(expected) {
+      const slots = additional
+        ? await toolbox.connections.getConnections()
+        : [await toolbox.connections.getActiveConnection()];
+      const matches = (await bind(slots)).filter(({ profile }) => profile && profile.id === connectionId);
+      if (sequence !== lookup || matches.length !== 1 || (expected && !sameBinding(expected, matches[0].connection)))
+        throw changed();
+      return matches[0];
+    }
+    const { connection, profile } = await selected(picked ?? (additional ? null : active));
+    if (!profile.browserOAuthConfigured || signedIn.has(connectionId)) return connection;
+    const confirmed = await ui.confirm({
+      title: `Sign in to ${connection.name}?`,
+      body: 'PPTB keeps its sign-in private. Refract needs to open your browser for Microsoft sign-in.',
+      details: [
+        ['Organization', connection.url],
+        ['Profile', profile.name],
+      ],
+      confirm: 'Open browser',
+    });
+    if (!confirmed) throw new HostError('Browser sign-in was cancelled.', { code: 'declined' });
+    await selected(connection);
+    await worker.request('refract/connections/browserSignIn', { connectionId, confirmed: true });
+    signedIn.add(connectionId);
+    await selected(connection);
+    return connection;
+  }
+
+  async function dispatch(method, params, picked) {
+    const selecting = method === 'refract/sessions/open' || method === 'refract/sessions/rebind';
+    if (suspended && (selecting || SESSION_ACTIONS.has(method))) throw changed(suspended);
+    const sequence = lookup;
+    const binding = selecting && (await prepareConnection(params, picked, sequence));
+    if (selecting && sequence !== lookup) throw changed();
+    const result = await worker.request(method, params);
+    if (binding && params.additional) {
+      additionalBindings.set(params.connectionId, binding);
+      if (sequence !== lookup) await refresh();
+    }
+    if (method === 'refract/sessions/close' && result?.closed) additionalBindings.clear();
+    return result;
+  }
 
   return {
     refract: {
-      async call(method, params = {}) {
+      async call(method, params = {}, { connection: picked } = {}) {
         if (!supported.has(method))
           throw new HostError(`This PPTB worker does not implement ${method}.`, {
             code: 'method_not_found',
             status: 404,
           });
         try {
-          return await worker.request(method, params);
+          return await dispatch(method, params, picked);
         } catch (error) {
+          if (error instanceof HostError) throw error;
           const data = error?.data ?? {};
+          if (data.code === 'oauth_browser_sign_in_required') signedIn.clear();
           throw new HostError(error?.message ?? 'The Refract worker failed.', {
             code: data.code ?? 'worker_error',
             status: data.status ?? 500,
@@ -129,22 +231,27 @@ export async function pptbHost({
     kit,
     connections: {
       active: () => active,
-      list: async () => (await toolbox.connections.getConnections()).filter(Boolean).map(fromPptbConnection),
+      suspended: () => suspended,
+      onCheck: (listener) => {
+        checkListeners.add(listener);
+        return () => checkListeners.delete(listener);
+      },
+      list: async () => (await bind(await toolbox.connections.getConnections())).map(({ connection }) => connection),
       onChange: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
     },
-    ui: {
-      notify: ({ title, body, type = 'info' }) => toolbox.utils.showNotification({ title, body, type }),
-      // PPTB has no confirmation API; the tool page shows its own modal.
-      confirm: (request) => confirmInPage(request),
-    },
+    ui,
     files: {
       // PPTB pages have no download URL for worker files; save goes through PPTB's own file dialog.
       url: () => null,
       save: async (sessionId, file) => {
-        const { name, data } = await worker.request('refract/sessions/file', { sessionId, fileId: file.id });
+        const { name, data } = await worker.request('refract/sessions/file', {
+          sessionId,
+          fileId: file.id,
+          name: file.name,
+        });
         const bytes = Uint8Array.from(atob(data), (character) => character.codePointAt(0));
         return toolbox.fileSystem.saveFile(name, bytes);
       },
@@ -161,13 +268,7 @@ export async function pptbHost({
       get: (key) => toolbox.settings.get(`${toolId}:${key}`),
       set: (key, value) => toolbox.settings.set(`${toolId}:${key}`, value),
     },
-    dispose: () => {
-      toolbox.events.off?.(onConnection);
-      toolbox.events.off?.(onSettings);
-      listeners.clear();
-      themeListeners.clear();
-      worker.dispose();
-    },
+    dispose,
   };
 }
 
@@ -177,6 +278,8 @@ function confirmInPage({ title, body, details = [], confirm = 'Continue', danger
     dialog.className = 'prism-confirm';
     const heading = document.createElement('h2');
     heading.textContent = title;
+    heading.id = crypto.randomUUID();
+    dialog.setAttribute('aria-labelledby', heading.id);
     const text = document.createElement('p');
     text.textContent = body;
     const facts = document.createElement('dl');

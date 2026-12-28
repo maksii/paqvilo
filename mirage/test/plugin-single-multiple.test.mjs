@@ -94,8 +94,9 @@ test('equal-rank single and multiple steps run the requested message first, mult
     [10, 20, 40].flatMap((stage) => [`Create/${stage}/1`, `CreateMultiple/${stage}/1`, `Create/${stage}/2`]),
   );
   seen.length = 0;
+  // @parity-evidence: Dataverse v9.2 dec15-actions/1797348580266, create and create.untyped returned 200 and 400 0x80048d19 respectively.
   const bulk = await f.request('POST', '/x_items/Microsoft.Dynamics.CRM.CreateMultiple', {
-    Targets: [{ x_name: 'Bulk' }],
+    Targets: [{ '@odata.type': 'Microsoft.Dynamics.CRM.x_item', x_name: 'Bulk' }],
   });
   assert.equal(bulk.status, 200);
   assert.deepEqual(

@@ -7,7 +7,7 @@ import { profileFixture } from '../test/fixtures/deployment-profiles.mjs';
 
 test('Environment controls select, pin, disable optional sections and restore defaults', async (t) => {
   const fixture = await profileFixture(t);
-  const app = await createSimulator({ ...fixture, watch: false });
+  const app = await createSimulator({ ...fixture.options, watch: false });
   fixture.onCleanup(() => app.close());
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   fixture.onCleanup(() => browser.close());

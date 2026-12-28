@@ -550,7 +550,7 @@ test('PAC unpack pairs WebResource metadata with source and keeps apps distinct 
   assert.deepEqual(first.clientResources.diagnostics, []);
 });
 
-test('create defers omitted platform-required columns without relaxing explicit nulls or business requirements', () => {
+test('a write defers omitted platform-required columns and business requirements, and refuses explicit nulls of the platform', () => {
   const table = {
     fields: {
       x_name: { name: 'x_name', label: 'Name', type: 'text', required: true, requiredLevel: 'applicationrequired' },
@@ -562,11 +562,19 @@ test('create defers omitted platform-required columns without relaxing explicit 
         required: true,
         requiredLevel: 'systemrequired',
       },
+      x_title: { name: 'x_title', label: 'Title', type: 'text', required: true },
     },
   };
-  assert.deepEqual(validateValues(table, { x_name: 'Example' }, 'create'), { x_name: 'Example' });
-  assert.throws(() => validateValues(table, { x_name: 'Example', ownerid: null }, 'create'), /Owner is required/);
-  assert.throws(() => validateValues(table, {}, 'create'), /Name is required/);
+  const title = { x_title: 'Kept' };
+  assert.deepEqual(validateValues(table, { x_name: 'Example', ...title }, 'create'), { x_name: 'Example', ...title });
+  assert.throws(() => validateValues(table, { ...title, ownerid: null }, 'create'), /Owner is required/);
+  assert.throws(() => validateValues(table, { ownerid: null }, 'update'), /Owner is required/);
+  // Learn, "Attribute requirement level": a business-required column is a rule of the form, not of the Web API.
+  assert.deepEqual(validateValues(table, title, 'create'), title);
+  assert.deepEqual(validateValues(table, { x_name: null }, 'update'), { x_name: null });
+  // A column of a management table is required without an exported level; the table itself keeps that rule.
+  assert.throws(() => validateValues(table, {}, 'create'), /Title is required/);
+  assert.throws(() => validateValues(table, { x_title: null }, 'update'), /Title is required/);
 });
 
 // @test-kind security: untrusted solution code is denied and assets are served only after opt-in

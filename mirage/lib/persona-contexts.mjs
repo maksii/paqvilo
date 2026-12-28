@@ -2,20 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { personaContextSettings } from './persona-context-settings.mjs';
-import { claimStateFile } from './state-file-claim.mjs';
-
-/**
- * Whether no running runtime uses the snapshot folder `folder`: a persona runtime holds its `state.json` while it runs
- * (state-file-claim.mjs), so a folder whose state file can be claimed belongs to a parent that was killed.
- */
-async function abandoned(folder) {
-  try {
-    await (await claimStateFile(path.join(folder, 'state.json'))).release();
-    return true;
-  } catch {
-    return false;
-  }
-}
+import { abandonedSnapshot } from './abandoned-snapshot.mjs';
 
 const failure = (message, status = 400, code = 'PersonaContextInvalid') =>
   Object.assign(new Error(message), { status, code });
@@ -27,7 +14,7 @@ export function createPersonaContexts({
   start,
   maxInstances = 4,
   directory = path.join(process.cwd(), '.paqvilo', 'persona-runtimes'),
-  isAbandoned = abandoned,
+  isAbandoned = abandonedSnapshot,
 } = {}) {
   personaContextSettings({ maxInstances });
   const entries = new Map();

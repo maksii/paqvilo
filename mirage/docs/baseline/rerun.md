@@ -58,29 +58,31 @@ npm run test:example
   bundled `site-identity.json`), and its `site-manifest.json` beside that folder. Upload and download it with your PAC
   workflow, then import the downloaded site and the Solution roots into Mirage. Managed forms, environment rows and
   metadata absent from exports need project-owned enrichment; a configured root does not prove a component was imported.
-- `scripts/baseline-inventory.mjs` regenerates [dataverse-inventory.md](dataverse-inventory.md) and
-  [power-pages-inventory.md](power-pages-inventory.md) and fails on an unexplained catalogue item. It takes no options
-  (even `--help` regenerates) and writes unformatted tables: run `npx prettier --write` on both files afterwards. Rerun
-  it after any fixture change, provisioning export or plug-in readback. Follow the
+- `scripts/baseline-inventory.mjs` regenerates and formats [dataverse-inventory.md](dataverse-inventory.md) and
+  [power-pages-inventory.md](power-pages-inventory.md) from the toolkit fixture. It fails on an unexplained catalogue
+  item. Run it after any fixture change, provisioning export or plug-in readback. Use `--check` to compare the
+  committed files without writing them (exit 1 if they differ) or `--help` for usage. Follow the
   [manual steps](dataverse-inventory.md#manual-steps-maker-portal-only) for metadata the scripts cannot provision.
 
 Generate the matrix from the fixture manifest and your project file (origin, bridge, sign-in and sign-out, persona and
 cache-refresh steps, hooks, and `mirageContact`, the synthetic contact Mirage signs in as; without it every Mirage
 capture of a signed-in persona ends in an error), then review its aliases, write scope, persona probes and hooks before
-capturing. The generator creates the `--out` folder if needed:
+capturing. Pass the manifest beside your upload folder. The default is the toolkit fixture's
+`examples/project/baseline/site-manifest.json`. The generator creates the output folder if needed.
 
 ```sh
-node scripts/baseline-matrix.mjs --out matrix/full.json --project matrix/project.json
+node scripts/baseline-matrix.mjs --manifest <upload-parent>/site-manifest.json --out <project>/matrix/full.json --project <project>/matrix/project.json
 ```
 
 ## 3. Capture and compare
 
-From the project (`paqvilo` is the installed command: `npx --no-install paqvilo`, or `node <toolkit>/bin/paqvilo.mjs`):
+From the project, run both captures and the comparison with the same scenario list. Here `paqvilo` stands for
+`npx --no-install paqvilo` or `node <toolkit>/bin/paqvilo.mjs`.
 
 ```sh
 paqvilo mirage baseline-suite capture --matrix matrix/full.json --out .paqvilo/parity --side live --label live --only @matrix/subset.txt --ids matrix/ids.json
-paqvilo mirage baseline-suite capture --matrix matrix/full.json --out .paqvilo/parity --side mirage --config paqvilo.config.yml --site baseline --label mirage --ids matrix/ids.json
-paqvilo mirage baseline-suite compare --matrix matrix/full.json --out .paqvilo/parity --allowlist allowlist.json
+paqvilo mirage baseline-suite capture --matrix matrix/full.json --out .paqvilo/parity --side mirage --config paqvilo.config.yml --site baseline --label mirage --only @matrix/subset.txt --ids matrix/ids.json
+paqvilo mirage baseline-suite compare --matrix matrix/full.json --out .paqvilo/parity --only @matrix/subset.txt --allowlist allowlist.json
 ```
 
 - A live capture must name its scenarios with `--only <ids>`, `--only @<file>` or `--all-scenarios`; otherwise it is
@@ -112,13 +114,16 @@ paqvilo mirage baseline-suite compare --matrix matrix/full.json --out .paqvilo/p
   `--second-live live-2`. For live changes after older captures, pass `--evidence-changes FILE`
   ([evidence changes](parity.md#evidence-changes)). Stale evidence stays a coverage gap until recaptured.
 
-From the toolkit checkout, regenerate the offline [reference](reference.md) from the live captures (never edit it by
-hand); `--out` defaults to `mirage/docs/baseline/reference.md` and the tables are written unformatted, so run
-`npx prettier --write` on it afterwards:
+From the toolkit checkout, generate a private [reference](reference.md) from the live captures. The report covers
+the full matrix, so a subset run leaves other scenarios unobserved. Give it a project output path to keep the
+committed reference intact.
 
 ```sh
-node scripts/baseline-reference.mjs --evidence <project>/.paqvilo/parity --matrix <project>/matrix/full.json --label live --reasons <project>/reasons.json
+node scripts/baseline-reference.mjs --evidence <project>/.paqvilo/parity --matrix <project>/matrix/full.json --label live --reasons <project>/reasons.json --out <project>/.paqvilo/parity/reference.md
 ```
+
+To regenerate the toolkit reference from the full fixture evidence, omit `--out` and run
+`npx --no-install prettier --write mirage/docs/baseline/reference.md`. Never edit the generated reference by hand.
 
 ## 4. Interpret the result
 
@@ -138,7 +143,9 @@ the command fails.
 - `stepOutcomes` marks each top-level matrix action `performed`, `skipped` (optional absent or hidden target) or
   `error` (including an invalid optional selector). The step count and timeline include skipped actions, so they do
   not prove an action ran.
-- `ALLOWED` means the allowlist explained the differences, not identical output. Screenshots are not compared.
+- `ALLOWED` means every difference was allowlisted or classified as stale evidence. Review both categories.
+  Screenshots are evidence by default. Set `compareScreenshot: true` on a scenario to [compare image dimensions
+  and pixels](parity.md#what-is-compared).
 - The capture redacts URL query values in requests, embedded DOM, response bodies, frames, element inventories and
   console text. Keep raw evidence private; publish only deliberately sanitized summaries.
 - Reference portals cache role changes, rows and rendered markup independently: probe the effective persona and actual

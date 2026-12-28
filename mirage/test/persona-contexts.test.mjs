@@ -3,7 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createPersonaContexts } from '../lib/persona-contexts.mjs';
+import { abandonedSnapshot } from '../lib/abandoned-snapshot.mjs';
 import { personaContextSettings } from '../lib/persona-context-settings.mjs';
+import { claimStateFile } from '../lib/state-file-claim.mjs';
 import { loadConfig } from '../../lense/config.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +93,54 @@ test('the first launch removes the snapshot folders a killed parent left, and ke
   await manager.open({ id: 'b', label: 'B' });
   assert.equal(judged.length, 3);
   assert.equal(first.created, true);
+});
+
+test('a first launch keeps the folder another runtime of the project is still copying its state into', async (t) => {
+  const owned = await makeTemporaryDirectory(path.join(os.tmpdir(), 'persona-runtimes-'));
+  t.after(() => fs.rm(owned, { recursive: true, force: true }));
+  const copying = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const manager = (snapshot) =>
+    createPersonaContexts({
+      directory: owned,
+      snapshot,
+      // The start of an instance needs the state its snapshot wrote.
+      start: async ({ file }) => ({ url: 'http://127.0.0.1:1/' + (await fs.readFile(file, 'utf8')), close: () => {} }),
+    });
+  const first = manager(async (file) => {
+    copying.resolve(path.dirname(file));
+    await release.promise;
+    await fs.writeFile(file, 'first');
+  });
+  const second = manager((file) => fs.writeFile(file, 'second'));
+  t.after(() => {
+    release.resolve();
+    return Promise.all([first.close(), second.close()]);
+  });
+  const opening = first.open({ id: 'one', label: 'One' });
+  const folder = await copying.promise;
+  assert.match((await second.open({ id: 'one', label: 'One' })).origin, /second$/);
+  assert.ok((await fs.stat(folder)).isDirectory(), 'the folder of the launch in progress is still there');
+  release.resolve();
+  assert.match((await opening).origin, /first$/);
+});
+
+test('a snapshot folder is abandoned once it has settled and no runtime holds its state file', async (t) => {
+  const folder = await makeTemporaryDirectory(path.join(os.tmpdir(), 'instance-'));
+  t.after(() => fs.rm(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'state.json');
+  await fs.writeFile(file, '{}');
+  assert.equal(await abandonedSnapshot(folder), false, 'a folder that just changed may belong to a launch in progress');
+  const old = new Date(Date.now() - 60 * 60_000);
+  for (const entry of [file, folder]) await fs.utimes(entry, old, old);
+  assert.equal(await abandonedSnapshot(folder), true, 'the folder of a killed parent');
+  const claim = await claimStateFile(file);
+  try {
+    assert.equal(await abandonedSnapshot(folder), false, 'a running runtime holds the state file');
+  } finally {
+    await claim.release();
+  }
+  assert.equal(await abandonedSnapshot(path.join(folder, 'gone')), false);
 });
 
 test('catalogue/default context limits are validated and resolved for CLI runtimes', async (t) => {

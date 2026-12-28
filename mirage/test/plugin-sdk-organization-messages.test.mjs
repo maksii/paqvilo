@@ -218,12 +218,12 @@ test('Update and Delete with ConcurrencyBehavior IfRowVersionMatches check the s
     ConcurrencyBehavior: behavior(1),
   });
   assert.equal(store.tableRows('x_item').length, 0);
-  // SuppressDuplicateDetection and SolutionUniqueName are accepted request inputs of Create and Update.
-  execute('Create', {
-    Target: item('suppressed'),
-    SuppressDuplicateDetection: true,
-    SolutionUniqueName: 'InventedSolution',
-  });
+  // SuppressDuplicateDetection and SolutionUniqueName are accepted request inputs of Create and Update; the Solution must exist.
+  const suppressed = (SolutionUniqueName) =>
+    execute('Create', { Target: item('suppressed'), SuppressDuplicateDetection: true, SolutionUniqueName });
+  assert.throws(() => suppressed('Missing'), /The given solution unique name \(Missing\) is not valid/);
+  assert.equal(store.tableRows('x_item').length, 0);
+  suppressed('Default');
   assert.equal(store.tableRows('x_item').length, 1);
   assert.throws(
     () => execute('Create', { Target: item('x'), SuppressDuplicateDetection: 'yes' }),

@@ -43,7 +43,10 @@ test('prefix and suffix predicates reject invalid argument counts and non-string
         (error) => error.status === 400 && error.code === 'LocalFlowExpression',
       );
   }
-  assert.throws(() => value("@startsWith(triggerBody()?['missing'], 'x')"), /requires strings/);
+  assert.throws(
+    () => value("@startsWith(triggerBody()?['missing'], 'x')"),
+    /expects its first parameter to be of type string/,
+  );
   assert.equal(value("@startsWith(coalesce(triggerBody()?['missing'], ''), 'x')"), false);
 });
 
@@ -103,10 +106,10 @@ test('an invalid prefix predicate fails its action and exposes an expression err
       Failed: {
         type: 'Response',
         runAfter: { Keep: ['Failed'] },
-        inputs: { statusCode: 422, body: "@outputs('Keep')?['error']?['code']" },
+        inputs: { statusCode: 422, body: "@actions('Keep')?['error']?['code']" },
       },
     }),
     input: {},
   });
-  assert.deepEqual(answer, { status: 422, body: 'LocalFlowExpression' });
+  assert.deepEqual(answer, { status: 422, body: 'InvalidTemplate' });
 });

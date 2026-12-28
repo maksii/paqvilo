@@ -6,9 +6,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { classicWorkflowReadiness, workflowExtension, workflowHandlers } from '../lib/dataverse-workflows.mjs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  classicWorkflowReadiness,
+  readSolutionWorkflows,
+  workflowExtension,
+  workflowHandlers,
+} from '../lib/dataverse-workflows.mjs';
 import { buildPreflightReport } from '../lib/capability-report.mjs';
-import { parseClassicWorkflow, runClassicWorkflow } from '../lib/classic-workflow-xaml.mjs';
+import { parseClassicWorkflow, runClassicWorkflow, usesVariable } from '../lib/classic-workflow-xaml.mjs';
 // The documented local bounds of lib/classic-workflow-xaml.mjs: text length, element count, activity nesting.
 const XAML_LIMITS = { length: 1024 * 1024, elements: 20_000, depth: 64 };
 import { committedJobs, settleCommittedWork } from '../lib/committed-work.mjs';
@@ -275,14 +283,18 @@ function schema() {
   return state;
 }
 
-async function fixture(t, facts, { handlers = new Map(), clock = null } = {}) {
+async function fixture(t, facts, { handlers = new Map(), clock = null, extra = [] } = {}) {
   const store = await new DataStore({ state: schema(), ...(clock ? { clock } : {}) }).init();
   // A controlled clock runs the store's jobs on a manual scheduler: timers fire only when the test advances it.
   const scheduler = clock ? storeScheduler(store, createScheduler({ clock, manual: true })) : null;
   if (scheduler) t.after(() => scheduler.close());
   const diagnostics = [];
   const { request } = await startAdminApi(t, store, {
-    extensions: [...EXTENSIONS, workflowExtension({ facts, handlers, diagnostic: (entry) => diagnostics.push(entry) })],
+    extensions: [
+      ...extra,
+      ...EXTENSIONS,
+      workflowExtension({ facts, handlers, diagnostic: (entry) => diagnostics.push(entry) }),
+    ],
   });
   const widget = () => store.tableRows('x_widget').find((row) => row.x_widgetid === WIDGET);
   const jobs = (id) =>
@@ -500,12 +512,12 @@ test('XAML outside the subset keeps the placeholder and reports WORKFLOW_XAML_UN
   assert.match(message(WF(10)), /Microsoft\.Crm\.Workflow\.Activities\.StartChildWorkflow/);
 });
 
-test('a self-triggering workflow stops at the depth limit: real-time refuses the write, background cancels the 17th job', async (t) => {
+test('a self-triggering workflow stops at the depth limit: real-time refuses the write, the 16th background job is canceled', async (t) => {
   const bump = workflowXaml(updatePrimary('x_widget', { x_count: { type: 'Integer', value: '1' } }));
   const realtime = await fixture(t, [fact(WF(11), bump, { mode: 1, triggeronupdateattributelist: 'x_count' })]);
   const refused = await realtime.request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 2 });
   assert.equal(refused.status, 400);
-  assert.equal(refused.json.error.code, '0x80044182');
+  assert.equal(refused.json.error.code, '0x80040265');
   assert.equal(realtime.widget().x_count, 0, 'the whole chain rolled back');
 
   const background = await fixture(t, [fact(WF(12), bump, { triggeronupdateattributelist: 'x_count' })]);
@@ -513,8 +525,34 @@ test('a self-triggering workflow stops at the depth limit: real-time refuses the
   for (let round = 0; round < 40 && background.jobs(WF(12)).some((job) => job.statecode !== 3); round += 1)
     await background.settle();
   const statuses = background.jobs(WF(12)).map((job) => job.statuscode);
-  assert.deepEqual(statuses, [...Array(16).fill(30), 32]);
-  assert.match(background.jobs(WF(12)).at(-1).message, /infinite loop/);
+  assert.deepEqual(statuses, [...Array(15).fill(30), 32]);
+});
+
+// @test-kind observation: recorded 2026-12-23, two runs: two background workflows that start each other run 16 jobs, Depth 1 to 16; the last ends Canceled (3/32) without errorcode, message, friendlymessage or workflowlogs, and the writes of the others stay
+test('a loop of background workflows without a plug-in ends with a canceled job that names no error', async (t) => {
+  const bump = (column) => workflowXaml(updatePrimary('x_widget', { [column]: { type: 'Integer', value: '1' } }));
+  const { request, widget, jobs, settle, store } = await fixture(t, [
+    fact(WF(12), bump('x_status'), { triggeronupdateattributelist: 'x_count' }),
+    fact(WF(13), bump('x_count'), { triggeronupdateattributelist: 'x_status' }),
+  ]);
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 2 })).status, 204);
+  const all = () => [...jobs(WF(12)), ...jobs(WF(13))].sort((a, b) => a.depth - b.depth);
+  for (let round = 0; round < 40 && all().some((job) => job.statecode !== 3); round += 1) await settle();
+  assert.deepEqual(
+    all().map((job) => [job.depth, job.statecode, job.statuscode]),
+    Array.from({ length: 16 }, (_, index) => [index + 1, 3, index === 15 ? 32 : 30]),
+  );
+  const last = all().at(-1);
+  assert.deepEqual(
+    [last.errorcode ?? null, last.message ?? null, last.friendlymessage ?? null, last.retrycount],
+    [null, null, null, 0],
+  );
+  const logged = new Set(
+    store.tableRows('workflowlog').map((row) => String(row.asyncoperationid?.id ?? row.asyncoperationid)),
+  );
+  assert.equal(logged.has(String(last.asyncoperationid)), false, 'the canceled job has no step log');
+  assert.equal(logged.has(String(all()[0].asyncoperationid)), true);
+  assert.deepEqual([widget().x_count, widget().x_status], [1, 1], 'the writes of the other jobs stay');
 });
 
 test('a trusted pack handler still wins over XAML in the supported subset', async (t) => {
@@ -577,6 +615,47 @@ test('readiness reports handler, interpreted XAML and placeholder runs with the 
   );
 });
 
+// @test-kind contract: a placeholder classic workflow's preflight requirement names why its XAML is not interpreted and its Solution file (Paqvilo's preflight design)
+test('preflight names the reason and the Solution file of a placeholder classic workflow', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-classic-preflight-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.mkdir(path.join(dir, 'Workflows'));
+  const definitions = [
+    [WF(41), 'Invented-postponed', workflowXaml('<mxswa:Postpone />')],
+    [
+      WF(42),
+      'Invented-supported',
+      workflowXaml(updatePrimary('x_widget', { x_status: { type: 'Integer', value: '5' } })),
+    ],
+  ];
+  for (const [id, name, xaml] of definitions) {
+    await fs.writeFile(path.join(dir, 'Workflows', `${name}.xaml`), xaml);
+    await fs.writeFile(
+      path.join(dir, 'Workflows', `${name}.xaml.data.xml`),
+      `<Workflow WorkflowId="{${id}}" Name="Invented ${id.slice(-2)}"><XamlFileName>/Workflows/${name}.xaml</XamlFileName><Type>1</Type><Category>0</Category><Mode>0</Mode><OnDemand>1</OnDemand><PrimaryEntity>x_widget</PrimaryEntity><StateCode>1</StateCode></Workflow>`,
+    );
+  }
+  const facts = await readSolutionWorkflows([{ dir }]);
+  const { store } = await fixture(t, facts);
+  const rows = classicWorkflowReadiness(store, {});
+  const report = buildPreflightReport({
+    runtime: 'standalone',
+    operations: rows,
+    scenario: { id: 'invented', requires: ['classic-workflow:*'] },
+  });
+  const requirement = (id) => report.requirements.find((item) => item.id === `classic-workflow:${id}`);
+  const placeholder = requirement(WF(41));
+  assert.equal(placeholder.status, 'placeholder');
+  assert.deepEqual(placeholder.source, { file: 'Workflows/Invented-postponed.xaml' });
+  assert.match(placeholder.reason, /Postpone/);
+  assert.match(placeholder.message, /answers through its placeholder; it does not run\. .*Postpone/);
+  const interpreted = requirement(WF(42));
+  assert.deepEqual(
+    [interpreted.status, interpreted.source, interpreted.reason],
+    ['satisfied', { file: 'Workflows/Invented-supported.xaml' }, null],
+  );
+});
+
 // @test-kind compatibility: Learn "Overview of using workflow processes", Security context of workflow processes: a real-time workflow runs as the workflow owner or the user who made the change (Execute As); an event-started background workflow runs as its owner
 test('the run-as user of an interpreted run follows runas for real-time runs and the owner for event-started background runs', async (t) => {
   const note = workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'by workflow' } }));
@@ -598,6 +677,66 @@ test('the run-as user of an interpreted run follows runas for real-time runs and
     creators,
     [caller, owner, owner].sort((a, b) => a.localeCompare(b)),
   );
+});
+
+// @test-kind observation: a user that neither owns the workflow nor sends the request starts each kind of run (recorded
+// 2026-12-23, two runs: MSCRMCallerID names the starting user)
+test('a run on demand acts as the user who starts it, whatever runas says', async (t) => {
+  const note = (name) => workflowXaml(createRow('x_note', { x_name: { type: 'String', value: name } }));
+  const onDemand = { ondemand: true };
+  const onUpdate = { triggeronupdateattributelist: 'x_count' };
+  const { store, request, settle, jobs } = await fixture(t, [
+    fact(WF(70), note('background on demand'), { mode: 0, ...onDemand }),
+    fact(WF(71), note('real-time on demand, caller'), { mode: 1, runas: 1, ...onDemand }),
+    fact(WF(72), note('real-time on demand, owner'), { mode: 1, runas: 0, ...onDemand }),
+    fact(WF(73), note('background'), { mode: 0, ...onUpdate }),
+    fact(WF(74), note('real-time, caller'), { mode: 1, runas: 1, ...onUpdate }),
+    fact(WF(75), note('real-time, owner'), { mode: 1, runas: 0, ...onUpdate }),
+  ]);
+  const sender = (await request('GET', '/WhoAmI')).json.UserId;
+  const owner = store.tableRows('systemuser')[0].systemuserid;
+  const root = store.tableRows('businessunit').find((row) => !row.parentbusinessunitid).businessunitid;
+  const role = store.tableRows('role').find((row) => row.name === 'System Administrator').roleid;
+  const starter = '6d000000-0000-4000-8000-000000000777';
+  const user = await request('POST', '/systemusers', {
+    systemuserid: starter,
+    firstname: 'Invented',
+    lastname: 'Starter',
+    domainname: 'starter@contoso.example',
+    'businessunitid@odata.bind': `/businessunits(${root})`,
+  });
+  assert.equal(user.status, 204, JSON.stringify(user.json));
+  const given = await request('POST', `/systemusers(${starter})/systemuserroles_association/$ref`, {
+    '@odata.id': `https://contoso.crm.dynamics.com/api/data/v9.2/roles(${role})`,
+  });
+  assert.equal(given.status, 204, JSON.stringify(given.json));
+
+  const asStarter = { MSCRMCallerID: starter };
+  for (const [n, status] of [
+    [70, 200],
+    [71, 204],
+    [72, 204],
+  ]) {
+    const path = `/workflows(${WF(n)})/Microsoft.Dynamics.CRM.ExecuteWorkflow`;
+    const started = await request('POST', path, { EntityId: WIDGET }, asStarter);
+    assert.equal(started.status, status, JSON.stringify(started.json));
+  }
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_count: 6 }, asStarter)).status, 204);
+  await settle();
+
+  const names = { [sender]: 'sender', [owner]: 'owner', [starter]: 'starter' };
+  const who = (value) => names[value?.id ?? value] ?? value ?? null;
+  const rows = store.tableRows('x_note').map((row) => [row.x_name, [who(row.createdby), who(row.createdonbehalfby)]]);
+  assert.deepEqual(Object.fromEntries(rows), {
+    'background on demand': ['starter', null],
+    'real-time on demand, caller': ['starter', 'sender'],
+    'real-time on demand, owner': ['starter', 'sender'],
+    background: ['owner', null],
+    'real-time, caller': ['starter', 'sender'],
+    'real-time, owner': ['owner', null],
+  });
+  assert.equal(who(jobs(WF(70))[0].ownerid), 'starter');
+  assert.equal(who(jobs(WF(73))[0].ownerid), 'owner');
 });
 
 // A standard-model portal /_api write of x_count, through the internal record pipeline the portal Web API and forms call.
@@ -775,6 +914,72 @@ test('condition operators compare values, text without case and dates by time; a
   }
 });
 
+// @test-kind compatibility+unproven: Learn ConditionOperator (Microsoft.Xrm.Sdk.Query): In "The value exists in a list of values", NotIn "The given value is not matched to a value in a subquery or a list"; the designer writes them for "equals one of" / "does not equal any of" with one CreateCrmType variable per listed value. That an empty operand satisfies NotIn (as it satisfies NotEqual) is a local model
+test('In and NotIn test the operand against every listed value: one, two and none', async () => {
+  const cases = [
+    ['In', 1, [1], true],
+    ['In', 2, [1, 2], true],
+    ['In', 3, [1, 2], false],
+    ['In', 'ALPHA', ['beta', 'alpha'], true],
+    ['In', 1, [], false],
+    ['In', null, [1, 2], false],
+    ['NotIn', 1, [1], false],
+    ['NotIn', 2, [1, 2], false],
+    ['NotIn', 3, [1, 2], true],
+    ['NotIn', 1, [], true],
+    ['NotIn', null, [1, 2], true],
+    ['In', { id: PARENT.toUpperCase(), logical_name: 'x_parent' }, [{ id: WIDGET }, { id: PARENT }], true],
+  ];
+  for (const [operator, operand, listed, expected] of cases) {
+    const names = listed.map((_, index) => `L${index}`);
+    const { program, unsupported: reason } = parseClassicWorkflow(
+      workflowXaml(
+        getProperty(PRIMARY, 'x_widget', 'x_a', 'A'),
+        ...names.map((name, index) => getProperty(PRIMARY, 'x_widget', `x_l${index}`, name)),
+        condition(operator, 'A', names, 'R'),
+        branch('R', [updatePrimary('x_widget', { x_status: { type: 'Integer', value: '1' } })]),
+      ),
+    );
+    assert.ok(program, reason);
+    const row = { x_a: operand, ...Object.fromEntries(listed.map((value, index) => [`x_l${index}`, value])) };
+    const { host, writes } = recordingHost(row);
+    await runClassicWorkflow(program, host);
+    assert.equal(writes.length === 1, expected, `${operator} ${JSON.stringify(operand)} ${JSON.stringify(listed)}`);
+  }
+});
+
+// @test-kind observation: exported designer XAML of activated classic workflows writes the default ("Otherwise") branch of a condition as <InArgument x:TypeArguments="x:Boolean" x:Key="Condition">True</InArgument>, a XAML Boolean literal without brackets
+test('a default branch whose condition is the XAML literal True runs when no earlier branch held', async () => {
+  const bare = (xaml) => xaml.replace('x:Key="Condition">[True]<', 'x:Key="Condition">True<');
+  for (const [name, expected] of [
+    [null, 8],
+    ['set', 7],
+  ]) {
+    const { program, unsupported: reason } = parseClassicWorkflow(
+      bare(
+        workflowXaml(
+          conditionSequence(
+            ['D_name', 'D_empty'],
+            [
+              getProperty(PRIMARY, 'x_widget', 'x_name', 'D_name'),
+              condition('NotNull', 'D_name', [], 'D_empty'),
+              branch('D_empty', [updatePrimary('x_widget', { x_status: { type: 'Integer', value: '7' } })]),
+              branch('True', [updatePrimary('x_widget', { x_status: { type: 'Integer', value: '8' } }, 'UpdateStep2')]),
+            ],
+          ),
+        ),
+      ),
+    );
+    assert.ok(program, reason);
+    const { host, writes } = recordingHost({ x_name: name });
+    await runClassicWorkflow(program, host);
+    assert.deepEqual(
+      writes.map((write) => write[3].x_status),
+      [expected],
+    );
+  }
+});
+
 // ---- Parser bounds (untrusted XAML)
 
 // @test-kind security: untrusted workflow XAML is bounded (length, element count, nesting) and never evaluated beyond its literal forms; a refusal is a reason, not a throw
@@ -805,6 +1010,17 @@ test('malformed, oversized, deep or expression-bearing XAML is refused with a re
         `<mxswa:GetEntityProperty Attribute="x_name" Entity="${PRIMARY}" EntityName="x_widget" Value="[Foo.Bar()]" />`,
       ),
       /not a workflow variable/,
+    ],
+    // Only the casts of an output argument are read, and only an argument of a process action names a row.
+    ...['Shell(V)', 'CInt(V + 1)', 'DirectCast(V, System.IO.File)', 'V.ToString().Trim()'].map((value) => [
+      workflowXaml(`<Assign x:TypeArguments="x:String" To="[Text]" Value="[${value}]" />`),
+      /not an entity reference/,
+    ]),
+    [
+      workflowXaml(
+        `<mxswa:GetEntityProperty Attribute="x_name" Entity="${PRIMARY.replace('primaryEntity', 'Item#x_widget')}" EntityName="x_widget" Value="[V]" />`,
+      ),
+      /reads InputEntities\("Item#x_widget"\)/,
     ],
     [`<Workflow />`, /root is <Workflow>/],
     [12, /no XAML/],
@@ -1481,4 +1697,311 @@ test("a real-time workflow's writes inside a portal call keep the call's contact
   assert.equal(realtime[0].inherited.contactId, contact);
   // The background job's write carries no portal call.
   assert.equal(seen.filter((entry) => !entry.inherited).length, 1, JSON.stringify(seen));
+});
+
+// ---- Start child workflow (Learn "Configure real-time workflow stages and steps": Start Child Workflow starts a workflow
+// configured as a child; Learn "Create real-time workflows": a workflow's activities and its child workflows, except
+// asynchronous ones, are one transaction, and asynchronous child workflows are queued and run in a separate transaction)
+
+const startChild = (
+  workflowId,
+  table,
+  entityId = q('[InputEntities("primaryEntity").Id]'),
+) => `<Sequence DisplayName="ChildWorkflowStep1: invented child">
+  <Sequence.Variables>
+    <Variable x:TypeArguments="scg:Dictionary(x:String, x:Object)" Default="[New Dictionary(Of System.String, System.Object)]" Name="ChildWorkflowStep1_1" />
+  </Sequence.Variables>
+  <mxswa:StartChildWorkflow DisplayName="ChildWorkflowStep1: invented child" EntityId="${entityId}" EntityName="${table}" InputParameters="[ChildWorkflowStep1_1]" WorkflowId="${workflowId}" />
+</Sequence>`;
+const childOf = (id, xaml, overrides = {}) => fact(id, xaml, { subprocess: true, ...overrides });
+
+// @test-kind compatibility: Learn "Create real-time workflows" (a real-time workflow and its non-asynchronous child workflows are one transaction); the designer form of Start child workflow
+test('a real-time child runs inside the real-time parent: its write is in the response and a later Stop Canceled rolls it back', async (t) => {
+  const child = workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'from child' } }));
+  const parent = workflowXaml(
+    updatePrimary('x_widget', { x_status: { type: 'Integer', value: '4' } }),
+    startChild(WF(81), 'x_widget'),
+    conditionSequence(
+      ['S_name', 'S_blocked', 'S_match'],
+      [
+        getProperty(PRIMARY, 'x_widget', 'x_name', 'S_name'),
+        literal('String', ['blocked', 'String'], 'S_blocked'),
+        condition('BeginsWith', 'S_name', ['S_blocked'], 'S_match'),
+        branch('S_match', [stopWorkflow('Canceled', 'Invented: refused after the child ran.')]),
+      ],
+    ),
+  );
+  const { request, widget, store, diagnostics } = await fixture(t, [
+    fact(WF(80), parent, { mode: 1, triggeronupdateattributelist: 'x_name' }),
+    childOf(WF(81), child, { mode: 1 }),
+  ]);
+  assert.equal(parseClassicWorkflow(parent).unsupported, undefined);
+  const refused = await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'blocked widget' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.equal(refused.json.error.message, 'Invented: refused after the child ran.');
+  assert.deepEqual(store.tableRows('x_note'), [], "the child's write rolled back with the parent's");
+  assert.equal(widget().x_status, 0);
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'allowed' })).status, 204);
+  assert.deepEqual(
+    store.tableRows('x_note').map((row) => row.x_name),
+    ['from child'],
+  );
+  assert.equal(widget().x_status, 4);
+  assert.equal(store.tableRows('asyncoperation').length, 0, 'a real-time child is not a job');
+  assert.equal(
+    diagnostics.filter((entry) => entry.code === 'WORKFLOW_PLACEHOLDER').length,
+    0,
+    JSON.stringify(diagnostics),
+  );
+});
+
+// @test-kind compatibility: Learn "Create real-time workflows" (asynchronous child workflows are queued and execute in a separate transaction)
+test('a background child of a real-time parent is queued only when the parent commits and runs as its own job', async (t) => {
+  const child = workflowXaml(updatePrimary('x_widget', { x_count: { type: 'Integer', value: '3' } }));
+  const parent = workflowXaml(
+    startChild(WF(83), 'x_widget'),
+    conditionSequence(
+      ['S_name', 'S_blocked', 'S_match'],
+      [
+        getProperty(PRIMARY, 'x_widget', 'x_name', 'S_name'),
+        literal('String', ['blocked', 'String'], 'S_blocked'),
+        condition('BeginsWith', 'S_name', ['S_blocked'], 'S_match'),
+        branch('S_match', [stopWorkflow('Canceled', 'Invented: refused.')]),
+      ],
+    ),
+  );
+  const { request, widget, jobs, settle } = await fixture(t, [
+    fact(WF(82), parent, { mode: 1, triggeronupdateattributelist: 'x_name' }),
+    childOf(WF(83), child, { mode: 0 }),
+  ]);
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'blocked widget' })).status, 400);
+  await settle();
+  assert.deepEqual(jobs(WF(83)), [], 'the staged child job rolled back with the refused write');
+  assert.equal(widget().x_count, 0);
+  assert.equal((await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'allowed' })).status, 204);
+  await settle();
+  const [job] = jobs(WF(83));
+  assert.ok(job, 'the child is a job of its own');
+  assert.deepEqual([job.statecode, job.statuscode], [3, 30], job.message);
+  assert.equal(job.regardingobjectid?.id, WIDGET);
+  assert.equal(widget().x_count, 3);
+});
+
+// @test-kind unproven: local model; a background parent's background child is a separate job (Learn "Create real-time workflows"), and a child on an N:1 row runs on that row
+test('a background parent queues a background child on the N:1 row its lookup names', async (t) => {
+  const child = workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'parent row child' } }));
+  const parent = workflowXaml(startChild(WF(85), 'x_parent', q('[InputEntities("related_x_parentid#x_parent").Id]')));
+  const { request, jobs, store, settle } = await fixture(t, [
+    fact(WF(84), parent, { triggeronupdateattributelist: 'x_parentid' }),
+    childOf(WF(85), child, { primaryentity: 'x_parent' }),
+  ]);
+  const patched = await request('PATCH', `/x_widgets(${WIDGET})`, { 'x_parentid@odata.bind': `/x_parents(${PARENT})` });
+  assert.equal(patched.status, 204);
+  await settle();
+  const [parentJob] = jobs(WF(84));
+  const [childJob] = jobs(WF(85));
+  assert.deepEqual([parentJob.statecode, parentJob.statuscode], [3, 30], parentJob.message);
+  assert.deepEqual([childJob.statecode, childJob.statuscode], [3, 30], childJob.message);
+  assert.equal(childJob.regardingobjectid?.id, PARENT);
+  assert.notEqual(childJob.asyncoperationid, parentJob.asyncoperationid);
+  assert.deepEqual(
+    store.tableRows('x_note').map((row) => row.x_name),
+    ['parent row child'],
+  );
+});
+
+// @test-kind unproven: local model; Start child workflow names a workflow configured as a child (Learn "Configure real-time workflow stages and steps"), the refusal of another is not hosted-checked
+test('a real-time parent that starts a workflow not marked as a child is refused at that step', async (t) => {
+  const parent = workflowXaml(startChild(WF(87), 'x_widget'));
+  const { request, store } = await fixture(t, [
+    fact(WF(86), parent, { mode: 1, triggeronupdateattributelist: 'x_name' }),
+    fact(WF(87), workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'never' } })), {
+      mode: 1,
+    }),
+  ]);
+  const refused = await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'changed' });
+  assert.equal(refused.status, 400);
+  assert.match(refused.json.error.message, /is not an activated child workflow/);
+  assert.deepEqual(store.tableRows('x_note'), []);
+});
+
+// @test-kind unproven: local model; a child chain shares the parent's run chain, so the documented infinite-loop stop (Learn "Best practices for real-time workflow processes": the limit is 16) ends a child that starts itself
+test('a real-time child that starts itself stops at the depth limit and the write is refused with 0x80040265', async (t) => {
+  const { request, widget, store } = await fixture(t, [
+    fact(WF(88), workflowXaml(startChild(WF(89), 'x_widget')), { mode: 1, triggeronupdateattributelist: 'x_name' }),
+    childOf(
+      WF(89),
+      workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'loop' } }), startChild(WF(89), 'x_widget')),
+      { mode: 1 },
+    ),
+  ]);
+  const refused = await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'looping' });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.json.error.code, '0x80040265');
+  assert.equal(widget().x_name, 'alpha');
+  assert.deepEqual(store.tableRows('x_note'), [], 'the whole chain rolled back');
+});
+
+// @test-kind unproven: local model; Start child workflow names an activated child of the row's table, the refusal of a draft or another table's child is not hosted-checked
+test('a real-time parent that starts a draft child or a child of another table is refused at that step', async (t) => {
+  const child = workflowXaml(createRow('x_note', { x_name: { type: 'String', value: 'never' } }));
+  for (const [overrides, message] of [
+    [{ mode: 1, state: 0 }, /is not an activated child workflow/],
+    [{ mode: 1, primaryentity: 'x_parent' }, /does not run on x_widget rows/],
+  ]) {
+    const { request, store, widget } = await fixture(t, [
+      fact(WF(90), workflowXaml(startChild(WF(91), 'x_widget')), { mode: 1, triggeronupdateattributelist: 'x_name' }),
+      childOf(WF(91), child, overrides),
+    ]);
+    const refused = await request('PATCH', `/x_widgets(${WIDGET})`, { x_name: 'changed' });
+    assert.equal(refused.status, 400, JSON.stringify(refused.json));
+    assert.match(refused.json.error.message, message);
+    assert.equal(widget().x_name, 'alpha');
+    assert.deepEqual(store.tableRows('x_note'), []);
+  }
+});
+
+// @test-kind contract: default owner resolution is independent of the order packs seeded systemuser rows
+test('ownerless real-time and background runs choose SYSTEM, preserving explicit ownership', async (t) => {
+  const definition = (number, mode) =>
+    fact(
+      WF(number),
+      workflowXaml(
+        createRow('x_note', {
+          x_name: { type: 'String', value: String(number) },
+        }),
+      ),
+      { mode, runas: 0, triggeroncreate: true },
+    );
+  const { store, request, settle } = await fixture(t, [
+    definition(81, 1),
+    definition(82, 0),
+    definition(83, 1),
+    definition(84, 0),
+  ]);
+  const caller = (await request('GET', '/WhoAmI')).json.UserId;
+  const users = store.tableRows('systemuser');
+  const system = users.find((user) => user.fullname === 'SYSTEM').systemuserid;
+  users.unshift(
+    ...users.splice(
+      users.findIndex((user) => user.systemuserid === caller),
+      1,
+    ),
+  );
+  assert.notEqual(users[0].systemuserid, system);
+  for (const row of store.tableRows('workflow'))
+    if ([WF(83), WF(84)].includes(row.workflowid)) row.owninguser = { id: caller, logical_name: 'systemuser' };
+  const response = await request('POST', '/x_widgets', { x_name: 'new' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  await settle();
+  assert.deepEqual(Object.fromEntries(store.tableRows('x_note').map((row) => [row.x_name, row.createdby.id])), {
+    81: system,
+    82: system,
+    83: caller,
+    84: caller,
+  });
+});
+
+test('SendEmail queues a local draft in the outbox', async (t) => {
+  const { createOutbox } = await import('../lib/outbox.mjs');
+  const outboxProvider = {
+    name: 'invented-outbox',
+    install(api) {
+      api.providers = { ...api.providers, outbox: createOutbox({ store: api.store }) };
+    },
+  };
+  const draft = created('email');
+  const send = (...after) =>
+    workflowXaml(
+      `<Assign To="${draft}" Value="${q('[New Entity("email")]')}" />`,
+      ...setSteps('Mail', 'email', 'email', { subject: { type: 'String', value: 'Workflow message' } }),
+      `<mxswa:SendEmail Entity="${draft}" EntityId="[MailId]" />`,
+      ...after,
+    );
+  const { store, request } = await fixture(t, [fact(WF(85), send(), { mode: 1, triggeroncreate: true })], {
+    extra: [outboxProvider],
+  });
+  const response = await request('POST', '/x_widgets', { x_name: 'mail' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  const [email] = store.tableRows('email');
+  assert.equal(email?.subject, 'Workflow message CRM:0000001');
+  assert.equal(email.statuscode, 6);
+  assert.equal(store.tableRows('paqvilo_outboxentry').length, 1);
+  const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(85));
+  definition.xaml = send(stopWorkflow('Canceled', 'Roll back mail'));
+  const refused = await request('POST', '/x_widgets', { x_name: 'canceled' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.equal(refused.json.error.message, 'Roll back mail');
+  assert.equal(store.tableRows('email').length, 1);
+  assert.equal(store.tableRows('paqvilo_outboxentry').length, 1);
+});
+
+// @test-kind security: AssignEntity executes as the workflow owner, including a refusal for an owner without roles
+test('AssignEntity runs Assign with the workflow owner and assigns the primary row', async (t) => {
+  const { store, request } = await fixture(t, [
+    fact(WF(86), workflowXaml('<Persist/>'), { mode: 1, runas: 0, primaryentity: 'account', triggeroncreate: true }),
+  ]);
+  const system = store.tableRows('systemuser').find((user) => user.fullname === 'SYSTEM');
+  const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(86));
+  definition.xaml = workflowXaml(
+    literal('EntityReference', ['systemuser', system.systemuserid], 'NewOwner'),
+    `<mxswa:AssignEntity Entity="${PRIMARY}" EntityName="account" EntityId="${q('[InputEntities("primaryEntity").Id]')}" Owner="[NewOwner]" />`,
+  );
+  const seen = [];
+  store.setPluginPipeline(
+    ({ operation, stage }) => {
+      seen.push([operation, stage]);
+    },
+    ({ operation }) => operation === 'assign',
+  );
+  const response = await request('POST', '/accounts', { name: 'Owned' });
+  assert.equal(response.status, 204, JSON.stringify(response.json));
+  assert.ok(
+    seen.some(([operation, stage]) => operation === 'assign' && stage === 20),
+    JSON.stringify(seen),
+  );
+  assert.equal(store.tableRows('account').at(-1).ownerid.id, system.systemuserid);
+  const organizationId = store.tableRows('organization')[0].organizationid;
+  const appId = uuidV5(organizationId, 'invented-restricted-owner');
+  await createApplicationUser(
+    store,
+    { organizationId, tenantId: 'local' },
+    { appId, displayName: 'Restricted', roles: [] },
+  );
+  store.tableRows('workflow').find((row) => row.workflowid === WF(86)).owninguser = {
+    id: uuidV5(organizationId, `systemuser:app:${appId}`),
+    logical_name: 'systemuser',
+  };
+  const refused = await request('POST', '/accounts', { name: 'Refused' });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.match(refused.json.error.message, /privilege|access|denied/i);
+  assert.ok(!store.tableRows('account').some((row) => row.name === 'Refused'));
+});
+
+test('a program uses the variables its steps name, not every text that has the name', () => {
+  const codeActivity = `<mxswa:ActivityReference AssemblyQualifiedName="Contoso.Steps.Check, Contoso.Steps" DisplayName="CustomActivityStep9"><mxswa:ActivityReference.Arguments>
+    <InArgument x:TypeArguments="x:String" x:Key="ArgumentIn">[ActivityInput]</InArgument>
+    <OutArgument x:TypeArguments="x:String" x:Key="ArgumentOut">[ActivityOutput]</OutArgument>
+  </mxswa:ActivityReference.Arguments></mxswa:ActivityReference>`;
+  const { program, unsupported } = parseClassicWorkflow(
+    workflowXaml(
+      noteStep(3, [
+        literal('String', ['x_text', 'String'], 'Literal'),
+        expression('Add', 'JoinedFirst, JoinedSecond', 'Joined'),
+        firstNonNull('Chosen', 'Selected'),
+        parentReference('ParentId', 'Parent'),
+        condition('Equal', 'Operand', ['Compared'], 'Holds'),
+        newNote,
+        setNote('x_name', 'Written'),
+      ]),
+      codeActivity,
+    ),
+  );
+  assert.equal(unsupported, undefined);
+  const used =
+    'Literal JoinedFirst JoinedSecond Joined Chosen Selected ParentId Parent Operand Compared Holds Written ActivityInput ActivityOutput';
+  for (const name of used.split(' ')) assert.equal(usesVariable(program, name), true, name);
+  // A table, a column, a step kind, a label, an operator, an activity type, an activity argument and a literal value.
+  const unused = 'x_note x_name create CreateStep3 Equal Contoso.Steps.Check ArgumentIn ArgumentOut x_text';
+  for (const name of unused.split(' ')) assert.equal(usesVariable(program, name), false, name);
 });

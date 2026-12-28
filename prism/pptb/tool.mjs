@@ -7,7 +7,57 @@ import { h } from '../ui/tools/dom.mjs';
 import { featuredTool } from '../ui/tools/catalogue.mjs';
 
 const target = document.getElementById('tool');
-const say = (text) => target.replaceChildren(h('p', { class: 'prism-tool-status', role: 'status', text }));
+const status = document.getElementById('status');
+function say(text, retry = null) {
+  target.inert = Boolean(text);
+  status.hidden = !text;
+  status.dataset.tone = retry ? 'bad' : 'info';
+  status.replaceChildren(h('span', { text }));
+  if (retry)
+    status.append(
+      h('button', { type: 'button', class: 'prism-button prism-button-secondary', onclick: retry, text: 'Try again' }),
+    );
+}
+
+// Keep the previous session intact if consent is declined, but do not let the user act on a different organization
+// than the one PPTB displays. A selection can change while a plugin or its consent dialog is opening.
+function followSelection(host, config) {
+  let controller;
+  let revision = 0;
+  let pending = Promise.resolve();
+  function sync() {
+    const request = ++revision;
+    const suspended = host.connections.suspended();
+    if (suspended) return say(suspended);
+    const next = host.connections.active();
+    say('Checking the selected connection…');
+    pending = pending
+      .then(async () => {
+        if (request !== revision) return;
+        if (!next) return say('Choose a connection in PPTB first.');
+        if (!next.refractConnectionId)
+          return say(
+            `Configure exactly one Refract profile for ${next.url}, then select the connection again in PPTB.`,
+          );
+        if (!controller) {
+          controller = await mountOriginalTool(target, host, { packageId: config.packageId, title: config.name });
+        } else if (JSON.stringify(controller.connection) !== JSON.stringify(next)) {
+          await controller.rebind(next);
+        }
+        if (request === revision) say('');
+      })
+      .catch((error) => {
+        if (request === revision) say(error.message, sync);
+      });
+  }
+  const unsubscribe = host.connections.onCheck(sync);
+  sync();
+  return () => {
+    revision++;
+    unsubscribe();
+    controller?.destroy();
+  };
+}
 
 async function start() {
   const config = JSON.parse(document.getElementById('prism-tool').textContent);
@@ -17,53 +67,46 @@ async function start() {
     workerId: config.workerId,
     toolId: config.id,
   });
-  // PPTB decides the theme; Prism's stylesheet reads data-ui-scheme and tool.css reads data-theme.
-  const applyTheme = (theme) => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.dataset.uiScheme = theme;
+  let stop;
+  const dispose = () => {
+    stop?.();
+    void host.dispose().catch(() => say('Refract could not stop. Close this tool in PPTB.'));
   };
-  applyTheme(host.theme.current());
-  host.theme.onChange(applyTheme);
-  const installed = (await host.refract.call('refract/plugins/list')).find(
-    (item) => item.packageId.toLowerCase() === config.packageId.toLowerCase(),
-  );
-  if (installed?.version !== config.version) {
-    const tool = featuredTool(config.packageId);
-    const accepted = await host.ui.confirm({
-      title: `Install ${config.name} ${config.version}?`,
-      body: tool?.requiresLicense
-        ? 'Refract downloads the published package and checks its digest. Installing it accepts the publisher’s licence for this package.'
-        : 'Refract downloads the published package from the XrmToolBox catalogue and checks its digest.',
-      confirm: tool?.requiresLicense ? 'Accept licence and install' : 'Install',
-    });
-    if (!accepted) return say('The original tool is not installed.');
-    await host.refract.call(installed ? 'refract/plugins/update' : 'refract/plugins/install', {
-      packageId: config.packageId,
-      version: config.version,
-      acceptLicense: tool?.requiresLicense === true,
-    });
-  }
-  const connection = host.connections.active();
-  if (!connection) return say('Choose a connection in PPTB first.');
-  if (!connection.refractConnectionId)
-    return say(
-      `Refract has no signed-in profile for ${connection.url} yet. PPTB does not share its sign-in with tools, so Refract signs in itself; add the connection to Refract and sign in, then reopen this tool.`,
+  window.addEventListener('pagehide', dispose, { once: true });
+  try {
+    // PPTB decides the theme; Prism's stylesheet reads data-ui-scheme and tool.css reads data-theme.
+    const applyTheme = (theme) => {
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.dataset.uiScheme = theme;
+    };
+    applyTheme(host.theme.current());
+    host.theme.onChange(applyTheme);
+    const installed = (await host.refract.call('refract/plugins/list')).find(
+      (item) => item.packageId.toLowerCase() === config.packageId.toLowerCase(),
     );
-  const controller = await mountOriginalTool(target, host, { packageId: config.packageId, title: config.name });
-  // PPTB's active connection follows the user's choice there; the tool follows it when Refract can sign in to it.
-  host.connections.onChange(async (next) => {
-    if (!next || next.id === controller.connection?.id) return;
-    if (!next.refractConnectionId)
-      return host.ui.notify({
-        title: `Refract cannot use ${next.name} yet.`,
-        body: 'Sign in to it in Refract first.',
-        type: 'warning',
+    if (installed?.version !== config.version) {
+      const tool = featuredTool(config.packageId);
+      const accepted = await host.ui.confirm({
+        title: `Install ${config.name} ${config.version}?`,
+        body: tool?.requiresLicense
+          ? 'Refract downloads the published package and checks its digest. Installing it accepts the publisher’s licence for this package.'
+          : 'Refract downloads the published package from the XrmToolBox catalogue and checks its digest.',
+        confirm: tool?.requiresLicense ? 'Accept licence and install' : 'Install',
       });
-    await controller.rebind(next).catch((error) => {
-      if (error?.code !== 'declined')
-        host.ui.notify({ title: 'Switching connection failed.', body: error.message, type: 'error' });
-    });
-  });
+      if (!accepted) return say('The original tool is not installed.');
+      await host.refract.call(installed ? 'refract/plugins/update' : 'refract/plugins/install', {
+        packageId: config.packageId,
+        version: config.version,
+        acceptLicense: tool?.requiresLicense === true,
+      });
+    }
+    stop = followSelection(host, config);
+  } finally {
+    if (!stop) {
+      window.removeEventListener('pagehide', dispose);
+      dispose();
+    }
+  }
 }
 
 try {

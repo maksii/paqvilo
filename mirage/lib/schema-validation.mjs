@@ -4,6 +4,7 @@
 // their presets against a field index derived from solution XML
 // (schemaFieldIndex); `data generate` checks generated rows against the
 // bootstrapped state's mapping metadata (fieldIndexFromMappings).
+import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { tableFields } from './solution-schema.mjs';
 
@@ -71,8 +72,9 @@ const optionValues = (value) => {
 export function schemaViolations(
   tables = requiredArgument('schemaViolations(tables, index)', 'the state tables'),
   index = requiredArgument('schemaViolations(tables, index)', 'a schema field index'),
-  { idColumn = (table) => `${table}id` } = {},
+  { idColumn = (table) => `${table}id`, ...unknown } = {},
 ) {
+  assertKnownOptions('schemaViolations(tables, index, options)', unknown, ['idColumn']);
   const found = new Map();
   const add = (table, column, kind, row, extra = {}) => {
     const key = [table, column, kind, extra.value ?? '', extra.label ?? ''].join('\u0000');

@@ -1,4 +1,5 @@
 import { portalField } from './importer.mjs';
+import { formMetadataApplies } from './portal-field.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 
@@ -26,10 +27,11 @@ function addMetadataFormFields(portal, definition, step, add) {
 }
 
 /** Basic form metadata rows of a form, or advanced form metadata rows of a step. */
-function formMetadataRows(portal, definition, stepId) {
+export function formMetadataRows(portal, definition, stepId) {
   return (portal.records ?? []).filter(
     (row) =>
       ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
+      formMetadataApplies(row) &&
       ((definition && canonicalId(fieldOf(row, 'entityform')) === canonicalId(definition.id)) ||
         (stepId && canonicalId(fieldOf(row, 'webformstep')) === canonicalId(stepId))),
   );

@@ -1,3 +1,8 @@
+// A Mirage private row column (`__sim*` in any letter case, as the Web API reserves it: pack and runtime scratch) has no
+// native column: no Target, image or SDK entity a plug-in step receives carries it, and a step's returned Target neither
+// sets nor removes it.
+export const isPrivateRowColumn = (name) => typeof name === 'string' && /^__sim/i.test(name);
+
 /** Native image Attributes omit null/unset columns while retaining falsy data.
  * Identity is carried separately by the SDK Entity encoder. Callers detach the
  * returned values before exposing the image to a handler. The row version is
@@ -6,7 +11,8 @@ export function imageAttributes(row, columns = []) {
   const selected = columns.length ? new Set(columns) : null;
   return Object.fromEntries(
     Object.entries(row ?? {}).filter(
-      ([name, value]) => value != null && name !== 'versionnumber' && (!selected || selected.has(name)),
+      ([name, value]) =>
+        value != null && name !== 'versionnumber' && !isPrivateRowColumn(name) && (!selected || selected.has(name)),
     ),
   );
 }

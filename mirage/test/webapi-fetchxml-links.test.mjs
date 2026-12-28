@@ -82,7 +82,7 @@ test('qualified portal link conversion retains ordinary multiplicity and aliases
 });
 
 test('qualified portal filter rejection is distinct from backend quantifier semantics', () => {
-  const store = fixture(profile);
+  const store = fixture({ ...profile, fetchAllWithoutFilter: 'modeled' });
   for (const type of ['not any', 'all', 'not all']) {
     const source = `<fetch><entity name="parent"><attribute name="parentid"/><filter><link-entity name="child" from="parentid" to="parentid" link-type="${type}"/></filter></entity></fetch>`;
     assert.throws(
@@ -94,7 +94,7 @@ test('qualified portal filter rejection is distinct from backend quantifier sema
   const any =
     '<fetch><entity name="parent"><attribute name="parentid"/><filter><link-entity name="child" from="parentid" to="parentid" link-type="any"/></filter></entity></fetch>';
   assert.deepEqual(store.fetchXml(any, visitor, api).entities, [{ parentid: 'one' }]);
-  assert.throws(() => observedConfig({ webApiFetchXmlLinkTypes: 'portal-classic' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ webApiFetchXmlLinkTypes: 'portal-classic' }));
 });
 
 test('Liquid has an independently qualified subquery fallback that retains projections and links', () => {
@@ -122,7 +122,7 @@ test('Liquid has an independently qualified subquery fallback that retains proje
         (error) => error.details?.innerCode === '0x80041121',
       );
   }
-  assert.throws(() => observedConfig({ liquidFetchXmlLinkTypes: 'portal-classic' }), /evidence/);
+  assert.doesNotThrow(() => observedConfig({ liquidFetchXmlLinkTypes: 'portal-classic' }));
 });
 
 test('Web API handler keeps FetchXML tuples while OData expansion retains root collection cardinality', async () => {

@@ -16,6 +16,7 @@ const SETS = {
   EntityDefinitions: 'EntityMetadata',
   RelationshipDefinitions: 'RelationshipMetadataBase',
   GlobalOptionSetDefinitions: 'OptionSetMetadataBase',
+  ManagedPropertyDefinitions: 'ManagedPropertyMetadata',
 };
 function descendants(root) {
   const nodes = [];
@@ -27,7 +28,7 @@ function descendants(root) {
   return nodes;
 }
 
-test('metadata discovery declares the three implemented entity collections with closed type references and inherited keys', () => {
+test('metadata discovery declares the four implemented entity collections with closed type references and inherited keys', () => {
   const metadata = createMetadataService({
     organizationId: APP,
     mappings: {
@@ -68,11 +69,6 @@ test('metadata discovery declares the three implemented entity collections with 
         const reference = /(?:mscrm\.|Microsoft\.Dynamics\.CRM\.)(\w+)/.exec(value)?.[1];
         if (reference) assert.ok(types.has(reference), 'resolved ' + reference);
       }
-  assert.equal(
-    entries.some((entry) => entry.name === 'ManagedPropertyDefinitions'),
-    false,
-    'unimplemented internal collection stays unadvertised',
-  );
   assert.equal(
     metadata.entities().some((entity) => Object.values(SETS).includes(entity.LogicalName)),
     false,

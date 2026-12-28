@@ -1,0 +1,229 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-soap",
+  "suite": "upstream-closed-email",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse organization service (SOAP)",
+    "version": "9.2",
+    "scope": "SOAP Execute of an Update of the subject and of SendEmail with IssueSend false on an email that is already sent: the result or fault and the row after it. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-closed-email-a",
+      "sha256": "356b4f896e8df599ae7de25d720f481a924972b41b580a820e95f480803aa4f7",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-closed-email-b",
+      "sha256": "041ad4ce002935da65526620928bd4c2e5ebb174e9d0033622f0b0a3ce98be49",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "sent:subject",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009300",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)",
+            "body": {
+              "prioritycode": 2
+            }
+          },
+          {
+            "method": "POST",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)/Microsoft.Dynamics.CRM.SendEmail",
+            "body": {
+              "IssueSend": false
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Target</b:key><b:value i:type=\"a:Entity\"><a:Attributes><a:KeyValuePairOfstringanyType><b:key>subject</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">ctso soap completed</b:value></a:KeyValuePairOfstringanyType></a:Attributes><a:EntityState i:nil=\"true\" /><a:FormattedValues></a:FormattedValues><a:Id>c5c5c5c5-0000-4000-8000-000000009300</a:Id><a:KeyAttributes xmlns:e=\"http://schemas.microsoft.com/xrm/7.1/Contracts\"></a:KeyAttributes><a:LogicalName>email</a:LogicalName><a:RelatedEntities /><a:RowVersion i:nil=\"true\" /></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>Update</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009300)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 500,
+        "fault": {
+          "code": -2147220933,
+          "message": "Cannot update subject or description unless email is in draft status"
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009300",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 1,
+              "subject": "ctso email completed CRM:<number>",
+              "description": "temporary",
+              "statuscode": 3,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "sent:send",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "POST",
+            "path": "emails",
+            "body": {
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009310",
+              "subject": "ctso email completed",
+              "description": "temporary",
+              "directioncode": true,
+              "email_activity_parties": [
+                {
+                  "partyid_systemuser@odata.bind": "/systemusers(<administrator>)",
+                  "participationtypemask": 1
+                },
+                {
+                  "addressused": "nobody@contoso.invalid",
+                  "participationtypemask": 2
+                }
+              ]
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)",
+            "body": {
+              "statecode": 1,
+              "statuscode": 2
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)",
+            "body": {
+              "prioritycode": 2
+            }
+          },
+          {
+            "method": "POST",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)/Microsoft.Dynamics.CRM.SendEmail",
+            "body": {
+              "IssueSend": false
+            }
+          }
+        ],
+        "request": {
+          "envelope": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>EmailId</b:key><b:value i:type=\"z:guid\" xmlns:z=\"http://schemas.microsoft.com/2003/10/Serialization/\">c5c5c5c5-0000-4000-8000-000000009310</b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>IssueSend</b:key><b:value i:type=\"c:boolean\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\">false</b:value></a:KeyValuePairOfstringanyType><a:KeyValuePairOfstringanyType><b:key>TrackingToken</b:key><b:value i:type=\"c:string\" xmlns:c=\"http://www.w3.org/2001/XMLSchema\"></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>SendEmail</a:RequestName></request></Execute></s:Body></s:Envelope>"
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "emails(c5c5c5c5-0000-4000-8000-000000009310)?$select=subject,description,statecode,statuscode,senton,actualend,prioritycode,scheduledend"
+          }
+        ]
+      },
+      "output": {
+        "status": 200,
+        "result": {
+          "name": "{http://schemas.microsoft.com/xrm/2011/Contracts/Services}ExecuteResult",
+          "attributes": {},
+          "children": [
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}ResponseName",
+              "attributes": {},
+              "children": ["SendEmail"]
+            },
+            {
+              "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}Results",
+              "attributes": {},
+              "children": [
+                {
+                  "name": "{http://schemas.microsoft.com/xrm/2011/Contracts}KeyValuePairOfstringanyType",
+                  "attributes": {},
+                  "children": [
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}key",
+                      "attributes": {},
+                      "children": ["Subject"]
+                    },
+                    {
+                      "name": "{http://schemas.datacontract.org/2004/07/System.Collections.Generic}value",
+                      "attributes": {
+                        "{http://www.w3.org/2001/XMLSchema-instance}type": "{http://www.w3.org/2001/XMLSchema}string"
+                      },
+                      "children": ["ctso email completed CRM:<number>"]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "prioritycode": 2,
+              "activityid": "c5c5c5c5-0000-4000-8000-000000009310",
+              "senton": "<time>",
+              "scheduledend": null,
+              "actualend": "<time>",
+              "statecode": 1,
+              "subject": "ctso email completed CRM:<number>",
+              "description": "temporary",
+              "statuscode": 3,
+              "isunsafe": 0,
+              "safedescription": "<html>\r\n<head>\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\r\n</head>\r\n<body>\r\ntemporary\r\n</body>\r\n</html>\r\n"
+            }
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

@@ -248,13 +248,15 @@ test('a SOAP Associate runs PreValidation outside its transaction', async (t) =>
 
 test('a $batch changeset member runs PreValidation inside the changeset transaction', async (t) => {
   const f = await fixture(t, stages(40, 'Create'));
+  // @parity-evidence: 2026-12-15 native v9.2 grouped and standalone JSON creates require per-operation headers to reach PreValidation.
+  const headers = { 'Content-Type': 'application/json' };
   const answer = await f.request(
     'POST',
     '/$batch',
     {
       requests: [
-        { id: '1', atomicityGroup: 'g', method: 'POST', url: 'accounts', body: { name: 'In changeset' } },
-        { id: '2', method: 'POST', url: 'accounts', body: { name: 'Outside' } },
+        { id: '1', atomicityGroup: 'g', method: 'POST', headers, url: 'accounts', body: { name: 'In changeset' } },
+        { id: '2', method: 'POST', headers, url: 'accounts', body: { name: 'Outside' } },
       ],
     },
     { accept: 'application/json' },

@@ -436,6 +436,37 @@ test('a response without a responder is recorded for the only assignee', async (
   assert.equal(outputs.body.responses[0].responder.email, 'a@example.test');
 });
 
+// @test-kind compatibility+contract: https://learn.microsoft.com/connectors/servicebus/ message fields on the queue connector
+test('Service Bus preserves broker fields separately from application properties on send, retry and dead letter', async (t) => {
+  const { store } = await organization(t);
+  const bus = createLocalMessageBus({ store, retry: { maxAttempts: 3, backoffMs: [], deadLetter: true } });
+  const runtime = createConnectorRuntime({ store, messaging: () => bus });
+  const call = (operationId, parameters) =>
+    runtime.invoke({ connectorId: 'shared_servicebus', operationId, parameters, context: { caller: 'flow' } });
+  const fields = {
+    ContentData: 'MTIz',
+    ContentType: 'text/plain',
+    Label: 'Invoice ready',
+    CorrelationId: 'request-1',
+    To: 'invoices',
+    ReplyTo: 'replies',
+    Properties: { Label: 'application value' },
+  };
+  const entityName = 'x_orders';
+  await call('SendMessage', { entityName, message: { ...fields, MessageId: 'm1' } });
+  await call('SendMessages', { entityName, messages: [{ ...fields, MessageId: 'm2' }] });
+  const receive = async (queueType) =>
+    (await call('GetMessagesFromQueueWithPeekLock', { queueName: entityName, queueType })).body;
+  const [first, second] = await receive();
+  await call('AbandonMessageInQueue', { queueName: entityName, lockToken: first.LockToken });
+  await call('DeadLetterMessageInQueue', { queueName: entityName, lockToken: second.LockToken });
+  const [again] = await receive();
+  const [dead] = await receive('DeadLetter');
+  for (const message of [first, second, again, dead])
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(message[key], value, key);
+  assert.equal(bus.peek(entityName)[0].correlationId, fields.CorrelationId);
+});
+
 test('Service Bus queue actions send, peek-lock, complete, abandon and dead-letter over the local bus', async (t) => {
   const { store } = await organization(t);
   const bus = createLocalMessageBus({ store, retry: { maxAttempts: 5, backoffMs: [], deadLetter: true } });

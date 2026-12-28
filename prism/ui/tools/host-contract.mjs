@@ -2,11 +2,13 @@
 // A view receives one `host` object and uses nothing else, so the same module runs in both. The shape mirrors the
 // parts of PPTB's `window.toolboxAPI` a view needs; docs/design/prism.md#portable-tool-views describes it.
 //
-// host.refract.call(method, params, { signal })  Refract worker methods (`refract/sessions/open`, ...); rejects with
-//                                                 an Error carrying Refract's `code`, `status` and `details`.
+// host.refract.call(method, params, { signal, connection })
+//                                                 Rechecks the selected tool connection before opening or rebinding.
+//                                                 Rejects with Refract's `code`, `status` and `details`.
 // host.refract.supports(method)                   Whether this host implements a method.
 // host.kit                                        { LiveControlView, OriginalDialogs, originalNavigationAction } from
 //                                                 the Refract renderer kit served with the selected Refract build.
+// host.kit.scriptedDocumentUrl(html)              Optional: stages an isolated document and returns its one-use URL.
 // host.connections.active()                       The tool connection (connection-shape.mjs toolConnection) or null.
 // host.connections.list()                         Resolves to every connection this host offers, as tool connections.
 // host.connections.onChange(listener)             Called with the new active connection; returns an unsubscribe.

@@ -53,8 +53,8 @@ export function statFiles(files, { workerFactory = ownedWorker } = {}) {
     try {
       worker = workerFactory(new URL('./file-stamps-worker.mjs', import.meta.url), {
         workerData: { version: 1, id, files: entries },
-        execArgv: [],
-        env: {},
+        // No preloads or environment, except under the permission model, which reaches a worker only with them.
+        ...(process.permission ? {} : { execArgv: [], env: {} }),
       });
     } catch (error) {
       observe('failed', entries.length, 0);

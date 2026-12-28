@@ -207,3 +207,16 @@ test('verify sign-in message names the page location without query or fragment v
   assert.equal(redactedPageUrl('https://login.example.test/authorize'), 'https://login.example.test/authorize');
   assert.equal(redactedPageUrl('not a url?x=INVENTED'), '[redacted URL]');
 });
+
+// @test-kind contract: Git Bash changes a URL path in a command, so the printed command comes with the variable that stops it
+test('the verify sign-in message says on Windows what Git Bash needs for its URL path', () => {
+  const { signInNeeded } = verifyModule;
+  const message = (platform) =>
+    signInNeeded('/orders/', 'https://login.example.test/authorize?state=N', undefined, platform);
+  for (const platform of ['win32', 'linux']) {
+    assert.match(message(platform), / --headed --signed-in --path \/orders\/ {2}and sign in/);
+    assert.doesNotMatch(message(platform), /state=N/);
+  }
+  assert.match(message('win32'), /\. In Git Bash, write MSYS_NO_PATHCONV=1 before the command\.$/);
+  assert.match(message('linux'), /in the window that opens$/);
+});

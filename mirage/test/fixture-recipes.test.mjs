@@ -22,7 +22,7 @@ test('named recreation coordinates state, IDs, clock and scheduled outcomes with
     const fixture = recipes.create('baseline');
     t.after(() => fixture.scheduler.close());
     assert.equal(fixture.scheduler.status().pending, 0);
-    const store = await new DataStore(fixture).init();
+    const store = await new DataStore({ state: fixture.state, clock: fixture.clock, ids: fixture.ids }).init();
     const created = await store.transact(() => store.createRecord('x_item', { x_name: 'Synthetic' }));
     fixture.scheduler.schedule(
       () => store.transact(() => store.updateRecord('x_item', created.x_itemid, { x_name: 'After schedule' })),

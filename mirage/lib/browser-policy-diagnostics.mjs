@@ -1,14 +1,27 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { createHash } from 'node:crypto';
+import { answerBy, UNANSWERED } from './page-watch.mjs';
+import { requiredArgument } from './required-argument.mjs';
 
 const unloadViolation = 'Permissions policy violation: unload is not allowed in this document.';
 const protocolSource = 'violation';
 const maxProofAgeMs = 30 * 24 * 60 * 60 * 1000;
+// A host's wall clock can be set back after a proof was observed (time synchronisation steps it: Hyper-V steps a
+// loaded WSL guest by seconds), so a proof is fresh up to this far ahead of the clock; a later one is not trusted.
+const maxClockStepMs = 5 * 60 * 1000;
 const sha256 = /^[\da-f]{64}$/;
 const maxAssetBytes = 8 * 1024 * 1024;
+// A page whose script never ends answers nothing: how long its attachment, a report (for the page and the asset of a
+// diagnostic) and dispose() wait for it.
+const maxAttachMs = 15_000;
+const maxProofWaitMs = 15_000;
+const maxDisposeMs = 3000;
 const maxTracked = 10000;
 const maxDiagnostics = 128;
 const maxCaptureLength = 2048;
 const maxPolicyHeaderLength = 16384;
+// Hang guard only: how long a proof waits for the script request it names to finish or fail.
+const settleGuardMs = 30_000;
 
 const allowedOrigin = (origin) => {
   try {
@@ -162,7 +175,26 @@ function storeScriptRecord(requests, { type, frameId, loaderId, requestId, reque
   const previous = requests.get(requestId);
   if (redirectResponse && previous) previous.redirected = true;
   if (type === 'Script' && request.method === 'GET' && resolveAsset(request.url))
-    requests.set(requestId, { frameId, loaderId, requestId, url: request.url, redirected: Boolean(redirectResponse) });
+    requests.set(requestId, {
+      frameId,
+      loaderId,
+      requestId,
+      url: request.url,
+      redirected: Boolean(redirectResponse),
+      settled: Promise.withResolvers(),
+    });
+}
+
+// The renderer logs a violation and the browser process reports the script's request finished: nothing orders the two
+// events, so a proof waits for the requests that can have delivered its script to finish or fail (or for the guard).
+async function settledRequests(rows) {
+  let guard;
+  const expired = new Promise((resolve) => (guard = setTimeout(resolve, settleGuardMs)));
+  try {
+    await Promise.race([Promise.all(rows.map((row) => row.settled.promise)), expired]);
+  } finally {
+    clearTimeout(guard);
+  }
 }
 
 function observeExecution(scripts, script, frames, resolveAsset) {
@@ -184,16 +216,11 @@ function observeExecution(scripts, script, frames, resolveAsset) {
 }
 
 async function verifiedAsset(cdp, script, requests) {
-  const matching = [...requests.values()].filter(
-    (row) =>
-      row.frameId === script.frame.id &&
-      row.loaderId === script.frame.loaderId &&
-      row.url === script.url &&
-      !row.redirected &&
-      row.status === 200 &&
-      row.finished &&
-      !row.failed,
+  const candidates = [...requests.values()].filter(
+    (row) => row.frameId === script.frame.id && row.loaderId === script.frame.loaderId && row.url === script.url,
   );
+  await settledRequests(candidates);
+  const matching = candidates.filter((row) => !row.redirected && row.status === 200 && row.finished && !row.failed);
   if (matching.length !== 1) return null;
   const { body, base64Encoded } = await cdp.send('Network.getResponseBody', { requestId: matching[0].requestId });
   const bytes = Buffer.from(body, base64Encoded ? 'base64' : 'utf8');
@@ -243,13 +270,25 @@ function diagnosticWithReceivedPolicy({ policyDocument, ...proof }, documentResp
  * Observe a caller-owned Chromium or Edge page before navigation. Only page/asset paths and
  * verified diagnostic evidence are returned. The observer never navigates, intercepts or writes.
  */
-export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAssets = [] }) {
+export async function observeBrowserPolicyDiagnostics(page, options) {
+  const call = 'observeBrowserPolicyDiagnostics(page, options)';
+  if (typeof page?.context !== 'function') requiredArgument(call, 'a Playwright page');
+  assertKnownOptions(call, options ?? undefined, ['origin', 'capturedAssets']);
+  const { origin, capturedAssets = [] } = options ?? {};
+  if (origin === undefined) requiredArgument(call, 'options.origin');
   if (!allowedOrigin(origin))
     throw new Error('Browser policy diagnostics need a credential-free HTTPS or loopback origin.');
   const captures = captureMappings(capturedAssets, origin);
   if (!captures) throw new Error('Invalid captured assets for browser policy diagnostics.');
   const resolveAsset = (address) => assetForAddress(address, origin, captures.references);
-  const cdp = await page.context().newCDPSession(page);
+  const attachBy = Date.now() + maxAttachMs;
+  const session = page.context().newCDPSession(page);
+  const { value: cdp, late } = await answerBy(session, attachBy);
+  if (late) {
+    // The browser answers when the page does: that session is of no use any more.
+    void session.then((opened) => opened.detach()).catch(() => {});
+    throw new Error(UNANSWERED);
+  }
   const frames = new Map(),
     scripts = new Map(),
     requests = new Map(),
@@ -318,10 +357,12 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
   cdp.on('Network.loadingFinished', ({ requestId }) => {
     const row = requests.get(requestId);
     if (row) row.finished = true;
+    row?.settled.resolve();
   });
   cdp.on('Network.loadingFailed', ({ requestId }) => {
     const row = requests.get(requestId);
     if (row) row.failed = true;
+    row?.settled.resolve();
   });
   cdp.on(
     'Debugger.scriptParsed',
@@ -331,18 +372,35 @@ export async function observeBrowserPolicyDiagnostics(page, { origin, capturedAs
     if (entry.source !== protocolSource || entry.level !== 'error' || entry.text !== unloadViolation) return;
     bounded(proofs, () => proofs.push(proveViolation(cdp, entry, { scripts, requests, frames }).catch(() => null)))();
   });
-  const dispose = () => cdp.detach().catch(() => {});
-  try {
-    const browser = browserBuild(await cdp.send('Browser.getVersion'));
+  const dispose = async () => {
+    for (const row of requests.values()) row.settled.resolve();
+    // Also when the page answers nothing: the browser ends the session as soon as it does.
+    await answerBy(
+      cdp.detach().catch(() => {}),
+      Date.now() + maxDisposeMs,
+    );
+  };
+  const enable = async () => {
+    const version = await cdp.send('Browser.getVersion');
     await cdp.send('Page.enable');
     await cdp.send('Network.enable', { maxResourceBufferSize: maxAssetBytes, maxTotalBufferSize: maxAssetBytes * 4 });
     // An authored `debugger` statement must not pause the observed page: the skip is set before pauses are possible.
     await cdp.send('Debugger.setSkipAllPauses', { skip: true });
     await cdp.send('Debugger.enable');
     await cdp.send('Log.enable');
+    return version;
+  };
+  try {
+    const enabled = await answerBy(enable(), attachBy);
+    if (enabled.late) throw new Error(UNANSWERED);
+    const browser = browserBuild(enabled.value);
     return {
       async report() {
-        const diagnostics = (await Promise.all(proofs))
+        // A diagnostic whose page or asset does not answer in time is not proven.
+        const deadline = Date.now() + maxProofWaitMs;
+        const answers = await Promise.all(proofs.map((proof) => answerBy(proof, deadline)));
+        const diagnostics = answers
+          .map(({ value }) => value)
           .filter(Boolean)
           .map((proof) => diagnosticWithReceivedPolicy(proof, documentResponses, extraPolicies))
           .filter(Boolean);
@@ -378,7 +436,7 @@ function validDiagnostic(proof, origin) {
 function validReference(referenceOrigin, report, local) {
   const fresh = (time) => {
     const age = Date.now() - Date.parse(time);
-    return age >= 0 && age <= maxProofAgeMs;
+    return age >= -maxClockStepMs && age <= maxProofAgeMs;
   };
   return (
     allowedOrigin(referenceOrigin) &&

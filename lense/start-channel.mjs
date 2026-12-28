@@ -19,8 +19,9 @@ export const START_CHANNEL_ENV = 'MIRAGE_START_CHANNEL';
 /**
  * Opens the command's endpoint. `next()` resolves with the next announcement ({ phase, elapsedMs }); repeated calls
  * before one arrives share the same wait, so a caller may race it against other events and ask again. `close()`
- * removes the endpoint; announcements a runtime still makes are then dropped on its side.
- * @returns {Promise<{address: string, next: () => Promise<{phase: string, elapsedMs: number}>, close: () => Promise<void>}>}
+ * removes the endpoint; announcements a runtime still makes are then dropped on its side. With `keepConnections` the
+ * connected runtime stays connected while this process runs, so it can follow it (launcher-link.mjs).
+ * @returns {Promise<{address: string, next: () => Promise<{phase: string, elapsedMs: number}>, close: (options?: { keepConnections?: boolean }) => Promise<void>}>}
  */
 export async function openStartChannel({ platform = process.platform, tmpdir = os.tmpdir() } = {}) {
   let directory = null,
@@ -84,10 +85,14 @@ export async function openStartChannel({ platform = process.platform, tmpdir = o
       });
       return pending;
     },
-    close() {
+    close({ keepConnections = false } = {}) {
       closed ??= (async () => {
-        for (const socket of sockets) socket.destroy();
-        await new Promise((resolve) => server.close(resolve));
+        for (const socket of sockets)
+          if (keepConnections) socket.unref();
+          else socket.destroy();
+        // Closing completes with the last connection: a kept one is not waited for.
+        const stopped = new Promise((resolve) => server.close(resolve));
+        if (!keepConnections) await stopped;
         if (directory) await fs.rm(directory, { recursive: true, force: true });
       })();
       return closed;

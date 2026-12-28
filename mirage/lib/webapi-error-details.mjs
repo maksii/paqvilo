@@ -1,8 +1,9 @@
 // Stable OData reader diagnostics observed on a reference site. Generated CLR
 // stacks are absent by default: these templates describe the reader error,
 // not a simulated .NET execution stack. Trusted response-format packs are a
-// separate, explicit site option. Enable only with site evidence.
+// separate, explicit site option. Enable it only for a site that was seen to do so.
 import { isExactNumeric, decimalParts } from './exact-numeric.mjs';
+import { navigationValueMessage } from './dataverse-payload-reader.mjs';
 
 const readerDetails = Symbol('WebApiODataReaderDetails');
 const numberLexemes = Symbol('WebApiJsonNumberLexemes');
@@ -170,7 +171,7 @@ function observedMessage(d, { method, entitySet } = {}) {
   const prefix =
     method === 'POST' &&
     entitySet &&
-    ['decimal-string', 'primitive-type', 'primitive-format', 'property-node'].includes(d.kind)
+    ['decimal-string', 'primitive-type', 'primitive-format', 'property-node', 'navigation-node'].includes(d.kind)
       ? PREFIX.replace("Entity :''", `Entity :'${entitySet}'`)
       : PREFIX;
   switch (d.kind) {
@@ -183,6 +184,9 @@ function observedMessage(d, { method, entitySet } = {}) {
       message = `An unexpected '${d.actualNode}' node was found`;
       if (d.property) message += ` for property named '${d.property}'`;
       message += ` when reading from the JSON reader. A '${d.expectedNode}' node was expected.`;
+      break;
+    case 'navigation-node':
+      message = navigationValueMessage(d.property);
       break;
     case 'root-node':
       message = `An unexpected '${d.actualNode}' node was found when reading from the JSON reader. A '${d.expectedNode}' node was expected.`;

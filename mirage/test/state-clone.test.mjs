@@ -1,5 +1,9 @@
+// @test-kind contract: Paqvilo's own copying of state data, its fidelity to native cloning and its memory use
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import v8 from 'node:v8';
+import vm from 'node:vm';
+import { cloneRecordGraph } from '../lib/record-clone.mjs';
 import { cloneStateData, plainDataObject } from '../lib/state-clone.mjs';
 
 test('wide metadata maps retain ordinary spread semantics, descriptors, ordering and guarded keys', () => {
@@ -186,4 +190,23 @@ test('section-only source snapshots detach mutable rows without duplicating larg
   assert.equal(first, copied.dataverse.sourceSolutionComponents.baseline[999].row);
   first.labels[1033] = 'Changed';
   assert.equal(row.labels[1033], 'Invented');
+});
+
+test('a copied row has the compact object form, whatever its number of columns', () => {
+  // V8 keeps an object filled one key at a time as a hash table from about a dozen keys on, several times as large.
+  v8.setFlagsFromString('--allow-natives-syntax');
+  const compact = vm.runInThisContext('(value) => %HasFastProperties(value)');
+  const rows = Array.from({ length: 200 }, (_, index) => {
+    const row = { x_itemid: `${index}` };
+    for (let column = 0; column < 24; column++) row[`x_col${column}`] = `v${column}`;
+    // Every other row holds a lookup and a choice, as rows of a Solution table do.
+    return index % 2 ? row : { ...row, x_parentid: { id: `${index}`, logical_name: 'x_item' }, x_choice: { value: 1 } };
+  });
+  assert.equal(cloneRecordGraph(rows).filter(compact).length, rows.length);
+  const copies = copyPlainGraph(rows);
+  assert.deepEqual(copies, rows);
+  assert.ok(copies.every((copy, index) => copy !== rows[index]));
+  assert.equal(copies.filter(compact).length, rows.length);
+  const tagged = { ...rows[0], [Symbol('note')]: 1 };
+  assert.deepEqual(Object.getOwnPropertySymbols(copyPlainGraph([tagged])[0]), []);
 });

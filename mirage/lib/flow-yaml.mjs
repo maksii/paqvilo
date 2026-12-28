@@ -12,6 +12,7 @@
 import path from 'node:path';
 import YAML from 'yaml';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
+import { savedText } from '../../lense/local-file.mjs';
 
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const GUID = /^\{?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}?$/i;
@@ -62,10 +63,11 @@ const YAML_INVALID = 'MODERNFLOW_YAML_INVALID';
  */
 function parseModernFlowFile(text, file) {
   try {
+    const source = savedText(text, file);
     return {
       document: /\.json$/i.test(file)
-        ? parseExactJson(text)
-        : parseExactJson(JSON.stringify(YAML.parse(text, { maxAliasCount: 100 }) ?? null)),
+        ? parseExactJson(source)
+        : parseExactJson(JSON.stringify(YAML.parse(source, { maxAliasCount: 100 }) ?? null)),
     };
   } catch (error) {
     const line = error.linePos?.[0]?.line ?? null;

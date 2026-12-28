@@ -64,7 +64,8 @@ async function notesFixture(t, alter = (result) => result, extra = []) {
     readProvider: {
       get: (entity, recordId, caller) => store.get(entity, recordId, caller, { portalRequest: true }),
       fetchXml(xml, caller) {
-        assert.equal(caller, identity);
+        // The service reads as the visitor, marked as a request of the page itself.
+        assert.deepStrictEqual(caller, { ...identity, requestPart: 'service' });
         const { attrs } = parseFetchTree(xml);
         const query = xml.replace(/<fetch(?: count="\d+")?/, '<fetch count="2"');
         const result = store.fetchXml(query, caller, { portalRequest: true });

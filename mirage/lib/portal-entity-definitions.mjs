@@ -5,7 +5,14 @@
 // envelope, so the organization metadata family stays on the Dataverse API. The body is the Dataverse metadata
 // serializer's EntityMetadata (dataverse-api.mjs metadataRead over the organization's metadata service) with the table's
 // Privileges.
-// Access: the request must carry the host's pcf-entity-logical-name header naming the table; without
+// Refused by default: since 2026-12-17 every read with the host header, whatever its table, query, page or anti-forgery
+// token, answers 403 9004010E with the platform's unformatted message "Configuration table {0} is not supported.", and the
+// host's own utils.getEntityMetadata call is refused the same way (paqvilo-developer webapi-contract-parity r9-spare-defs
+// a/b, r9-demo-defs a/b on two sites, r10-spare-defs-page a/b from the home page and from a page hosting a code component).
+// The same request on the same site and page answered 200 on 2026-11-26 (pcf-parity metadata-raw-admin2-1795684424035);
+// nothing in an export tells the two apart, so a site observed to answer sets observed.webApiEntityDefinitions "answered"
+// and gets the behaviour below.
+// Access (answered): the request must carry the host's pcf-entity-logical-name header naming the table; without
 // it the portal answers 404 9004010C "Resource not found for the segment EntityMetadata." for administrators and other
 // contacts alike, and with it a non-administrator contact gets the full metadata (captured). LOCAL parts (unproven): a
 // signed-in contact is required (an anonymous visitor cannot be tested on the private capture sites), a header naming
@@ -78,9 +85,15 @@ export async function portalEntityDefinition({ method, url, origin, identity, me
   const keyed = KEYED.exec(path);
   if (!keyed) throw unsupported(path);
   const logical = keyed[1];
-  const columns = portalEntityDefinitionColumns(url.searchParams);
   const named = headers['pcf-entity-logical-name'];
+  // Without the host header the keyed read answers 404 whatever its query (dec17-portal spare-more entity-definitions,
+  // runs a and b: ?$select=LogicalName,EntitySetName answered 404 "Resource not found for the segment EntityMetadata.").
   if (named === undefined) throw noEntityMetadata();
+  if (portal?.observed?.webApiEntityDefinitions !== 'answered')
+    throw new DataError('Configuration table {0} is not supported.', 403, 'PortalEntityDefinitionsRefused', {
+      table: logical,
+    });
+  const columns = portalEntityDefinitionColumns(url.searchParams);
   if (named !== logical)
     throw noEntityMetadata({
       permissionDiagnostic: localAccess('a pcf-entity-logical-name header naming ' + named, logical),

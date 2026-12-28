@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { describeMirage, identifyMirage, identitySummary, printable } from '../lense/mirage-identity.mjs';
+import { describeMirage, identifyMirage, identitySummary } from '../lense/mirage-identity.mjs';
+import { printable } from '../lense/printable.mjs';
 import { IDENTITY_PATH } from '../mirage/lib/runtime-identity.mjs';
 import { mirageTarget, whoami, whoamiAddress, whoamiSiteWarning } from '../lense/commands/mirage.mjs';
 import { logServedBy } from '../lense/commands/dev.mjs';
@@ -91,6 +92,7 @@ test('a server that is not Mirage, a redirect and a malformed document are not a
     [answering(404, 'Not found', 'text/html'), /HTTP 404/],
     [answering(302, '', 'text/plain', { location: 'https://elsewhere.example/' }), /HTTP 302/],
     [answering(403, { error: { code: 'INVALID_REQUEST' } }), /HTTP 403/],
+    [answering(503, { error: { code: 'SimulatorClosing' } }), /HTTP 503: a Mirage answers this while it shuts down/],
     [answering(200, '<html>', 'text/html'), /not JSON/],
     [answering(200, '{not json'), /not JSON/],
     [answering(200, { ...IDENTITY, service: 'other' }), /not a Mirage identity document/],
@@ -183,6 +185,31 @@ test('whoami prints the identity and exits 0 for a Mirage, and names what answer
   );
   assert.equal(remote.code, 1);
   assert.match(remote.lines[0], /not a loopback address\. Mirage answers only on 127\.0\.0\.1: reach .* port forward/);
+});
+
+test('whoami gives a busy Mirage more time than the quick check of a start', async () => {
+  const waits = [];
+  await captured(() =>
+    whoami(
+      null,
+      { url: 'http://127.0.0.1:1' },
+      {
+        identify: async (origin, { timeout }) => {
+          waits.push(timeout);
+          return { state: 'mirage', origin, identity: IDENTITY };
+        },
+        probe: async (url, token, { timeout }) => {
+          waits.push(timeout);
+          return { runtime: null };
+        },
+      },
+    ),
+  );
+  assert.ok(waits.length > 1);
+  assert.ok(
+    waits.every((wait) => wait >= 15_000),
+    String(waits),
+  );
 });
 
 // @test-kind security: any loopback listener can answer the probe; its text must not reach the terminal as escape sequences or extra lines.

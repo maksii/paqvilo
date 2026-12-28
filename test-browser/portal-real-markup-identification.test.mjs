@@ -196,6 +196,75 @@ test('every part of a rendered form control names its column, and the code compo
   assert.equal(withoutManifest.label, 'Code component of this column');
 });
 
+test('a lookup dialog whose grid shows a view of the target table in the sources is that lookup view of its column', async (t) => {
+  const { observe } = await portalPage(t, basicForm());
+  const lookupViews = bindingsOf({ views: [{ id: VIEW_ID, entity: 'sample_target', name: 'Invented lookup view' }] });
+  for (const selector of ['#lookup-cell', '#sample_owner_lookupmodal .modal-body', '#sample_owner_lookupmodal table']) {
+    const { evidence } = await observe(selector, lookupViews);
+    assert.deepEqual(
+      owner({ evidence }),
+      { status: 'exact', key: 'view:' + VIEW_ID, label: 'Lookup view of this column' },
+      selector,
+    );
+    assert.equal(evidence.owner.component.kind, 'lookup-view', selector);
+    assert.equal(evidence.owner.component.field, 'sample_owner', selector);
+    assert.ok(
+      evidence.enclosing.some((row) => row.component.key === 'column:sample_entry:sample_owner'),
+      selector + ': the column encloses its lookup dialog',
+    );
+  }
+  // The column's own inputs and buttons stay the column's, and so do the host's wrappers around the dialog (Mirage's
+  // registry starts the lookup view at the dialog's .modal).
+  for (const selector of [
+    '#sample_owner_name',
+    '#sample_owner_lookupmodal',
+    '#sample_owner_lookupmodal > .entity-lookup',
+  ])
+    assert.equal(owner(await observe(selector, lookupViews)).key, 'column:sample_entry:sample_owner', selector);
+  // On Mirage pages the grid a lookup dialog's script builds is the same lookup view Mirage's registry names.
+  const onMirage = await observe('#sample_owner_lookupmodal table', { ...lookupViews, mirage: true });
+  assert.equal(owner(onMirage).key, 'view:' + VIEW_ID);
+  // A view of another table (the form's own list view) is not the dialog's: the column remains.
+  assert.equal(owner(await observe('#lookup-cell')).key, 'column:sample_entry:sample_owner');
+});
+
+test('only the lookup dialog is its view: a create form beside it and the frame of a dialog of several views stay the column', async (t) => {
+  const { page, observe } = await portalPage(t, basicForm());
+  const OTHER_VIEW = 'a1b2c3d4-0000-4000-8000-00000000b002';
+  const lookupViews = bindingsOf({
+    views: [
+      { id: VIEW_ID, entity: 'sample_target', name: 'Invented lookup view' },
+      { id: OTHER_VIEW, entity: 'sample_target', name: 'Invented other lookup view' },
+    ],
+  });
+  await page.evaluate(() => {
+    const host = document.querySelector('#sample_owner_lookupmodal > .entity-lookup');
+    host.insertAdjacentHTML(
+      'beforeend',
+      '<section class="modal fade modal-form modal-form-insert"><div class="modal-body" id="insert-body"></div></section>',
+    );
+    host.querySelector('.modal-lookup .modal-body').insertAdjacentHTML('afterbegin', '<p id="dialog-text">Pick</p>');
+  });
+  // The platform's create form inside the lookup's host is not the lookup view.
+  assert.equal(owner(await observe('#insert-body', lookupViews)).key, 'column:sample_entry:sample_owner');
+  assert.equal(owner(await observe('#dialog-text', lookupViews)).key, 'view:' + VIEW_ID);
+  // A dialog that offers two views and shows the second: the grid is the view shown; the dialog around it is not one view.
+  await page.evaluate(
+    ([first, second]) => {
+      const grid = document.querySelector('#sample_owner_lookupmodal .entity-grid');
+      const layouts = JSON.parse(atob(grid.getAttribute('data-view-layouts')));
+      layouts.push({ ...layouts[0], Id: second, Configuration: { ...layouts[0].Configuration, ViewId: second } });
+      grid.setAttribute('data-view-layouts', btoa(JSON.stringify(layouts)));
+      grid.setAttribute('data-selected-view', second);
+      return first;
+    },
+    [VIEW_ID, OTHER_VIEW],
+  );
+  assert.equal(owner(await observe('#lookup-cell', lookupViews)).key, 'view:' + OTHER_VIEW);
+  for (const selector of ['#dialog-text', '#sample_owner_lookupmodal .view-grid'])
+    assert.equal(owner(await observe(selector, lookupViews)).key, 'column:sample_entry:sample_owner', selector);
+});
+
 test('form chrome, tabs and sections are named parts of their form', async (t) => {
   const { observe } = await portalPage(t, basicForm());
   const formKey = 'basic-form:' + FORM_ID;

@@ -107,5 +107,6 @@ export const EXTENSION = {
   name: 'dataverse-entity-table',
   install,
   reset: (api) => api.store.transact(() => seed(api.store)),
+  seedMappings: (api) => seed(api.store),
   describe,
 };

@@ -359,6 +359,37 @@ const entityNamesOf = (result) =>
     .children.map((e) => textOfChild(e, 'LogicalName'))
     .sort();
 
+// @test-kind compatibility: original SDK tools load columns lazily only when a projected table has no Attributes member.
+test('RetrieveMetadataChanges distinguishes unrequested collections from requested empty results', () => {
+  const project = (properties, children = '') => {
+    const query = queryParameter(
+      '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+        properties.map((name) => `<c:string>${name}</c:string>`).join('') +
+        '</m:PropertyNames></m:Properties>' +
+        children,
+    );
+    return valueOf(run('RetrieveMetadataChanges', [['Query', query]]), 'EntityMetadata').children.find(
+      (entity) => textOfChild(entity, 'LogicalName') === 'invented_widget',
+    );
+  };
+  const summary = project(['LogicalName']);
+  for (const name of ['Attributes', 'Keys', 'Privileges', 'ManyToOneRelationships'])
+    assert.equal(child(summary, name), undefined, name);
+  const selected = ['LogicalName', 'Attributes'];
+  assert.ok(
+    child(project(selected), 'Attributes').children.some(
+      (column) => textOfChild(column, 'LogicalName') === 'invented_name',
+    ),
+  );
+  const filtered = project(
+    selected,
+    '<m:AttributeQuery><m:Criteria><m:Conditions>' +
+      stringCondition('LogicalName', 'Equals', 'invented_missing') +
+      '</m:Conditions></m:Criteria></m:AttributeQuery>',
+  );
+  assert.deepEqual(child(filtered, 'Attributes').children, []);
+});
+
 test('RetrieveMetadataChanges without a Query, or with a nil one, is a full read of every table', () => {
   assert.deepEqual(entityNamesOf(run('RetrieveMetadataChanges', [])), ['invented_owner', 'invented_widget']);
   assert.deepEqual(entityNamesOf(run('RetrieveMetadataChanges', [['Query', null]])), [
@@ -390,12 +421,16 @@ test('RetrieveMetadataChanges Query criteria: Or conditions select tables, and A
     ],
   ]);
   assert.deepEqual(entityNamesOf(notOwner), ['invented_widget']);
-  // Properties name only SchemaName, so the entity keeps its base keys and drops the unrequested members.
+  // Properties name only SchemaName, so the entity keeps its base keys and its unrequested members are nil.
   const widget = valueOf(either, 'EntityMetadata').children.find(
     (e) => textOfChild(e, 'LogicalName') === 'invented_widget',
   );
   assert.equal(textOfChild(widget, 'SchemaName'), 'Invented_widget');
-  assert.equal(child(widget, 'DisplayName'), undefined);
+  assert.deepEqual(
+    child(widget, 'DisplayName').attrs.map(({ name, value }) => [name, value]),
+    [['nil', 'true']],
+  );
+  assert.deepEqual(child(widget, 'DisplayName').children, []);
 });
 
 // ---- SOAP typed metadata writes: decoded typed metadata goes through the Web API metadata writers ----
@@ -546,6 +581,54 @@ test('a typed request without its required member is refused as InvalidRequest',
 // Wire shapes the .NET Framework SDK (Microsoft.Xrm.Sdk 9.0, CrmServiceClient) reads; each case below failed its
 // DataContract deserialization before.
 const runOn = (state, name, entries) => metadataRequests({ ...api, store: { state } }).get(name)(new Map(entries));
+
+// @test-kind contract: the SDK messages describe a column with the facts of its Web API definition
+test('RetrieveEntity, RetrieveAllEntities and RetrieveAttribute state number, dates and version of a column', () => {
+  const stamped = {
+    ColumnNumber: 10_000,
+    CreatedOn: '2026-12-01T00:00:00Z',
+    ModifiedOn: '2026-12-02T00:00:00Z',
+    IntroducedVersion: '1.0',
+  };
+  const text30 = { dataverseType: 'nvarchar', columnMetadata: { type: 'nvarchar', maxLength: 30 } };
+  const mapping = (logicalName, name) => ({
+    logicalName,
+    entitySet: `${logicalName}s`,
+    idColumn: `${logicalName}id`,
+    fields: { [name]: text30 },
+    dataverseMetadata: { attributes: { [name]: stamped } },
+  });
+  const state = {
+    mappings: {
+      contact: mapping('contact', 'invented_rank'),
+      invented_part: mapping('invented_part', 'invented_code'),
+    },
+  };
+  const facts = (column) => Object.keys(stamped).map((name) => textOfChild(column, name));
+  const added = Object.values(stamped).map(String);
+  const platform = ['18', '1900-01-01T00:00:00Z', '1900-01-01T00:00:00Z', '5.0.0.0'];
+  const columnOf = (entity, name) =>
+    child(entity, 'Attributes').children.find((column) => textOfChild(column, 'LogicalName') === name);
+  const all = valueOf(runOn(state, 'RetrieveAllEntities', [['EntityFilters', 2]]), 'EntityMetadata').children;
+  for (const [logical, name, expected] of [
+    ['contact', 'invented_rank', added],
+    ['contact', 'jobtitle', platform],
+    ['invented_part', 'invented_code', added],
+  ]) {
+    const one = runOn(state, 'RetrieveEntity', [
+      ['LogicalName', text(logical)],
+      ['EntityFilters', 2],
+    ]);
+    const column = runOn(state, 'RetrieveAttribute', [
+      ['EntityLogicalName', text(logical)],
+      ['LogicalName', text(name)],
+    ]);
+    assert.deepEqual(facts(columnOf(valueOf(one, 'EntityMetadata'), name)), expected, `${logical}.${name}`);
+    assert.deepEqual(facts(valueOf(column, 'AttributeMetadata')), expected);
+    const listed = all.find((entity) => textOfChild(entity, 'LogicalName') === logical);
+    assert.deepEqual(facts(columnOf(listed, name)), expected);
+  }
+});
 
 test('EntityMetadata managed properties are BooleanManagedProperty elements, never plain values', () => {
   const state = { mappings: structuredClone(mappings) };

@@ -1,0 +1,6 @@
+- adx_authenticatedusersrole: true
+  adx_name: Authenticated Users
+  adx_webroleid: c1410000-0000-4000-8000-000000000103
+- adx_anonymoususersrole: true
+  adx_name: Anonymous Users
+  adx_webroleid: c1410000-0000-4000-8000-000000000104

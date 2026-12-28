@@ -13,7 +13,7 @@ import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/own
 const SITE = '77777777-7777-4777-8777-777777777771';
 const CONTACT = '77777777-7777-4777-8777-777777777774';
 
-async function portal(t) {
+async function portal(t, observed) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'portal-query-options-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.mkdir(path.join(dir, 'web-pages'));
@@ -63,7 +63,7 @@ async function portal(t) {
   };
   const app = ownedClose(
     t,
-    await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false }),
+    await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, observed, watch: false }),
   );
   const cookie = signInHeaders(app, CONTACT, { roles: ['Member'] }).cookie;
   const token = /value="([^"]+)"/.exec(
@@ -115,8 +115,8 @@ test('portal rejects organization metadata, batch, functions, actions and config
     ['GET', '$metadata', 404, '9004010C'],
     ['GET', 'EntityDefinitions', 400, '9004010A'],
     ['POST', '$batch', 404, '9004010C'],
-    ['GET', 'WhoAmI()', 400, '9004010A'],
-    ['POST', 'x_items(77777777-7777-4777-8777-000000000000)/Microsoft.Dynamics.CRM.Assign', 404, '9004010C'],
+    ['GET', 'WhoAmI()', 404, '9004010C'],
+    ['POST', 'x_items(77777777-7777-4777-8777-000000000000)/Microsoft.Dynamics.CRM.Assign', 400, '9004010A'],
     ['GET', 'adx_contentsnippets', 404, '9004010E'],
   ]) {
     const answer = await call(method, route);
@@ -126,7 +126,7 @@ test('portal rejects organization metadata, batch, functions, actions and config
 
 // @test-kind contract: Paqvilo's portal $apply runs its transformations (Power Pages read operations document $apply)
 test('$apply groups and aggregates the rows rather than being ignored', async (t) => {
-  const call = await portal(t);
+  const call = await portal(t, { webApiApply: 'local' });
   const grouped = await call('GET', 'x_items?$apply=groupby((x_name))');
   assert.equal(grouped.status, 200);
   assert.deepEqual(

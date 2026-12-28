@@ -1,0 +1,420 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-webapi",
+  "suite": "upstream-file-column-writes",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "The file id of another row and null in a file column in the body of a PATCH, and that file id in the body of a POST, through the portal Web API; then the row and its download, read from the organization and through the portal, and the download of the other row. Recorded 2026-12-22 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-file-column-writes-a",
+      "sha256": "3ed0d11c20027a3f4edd05af6434223fd006c2673b3178e07b874fe740b2c727",
+      "capturedAt": "2026-12-22"
+    },
+    {
+      "id": "upstream-file-column-writes-b",
+      "sha256": "119bbd547ca904390339e7cd0fbca37b0a606c6e4ed791f97233f210fdc75bd2",
+      "capturedAt": "2026-12-22"
+    }
+  ],
+  "cases": [
+    {
+      "id": "filled:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)",
+            "body": {
+              "ctso_name": "source"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file",
+            "file": {
+              "name": "source.txt",
+              "text": "content source"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)?$select=ctso_file"
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)",
+            "body": {
+              "ctso_name": "filled foreign-id portal"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)/ctso_file",
+            "file": {
+              "name": "own.txt",
+              "text": "content own 210"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)?$select=ctso_file"
+          }
+        ],
+        "request": {
+          "via": "portal",
+          "method": "PATCH",
+          "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)",
+          "body": {
+            "ctso_file": "<id 1>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)/ctso_file/$value"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000410)/ctso_file/$value"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file/$value"
+          }
+        ],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_file_name": "own.txt",
+              "ctso_file": "<id 2>",
+              "ctso_name": "filled foreign-id portal",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000410"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content own 210"
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "@odata.context": "<origin>/_api/$metadata#ctso_uppapers(ctso_name,ctso_file,ctso_file_name)/$entity",
+              "@odata.etag": "<version>",
+              "ctso_file_name": "own.txt",
+              "ctso_file": "<id 2>",
+              "ctso_name": "filled foreign-id portal",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000410"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content own 210"
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content source"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "filled:null",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)",
+            "body": {
+              "ctso_name": "source"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file",
+            "file": {
+              "name": "source.txt",
+              "text": "content source"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)?$select=ctso_file"
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)",
+            "body": {
+              "ctso_name": "filled null portal"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)/ctso_file",
+            "file": {
+              "name": "own.txt",
+              "text": "content own 212"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)?$select=ctso_file"
+          }
+        ],
+        "request": {
+          "via": "portal",
+          "method": "PATCH",
+          "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)",
+          "body": {
+            "ctso_file": null
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)/ctso_file/$value"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000412)/ctso_file/$value"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file/$value"
+          }
+        ],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_file_name": "own.txt",
+              "ctso_file": "<id 2>",
+              "ctso_name": "filled null portal",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000412"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content own 212"
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "@odata.context": "<origin>/_api/$metadata#ctso_uppapers(ctso_name,ctso_file,ctso_file_name)/$entity",
+              "@odata.etag": "<version>",
+              "ctso_file_name": "own.txt",
+              "ctso_file": "<id 2>",
+              "ctso_name": "filled null portal",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000412"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content own 212"
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content source"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "create:foreign-id",
+      "input": {
+        "lane": "sequence",
+        "before": [
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)",
+            "body": {
+              "ctso_name": "source"
+            }
+          },
+          {
+            "method": "PATCH",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file",
+            "file": {
+              "name": "source.txt",
+              "text": "content source"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)?$select=ctso_file"
+          }
+        ],
+        "request": {
+          "via": "portal",
+          "method": "POST",
+          "path": "/_api/ctso_uppapers",
+          "body": {
+            "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000418",
+            "ctso_name": "create foreign-id",
+            "ctso_file": "<id 1>"
+          }
+        },
+        "after": [
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000418)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000418)/ctso_file/$value"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000418)?$select=ctso_name,ctso_file,ctso_file_name"
+          },
+          {
+            "via": "portal",
+            "method": "GET",
+            "path": "/_api/ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000418)/ctso_file/$value"
+          },
+          {
+            "method": "GET",
+            "path": "ctso_uppapers(c5c5c5c5-0000-4000-8000-000000000400)/ctso_file/$value"
+          }
+        ],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "Upstream feedback session (2026-12-22): signed-in reads and writes of a classic-authorization Power Pages site and its organization, two runs each; the same site behaviour as hosted session F1."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "body": null,
+        "after": [
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "ctso_file_name": null,
+              "ctso_file": null,
+              "ctso_name": "create foreign-id",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000418"
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "0x80040217",
+              "message": "No file attachment found for attribute: ctso_file EntityId: c5c5c5c5-0000-4000-8000-000000000418."
+            },
+            "body": null
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": {
+              "@odata.context": "<origin>/_api/$metadata#ctso_uppapers(ctso_name,ctso_file,ctso_file_name)/$entity",
+              "@odata.etag": "<version>",
+              "ctso_file_name": null,
+              "ctso_file": null,
+              "ctso_name": "create foreign-id",
+              "ctso_uppaperid": "c5c5c5c5-0000-4000-8000-000000000418"
+            }
+          },
+          {
+            "status": 404,
+            "error": {
+              "code": "9004010D",
+              "message": "Common Data Service error occurred.",
+              "cdscode": "0x80040217"
+            }
+          },
+          {
+            "status": 200,
+            "error": null,
+            "body": "content source"
+          }
+        ]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

@@ -1,5 +1,6 @@
 // End-to-end HTTP checks for the Dataverse modules the API wires through EXTENSIONS and the router: one request per module,
 // plus the bearer, SOAP, discovery and metadata routes.
+// @test-kind contract: Paqvilo's own module wiring over loopback HTTP with an invented schema; assertions with native evidence declare their own kind
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -396,9 +397,15 @@ describe('dataverse API: wired modules over HTTP', () => {
           },
         ],
         JobName: 'Retire',
+        // The service refuses a body without the parameters BulkDelete declares Nullable="false" (0x80048d19).
+        SendEmailNotification: false,
+        ToRecipients: [],
+        CCRecipients: [],
+        RecurrencePattern: '',
+        StartDateTime: '2026-01-01T00:00:00Z',
       },
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, await response.clone().text());
     const { JobId } = await response.json();
     assert.match(JobId, /^[0-9a-f-]{36}$/);
     await settled();
@@ -488,18 +495,30 @@ describe('dataverse API: wired modules over HTTP', () => {
   });
 
   it('answers RetrieveEntity with the entity metadata builder', async () => {
-    const response = await call(webApi(`RetrieveEntity(LogicalName=@n)?${new URLSearchParams({ '@n': "'widget'" })}`));
+    // A named call names every parameter not annotated optional (RetrieveEntity.success, operations-functions 1797468188669).
+    const response = await call(
+      webApi(
+        `RetrieveEntity(EntityFilters=@f,LogicalName=@n,MetadataId=@m,RetrieveAsIfPublished=@p)?${new URLSearchParams({ '@f': "Microsoft.Dynamics.CRM.EntityFilters'Entity'", '@n': "'widget'", '@m': '00000000-0000-0000-0000-000000000000', '@p': 'false' })}`,
+      ),
+    );
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.equal(body.EntityMetadata.LogicalName, 'widget');
   });
 
-  it('answers RetrieveAllEntities with every table and a version stamp', async () => {
-    const response = await call(webApi('RetrieveAllEntities()'));
+  // @test-kind observation: no EntityFilters is a Required-field refusal and the Timestamp is the metadata version (RetrieveAllEntities .empty and .absent, operations-functions 1797468188669)
+  it('answers RetrieveAllEntities with every table and the metadata version', async () => {
+    const empty = await call(webApi('RetrieveAllEntities()'));
+    assert.equal(empty.status, 400);
+    const response = await call(
+      webApi(
+        `RetrieveAllEntities(EntityFilters=@f,RetrieveAsIfPublished=@p)?${new URLSearchParams({ '@f': "Microsoft.Dynamics.CRM.EntityFilters'Entity'", '@p': 'false' })}`,
+      ),
+    );
     assert.equal(response.status, 200);
     const body = await response.json();
     assert.ok(body.EntityMetadata.some((entity) => entity.LogicalName === 'widget'));
-    assert.match(body.Timestamp, /^\d+!\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
+    assert.match(body.Timestamp, /^\d+$/);
   });
 
   it('serves a registry fragment in $metadata', async () => {

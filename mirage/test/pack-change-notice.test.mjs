@@ -52,6 +52,37 @@ test('each saved pack file is reported once; other files and unnamed events are 
   assert.ok([...folders.values()].every(({ watcher }) => watcher.closed));
 });
 
+test('a file that Mirage saved itself is not reported, and a later edit of it is', async () => {
+  const { folders, watch } = fakeWatch();
+  const module = path.resolve('invented-project', 'pack', 'pack.mjs');
+  const changed = [];
+  const questions = [];
+  const isOwn = () => new Promise((resolve) => questions.push(resolve));
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  const release = watchPackFiles([module], (file) => changed.push(path.basename(file)), { watch, isOwn });
+  const { listener } = folders.get(path.dirname(module));
+  listener('change', 'data.json');
+  questions.shift()(true);
+  await settled();
+  assert.deepEqual(changed, []);
+  // The edit comes while the save before it is looked at: the file is looked at again.
+  listener('change', 'data.json');
+  listener('change', 'data.json');
+  assert.equal(questions.length, 1);
+  questions.shift()(true);
+  await settled();
+  questions.shift()(false);
+  await settled();
+  assert.deepEqual(changed, ['data.json']);
+  listener('change', 'data.json');
+  listener('change', 'pack.mjs');
+  assert.equal(questions.length, 1, 'a reported file is not looked at again');
+  release();
+  questions.shift()(false);
+  await settled();
+  assert.deepEqual(changed, ['data.json'], 'nothing is reported after the end of the watch');
+});
+
 test('the notice names the file and says a restart applies the change', () => {
   const file = path.resolve('invented-project', 'pack', 'plugins.mjs');
   assert.deepEqual(packChangeNotice(file), {

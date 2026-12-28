@@ -82,6 +82,11 @@ test('migration updates unchanged configured grants while preserving local grant
     simulator: { permissionSource: 'exported' },
   };
   assert.deepEqual(migrateScenarioState(exported, { latest, legacy }).state.permissions, exported.permissions);
+  // The configured rules that wait behind the exported ones are migrated as if they counted.
+  const waiting = { ...exported, configuredPermissions: current.permissions };
+  const { state: migrated } = migrateScenarioState(waiting, { latest, legacy });
+  assert.deepEqual(migrated.permissions, migrateScenarioState(current, { latest, legacy }).state.permissions);
+  assert.equal(migrated.configuredPermissions, undefined);
 });
 
 test('three-way migration preserves local edits, new records and deletions while refreshing unchanged fields', () => {

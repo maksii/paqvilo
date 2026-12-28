@@ -280,8 +280,8 @@ test(
 namespace Invented {public sealed class ContextValues:IPlugin {static void Options(Entity e,int a,int b){var v=e.GetAttributeValue<OptionSetValueCollection>("options");if(v==null||v.Count!=2||v[0].Value!=a||v[1].Value!=b)throw new InvalidPluginExecutionException("Choices lost SDK collection type");}
 public void Execute(IServiceProvider services){var c=(IPluginExecutionContext)services.GetService(typeof(IPluginExecutionContext));var trace=(ITracingService)services.GetService(typeof(ITracingService));var target=(Entity)c.InputParameters["Target"];
 if(c.Stage<40&&c.OutputParameters.Contains("id"))throw new InvalidPluginExecutionException("System output appeared before main operation");
-if(c.Stage==10){Options(target,1,2);c.OutputParameters["custom"]=new OptionSetValue(3);}
-if(c.Stage==20){if(((OptionSetValue)c.OutputParameters["custom"]).Value!=3)throw new InvalidPluginExecutionException("Custom pre output lost");Options(target,1,2);target["options"]=new OptionSetValueCollection{new OptionSetValue(2),new OptionSetValue(3)};var s=((IOrganizationServiceFactory)services.GetService(typeof(IOrganizationServiceFactory))).CreateOrganizationService(c.UserId);var before=s.Retrieve("secondary",new Guid("${id}"),new ColumnSet("options"));Options(before,1,2);before["options"]=new OptionSetValueCollection{new OptionSetValue(3),new OptionSetValue(1)};s.Update(before);Options(s.Retrieve("secondary",new Guid("${id}"),new ColumnSet("options")),3,1);}
+if(c.Stage==10){Options(target,2,1);c.OutputParameters["custom"]=new OptionSetValue(3);}
+if(c.Stage==20){if(((OptionSetValue)c.OutputParameters["custom"]).Value!=3)throw new InvalidPluginExecutionException("Custom pre output lost");Options(target,1,2);target["options"]=new OptionSetValueCollection{new OptionSetValue(2),new OptionSetValue(3)};var s=((IOrganizationServiceFactory)services.GetService(typeof(IOrganizationServiceFactory))).CreateOrganizationService(c.UserId);var before=s.Retrieve("secondary",new Guid("${id}"),new ColumnSet("options"));Options(before,1,2);before["options"]=new OptionSetValueCollection{new OptionSetValue(3),new OptionSetValue(1)};s.Update(before);Options(s.Retrieve("secondary",new Guid("${id}"),new ColumnSet("options")),1,3);}
 if(c.Stage==40){if(((OptionSetValue)c.OutputParameters["custom"]).Value!=3)throw new InvalidPluginExecutionException("Custom post output lost");if(c.OwningExtension.Name=="Post reader"){if((Guid)c.OutputParameters["id"]!=new Guid("${replacement}"))throw new InvalidPluginExecutionException("Post output replacement lost");}else{if((Guid)c.OutputParameters["id"]!=c.PrimaryEntityId)throw new InvalidPluginExecutionException("Main operation output not populated");Options(c.PostEntityImages["after"],2,3);var s=((IOrganizationServiceFactory)services.GetService(typeof(IOrganizationServiceFactory))).CreateOrganizationService(c.UserId);Options(s.Retrieve("widget",c.PrimaryEntityId,new ColumnSet("options")),2,3);c.OutputParameters["id"]=new Guid("${replacement}");}}
 trace.Trace("Typed context stage {0} {1}",c.Stage,c.OwningExtension.Name);}}}`,
     );
@@ -331,9 +331,9 @@ trace.Trace("Typed context stage {0} {1}",c.Stage,c.OwningExtension.Name);}}}`,
     store.setPluginPipeline((context) =>
       runPluginPhase({ ...context, store, items, runtimes, diagnostic: (note) => notes.push(note) }),
     );
-    const row = await store.create('widget', { title: 'Ordinary', options: '1, 2' }, { admin: true });
+    const row = await store.create('widget', { title: 'Ordinary', options: '2, 1' }, { admin: true });
     assert.deepEqual(row.options, [2, 3]);
-    assert.deepEqual(store.snapshot().tables.secondary[0].options, [3, 1]);
+    assert.deepEqual(store.snapshot().tables.secondary[0].options, [1, 3]);
     const hosts = notes.filter((note) => note.code === 'PLUGIN_CLR_HOST_STOPPED');
     assert.equal(hosts.length, 4);
     assert.ok(hosts.every((note) => note.absenceVerified));

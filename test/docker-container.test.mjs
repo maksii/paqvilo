@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
+import { assertListenerClosed } from '../mirage/test/support/closed-listener.mjs';
 import {
   containerAddresses,
   hostNetwork,
@@ -124,7 +125,7 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
     readTable: async () => procTable(...(listed ? [[`0100007F:${port.toString(16).toUpperCase()}`, '0A']] : [])),
     // The mirror takes another port of the same loopback here; in a container it is the same port on eth0.
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -145,7 +146,11 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
   listed = false;
   await until(() => relay.ports().size === 0, 'the mirror to stop');
   await idleClosed;
-  await assert.rejects(request(mirror), { code: 'ECONNREFUSED' });
+  // The freed mirror port may already belong to another listener of the machine: no answer there is the runtime's.
+  await assertListenerClosed(`http://127.0.0.1:${mirror}`, async () => {
+    const answer = await request(mirror, { host: `127.0.0.1:${port}` }).catch(() => null);
+    return answer?.body === `127.0.0.1:${port} /probe`;
+  });
 
   listed = true;
   await until(() => relay.ports().size === 1, 'the mirror to return');
@@ -167,7 +172,7 @@ test('the relay delivers everything a listener sends before it closes the connec
   const relay = startLoopbackRelay({
     readTable: async () => procTable([`0100007F:${port.toString(16)}`, '0A']),
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -194,7 +199,7 @@ test('the relay skips a port its bind address cannot take and keeps scanning', a
       return procTable([`0100007F:${port.toString(16)}`, '0A']);
     },
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => port,
     intervalMs: 10,
     log: (message) => messages.push(message),
@@ -333,6 +338,22 @@ test('container arguments choose the demo, a Paqvilo command, a supervised start
   assert.deepEqual(plan(['npm', 'test']), { kind: 'program', command: 'npm', args: ['test'] });
 });
 
+// @test-kind contract: the help of `mirage start` starts nothing, so its exit code is the container's.
+test('the help of a start is a plain command: nothing is supervised and nothing serves', () => {
+  for (const argv of [
+    ['mirage', 'start', '--help'],
+    ['mirage', 'start', '-h'],
+    ['paqvilo', 'mirage', 'start', '--help'],
+    ['lense', 'mirage', 'start', '-h'],
+    ['mirage', 'start', '--config', 'c.yml', '--help'],
+  ]) {
+    const args = argv.slice(argv.indexOf('mirage'));
+    assert.deepEqual(plan(argv), { kind: 'paqvilo', command: 'paqvilo', args }, argv.join(' '));
+    assert.equal(servesRuntimes(argv), false, argv.join(' '));
+  }
+  assert.equal(plan(['mirage', 'start', '--site=--help']).kind, 'start', 'a value is not the option');
+});
+
 test('a supervised start is stopped with exactly its runtime selection', () => {
   assert.deepEqual(
     stopArguments([
@@ -340,7 +361,7 @@ test('a supervised start is stopped with exactly its runtime selection', () => {
       'start',
       '--config',
       'paqvilo.config.yml',
-      '--site=plm',
+      '--site=sample',
       '--env',
       'dev',
       '--portals',
@@ -364,7 +385,7 @@ test('a supervised start is stopped with exactly its runtime selection', () => {
       'stop',
       '--config',
       'paqvilo.config.yml',
-      '--site=plm',
+      '--site=sample',
       '--env',
       'dev',
       '--portals',
@@ -531,16 +552,38 @@ test('a probe tells an HTTP answer from a silent or another-protocol listener an
   assert.equal(await answers(unused), 'refused');
 });
 
+// @test-kind security: Refract must stay private when its process metadata cannot be read.
+test('the relay waits for ownership evidence before publishing a listener', async (t) => {
+  let owners = null;
+  const relay = startLoopbackRelay({
+    readTable: async () => procTable(['0100007F:2253', '0A']),
+    bindHosts: [],
+    owners: async () => owners,
+    intervalMs: 10,
+  });
+  t.after(() => relay.close());
+  await relay.started;
+  assert.equal(relay.listening().size, 0);
+  owners = new Map([['1000', '42']]);
+  await until(() => relay.listening().has(8787), 'the owner to become known');
+});
+
 test('socket owners come from the processes descriptor links', async (t) => {
   const proc = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-proc-'));
   t.after(() => fs.rmSync(proc, { recursive: true, force: true }));
-  const processes = { 30: ['socket:[1000]', 'pipe:[7]'], 41: ['socket:[1002]'], 63: ['socket:[1003]'] };
+  const processes = {
+    30: ['socket:[1000]', 'pipe:[7]'],
+    41: ['socket:[1002]'],
+    63: ['socket:[1003]'],
+    71: ['socket:[1004]'],
+  };
   for (const [pid, links] of Object.entries(processes)) {
     fs.mkdirSync(path.join(proc, pid, 'fd'), { recursive: true });
     // Descriptor links as files: Windows refuses symbolic links to an account without that privilege.
     links.forEach((target, index) => fs.writeFileSync(path.join(proc, pid, 'fd', String(index)), target));
   }
-  // Prism's Refract keeps its listeners inside the container.
+  // Prism's Refract keeps its listeners inside the container. A missing environ (71) cannot establish ownership.
+  fs.writeFileSync(path.join(proc, '30', 'environ'), '');
   fs.writeFileSync(path.join(proc, '41', 'environ'), 'HOME=/home/node\0');
   fs.writeFileSync(path.join(proc, '63', 'environ'), 'HOME=/home/node\0PAQVILO_CONTAINER_RELAY=off\0');
   fs.mkdirSync(path.join(proc, 'self'));

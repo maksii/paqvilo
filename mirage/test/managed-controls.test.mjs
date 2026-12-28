@@ -12,6 +12,28 @@ const manifest = {
   Resources: [],
 };
 
+test('a stored managed profile keeps editor-frame files and remote telemetry out of the parent bootstrap', () => {
+  const definition = {
+    manifest,
+    scripts: [
+      '/managed/pcf.js',
+      '/webresources/msdyn_/RichTextEditorControl/libs/ckeditor_latest/ckeditor.js',
+      '/resource/powerappsportal/dist/client-telemetry.bundle-abc.js',
+      '/resource/powerappsportal/dist/client-telemetry-wrapper.bundle-def.js',
+    ],
+    stylesheets: [
+      '/managed/pcf.css',
+      '/webresources/msdyn_/RichTextEditorControl/libs/ckeditor_latest/skins/superowa/editor.css',
+    ],
+  };
+  const script = clientManagedControlsRuntime({ [name]: definition });
+  assert.match(script, /\/managed\/pcf\.js/);
+  assert.match(script, /\/managed\/pcf\.css/);
+  assert.doesNotMatch(script, /ckeditor_latest/);
+  assert.doesNotMatch(script, /client-telemetry/);
+  assert.match(script, /clientLogWrapper/);
+});
+
 test('captured static PCF definitions generate local native binding contexts without embedding a copied record', async () => {
   const managedControls = {
     [name]: {

@@ -15,6 +15,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createFixture, tempDirSync, withoutToolkitEnvironment } from './fixture.mjs';
 import { codeAppRuntimeOrigin, mirageStartUrl, severalPortals } from '../lense/commands/mirage.mjs';
+import { catalogueRoot } from '../lense/config.mjs';
+import { catalogueStateFile } from '../mirage/lib/source-state.mjs';
 import { adminServes } from '../mirage/lib/admin-origin.mjs';
 import { devStartUrl } from '../lense/commands/dev.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
@@ -55,10 +57,12 @@ function runCli(...args) {
 const json = (result) => JSON.parse(result.stdout);
 /** The arguments after `mirage stop` of a readable single-line stop hint whose arguments need no quoting. */
 function readableStopArguments(hint) {
-  assert.doesNotMatch(hint, /^node -e |[\r\n'"]/, hint);
+  assert.doesNotMatch(hint, /^node -e |[\r\n']/, hint);
   const at = hint.indexOf(' mirage stop ');
   assert.ok(at > 0, hint);
-  return hint.slice(at + ' mirage stop '.length).split(' ');
+  // Windows paths are in double quotes, which every Windows shell reads alike.
+  const words = hint.slice(at + ' mirage stop '.length).match(/"[^"]*"|\S+/g);
+  return words.map((word) => word.replaceAll('"', ''));
 }
 
 /**
@@ -166,7 +170,7 @@ test('mirage with portals=all refuses misplaced options and shared ports without
   assert.equal(conflict.status, 1);
   assert.match(
     json(conflict).error.message,
-    /--portal applies to a single runtime\. \(--port, --state, --preset, --preset-mode, --solution-root apply to the selected site\.\)/,
+    /--portal applies to a single runtime\. \(--profile, --dataverse-enabled, --dataverse-port, --port, --state, --preset, --preset-mode, --refresh-dataset, --refresh-rules, --solution-root apply to the selected site\.\)/,
   );
   assert.equal(misplaced.status, 1);
   assert.match(json(misplaced).error.message, /--allow-live-writes applies only to mirage dev and start/);
@@ -899,4 +903,114 @@ test('the development opening line prints the start URL it was given; a plain de
   );
   assert.equal(devStartUrl(config), 'https://portal.invalid/_apps/code/');
   assert.equal(devStartUrl({ origin: 'https://portal.invalid', site: {} }), 'https://portal.invalid/');
+});
+
+test('declared organization starts, reuses and stops two portal origins under one state owner', async (t) => {
+  const classic = isolatedFixture();
+  const work = tempDirSync('paqvilo-shared-organization-');
+  ownedFixture(t).remove(() => {
+    classic.cleanup();
+    fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  const config = path.join(work, 'paqvilo.config.yml');
+  const catalogue = {
+    portals: 'all',
+    organizations: {
+      local: {
+        portals: ['first', 'second'],
+        stateFile: '.paqvilo/local/state.json',
+        solutionRoots: ['./solution'],
+        dataverse: { enabled: true, port: 0 },
+      },
+    },
+    sites: {
+      first: {
+        source: classic.dir,
+        mirage: { profiles: { team: { startPath: '/team/' } } },
+        environments: { dev: 'https://first.example.invalid' },
+      },
+      second: { source: ENHANCED, environments: { dev: 'https://second.example.invalid' } },
+    },
+  };
+  fs.mkdirSync(path.join(work, 'solution/Other'), { recursive: true });
+  fs.writeFileSync(
+    path.join(work, 'solution/Other/Solution.xml'),
+    '<ImportExportXml><SolutionManifest><UniqueName>SharedFixture</UniqueName></SolutionManifest></ImportExportXml>',
+  );
+  fs.writeFileSync(config, JSON.stringify(catalogue));
+  const command = async (action, ...args) => {
+    const result = await runCli('mirage', action, '--config', config, '--json', ...args);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return json(result);
+  };
+  try {
+    const { portals } = await command('start', '--profile', 'team');
+    assert.equal(portals.length, 2);
+    const [first, second] = portals;
+    assert.equal(first.pid, second.pid);
+    assert.notEqual(first.url, second.url);
+    assert.equal(first.stateFile, path.join(work, '.paqvilo/local/state.json'));
+    assert.equal(first.stateFile, second.stateFile);
+    const status = await command('status');
+    assert.equal(status.sessions.find((item) => item.url === first.url).runtime.startupPreset.profile, 'team');
+    assert.equal(status.sessions.find((item) => item.url === second.url).runtime.startupPreset.profile, undefined);
+    assert.deepEqual(status.sessions.map((item) => item.url).sort(), [first.url, second.url].sort());
+    assert.ok(status.sessions.every((item) => item.owned && item.ready));
+    assert.deepEqual(status.sessions.map((session) => session.site).sort(), ['first', 'second']);
+    assert.equal(new Set(status.sessions.map((session) => session.runtime.links.dataverseApi)).size, 1);
+    assert.ok(status.sessions[0].runtime.links.dataverseApi);
+    const repeated = await command('start', '--profile', 'team');
+    assert.deepEqual(
+      repeated.portals.map((item) => [item.url, item.started]),
+      [
+        [first.url, false],
+        [second.url, false],
+      ],
+    );
+    const report = await command('stop', '--site', 'second');
+    assert.deepEqual(
+      report.stopped.map((item) => item.pid),
+      [first.pid],
+    );
+    const selected = await command('start', '--site', 'second', '--portals', 'selected', '--port', '0');
+    assert.equal(selected.organization, 'local');
+    assert.equal(selected.stateFile, first.stateFile);
+    assert.deepEqual(
+      selected.portals.map((entry) => entry.id),
+      ['second', 'first'],
+    );
+  } finally {
+    await command('stop');
+  }
+});
+
+test('organization membership is exclusive and shared settings have one owner', () => {
+  const sites = { first: {}, second: {} };
+  const shared = { portals: ['first', 'second'] };
+  const organizations = { shared };
+  assert.throws(
+    () => catalogueRoot({ sites, organizations: { shared, other: { portals: ['first'] } } }),
+    /first already belongs to a shared organization/,
+  );
+  assert.throws(
+    () => catalogueRoot({ sites, organizations: { shared: { portals: ['missing'] } } }),
+    /names unknown site missing/,
+  );
+  assert.throws(
+    () => catalogueRoot({ sites: { ...sites, first: { mirage: { dataverse: { enabled: true } } } }, organizations }),
+    /Move sites.first.mirage.dataverse to organizations.shared/,
+  );
+});
+
+test('the organization checkpoint follows common Solution sources independent of the first portal', () => {
+  const state = (site, branch) =>
+    catalogueStateFile('state', {
+      site: { organization: { id: 'group' } },
+      siteName: site,
+      sourceDir: site,
+      origin: 'https://' + site + '.example.invalid',
+      sourceSelection: { name: site, portal: { root: site }, solutions: { root: 'solutions', branch } },
+    });
+  assert.equal(state('one', 'main'), state('two', 'main'));
+  assert.notEqual(state('one', 'main'), state('one', 'other'));
 });

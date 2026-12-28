@@ -6,7 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
-import { mirageStatus, miragePaths, updateOwnedSessions } from '../lense/commands/mirage.mjs';
+import { mirageStatus, miragePaths, mirageTarget, updateOwnedSessions } from '../lense/commands/mirage.mjs';
 import { runMirage } from './helpers/mirage-in-process.mjs';
 
 // A runtime whose status answer is held until the test releases it; `asked` resolves when a probe has arrived.
@@ -43,8 +43,26 @@ async function heldRuntime(t) {
         ready,
       },
     ]);
-  return { paths, server, answer, refuse, own };
+  return { paths, server, answer, refuse, own, held };
 }
+
+// @test-kind compatibility: older hosts return the running instance alongside the status in a summary.
+test('a legacy status fallback binds Lense to the instance that answered the launch probe', async (t) => {
+  const { paths, server, held } = await heldRuntime(t);
+  const status = mirageStatus(paths, { probeTimeout: null });
+  await once(server, 'asked');
+  const summary = once(server, 'asked');
+  held.pop().writeHead(404).end();
+  await summary;
+  const response = held.pop();
+  assert.equal(response.req.url, '/_sim/api/state?summary=1');
+  response
+    .writeHead(200, { 'content-type': 'application/json' })
+    .end(JSON.stringify({ status: { site: 'demo' }, instance: { id: 'first' } }));
+  const [session] = await status;
+  const target = mirageTarget({ siteName: 'demo', sourceDir: paths.discoveryRoot, envName: 'test' }, session);
+  assert.equal(target.mirageSession.instanceId, 'first');
+});
 
 test('a probe limit lists a runtime that has not answered as not ready', async (t) => {
   const { paths } = await heldRuntime(t);

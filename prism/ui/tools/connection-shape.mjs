@@ -8,6 +8,7 @@ export const ENVIRONMENT_LABELS = Object.freeze({
   test: 'Test',
   uat: 'UAT',
   prod: 'Production',
+  unknown: 'Unknown',
 });
 const FROM_PPTB = Object.freeze({ Dev: 'dev', Test: 'test', UAT: 'uat', Production: 'prod' });
 
@@ -22,7 +23,7 @@ export function toolConnection(connection) {
     name: connection.name,
     url: connection.url,
     kind: connection.kind ?? 'dataverse',
-    environment: ENVIRONMENTS.includes(connection.environment) ? connection.environment : 'dev',
+    environment: ENVIRONMENTS.includes(connection.environment) ? connection.environment : 'unknown',
     color: connection.color ?? null,
     refractConnectionId: connection.refract?.connectionId ?? connection.refractConnectionId ?? null,
   };
@@ -42,11 +43,11 @@ export function fromPptbConnection(connection) {
     name: connection.name,
     url,
     kind: connection.category === 'Mirage' ? 'mirage' : 'dataverse',
-    environment: FROM_PPTB[connection.environment] ?? 'dev',
+    environment: FROM_PPTB[connection.environment] ?? 'unknown',
     color: connection.environmentColor ?? null,
     refractConnectionId: null,
   };
 }
 
 /** True when a write to this connection deserves an explicit confirmation. */
-export const isProtected = (connection) => toolConnection(connection)?.environment === 'prod';
+export const isProtected = (connection) => ['prod', 'unknown'].includes(toolConnection(connection)?.environment);

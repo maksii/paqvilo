@@ -443,9 +443,19 @@ test('crowded native pages keep picked native fields and unknown elements ahead 
   // A table's permission rules page inside its API context.
   // A paged list says which rows it shows, as a range of the whole.
   assert.match(await context.innerText(), /1–8 of 1000/);
+  assert.equal(await context.getByText('Invented rule 0', { exact: true }).count(), 1, 'one ruleset per visible table');
+  assert.equal(await context.getByRole('button', { name: 'Next permissions for x_first' }).count(), 1);
+  assert.equal(await context.getByRole('button', { name: 'Next Web API calls' }).count(), 1);
   await context.locator('button[data-context="api-permissions:x_first"]', { hasText: 'Next' }).first().click();
   assert.match(await context.innerText(), /Invented rule 8\b/);
   assert.doesNotMatch(await context.innerText(), /Invented rule 0\b/);
+  await context.getByRole('button', { name: 'Next Web API calls' }).click();
+  assert.match(await context.innerText(), /9–16 of 300/);
+  assert.equal(
+    await context.getByText('Invented rule 8', { exact: true }).count(),
+    1,
+    'permission paging survives navigation within the same table',
+  );
   // An unknown element keeps the explicit disclosure choice and claims no owner.
   for (const selector of ['invented-widget#unknown120', '#x_field11']) {
     await pick(selector);
@@ -611,6 +621,53 @@ for (const count of [4, 900]) {
     assert.notEqual((await inspect(editors[1])).owner.status, 'exact', 'source removal expires host ownership');
   });
 }
+
+// @test-kind security: an editor frame inherits its host column only through a verified host; a frame with its own form, a sandboxed frame or a frame in an unverified host borrows nothing
+test('the chrome of a rich-text editor frame is its host column; an inner form, a sandbox or an unverified host is not', async (t) => {
+  const { page, inspect } = await fixture(
+    t,
+    '<div id="EntityFormControl_basica"><div id="x_notes_ControlView"><div class="fullPageEditorContainer"><iframe id="notes" src="/editor-notes"></iframe></div></div>' +
+      '<div id="x_summary_ControlView"><iframe id="inner-form" src="/editor-form"></iframe><iframe id="boxed" sandbox="allow-same-origin" src="/editor-boxed"></iframe></div></div>' +
+      '<div id="x_notes_Container"><iframe id="unverified" src="/editor-unverified"></iframe></div>',
+  );
+  // The control writes its toolbar and a nested editing frame into the frame it creates in the host.
+  const chrome =
+    '<div id="cke_editor1" class="cke"><span class="cke_toolbox"><span class="cke_toolbar"><a id="bold" class="cke_button">B</a></span></span>' +
+    '<div class="cke_contents"><iframe id="wysiwyg" class="cke_wysiwyg_frame"></iframe></div></div>';
+  for (const id of ['notes', 'boxed', 'unverified'])
+    await page
+      .frameLocator('#' + id)
+      .locator('body')
+      .evaluate((body, html) => (body.innerHTML = html), chrome);
+  const notes = page.frameLocator('#notes');
+  for (const css of ['#bold', '.cke_toolbox', '#wysiwyg', 'body'])
+    exactColumn(await inspect(notes.locator(css)), 'x_first', 'x_notes');
+  // The editor writes its editing document into the nested frame from the outer one (document.open/write).
+  await notes.locator('#wysiwyg').evaluate((frame) => {
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write('<!doctype html><html><body contenteditable="true"><p id="paragraph">text</p></body></html>');
+    doc.close();
+  });
+  exactColumn(await inspect(notes.frameLocator('#wysiwyg').locator('#paragraph')), 'x_first', 'x_notes');
+  // A frame that holds a form of its own is not the column's control.
+  await page
+    .frameLocator('#inner-form')
+    .locator('body')
+    .evaluate(
+      (body) =>
+        (body.innerHTML =
+          '<form id="other"><div><input id="foreign"></div></form><div id="EntityFormControl_other"><span id="wrapped">x</span></div>'),
+    );
+  for (const css of ['#foreign', '#wrapped'])
+    assert.notEqual((await inspect(page.frameLocator('#inner-form').locator(css))).owner.status, 'exact', css);
+  // A sandboxed frame stays a boundary; a host outside the verified form names nothing.
+  assert.notEqual((await inspect(page.frameLocator('#boxed').locator('#bold'))).owner.status, 'exact');
+  assert.notEqual((await inspect(page.frameLocator('#unverified').locator('#bold'))).owner.status, 'exact');
+  // Chrome that declares another column conflicts instead of joining the host.
+  await notes.locator('#bold').evaluate((node) => node.setAttribute('data-attribute', 'x_summary'));
+  assert.equal((await inspect(notes.locator('#bold'))).owner.status, 'conflicting');
+});
 
 test('rendered modal/quick-view identities survive replacement and source changes while URL-only fixtures remain candidates', async (t) => {
   const { page, inspect, data, report } = await fixture(

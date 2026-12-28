@@ -99,15 +99,29 @@ const things = () => ({
 
 // @test-kind security: a FetchXML alias inside a semi-join link must not admit a column the site did not enable
 test('an alias inside a semi-join link admits no column of the root table', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml: portalFetch } = await portal(t, things());
+  // Only a site that keeps the documented link types answers all and not any; an all link without a filter fails by default.
+  const { fetchXml: documentedFetch } = await portal(t, {
+    ...things(),
+    observed: { webApiFetchXmlLinkTypes: 'dataverse', fetchAllWithoutFilter: 'modeled' },
+  });
   const link = (type) =>
     `<link-entity name="other" from="thingid" to="thingid" link-type="${type}"><attribute name="name" alias="secret"/></link-entity>`;
-  for (const type of ['any', 'all', 'not any']) {
+  for (const [type, fetchXml] of [
+    ['any', portalFetch],
+    ['any', documentedFetch],
+    ['all', documentedFetch],
+    ['not any', documentedFetch],
+  ]) {
     const condition = `<filter type="or"><condition attribute="title" operator="not-null"/>${link(type)}</filter>`;
-    const { status, body } = await fetchXml(
-      'things',
-      `<fetch><entity name="thing"><all-attributes/>${condition}</entity></fetch>`,
-    );
+    const read = (attributes) =>
+      fetchXml('things', `<fetch><entity name="thing">${attributes}${condition}</entity></fetch>`);
+    // Neither all columns nor the hidden column itself: the alias enables nothing.
+    for (const attributes of ['<all-attributes/>', '<attribute name="title"/><attribute name="secret"/>']) {
+      const refused = await read(attributes);
+      assert.deepEqual([refused.status, refused.body.error?.code, refused.body.value], [403, '90040101', undefined]);
+    }
+    const { status, body } = await read('<attribute name="title"/>');
     assert.equal(status, 200, `${type}: ${JSON.stringify(body.error)}`);
     assert.equal(body.value.length, 1, type);
     assert.equal(body.value[0].title, 'A');
@@ -116,7 +130,7 @@ test('an alias inside a semi-join link admits no column of the root table', asyn
 });
 
 test('an enabled column of a matchfirstrowusingcrossapply link is returned', async (t) => {
-  const { fetchXml } = await portal(t, things());
+  const { fetchXml } = await portal(t, { ...things(), observed: { webApiFetchXmlLinkTypes: 'dataverse' } });
   const { body } = await fetchXml(
     'things',
     '<fetch><entity name="thing"><attribute name="title"/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="name"/></link-entity></entity></fetch>',
@@ -127,14 +141,22 @@ test('an enabled column of a matchfirstrowusingcrossapply link is returned', asy
 
 // @test-kind security: a link column that shares its name with a column the site did not enable must not admit that column
 test('an empty matchfirstrowusingcrossapply column does not uncover the root column of the same name', async (t) => {
-  const { fetchXml } = await portal(t, things());
-  const { status, body } = await fetchXml(
-    'things',
-    '<fetch><entity name="thing"><all-attributes/><link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>',
-  );
-  assert.equal(status, 200);
-  assert.equal(body.value[0].title, 'A');
-  assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  for (const observed of [undefined, { webApiFetchXmlLinkTypes: 'dataverse' }]) {
+    const { fetchXml } = await portal(t, { ...things(), observed });
+    const read = (attributes) =>
+      fetchXml(
+        'things',
+        `<fetch><entity name="thing">${attributes}<link-entity name="other" from="thingid" to="thingid" alias="o" link-type="matchfirstrowusingcrossapply"><attribute name="secret"/></link-entity></entity></fetch>`,
+      );
+    for (const attributes of ['<all-attributes/>', '<attribute name="title"/><attribute name="secret"/>']) {
+      const refused = await read(attributes);
+      assert.deepEqual([refused.status, refused.body.error?.code, refused.body.value], [403, '90040101', undefined]);
+    }
+    const { status, body } = await read('<attribute name="title"/>');
+    assert.equal(status, 200);
+    assert.equal(body.value[0].title, 'A');
+    assert.equal(Object.hasOwn(body.value[0], 'secret'), false);
+  }
 });
 
 // 60 doubled quotes: an ambiguous key pattern needs 2^60 steps here and never returns, so the runner stops the file.
@@ -334,6 +356,7 @@ test('a value computed while its file changes is not remembered for the new cont
 // @test-kind observation: hosted demo portal, 2026-12-03, signed-in read-only GETs of /_api/accounts: no $select, ?$select= and ?$select=&$top=1 answered alike (200, the same 46 columns); ?$select=%20 answered 403 90040101 "Attribute All Columns in table account is not enabled for Web Api."
 test('an empty $select counts as none and a blank one as All Columns', async (t) => {
   const { app, get } = await portal(t, {
+    observed: { webApiWriteHeaders: 'local' },
     webApi: {
       open: 'openid,title,secret,parentid,_parentid_value',
       listed: 'listedid,title,parentid,_parentid_value',
@@ -391,5 +414,61 @@ test('an empty $select counts as none and a blank one as All Columns', async (t)
     assert.equal(created.status, 201);
     assert.deepEqual(await create(name, '?$select='), created);
   }
-  assert.deepEqual([statuses.opens, statuses.listeds], [200, 403]);
+  // A select-less read of a list that leaves a column out is served the listed columns only
+  // (webapi-select-less-projection.test.mjs).
+  assert.deepEqual([statuses.opens, statuses.listeds], [200, 200]);
+  for (const row of (await get('/_api/listeds')).body.value) assert.equal(Object.hasOwn(row, 'secret'), false);
+});
+
+// @test-kind observation: hosted Power Pages site, 2026-12-04, signed-in read-only collection GETs on three tables with a Contact-scope read permission, each shape once: $select=<listed scalar>,<lookup logical name> answered 200 with only the scalar and the key; $select=<lookup logical name> alone answered 403 90040101 "Attribute All Columns in table <table> is not enabled for Web Api."; a name that is no column answered 400 9004010A; listed or unlisted lookup alike
+test('a lookup logical name in $select is dropped; a selection of only lookups reads as All Columns', async (t) => {
+  const { get } = await portal(t, {
+    webApi: { pqx_item: 'pqx_rank,pqx_owner', pqx_person: 'pqx_personid,title' },
+    mappings: {
+      pqx_person: { entitySet: 'pqx_persons', idColumn: 'pqx_personid', nameColumn: 'title', fields: { title: text } },
+      pqx_item: {
+        entitySet: 'pqx_items',
+        idColumn: 'pqx_itemid',
+        nameColumn: 'pqx_rank',
+        fields: {
+          pqx_rank: { dataverseType: 'int' },
+          pqx_owner: { dataverseType: 'lookup' },
+          pqx_other: { dataverseType: 'lookup' },
+        },
+        relationships: {
+          pqx_owner: { entity: 'pqx_person', from: 'pqx_owner', to: 'pqx_personid', many: false },
+          pqx_other: { entity: 'pqx_person', from: 'pqx_other', to: 'pqx_personid', many: false },
+        },
+      },
+    },
+    tables: {
+      pqx_person: [{ pqx_personid: G(10), title: 'Owner' }],
+      pqx_item: [{ pqx_itemid: G(11), pqx_rank: 3, pqx_owner: { id: G(10), logical_name: 'pqx_person' } }],
+    },
+  });
+  // Shape 1: listed (pqx_owner) or unlisted (pqx_other) lookup beside a listed scalar.
+  for (const lookup of ['pqx_owner', 'pqx_other']) {
+    for (const $select of [`pqx_rank,${lookup}`, `${lookup},pqx_rank`]) {
+      const read = await get(`/_api/pqx_items?$select=${$select}`);
+      assert.equal(read.status, 200, $select);
+      assert.deepEqual(
+        read.body.value.map((row) =>
+          Object.keys(row)
+            .filter((key) => !key.includes('@'))
+            .sort(),
+        ),
+        [['pqx_itemid', 'pqx_rank']],
+        $select,
+      );
+    }
+    // Shape 2: only lookup logical names.
+    const only = await get(`/_api/pqx_items?$select=${lookup}`);
+    assert.deepEqual([only.status, only.body.error?.code], [403, '90040101'], lookup);
+    assert.equal(only.body.error.message, 'Attribute All Columns in table pqx_item is not enabled for Web Api.');
+  }
+  // Shape 4: a name that is no column keeps its 400, alone and beside a listed scalar.
+  for (const $select of ['pqx_missing', 'pqx_missing,pqx_rank', 'pqx_owner,pqx_missing']) {
+    const unknown = await get(`/_api/pqx_items?$select=${$select}`);
+    assert.deepEqual([unknown.status, unknown.body.error?.code], [400, '9004010A'], $select);
+  }
 });

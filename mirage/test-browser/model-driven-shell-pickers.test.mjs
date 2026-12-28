@@ -1429,3 +1429,85 @@ test('compact form command overflow retains Share and executes supported Save th
   await page.getByRole('button', { name: 'More commands', exact: true }).click();
   await page.getByRole('dialog', { name: 'Record commands', exact: true }).waitFor();
 });
+
+// Two open tabs of one app: `reach` waits until the second tab has what the first one stored, so the order is certain.
+async function twoTabs(t, path) {
+  const { origin } = await modelDrivenFixture(t);
+  // Wide enough that a record's More commands opens its own dialog, not the menu of the commands that do not fit.
+  const a = await chrome.page(t, { viewport: { width: 2172, height: 1000 } }),
+    b = await a.context().newPage(),
+    errors = [];
+  for (const page of [a, b]) {
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.goto(origin + path);
+    await page.getByRole('button', { name: 'Copper', exact: true }).waitFor();
+  }
+  const stored = (page, key) => page.evaluate((name) => localStorage.getItem('mirage.apps.' + name), key);
+  const reach = async (key) =>
+    b.waitForFunction(
+      ([name, text]) => localStorage.getItem('mirage.apps.' + name) === text,
+      [key, await stored(a, key)],
+    );
+  return { a, b, errors, reach, read: async (key) => JSON.parse(await stored(b, key)) };
+}
+const itemList = '/main.aspx?appname=x_example&pagetype=entitylist&etn=x_item';
+
+// @test-kind contract: Mirage's own app shell keeps recent and pinned items in the browser; open tabs keep each other's.
+test('recent and pinned items of two open tabs are all kept', async (t) => {
+  const { a, b, errors, reach, read } = await twoTabs(t, itemList);
+  const openAndPin = async (page, name) => {
+    await page.getByRole('button', { name, exact: true }).click();
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    await page.getByRole('button', { name: 'More commands', exact: true }).click();
+    const commands = page.getByRole('dialog', { name: 'Record commands', exact: true });
+    await commands.getByRole('button', { name: 'Pin', exact: true }).click();
+    await commands.waitFor({ state: 'detached' });
+  };
+  await openAndPin(a, 'Copper');
+  await reach('recent');
+  await reach('pinned');
+  await openAndPin(b, 'Silver');
+  assert.deepEqual(
+    (await read('recent')).map(({ label }) => label),
+    ['Silver', 'Copper', 'X Item'],
+  );
+  assert.deepEqual(
+    (await read('pinned')).map(({ label }) => label),
+    ['Copper', 'Silver'],
+  );
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind contract: Mirage's own app shell keeps the choices of a view in the browser; open tabs keep each other's.
+test('column widths and order that two open tabs choose for one view are all kept', async (t) => {
+  const { a, b, errors, reach, read } = await twoTabs(t, itemList);
+  const columnMenu = async (page, column, item) => {
+    await page
+      .locator('thead')
+      .getByRole('button', { name: new RegExp(`^${column}`) })
+      .click();
+    await page.getByRole('menuitem', { name: item, exact: true }).click();
+  };
+  const setWidth = async (page, column, width) => {
+    await columnMenu(page, column, 'Column width');
+    await page.getByRole('spinbutton', { name: 'Width (pixels)' }).fill(String(width));
+    await page.getByRole('button', { name: 'Apply', exact: true }).click();
+    await page.locator(`colgroup col[style*="${width}px"]`).waitFor({ state: 'attached' });
+  };
+  await setWidth(a, 'Name', 320);
+  const key = await a.evaluate(() =>
+    Object.keys(localStorage)
+      .find((name) => name.startsWith('mirage.apps.view.'))
+      .slice('mirage.apps.'.length),
+  );
+  await reach(key);
+  await setWidth(b, 'Quantity', 140);
+  assert.deepEqual((await read(key)).widths, { x_name: 320, x_quantity: 140 });
+  await columnMenu(a, 'Name', 'Move right');
+  await a.waitForFunction((name) => localStorage.getItem('mirage.apps.' + name).includes('"columns"'), key);
+  await reach(key);
+  const { columns } = await read(key);
+  await setWidth(b, 'Quantity', 150);
+  assert.deepEqual(await read(key), { columns, widths: { x_name: 320, x_quantity: 150 } });
+  assert.deepEqual(errors, []);
+});
