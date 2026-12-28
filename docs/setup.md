@@ -68,8 +68,9 @@ The preview can execute their code.
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
 Preview controls use the saved settings. **Restart** preserves an owned preview's startup profile and explicit
-Dataverse listener flags. Removing that startup profile blocks the restart before the preview stops. Use **Stop** and
-**Start** separately to switch back to the site's defaults.
+Dataverse listener flags. A preview launched by 1.0.0 did not record explicit listener flags. For that first
+restart, use the CLI if you need to repeat a port override. Removing the active startup profile blocks the restart
+before the preview stops. Use **Stop** and **Start** separately to switch back to the site's defaults.
 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown

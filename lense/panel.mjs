@@ -1488,8 +1488,21 @@ export function enablePanel(context, session, opts = {}) {
       },
     };
   };
+  const mirageWriteResult = async (response, deadline) => {
+    let result;
+    try {
+      result = await response.json();
+    } catch {
+      result = null;
+    }
+    if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
+    if (response.ok()) return { ok: true, result };
+    const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${response.status()}`;
+    return { ok: false, error: String(message) };
+  };
   /** Write through the Mirage admin API with its CSRF token; a restarted runtime gets one retry. */
   const mirageWrite = async (route, method, body, { request = context.request, deadline = Infinity } = {}) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!lastMirageStatus?.csrf || attempt) lastMirageStatus = await readMirageStatus();
       if (disposed) return { ok: false, error: 'The dev loop has stopped.' };
@@ -1499,21 +1512,13 @@ export function enablePanel(context, session, opts = {}) {
       const response = await request.fetch(mirageUrl(`/_sim/api${route}`), {
         method,
         headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },
-        data: body === undefined ? undefined : JSON.stringify(body),
+        data,
         failOnStatusCode: false,
         timeout: 120_000,
       });
-      let result;
-      try {
-        result = await response.json();
-      } catch {
-        result = null;
-      }
-      if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
-      if (response.ok()) return { ok: true, result };
-      const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${response.status()}`;
-      if (response.status() === 403 && /CSRF/i.test(String(message)) && !attempt) continue;
-      return { ok: false, error: String(message) };
+      const result = await mirageWriteResult(response, deadline);
+      if (response.status() === 403 && /CSRF/i.test(result.error) && !attempt) continue;
+      return result;
     }
     return { ok: false, error: 'The Mirage rejected the administration token.' };
   };
@@ -1565,6 +1570,25 @@ export function enablePanel(context, session, opts = {}) {
       fields: external ? { provider: idp.provider.id, login_hint: contactId } : { contactId },
     };
   };
+  const sessionPersonaName = async (page, origin, contactId) => {
+    const known = personaNames.get(origin)?.get(contactId);
+    if (!contactId || known) return known;
+    try {
+      const response =
+        origin === cfg.origin
+          ? await mirageGet('/personas', MIRAGE_READ_GUARD_MS)
+          : await page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS });
+      if (!response.ok()) return null;
+      const report = await response.json();
+      const person = [...(report.personas ?? []), ...(report.other ?? report.contacts ?? [])].find(
+        (person) => person.contactId === contactId,
+      );
+      return person?.label ?? person?.name;
+    } catch {
+      // A missing display name must not block the portal's sign-in flow.
+      return null;
+    }
+  };
   // A catalogue scenario can run in a separate local portal. It gets an independent cancellation ID,
   // never the panel's token. A closed tab does not need to be retained for that cleanup.
   const scenarioOrigins = new WeakMap();
@@ -1574,7 +1598,7 @@ export function enablePanel(context, session, opts = {}) {
    * the sign-in form, or goes to /Account/Login/LogOff, which ends the session through the
    * provider's end-session. The page then navigates and comes back to the return path.
    */
-  /* NOSONAR */ const startSessionFlow = async (
+  const startSessionFlow = async (
     page,
     contactId,
     { origin = cfg.origin, returnPath, deadline = Date.now() + SESSION_REQUEST_GUARD_MS } = {},
@@ -1588,24 +1612,7 @@ export function enablePanel(context, session, opts = {}) {
     const flow = contactId
       ? signInFlow(session, contactId, returnUrl)
       : { navigate: `/Account/Login/LogOff?returnUrl=${encodeURIComponent(returnUrl)}` };
-    let personaName = personaNames.get(origin)?.get(contactId);
-    if (contactId && !personaName) {
-      try {
-        const response =
-          origin === cfg.origin
-            ? await mirageGet('/personas', MIRAGE_READ_GUARD_MS)
-            : await page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS });
-        if (response.ok()) {
-          const report = await response.json();
-          const person = [...(report.personas ?? []), ...(report.other ?? report.contacts ?? [])].find(
-            (person) => person.contactId === contactId,
-          );
-          personaName = person?.label ?? person?.name;
-        }
-      } catch {
-        /* A missing display name must not block the portal's sign-in flow. */
-      }
-    }
+    const personaName = await sessionPersonaName(page, origin, contactId);
     // The session and persona reads above can outlast the dev loop: a stopped loop starts no flow in the page.
     if (disposed) return { ok: false, error: 'The dev loop has stopped.' };
     if (Date.now() >= deadline) return { ok: false, error: 'The session request timed out.' };
