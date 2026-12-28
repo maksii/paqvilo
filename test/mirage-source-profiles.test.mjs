@@ -124,6 +124,18 @@ test('preflight compares the state of the site and source profile that serve sel
   await reads(path.join(stateRoot, 'sample', 'state.json'), '--source-profile', 'default');
 });
 
+test('direct render does not start the catalogue site companions', async (t) => {
+  const { directory, config, site, save } = await directProfile(t);
+  site.mirage = { companionServices: [{ name: 'worker', command: [process.execPath, 'absent.mjs'] }] };
+  await save();
+  const errors = [];
+  const code = await runMirageCommand(
+    ['render', '--config', config, '--site', 'sample', '--state-dir', directory, '--path', '/'],
+    { stdout: { write() {} }, stderr: { write: (line) => errors.push(line) } },
+  );
+  assert.equal(code, 0, errors.join(''));
+});
+
 test('direct render keeps state separate for different reference origins and reversed explicit Solution layers', async (t) => {
   const { directory, config, roots, save } = await directProfile(t);
   await save();

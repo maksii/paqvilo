@@ -1196,9 +1196,9 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     if (!traces?.enabled) return send();
     const contract = Number(endpoint.contract);
     const span = traces.start({
-      kind: 'webhook',
+      kind: transport,
       name: `Send ${target.providerId}/${target.entity}`,
-      module: 'webhooks',
+      module: 'messaging',
       operation: 'send',
       entity: facts.entity ?? null,
       recordId: recordIdOf(facts),

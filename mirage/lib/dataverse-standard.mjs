@@ -1,7 +1,7 @@
 // Runtime view of the Microsoft Learn standard table reference (lib/dataverse-standard-tables.json, built by
 // scripts/dataverse-standard-tables.mjs). The file holds facts only: names, types, option labels, ownership and
 // relationships. The Dataverse layer reads it under Solution metadata, and seed() adds insert-only, dataverseOnly
-// stand-in mappings for the standard tables. Nothing here writes into a Solution mapping. dataverse-standard-sitemap.json
+// stand-in mappings for the standard tables. Partial elastic mappings inherit the table type. dataverse-standard-sitemap.json
 // holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
 import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
@@ -482,7 +482,7 @@ function mappingOf(table) {
     userConfigured: true,
     dataverseOnly: true,
     standardTable: true,
-    tableType: table.tableType ?? 'Standard', // TableType; "Elastic" for backgroundoperation and appnotification
+    tableType: table.tableType ?? 'Standard',
     ...(table.tableType === 'Elastic' ? { alternateKeys: [builtInKey(table.primaryIdAttribute)] } : {}),
     fields: Object.fromEntries(
       Object.entries(table.attributes).map(([column, a]) => [column, { dataverseType: a.type }]),
@@ -554,13 +554,17 @@ export function customerAddressColumns(logical) {
 }
 
 /** The navigation a standard table has under segment, when its other table exists in the store (read time; nothing is stored). */
-export function standardNavigation(store, logical, segment, relationships) {
+export function standardNavigation(store, logical, segment, relationships, projections) {
   if (relationships && Object.hasOwn(relationships, segment)) return relationships[segment];
-  const navigations = webApiRelationships(
-    logical,
-    relationshipsOf(store, logical, relationships),
-    store.state.mappings?.[logical],
-  );
+  let navigations = projections?.get(logical);
+  if (!navigations) {
+    navigations = webApiRelationships(
+      logical,
+      relationshipsOf(store, logical, relationships),
+      store.state.mappings?.[logical],
+    );
+    projections?.set(logical, navigations);
+  }
   return Object.hasOwn(navigations, segment) ? navigations[segment] : null;
 }
 
@@ -569,10 +573,10 @@ export function standardNavigation(store, logical, segment, relationships) {
  * activitypointer): live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.item-form binds
  * regardingobjectid_<table> (the table's <Schema>_ActivityPointers relationship) on a task and answers 201. null otherwise.
  */
-export function inheritedNavigation(store, logical, segment) {
+export function inheritedNavigation(store, logical, segment, projections) {
   if (logical === ACTIVITY_BASE || standardTableDef(logical)?.isActivity !== true) return null;
   const base = store.state.mappings?.[ACTIVITY_BASE];
-  const rel = base ? standardNavigation(store, ACTIVITY_BASE, segment, base.relationships) : null;
+  const rel = base ? standardNavigation(store, ACTIVITY_BASE, segment, base.relationships, projections) : null;
   return rel?.many === false && !rel.intersect ? rel : null;
 }
 
@@ -856,6 +860,18 @@ function standardNavsOf(store, name) {
   return value;
 }
 
+// Learn, Role and RoleTemplate table references. The security seed supplies roletemplate outside the standard
+// file. Read both navigations at query time so a saved mapping from an earlier release also gets them.
+const ROLE_TEMPLATE_ROLES = {
+  schemaName: 'role_template_roles',
+  referencedEntity: 'roletemplate',
+  referencedAttribute: 'roletemplateid',
+  referencedNavigation: 'role_template_roles',
+  referencingEntity: 'role',
+  referencingAttribute: 'roletemplateid',
+  referencingNavigation: 'roletemplateid',
+};
+
 /**
  * A table's relationships as the Dataverse layer reads them: the mapping's own (own, by default the store's mapping) plus
  * the standard navigations the mapping lacks (own wins). Read-only; nothing is stored. dataverse false returns own
@@ -869,8 +885,17 @@ export function relationshipsOf(
 ) {
   const base = own ?? {};
   const name = String(logical ?? '').toLowerCase();
-  if (!dataverse || !standardTableDef(name)) return base;
+  if (!dataverse || (!standardTableDef(name) && name !== 'roletemplate')) return base;
   const standard = standardNavsOf(store, name);
+  if (
+    (name === 'role' || name === 'roletemplate') &&
+    untrackedMember(store.state.mappings, 'roletemplate')?.idColumn === 'roletemplateid' &&
+    untrackedMember(store.state.mappings, 'role')?.idColumn === 'roleid'
+  ) {
+    const navigation = {};
+    addOneToManyRelationships(navigation, ROLE_TEMPLATE_ROLES, name, () => true, {});
+    return { ...navigation, ...standard, ...base };
+  }
   let out = base;
   for (const nav of Object.keys(standard)) {
     if (Object.hasOwn(base, nav)) continue;
@@ -880,16 +905,33 @@ export function relationshipsOf(
   return out;
 }
 
-/**
- * Insert-only: a standard table without a mapping gets a stand-in mapping and an empty row list. Existing
- * mappings (Solution, user, metadata API) are never read for change, and no rows are created. Seeding twice
- * gives the same state.
- */
+// Keep a partial mapping in step with EntityDefinitions. Runtime paths such as partition lookup, expiry and
+// plug-in registration consult the stored mapping directly. Dataverse navigations already inherit through
+// relationshipsOf, so the portal keeps only the relationships the project declared.
+export function completeElasticMappings(mappings) {
+  for (const [name, table] of Object.entries(standardSchema().tables)) {
+    if (table.tableType !== 'Elastic') continue;
+    const mapping = untrackedMember(mappings, name);
+    if (!mapping || (mapping.tableType ?? mapping.dataverseMetadata?.TableType ?? table.tableType) !== 'Elastic')
+      continue;
+    if (mapping.tableType && mapping.alternateKeys?.length) continue;
+    mappings[name] = {
+      ...mapping,
+      tableType: 'Elastic',
+      alternateKeys: mapping.alternateKeys?.length
+        ? mapping.alternateKeys
+        : [builtInKey(mapping.idColumn ?? table.primaryIdAttribute)],
+    };
+  }
+}
+
+/** A standard table without a mapping gets a stand-in mapping and an empty row list. Seeding twice gives the same state. */
 export function seed(store) {
   const { state } = store;
   state.mappings ??= {};
   state.tables ??= {};
   const tables = standardSchema().tables;
+  completeElasticMappings(state.mappings);
   const created = Object.keys(tables).filter((name) => !state.mappings[name]);
   for (const name of created) {
     state.mappings[name] = mappingOf(tables[name]);

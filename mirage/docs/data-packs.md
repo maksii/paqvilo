@@ -111,6 +111,17 @@ business unit) in the columns their table declares (Solution attributes or mappi
 own tables are left alone. Values a row carries are kept. A pack-binding context without a site (no Solution metadata)
 leaves rows as written.
 
+When a runtime applies a preset, adds rows from a profile dataset or loads a pack DATA file, it assigns missing
+`versionnumber` values from the same counter as Dataverse writes. Explicit versions are preserved. A query with
+`$filter=versionnumber gt 0` sees the new rows immediately, and each row's version matches its ETag. Keeping a
+checkpoint in bootstrap mode keeps its rows as they are. Back up any local edits before reapplying an older preset.
+
+To check fixtures, use `schemaFieldIndex(schema, tableNames)` or `fieldIndexFromMappings(mappings)` from
+`paqvilo/mirage/fixtures`, then `schemaViolations(tables, index)`. For schema-complete tables the checks cover
+unknown columns, choices and labels, lookup target tables (`logical_name`) and maximum text lengths. A saved 1.0.0
+index still checks columns and choices. Rebuild it to include targets and lengths. Use `findDanglingLookups` separately
+to check that the referenced rows exist.
+
 Write a choice as its option number, the form a write stores. A preset row may also hold the pair
 `{ value: 1, label: 'Male' }`: reads, filters, sorting and plug-ins use its `value`, and an update of another column,
 `UpdateMultiple` included, keeps the pair. Two limits apply. A `groupby` answers the pair as stored, and an SDK write
@@ -266,6 +277,10 @@ profiles:
 ```
 
 ### Companion services
+
+Set `sites.<id>.mirage.companionServices` to start services with the site even when you omit `--profile`.
+A startup profile inherits the site's list unless it declares its own list, directly or through `extends`.
+Use `companionServices: []` in a profile to run without the site services.
 
 To run a .NET Azure Functions project as a companion, use the [local Functions host](azure-functions.md).
 

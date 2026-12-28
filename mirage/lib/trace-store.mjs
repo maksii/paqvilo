@@ -15,6 +15,7 @@ import { mergeTraceSettings, traceSettings } from './trace-settings.mjs';
 const REDACTED = '[redacted]';
 /** Every span status (D-R3-29): `running` until the span ends, then one of the other four. */
 export const SPAN_STATUSES = Object.freeze(['ok', 'error', 'denied', 'cancelled', 'running']);
+const DELIVERY_KINDS = new Set(['servicebus', 'eventhub', 'eventgrid']);
 /** The span kinds of the span model; the `kind` filter refuses any other value (docs/design/tracing.md). */
 export const SPAN_KINDS = Object.freeze([
   'http',
@@ -34,6 +35,7 @@ export const SPAN_KINDS = Object.freeze([
   'custom-api',
   'secret',
   'http-out',
+  ...DELIVERY_KINDS,
   'webhook',
   'job',
   'workflow',
@@ -587,6 +589,7 @@ const oneOf = (key, value, allowed) => {
 
 // The id prefix rule is the audit log's, so traces and audit entries filter alike.
 export { idMatches };
+export const isTraceIdPrefix = (value) => /^[0-9a-f]{8}[0-9a-f-]*$/i.test(value);
 
 // entityNames(name) -> the lowercase table names a table filter stands for (a logical name and its entity set name).
 function parseFilters(filters = {}, { entityNames = null } = {}) {
@@ -617,7 +620,7 @@ function parseFilters(filters = {}, { entityNames = null } = {}) {
   // a bad value is refused rather than ignored.
   integer('limit', 1, TRACE_EXPORT_MAX);
   const traceId = text('traceId');
-  if (traceId !== null && !/^[0-9a-f][0-9a-f-]{7,}$/.test(traceId))
+  if (traceId !== null && !isTraceIdPrefix(traceId))
     throw invalid('traceId', 'must be a full id or a prefix of at least 8 hexadecimal characters', traceId);
   const minDuration = get('minDurationMs');
   if (minDuration !== null && !(/^\d+(?:\.\d+)?$/.test(String(minDuration)) && Number.isFinite(Number(minDuration))))
@@ -721,10 +724,19 @@ export function checkTraceFilters(filters = {}) {
   parseFilters(filters);
 }
 
+// Before 1.0.1 every messaging send was labelled webhook/webhooks. Keep saved filters working
+// in both stored queries and trace watch without double-counting sends in the statistics.
+export function traceValueMatches(key, value, filter) {
+  const actual = lower(value);
+  if (actual === filter) return true;
+  if (key === 'kind' && filter === 'webhook') return DELIVERY_KINDS.has(actual);
+  return key === 'module' && filter === 'webhooks' && actual === 'messaging';
+}
+
 function spanMatches(record, f, searchOf = searchText) {
   return (
-    (!f.kind || record.kind === f.kind) &&
-    (!f.module || lower(record.module) === f.module) &&
+    (!f.kind || traceValueMatches('kind', record.kind, f.kind)) &&
+    (!f.module || traceValueMatches('module', record.module, f.module)) &&
     (!f.operation || lower(record.operation) === f.operation) &&
     (!f.entity || f.entity.has(lower(record.entity))) &&
     (!f.recordId || (record.recordId !== null && idMatches(actorKey(record.recordId), f.recordId))) &&

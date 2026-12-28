@@ -27,6 +27,7 @@ import { membershipsForRoles, portalWebRoles } from './permissions.mjs';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { grantContactRoles, membershipMapping } from './site-tables.mjs';
 import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
+import { stampSeededVersions } from './dataverse-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { appendStoredRecord, batchRecordEdits, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
@@ -547,10 +548,10 @@ async function loadDataset(state, item, { packs, library, records, portal, metad
     );
   for (const { permissions } of [fragment, basePreset ?? {}])
     refuseContradictingRoles?.(permissions, 'Dataset ' + item.id);
-  return { packId, fragment, version, basePreset };
+  return { packId, fragment, version, basePreset, runtime: Boolean(records) };
 }
 
-function applyDataset(state, item, { packId, fragment, version, basePreset }, portal) {
+function applyDataset(state, item, { packId, fragment, version, basePreset, runtime }, portal) {
   const { id, patchRows, groupMetadata, additivePermissions } = item;
   const { report } = mergeDatasetState(
     state,
@@ -569,6 +570,14 @@ function applyDataset(state, item, { packId, fragment, version, basePreset }, po
     (value) => value,
     snapshotSolutionKeys,
   );
+  if (runtime) {
+    const tables = new Set([...Object.keys(report.base), ...Object.keys(report.generated)]);
+    stampSeededVersions(
+      state,
+      tables,
+      (name) => (report.base[name]?.added ?? 0) + (report.generated[name]?.added ?? 0),
+    );
+  }
   return report;
 }
 

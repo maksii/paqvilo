@@ -1662,3 +1662,63 @@ test('option sets merge their options across layers by value: values union, the 
     [1, 3],
   );
 });
+
+test('fixture indexes from Solutions and mappings check lookup targets and text length, including saved indexes', async (t) => {
+  const { fieldIndexFromMappings, schemaViolations, formatViolations, findDanglingLookups } =
+    await import('../fixtures.mjs');
+  const root = await tree(t, {
+    'Other/Solution.xml': solution('Fixtures'),
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      full: true,
+      attributes: attribute('sample_parent', 'lookup') + attribute('sample_party', 'lookup'),
+    }),
+    'Other/Relationships/sample_item.xml': `<EntityRelationships>${oneToMany('sample_parent_item', 'sample_item', 'sample_parent', 'sample_parent')}${oneToMany('sample_party_contact', 'sample_item', 'contact', 'sample_party')}${oneToMany('sample_party_account', 'sample_item', 'account', 'sample_party')}</EntityRelationships>`,
+  });
+  const { schema } = await importSolutionData([root]);
+  const mappings = { sample_item: { schemaComplete: true, fieldMetadata: tableFields(schema, 'sample_item') } };
+  const lookup = (logical_name) => ({ id: 'one', logical_name });
+  const rows = {
+    contact: [{ contactid: 'one' }],
+    account: [{ accountid: 'one' }],
+    sample_item: [
+      {
+        sample_itemid: 'a',
+        sample_name: 'a'.repeat(101),
+        sample_parent: lookup('contact'),
+        sample_party: lookup('account'),
+      },
+      { sample_itemid: 'b', sample_name: 'b'.repeat(100), sample_parent: null, sample_party: lookup('contact') },
+    ],
+  };
+  assert.deepEqual(findDanglingLookups({ tables: rows }), []);
+  for (const index of [schemaFieldIndex(schema, ['sample_item']), fieldIndexFromMappings(mappings)]) {
+    const saved = JSON.parse(JSON.stringify(index));
+    const violations = schemaViolations(rows, saved);
+    assert.deepEqual(violations, [
+      {
+        table: 'sample_item',
+        column: 'sample_name',
+        kind: 'max-length',
+        value: 101,
+        expected: 100,
+        rows: 1,
+        sample: 'a',
+      },
+      {
+        table: 'sample_item',
+        column: 'sample_parent',
+        kind: 'lookup-target',
+        value: 'contact',
+        expected: ['sample_parent'],
+        rows: 1,
+        sample: 'a',
+      },
+    ]);
+    const lines = formatViolations(violations);
+    assert.match(lines[0], /sample_item.sample_name.*101.*100.*e.g. a/);
+    assert.match(lines[1], /sample_item.sample_parent.*contact.*sample_parent.*e.g. a/);
+    delete saved.tables.sample_item.constraints;
+    assert.deepEqual(schemaViolations(rows, saved), []);
+    assert.equal(schemaViolations({ sample_item: [{ sample_unknown: 2 }] }, saved)[0].kind, 'unknown-column');
+  }
+});

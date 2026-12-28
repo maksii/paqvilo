@@ -1,14 +1,16 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
+import { addDatasetPermissions, isDatasetPermission, portalWebsiteId } from './dataset-permissions.mjs';
 import { configuredRules } from './permission-source.mjs';
 import { applyLocalRoles } from './local-permission-roles.mjs';
 import { portalField } from './importer.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
-import { guidKey } from './dataverse-values.mjs';
+import { guidKey, lookupColumnValue } from './dataverse-values.mjs';
 import { standardRelationship } from './dataverse-standard.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
+import { COMPONENT_KINDS } from './portal-component-types.mjs';
+import { readRecordValues } from './record-tables.mjs';
 import { grantsRight } from './permission-query.mjs';
 import { accessBelowInactive, besideOthers, missingParentReason } from './inactive-parent.mjs';
 import {
@@ -84,6 +86,26 @@ const contactsById = (state) =>
 const isId = (value, key) =>
   typeof value === 'string' && value.length === key.length ? value.toLowerCase() === key : id(value) === key;
 
+// Memberships are organization-wide. Only an explicit link to a different website explains
+// an unexported role. These rows never supply roles or grants to the selected portal.
+function otherWebsiteRoles(portal, state) {
+  const site = portalWebsiteId(portal);
+  const other = new Set();
+  if (!site) return other;
+  const enhanced = portal.format === 'enhanced';
+  const table = enhanced ? 'powerpagecomponent' : 'adx_webrole';
+  const website = enhanced ? 'powerpagesite' : 'adx_website';
+  for (const row of readRecordValues(state.tables?.[table] ?? [])) {
+    if (enhanced && COMPONENT_KINDS[scalar(row.powerpagecomponenttype)] !== 'webrole') continue;
+    const lookup = lookupColumnValue(row, website + 'id');
+    if (lookup?.logical_name && lookup.logical_name !== website) continue;
+    const owner = id(scalar(lookup));
+    const role = id(row[table + 'id']);
+    if (role && owner && owner !== site) other.add(role);
+  }
+  return other;
+}
+
 function membershipModel(
   portal,
   state,
@@ -94,23 +116,25 @@ function membershipModel(
   const memberships = [],
     diagnostics = [],
     seen = new Set();
+  let otherRoles;
+  const belongsElsewhere = (roleId) => {
+    otherRoles ??= otherWebsiteRoles(portal, state);
+    return otherRoles.has(roleId);
+  };
   for (const assignment of assignments) {
     const contactId = id(assignment.contactId),
       roleId = id(assignment.roleId),
       key = contactId + ':' + roleId;
-    if (
-      !contacts.has(contactId) ||
-      Number(scalar(contacts.get(contactId)?.statecode) ?? 0) !== 0 ||
-      !roles.has(roleId)
-    ) {
+    const active = contacts.has(contactId) && Number(scalar(contacts.get(contactId)?.statecode) ?? 0) === 0;
+    if (!active || !roles.has(roleId)) {
+      if (active && belongsElsewhere(roleId)) continue;
       diagnostics.push({
         code: 'PERSONA_MEMBERSHIP_UNRESOLVED',
         contactId,
         roleId,
-        message:
-          !contacts.has(contactId) || Number(scalar(contacts.get(contactId)?.statecode) ?? 0) !== 0
-            ? 'Assigned contact does not exist or is inactive in local data.'
-            : 'Assigned web role does not exist in the selected portal export.',
+        message: active
+          ? 'Assigned web role does not exist in the selected portal export.'
+          : 'Assigned contact does not exist or is inactive in local data.',
       });
       continue;
     }

@@ -65,8 +65,8 @@ with its own state and session cookie.
 
 `start` prints a stop command. It is the shortest one that selects only what was started: the project or catalogue,
 the site or portal, the actual `--port`, and `--state`, `--runtime`, `--source` or `--repo` only where `stop` would
-select something else without them. Copy it exactly: an encoded `node -e` form preserves characters the shell would
-otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
+select something else without them. Copy it exactly. An encoded `node -e` form preserves the working directory when
+needed and protects characters the shell would otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
 `.paqvilo/`; replay checks its size and digest and fails if the file is missing or changed. Keep that directory under
 your own control. A printed command keeps working when you edit the catalogue or the project file after the start, for
 example the site's runtime kind, source or project: `--port` with the site or project selects the recorded runtime. This

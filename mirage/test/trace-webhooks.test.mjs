@@ -1,7 +1,7 @@
 // @test-kind contract: Paqvilo's tracing and activity design (docs/design/tracing.md)
 // Tracing of service endpoint deliveries (D-R3-5): a web hook POST is an http-out span that, at
 // level full, carries the RemoteExecutionContext it sent and the receiver's answer on every drive (the asynchronous
-// pipeline, after commit, and the synchronous I/O bridge); a Service Bus queue or topic send is a `webhook` span with
+// pipeline, after commit, and the synchronous I/O bridge); a Service Bus queue or topic send is a `servicebus` span with
 // transport 'servicebus'; TriggerServiceEndpointCheck is an http-out span; a secret span names its vault and secret, never
 // the value. The receiver is its own process (the bridge blocks this thread while it posts). Invented schema only.
 import { describe, it, before, after, afterEach } from 'node:test';
@@ -16,6 +16,7 @@ import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { createLocalMessageBus } from '../lib/message-bus.mjs';
 import { createSecretResolver } from '../lib/secret-resolver.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { otlpSpan } from '../lib/sim-trace-routes.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { widgetApi, wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
@@ -218,13 +219,20 @@ describe('web hook and Service Bus delivery spans', () => {
     assert.deepEqual(post.output, { status: 200, body: { receivedBy: 'invented receiver', path: `${at}/status/200` } });
   });
 
-  it('a Service Bus queue step is a webhook span with transport servicebus and the message at full', async () => {
+  it('a Service Bus queue step is a servicebus span with transport servicebus and the message at full', async () => {
     session = await world({ contract: 2, queue: 'invented-orders' });
     const request = await session.create();
-    const [send] = spansOf(request, 'webhook');
+    const [send] = spansOf(request, 'servicebus');
     assert.ok(send, 'the bus send has its own span');
     assert.equal(send.name, 'Send local/invented-orders');
-    assert.equal(send.module, 'webhooks');
+    assert.equal(send.module, 'messaging');
+    assert.equal(otlpSpan(send).kind, 4, 'a message send is an OTLP producer');
+    const stats = session.traces.stats({ kind: 'servicebus', module: 'messaging' });
+    assert.equal(stats.byKind.servicebus.count, 1);
+    assert.equal(stats.byModule.messaging.count, 1);
+    assert.equal(stats.byKind.webhook, undefined);
+    const legacy = session.traces.spans({ kind: 'webhook', module: 'webhooks' });
+    assert.deepEqual(legacy.items, [send], 'saved filters still find these sends');
     assert.equal(send.status, 'ok');
     assert.equal(send.recordId, WIDGET);
     assert.equal(send.attributes.transport, 'servicebus');
@@ -239,18 +247,18 @@ describe('web hook and Service Bus delivery spans', () => {
     assert.equal(send.parentSpanId, step.spanId, 'the send nests in its step');
   });
 
-  it('a Service Bus topic step delivered after commit is a webhook span under its job span', async () => {
+  it('a Service Bus topic step delivered after commit is a servicebus span under its job span', async () => {
     session = await world({ mode: 1, contract: 5, queue: 'invented-topic' });
     const request = await session.create();
     const [job] = spansOf(request, 'job');
-    const [send] = spansOf(request, 'webhook');
+    const [send] = spansOf(request, 'servicebus');
     assert.equal(send.parentSpanId, job.spanId);
     assert.equal(send.attributes.channel, 'topic');
     assert.equal(send.attributes.mode, 'async');
     assert.equal(send.input.body.Mode, 1);
   });
 
-  it('a refused bus send fails its webhook span', async () => {
+  it('a refused bus send fails its servicebus span', async () => {
     session = await world({ contract: 2, queue: 'invented-orders' });
     // The local bus refuses nothing here, so make its send fail as a broker would.
     const failing = createLocalMessageBus({ store: session.store });
@@ -281,7 +289,7 @@ describe('web hook and Service Bus delivery spans', () => {
       /Invented broker failure/,
     );
     request.end();
-    const [send] = spansOf(request, 'webhook');
+    const [send] = spansOf(request, 'servicebus');
     assert.equal(send.status, 'error');
     assert.deepEqual([send.error.code, send.error.message], ['InventedBrokerFailure', 'Invented broker failure']);
   });

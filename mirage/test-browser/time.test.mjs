@@ -1,6 +1,7 @@
 // @test-kind contract: the administration page for time, its header, and pages that read the server's time (mirage/docs/time.md)
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { checkboxBesideLabel } from './readability.mjs';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { startAdminHosts } from '../test/support/admin-hosts.mjs';
@@ -74,6 +75,10 @@ test('the administration page previews, sets, freezes, advances and resets the t
     const { page, problems } = await opened(t, `${sim.adminUrl}#time`);
     const outcome = page.locator('[data-time-outcome] h2');
     await page.locator('#time-set-at').fill('2026-12-31T22:00:00Z');
+    assert.ok(
+      await page.locator('#time-set-frozen').evaluate(checkboxBesideLabel),
+      'the checkbox sits beside its single-line label',
+    );
     await page.locator('#time-set-frozen').check();
     await page.locator('#time-set-form [data-time-preview]').click();
     await outcome.filter({ hasText: 'Preview: nothing changed' }).waitFor();

@@ -12,12 +12,10 @@ import { apiRelationships, applyCustomColumns, restoreApiRelationships } from '.
 import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
-import { createChangeLog } from './dataverse-changes.mjs';
+import { createChangeLog, maxRowVersion } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
-import { pagedRecordsOf } from './record-tables.mjs';
 import { completeMembershipMappings } from './site-tables.mjs';
-import { untrackedEntries } from './state-tracking.mjs';
 import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
@@ -199,22 +197,6 @@ function extensionDiagnostics(forward) {
     }
   };
   return sink;
-}
-
-function maxRowVersion(state) {
-  let max = 0;
-  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
-    const stored = pagedRecordsOf(rows);
-    if (stored) {
-      max = Math.max(max, stored.maximumVersion());
-      continue;
-    }
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const version = Number(row?.versionnumber);
-      if (Number.isSafeInteger(version) && version > max) max = version;
-    }
-  }
-  return max;
 }
 
 // A table that the Solutions no longer define is the platform's again. Takes the mappings their removal left out of the

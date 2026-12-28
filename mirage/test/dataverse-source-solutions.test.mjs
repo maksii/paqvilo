@@ -1744,6 +1744,32 @@ test('the built-in roles name their role template', async (t) => {
   );
 });
 
+// @test-kind compatibility: Microsoft Learn Role and RoleTemplate entity references, role_template_roles navigation properties and OData $expand.
+test('security roles and their built-in templates expand in both directions', async (t) => {
+  const { get } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));
+  const { value: roles } = await get('roles?$select=name,_roletemplateid_value&$expand=roletemplateid($select=name)');
+  assert.equal(roles.length, 3);
+  for (const role of roles) {
+    assert.equal(role.roletemplateid.name, role.name);
+    assert.equal(role.roletemplateid.roletemplateid, role._roletemplateid_value);
+  }
+  const first = await get(`roles(${roles[0].roleid})/roletemplateid?$select=name`);
+  assert.equal(first.roletemplateid, roles[0]._roletemplateid_value);
+  const definition = await get(
+    "EntityDefinitions(LogicalName='role')?$select=LogicalName&$expand=ManyToOneRelationships",
+  );
+  const link = definition.ManyToOneRelationships.find((rel) => rel.SchemaName === 'role_template_roles');
+  assert.equal(link.ReferencingEntityNavigationPropertyName, 'roletemplateid');
+  assert.equal(link.ReferencedEntityNavigationPropertyName, 'role_template_roles');
+  const { value: templates } = await get('roletemplates?$select=name&$expand=role_template_roles($select=name)');
+  assert.equal(templates.length, 3);
+  for (const template of templates)
+    assert.deepEqual(
+      template.role_template_roles.map(({ name }) => name),
+      [template.name],
+    );
+});
+
 // @test-kind contract: a new organization has no broken link of its own, so findDanglingLookups finds those of a project.
 test('the role templates are rows, so only a broken link of a project is reported', async (t) => {
   const { sim, get, call } = await start(t, await sources(t, { solution: { 'Other/Solution.xml': MANIFEST } }));

@@ -39,8 +39,7 @@ async function members({ sites, authority }, selection) {
   return { running, stopped: found.filter(({ client }) => !client).map(({ site }) => site) };
 }
 
-const sameTime = (a, b) =>
-  a.frozen === b.frozen && (a.frozen ? a.server === b.server : Math.abs(a.offsetMs - b.offsetMs) < 1000);
+const sameTime = (a, b) => a.frozen === b.frozen && (a.frozen ? a.server === b.server : a.offsetMs === b.offsetMs);
 /** The request that gives a runtime exactly the time that `status` shows. */
 const following = ({ frozen, server, offsetMs }, dryRun) => ({
   action: 'set',

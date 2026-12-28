@@ -19,6 +19,7 @@ import {
   parseDateValue,
   scalar,
   valuesEqual,
+  textListMatcher,
   wallToUtc,
 } from './dataverse-values.mjs';
 import { conditionDateLiteral } from './condition-dates.mjs';
@@ -418,6 +419,10 @@ export function compileOperator(
   validateOperatorOperands(op, operator, attribute, values, definition);
   const choices = kind === 'multichoice' ? compileChoicesPredicate(op, values, collation) : null;
   if (choices) return choices;
+  if (kind === 'string' && (op === 'in' || op === 'not-in') && values.every((item) => typeof item === 'string')) {
+    const matches = textListMatcher(values, collation);
+    return (x) => (!isNullValue(x) && matches(x)) === (op === 'in');
+  }
   const equal = (x, y) => valuesEqual(x, y, options);
   const compare = (x, y) => compareForFilter(x, y, options);
   return compileOperatorPredicate(op, operator, {

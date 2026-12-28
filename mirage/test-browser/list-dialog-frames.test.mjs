@@ -269,8 +269,8 @@ const UNOPENED = {
   details: ['about:blank', null, 'true'],
   createrecord: ['about:blank', null, null],
 };
-/** Presses a link, waits until the dialog is shown and its form has loaded, and closes the dialog. */
-async function openAndClose(page, link, name) {
+/** Presses a link and waits until the dialog is shown and its form has loaded. */
+async function openDialog(page, link, name) {
   const modal = page.locator(`.modal-form-${name}`);
   // The dialog events are jQuery events; each wait begins before the click that causes it.
   await modal.evaluate(async (element, selector) => {
@@ -279,6 +279,11 @@ async function openAndClose(page, link, name) {
     document.querySelector(selector).click();
     await Promise.all([loaded, shown]);
   }, link);
+  return modal;
+}
+
+async function openAndClose(page, link, name) {
+  const modal = await openDialog(page, link, name);
   const open = await attributesOf(page);
   await modal.evaluate(async (element) => {
     const hidden = new Promise((resolve) => globalThis.jQuery(element).one('hidden.bs.modal', resolve));
@@ -310,6 +315,26 @@ test('details and edit keep the address and the title of their frame after closi
     open: { ...byMenu, insert: [address(INSERT), null, null] },
     closed: { ...byMenu, insert: ['', null, null] },
   });
+});
+
+// @test-kind contract: closing a grid form must not move focus or scroll away from the next row action
+test('a late create dialog close leaves the row menu operable', async (t) => {
+  const page = await openList(t);
+  await page.addStyleTag({ content: '.view-grid { margin-top: 2000px; }' });
+  const modal = await openDialog(page, 'a.create-action', 'insert');
+  // Bootstrap hides the fading dialog before announcing hidden. Place the next action in that interval.
+  const stayed = await modal.evaluate(async (element) => {
+    const hidden = new Promise((resolve) => globalThis.jQuery(element).one('hidden.bs.modal', resolve));
+    const toggle = document.querySelector('.view-grid .dropdown.action button');
+    element.querySelector('.modal-header [data-bs-dismiss]').click();
+    toggle.focus();
+    toggle.click();
+    await hidden;
+    return document.activeElement === toggle;
+  });
+  assert.equal(stayed, true);
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+  await page.frameLocator('.modal-form-edit iframe').locator('#x_name').waitFor();
 });
 
 test('the details frame gets aria-hidden="false" when its form has loaded, not when the dialog opens', async (t) => {

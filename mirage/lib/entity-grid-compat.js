@@ -1088,8 +1088,11 @@
         focusTarget?.parentElement?.querySelector('#notificationDiv')?.remove();
         modal.setAttribute('aria-hidden', 'true');
         if (empties) modal.querySelector('iframe')?.setAttribute('src', '');
-        // A fading form can finish closing after focus has moved into the next dialog's iframe.
-        if (focusTarget?.isConnected && !document.activeElement?.closest('.modal.in, .modal.show')) focusTarget.focus();
+        // A fading form may finish closing after the next interaction. Focusing its launcher then can
+        // scroll a newly opened row menu closed or redirect typing from the next dialog's iframe.
+        const active = document.activeElement;
+        if (focusTarget?.isConnected && (!active || active === document.body || modal.contains(active)))
+          focusTarget.focus();
       };
       if ($) $(modal).off('hidden.bs.modal.entitygrid').on('hidden.bs.modal.entitygrid', reset);
       else modal.addEventListener('hidden.bs.modal', reset);

@@ -14,7 +14,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { captureBrowserUiCoverage } from '../../test/helpers/browser-ui-coverage.mjs';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { measureView } from './readability.mjs';
+import { checkboxBesideLabel, measureView } from './readability.mjs';
 import { workspaceSettled } from './shared-browser.mjs';
 import { endedTree, REJECTED, runTraceScenario, STRANGER } from '../test/support/trace-scenario.mjs';
 
@@ -93,6 +93,7 @@ test('find a failed request, read Why, its steps, log lines and findings, the re
     .allInnerTexts();
   assert.ok(results.length > 0 && results.every((text) => text === 'error'), results.join());
   await page.locator('#activity-chip-result').waitFor();
+  assert.ok(await page.locator('[data-activity-pick]').first().evaluate(checkboxBesideLabel));
   await shot(page, 'activity-1440-light-list');
   // 2. Open it: Why names the refusing plug-in step first, the waterfall draws every step.
   await row.click();
@@ -867,6 +868,7 @@ test('at 320 px comparison, sort, format selection and downloads are reachable',
   const selectors = page.getByRole('checkbox', { name: /^Compare activity/ });
   await selectors.first().waitFor();
   assert.equal(await sideways(page), 0);
+  assert.ok(await selectors.first().evaluate(checkboxBesideLabel), 'the checkbox sits beside its single-line label');
   await selectors.nth(0).check();
   await selectors.nth(1).check();
   await page.getByRole('button', { name: 'Compare selected (2/2)' }).click();

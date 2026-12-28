@@ -10,14 +10,14 @@ Releases publish `ghcr.io/maksii/paqvilo` for `linux/amd64` and `linux/arm64`. U
 
 | Tag                         | Contents                                                                                    |
 | --------------------------- | ------------------------------------------------------------------------------------------- |
-| `1.0.0`, `1.0`, `latest`    | Toolkit, Node 26, npm, Git and Playwright's Chromium (`PAQVILO_BROWSER=chromium`)           |
-| `1.0.0-slim`, `slim`        | The same without a browser: Mirage, `analyze`, `doctor` and tests that open no browser      |
-| `1.0.0-msedge`, `msedge`    | Also Microsoft Edge, for tests that launch the `msedge` channel themselves (amd64 only)     |
+| `1.0.1`, `1.0`, `latest`    | Toolkit, Node 26, npm, Git and Playwright's Chromium (`PAQVILO_BROWSER=chromium`)           |
+| `1.0.1-slim`, `slim`        | The same without a browser: Mirage, `analyze`, `doctor` and tests that open no browser      |
+| `1.0.1-msedge`, `msedge`    | Also Microsoft Edge, for tests that launch the `msedge` channel themselves (amd64 only)     |
 | `next`, `preview-…`         | Prereleases and branch previews, as on npm                                                  |
 | `branch-<name>`, `sha-<12>` | Built on demand from a branch ([CONTRIBUTING](../CONTRIBUTING.md#docker-image)), not stable |
 
 Each image carries an SBOM, build provenance and a GitHub attestation:
-`gh attestation verify oci://ghcr.io/maksii/paqvilo:1.0.0 --repo maksii/paqvilo`.
+`gh attestation verify oci://ghcr.io/maksii/paqvilo:1.0.1 --repo maksii/paqvilo`.
 
 Build and smoke-test the default image from a toolkit checkout with these commands.
 
@@ -186,7 +186,7 @@ paqvilo mirage whoami --url http://127.0.0.1:9787
 
 | Variable                                                      | Read by      | Effect                                                           |
 | ------------------------------------------------------------- | ------------ | ---------------------------------------------------------------- |
-| `PAQVILO_CONTAINER_IMAGE`                                     | compose file | The image, such as `ghcr.io/maksii/paqvilo:1.0.0-slim`           |
+| `PAQVILO_CONTAINER_IMAGE`                                     | compose file | The image, such as `ghcr.io/maksii/paqvilo:1.0.1-slim`           |
 | `PAQVILO_CONTAINER_PORT_FIRST`, `PAQVILO_CONTAINER_PORT_LAST` | compose file | The ephemeral range (8800–8899)                                  |
 | `PAQVILO_CONTAINER_RELAY_PORTS`                               | container    | Relay only these ports and ranges, such as `8787-8790,8800-8899` |
 | `PAQVILO_CONTAINER_RELAY_LOG`                                 | container    | `0` silences relay messages                                      |

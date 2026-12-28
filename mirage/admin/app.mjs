@@ -768,7 +768,7 @@ const pagedTable = (key, items, spec) => {
 const listFilters = new Map();
 function filterBox(target, count, label) {
   if (count <= 10) return '';
-  return `<input type="search" class="list-filter" id="${escape(target)}-filter" data-filter-target="${escape(target)}" aria-label="${escape(label)}" placeholder="${escape(label)}…" value="${escape(listFilters.get(target) ?? '')}">`;
+  return `<input type="search" autocomplete="off" class="list-filter" id="${escape(target)}-filter" data-filter-target="${escape(target)}" aria-label="${escape(label)}" placeholder="${escape(label)}…" value="${escape(listFilters.get(target) ?? '')}">`;
 }
 function applyListFilter(input) {
   const target = document.getElementById(input.dataset.filterTarget),
@@ -2126,7 +2126,7 @@ function records() {
     .map((name) => `<option ${name === selectedEntity ? 'selected' : ''}>${escape(name)}</option>`)
     .join('');
   const searchBox = selectedEntity
-    ? `<input id="record-search" class="ui-chrome-search" type="search" placeholder="Search records…" aria-label="Search record values" aria-describedby="record-search-help" value="${escape(filter)}">${controlHelp('record-search', 'records.table', 'search')}`
+    ? `<input id="record-search" class="ui-chrome-search" type="search" autocomplete="off" placeholder="Search records…" aria-label="Search record values" aria-describedby="record-search-help" value="${escape(filter)}">${controlHelp('record-search', 'records.table', 'search')}`
     : '';
   const routeNoticeText = routeNotice ? `<div class="notice warning">${escape(routeNotice)}</div>` : '';
   const isLoading = recordLoading || (Boolean(selectedEntity) && state.summaryMode && !recordResult && !recordError);

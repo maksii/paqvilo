@@ -44,7 +44,7 @@
         "image": "https://paqvilo.dev/assets/social-preview.png",
         "proficiencyLevel": "Intermediate",
         "dependencies": "Node.js 26.13.1 or later in the 26.x line, Microsoft Edge or Google Chrome for the local demo",
-        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.0" },
+        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.1" },
         "isPartOf": { "@type": "WebSite", "name": "Paqvilo", "url": "https://paqvilo.dev/" }
       }
     </script>
@@ -65,7 +65,7 @@
       </nav>
     </header>
     <main id="main" tabindex="-1" class="wrap doc">
-      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 1.0.0</p>
+      <p class="eyebrow">DEVELOPER GUIDE · PAQVILO 1.0.1</p>
       <h1>Run Power Pages locally and debug Dataverse requests</h1>
       <p class="lead">
         <a href="#demo">Try the demo</a> without a tenant, <a href="#project">connect an exported site</a> or
@@ -233,7 +233,7 @@ npx --no-install paqvilo doctor --setup --browser msedge</code></pre>
                   role="group"
                   aria-label="Docker command for Bash"
                 ><code>docker run --rm -it --sysctl net.ipv4.ip_local_port_range="8800 8899" \
-  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo:1.0.0</code></pre>
+  -p 127.0.0.1:8787:8787 -p 127.0.0.1:8800-8899:8800-8899 ghcr.io/maksii/paqvilo:1.0.1</code></pre>
               </div>
               <p class="result">
                 <b>Result</b> Open <code>http://127.0.0.1:8787/</code> in your browser. Keep that host name when opening

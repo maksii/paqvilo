@@ -116,8 +116,9 @@ action ends `cancelled`. Why: otherwise a handled 400 would leave the span `ok` 
 
 Server logic `HttpClient`, add-on flows, async callbacks, the plug-in registration check, Azurite storage, the sign-in
 flow and the code-app dev-server probe send through `tracedFetch` (`trace-hosts.mjs`), which forwards the trace
-headers. An HTTP web hook delivery opens its own `http-out` span the same way; a Service Bus delivery is a `webhook`
-span. Connector calls are `connector` spans; the provider's own HTTP happens inside them.
+headers. An HTTP web hook delivery opens its own `http-out` span the same way. A messaging delivery takes its span
+kind from the transport (`servicebus`, `eventhub` or `eventgrid`). Connector calls are `connector` spans. The provider's
+own HTTP happens inside them.
 
 ### 17. Deferred work never inherits an ended span (D-R3-6)
 

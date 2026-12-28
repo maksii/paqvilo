@@ -459,11 +459,11 @@ export const MIRAGE_SETTINGS = Object.freeze({
     parse: nodeHeapSetting,
   },
   companionServices: {
-    scopes: ['project'],
+    scopes: ['catalogue', 'project'],
     option: 'companionServices',
     identity: true,
     redact: true,
-    doc: 'Trusted local companions of a standalone version 2 project.',
+    doc: 'Trusted local companions of a catalogue site or standalone version 2 project.',
     parse: (value, label, base) => companions(value, label, base, pluginOutboundSettings),
   },
   profiles: {
@@ -914,6 +914,17 @@ export function runtimeOptions({ project = null, portal = null, catalogue = null
   return applyStartupOptions(options, args, selectedProfile(args, catalogue));
 }
 
+function assignPortalCompanions(options, args, profile) {
+  // Portal services belong to their own listener, including siblings of a shared organization.
+  // Named profiles already have their effective service list after catalogue resolution.
+  const kind = args.runtime ?? options.runtime?.kind ?? 'power-pages';
+  if (kind === 'power-pages' && options.companionServices) {
+    if (!profile && options.companionServices.length)
+      options.startupProfile = { companionServices: options.companionServices };
+    delete options.companionServices;
+  }
+}
+
 /** `providers` with those of a startup profile over them. `label` names the profile's setting in a refusal. */
 const profileProviders = (providers, profile, label) =>
   profile?.providers == null ? providers : providersParse(mergeProviders(providers, profile.providers), label);
@@ -953,6 +964,7 @@ function applyProfile(options, profile) {
 }
 
 function applyStartupOptions(options, args, profile) {
+  assignPortalCompanions(options, args, profile);
   if (profile) applyProfile(options, profile);
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))

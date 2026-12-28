@@ -107,7 +107,7 @@ http      GET /orders/new
 | `server-logic`                         | A Power Pages server logic run                                                                 | server logic, function, method                         |
 | `secret`                               | Secret resolution                                                                              | key, vault, secret name, version, status (never value) |
 | `http-out`                             | An outbound HTTP request: a web hook delivery, server logic `HttpClient`, sign-in, storage, …  | method, URL, status                                    |
-| `webhook`                              | A Service Bus queue or topic delivery                                                          | transport, channel, queue, message id                  |
+| `servicebus`, `eventhub`, `eventgrid`  | A Service Bus queue or topic delivery or local Event Hubs or Event Grid capture                | transport, channel, queue, message id                  |
 | `job`                                  | An asynchronous job, a background operation or a scheduled flow occurrence                     | job kind, process type, id and name, attempt           |
 | `flow-run`, `flow-action`, `connector` | A cloud flow run, each of its actions, and each connector call                                 | run id, action path, connector, operation              |
 | `render`, `render-template`, `read`    | A page render, each template it includes and each Liquid data read                             | page, template, source, row count                      |
@@ -282,8 +282,10 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
   message when the body has them; a network failure records the cause code (`ECONNREFUSED`).
 - **Web hooks.** An `http-out` span (module `webhooks`) with the record, `stepId`, `stepName`, `mode`; at `full` the
   request before authentication is applied and the receiver's `{ status, body }`. No answer is `WebhookNoAnswer`.
-- **Service Bus.** A `webhook` span `Send <provider>/<queue>` with `transport: 'servicebus'`, `channel`, `queue`,
-  `provider`, `serviceEndpoint`, `stepName`, `mode`, `messageId` and the record; the message at `full`.
+- **Messaging.** The `Send <provider>/<entity>` span has module `messaging`. Its kind matches its transport
+  (`servicebus`, `eventhub` or `eventgrid`). It records the channel, queue, provider, service endpoint, step name, mode,
+  message ID and record. At `full` it includes the message. Saved `kind=webhook` and `module=webhooks` filters still
+  match these sends. To select only HTTP web hooks, combine `module=webhooks` with `kind=http-out`.
 - **Secrets.** A `secret` span with `key`, `vault`, `secretName`, `version`, `purpose`, the status and
   `resolvedVersion`; never the value.
 
@@ -466,7 +468,8 @@ traces; when it exceeds `limit`, narrow the filters or raise `limit`.
 
 OTLP mapping: the trace id is the UUID's 32 hexadecimal digits and the span id the first 16 hexadecimal digits of the
 SHA-256 of the span id (stable across exports); the originals stay in `mirage.trace_id` and `mirage.span_id`. `http` is
-SERVER, `http-out` and `connector` CLIENT, `webhook` PRODUCER, `job` CONSUMER, the rest INTERNAL. Attributes add
+SERVER, `http-out` and `connector` CLIENT, `servicebus`, `eventhub`, `eventgrid` and legacy `webhook` PRODUCER,
+`job` CONSUMER, the rest INTERNAL. Attributes add
 `mirage.kind`, `mirage.module`, `mirage.operation`, `mirage.entity`, `mirage.record_id`, `mirage.status`,
 `mirage.level`, `mirage.async`, `mirage.depth`, `mirage.host`, `mirage.portal`, `mirage.actor.kind`, `mirage.actor.id`,
 `mirage.session.key`, `mirage.session.visitor_id` and, at `full`, `mirage.input` and `mirage.output`. Links keep their
@@ -600,8 +603,9 @@ Filters are the parameter names in kebab case: `--from`, `--to`, `--kind`, `--mo
 `--record-id`, `--status`, `--host`, `--actor-kind`, `--actor-id`, `--session-key`, `--visitor-id`, `--portal`,
 `--audit-id`, `--result`, `--search`, `--trace-id`, `--parent-span-id`, `--depth`, `--min-duration-ms`, `--has-errors`,
 plus `--page`, `--page-size`, `--order`, `--sort` and `--bucket-ms` for `list`, `spans`, `stats` and `export`. `watch`
-takes the filters without paging and applies them to each frame (for `--trace-end`: kind, module and entity match any
-span, `--min-duration-ms` the whole trace, `--has-errors` the activity, the rest the root). `--format` and `--limit`
+takes the filters without paging and applies them to each frame. Its `--has-errors` checks the ended step, excluding
+browser probe misses. With `--trace-end`, kind, module and entity match any span, `--min-duration-ms` checks the whole
+trace and `--has-errors` checks the activity. `--format` and `--limit`
 apply to `export` only, `--count` and `--trace-end` to `watch` only; elsewhere they are refused. The command checks
 filter and settings values with the runtime's rules before it connects:
 `InvalidTraceFilter: host must be one of power-pages, standalone, … (got "bogus").` or

@@ -119,6 +119,9 @@ const KINDS = Object.freeze([
   'custom-api',
   'secret',
   'http-out',
+  'servicebus',
+  'eventhub',
+  'eventgrid',
   'webhook',
   'job',
   'workflow',
@@ -146,6 +149,9 @@ const KIND_WORDS = {
   'custom-api': 'custom API',
   secret: 'secret read',
   'http-out': 'outbound call',
+  servicebus: 'Service Bus send',
+  eventhub: 'Event Hubs capture',
+  eventgrid: 'Event Grid capture',
   'flow-run': 'flow run',
   'flow-action': 'flow action',
   connector: 'connector call',
@@ -169,6 +175,7 @@ export const MODULES = Object.freeze([
   'webhooks',
   'native',
   'customapi',
+  'messaging',
 ]);
 /** The origin hosts the runtime's trace `host` filter accepts (status.traceHosts, lib/trace-store.mjs TRACE_HOSTS). */
 const hostsOf = (ctx) => {
@@ -1567,7 +1574,7 @@ function activityListTable(ctx, d, list) {
               `<button type="button" class="ui-link-button ui-trace-root" id="activity-open-${e(item.traceId)}" data-activity-open="${e(item.traceId)}" aria-keyshortcuts="ArrowUp ArrowDown" title="${e(name)}" aria-label="Open activity ${e(name)}">${kit.badge(item.root?.kind ?? '—', 'info')} <span class="ui-trace-name">${e(name)}</span></button>` +
               `<span class="ui-help ui-trace-origin">${whoLink(d, item.root?.actor, item.root?.session)}${item.root?.origin?.host ? ' · ' + e(item.root.origin.host) : ''}</span>` +
               rowError(item, item.facts.root) +
-              `<label class="ui-activity-pick"><input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(name)}"> Compare</label>`
+              `<label class="ui-activity-pick checkbox-label"><input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(name)}"> Compare</label>`
             );
           },
         },

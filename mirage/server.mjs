@@ -61,6 +61,7 @@ import { launchRuntimeCompanions } from './lib/runtime-companions.mjs';
 import { startupStop } from './lib/runtime-shutdown.mjs';
 import { underPlatformMessage } from './lib/plugin-operation-context.mjs';
 import { applyRuleBatch, assertConfigurationIdentifier } from './lib/plugin-rule-batch.mjs';
+import { stampSeededVersions } from './lib/dataverse-changes.mjs';
 import { preserveDataOwnedTables, preserveOrganizationPresetSections } from './lib/organization-presets.mjs';
 import { createModelDrivenRecordService, createModelDrivenWebApi } from './lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './lib/staff-session.mjs';
@@ -2523,7 +2524,9 @@ async function startSimulator(options) {
   // only the headers derived from HTTP/* site settings, as the platform sends them.
   const serviceConnectOrigins = localServiceConnectOrigins(settingOptionsRest.localServices);
   const confinementPolicy = () =>
-    config().confinePortalPages === true ? portalContentSecurityPolicy(config(), serviceConnectOrigins) : null;
+    config().confinePortalPages === true
+      ? portalContentSecurityPolicy(config(), serviceConnectOrigins, externalSignIn?.signInOrigin)
+      : null;
   const confinementStatus = () => ({
     portalPages: config().confinePortalPages === true,
     policy: confinementPolicy(),
@@ -5109,6 +5112,11 @@ async function startSimulator(options) {
     for (const key of PRESET_SECTIONS)
       // resolvePreset returned a detached graph owned by this operation.
       if (preset[key] !== undefined) state[key] = preset[key];
+    // Stamp only the pack's own rows, before merging the organization's retained rows into the same tables.
+    const seededTables = Object.keys(preset.tables ?? {}).filter(
+      (table) => via !== 'startup' || !storageAdapter?.dataOwned(table),
+    );
+    stampSeededVersions(state, seededTables);
     preserveOrganizationPresetSections(organizationSections, preset, state);
     // At startup the tables a pack DATA file owns keep the file's rows: the file is authoritative, and its first write
     // must not publish the preset's rows over it. An explicit /_sim/ apply replaces them and writes them to the file.

@@ -340,13 +340,13 @@ export const utcOffset = (at = new Date()) => {
   const minutes = -at.getTimezoneOffset();
   return `UTC${minutes < 0 ? '−' : '+'}${pad(Math.floor(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
 };
-/** A `<time>` showing `clock(value)`; its tooltip holds the local date and time and the UTC instant. */
-export const time = (value) => {
+/** A `<time>` showing the local clock, optionally with its date; its tooltip holds the local date and time and the UTC instant. */
+export const time = (value, { date = false } = {}) => {
   const at = dateOf(value);
   if (!at) return '—';
   const local = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${clock(at)}`;
   const title = `${local} ${utcOffset(at)} · ${at.toISOString()}`;
-  return `<time class="ui-mono" datetime="${e(at.toISOString())}" title="${e(title)}">${e(clock(at))}</time>`;
+  return `<time class="ui-mono" datetime="${e(at.toISOString())}" title="${e(title)}">${e(date ? local : clock(at))}</time>`;
 };
 /** The one line that names the zone of every time on a page. */
 export const timeZoneNote = () => `Times are local (${utcOffset()}); hover a time for its date and UTC.`;

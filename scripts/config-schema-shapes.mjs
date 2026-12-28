@@ -875,8 +875,7 @@ export function catalogueSchema() {
   return document('Paqvilo catalogue', 'Settings of paqvilo.config.yml and paqvilo.config.local.yml.', closed(root), {
     mirage: nullable(closed(settingReferences(catalogueKeys()))),
     site: closed(site),
-    // A startup profile lists companion services, which are no site setting of their own.
-    ...settingDefinitions([...catalogueKeys(), 'companionServices']),
+    ...settingDefinitions(catalogueKeys()),
   });
 }
 

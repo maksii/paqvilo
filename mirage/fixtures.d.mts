@@ -113,12 +113,19 @@ export function evaluateFlowTriggerConditions(
 
 /** Null for a column without options, else its `[value, label]` pairs. */
 export type SchemaFieldIndex = {
-  tables: Record<string, { schemaComplete: boolean; fields: Record<string, [number, string][] | null> }>;
+  tables: Record<
+    string,
+    {
+      schemaComplete: boolean;
+      fields: Record<string, [number, string][] | null>;
+      constraints?: Record<string, { targets?: string[]; maxLength?: number }>;
+    }
+  >;
 };
 export interface SchemaViolation {
   table: string;
   column: string;
-  kind: 'unknown-column' | 'option-value' | 'option-label';
+  kind: 'unknown-column' | 'option-value' | 'option-label' | 'lookup-target' | 'max-length';
   value?: unknown;
   label?: string;
   expected?: unknown;
@@ -126,7 +133,7 @@ export interface SchemaViolation {
   /** ID of the first of these rows, or null when it has none. */
   sample: string | null;
 }
-/** Columns and option values of the rows that the index does not know. */
+/** Unknown columns, invalid choices or lookup targets and text that exceeds its maximum length. */
 export function schemaViolations(
   tables: Rows,
   index: SchemaFieldIndex,

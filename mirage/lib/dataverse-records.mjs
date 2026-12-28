@@ -2589,9 +2589,9 @@ export function createRecordHandlers({
   }
 
   // A standard table's navigations come from the standard file where the mapping does not name them (read time only).
-  const navigationOf = (mapping, segment) =>
-    standardNavigation(store, mapping.logicalName, segment, mapping.relationships) ??
-    inheritedNavigation(store, mapping.logicalName, segment);
+  const navigationOf = (mapping, segment, projections) =>
+    standardNavigation(store, mapping.logicalName, segment, mapping.relationships, projections) ??
+    inheritedNavigation(store, mapping.logicalName, segment, projections);
   // Keep inferred lookups local to HTTP GET. Only $expand and navigation reads use them.
   // The same lookup protects both directions, including $ref and $count.
   function lookupReader(c) {
@@ -2612,7 +2612,8 @@ export function createRecordHandlers({
       return rel;
     };
   }
-  const readNavigation = (c, mapping, name) => navigationOf(mapping, name) ?? c.readLookup?.(mapping, name);
+  const readNavigation = (c, mapping, name) =>
+    navigationOf(mapping, name, c.navigationProjections) ?? c.readLookup?.(mapping, name);
   // The facts assertExpand reads: many-valued unless many is false, the N:N intersect and the target mapping.
   const relationshipOf = (c, mapping, navigation) => {
     const rel = readNavigation(c, mapping, navigation);
@@ -9861,6 +9862,9 @@ export function createRecordHandlers({
           ...ctx,
           mapping,
           identity: ctx.portal ? ctx.identity : { ...ctx.identity, dataverseWebApi: true },
+          // Binding a filter asks about every path, including every occurrence of the same column.
+          // Keep the declared navigations for this read only. Inferred ones still check the caller each time.
+          navigationProjections: ctx.method === 'GET' ? new Map() : undefined,
           readLookup: lookupReader(ctx),
           unmasked: ctx.url.searchParams.get('UnMaskedData') === 'true',
           include: ctx.prefer.annotations == null ? null : annotationMatcher(ctx.prefer.annotations),

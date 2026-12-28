@@ -89,6 +89,28 @@ async function setup(t) {
   return { directory, defaults, config, catalogue, start, run, command };
 }
 
+test('a default companion of a sibling affects reuse even when the starting site has none', async (t) => {
+  const { directory, config, catalogue, start, run, command } = await setup(t);
+  const other = catalogue.sites.two.mirage;
+  other.companionServices = other.profiles.billing.companionServices;
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  const args = ['--config', config, '--site', 'one', '--portals', 'selected'];
+  const launched = await start(args);
+  const origin = await companionOrigin(directory, 'two');
+  const status = await command('status');
+  const sibling = status.sessions.find((entry) => entry.site === 'two');
+  assert.equal(sibling.runtime.startupPreset.companionServices, 'ready');
+  assert.equal((await (await fetch(origin)).json()).portal, sibling.url);
+  assert.equal((await start(args)).pid, launched.pid);
+  other.companionServices[0].env.OTHER = 'updated';
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  const stale = await run(['mirage', 'start', ...args, '--json']);
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stdout + stale.stderr, /with different settings/);
+  await command('stop', '--site', 'one');
+  await assert.rejects(fetch(origin));
+});
+
 test('the same startup profile selects sibling slices and services, including a restart through the other portal', async (t) => {
   const { directory, config, catalogue, start, run, command } = await setup(t);
   catalogue.organizations.local.dataverse.enabled = false;

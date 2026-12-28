@@ -79,6 +79,22 @@ test('only the profile that asks for the Azure endpoints starts them, for its co
   assert.equal(await status(await start('pages')), null);
 });
 
+test('embedded starts isolate site and profile Azure ports while explicit API ports still bind', async (t) => {
+  const dev = await (await workspace(t, {})).start();
+  const port = Number(new URL(dev.url).port);
+  const storage = { blobPort: port, queuePort: port, tablePort: port };
+  const serviceBus = { port };
+  const { start } = await workspace(t, {
+    providers: { azureEndpoints: { storage, key: 'development' } },
+    profiles: { team: { providers: { azureEndpoints: { serviceBus } } } },
+  });
+  const azure = await status(await start('team'));
+  assert.equal(azure.listening, true);
+  assert.equal(azure.key, 'development');
+  assert.ok(azure.storage.blob && azure.storage.queue && azure.storage.table && azure.serviceBus.endpoint);
+  await assert.rejects(start('team', { providers: { azureEndpoints: { storage } } }), /port .*in use/);
+});
+
 test('a profile switches endpoints of its site off, all of them or one part', async (t) => {
   const { start } = await workspace(t, {
     providers: { azureEndpoints: { key: 'development' } },

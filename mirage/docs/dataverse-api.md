@@ -385,6 +385,7 @@ On start the simulator seeds the security tables:
 | `organization`, `businessunit`            | One organization row and its root business unit.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `systemuser`                              | `SYSTEM` (non-interactive) and each configured user.                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `role`                                    | `System Administrator`, `System Customizer`, `Basic User`, and every security role of the Solution sources with its Solution id.                                                                                                                                                                                                                                                                                                                        |
+| `roletemplate`                            | One read-only template per built-in role. From `roles`, use `$expand=roletemplateid`. From `roletemplates`, use `$expand=role_template_roles`.                                                                                                                                                                                                                                                                                                          |
 | `privilege`, `roleprivileges`             | System Administrator: Global on every table and every miscellaneous privilege. System Customizer: the same, but Basic on `account`, `contact` and the activity tables, and without `prvBypassCustomPlugins`, `prvBypassCustomBusinessLogic`, `prvBulkDelete` and the step secure configuration and service endpoint tables. Basic User: Basic on user-owned tables and Global Read on organization-owned tables; nothing on tables created at run time. |
 | `fieldsecurityprofile`, `fieldpermission` | The System Administrator profile and every Solution field security profile with its permissions.                                                                                                                                                                                                                                                                                                                                                        |
 | `transactioncurrency`                     | The base currency from `currencyCode` and `currencySymbol`.                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -649,13 +650,15 @@ count. The windows follow the simulated clock. The same route sets [`faults`](#f
 ## Failures on request
 
 `dataverse.faults` makes the Web API listener slow or failing, so that an app's loading states, timeouts, retries and
-circuit breaker can be tested. It is a list of at most 50 rules, off unless set. This is a local test tool: apart from
-the 503 status and the error shape, nothing here copies recorded behaviour of the hosted service.
+circuit breaker can be tested. It is a list of at most 50 rules, off unless set. The rules simulate failures locally.
+For example, the first rule below throttles the first two reads of accounts. The third read and reads of contacts
+are unaffected.
 
 ```yaml
 dataverse:
   faults:
-    - { table: account, operation: read, delayMs: [500, 1500] }
+    - { table: account, operation: read, answer: 429, retryAfter: 5, times: 2 }
+    - { table: task, operation: read, delayMs: [500, 1500] }
     - { operation: createMultiple, answer: 503, retryAfter: 5, times: 2 }
     - { operation: batch, share: 0.2, seed: 7, answer: drop }
 ```
@@ -672,8 +675,8 @@ A rule needs `delayMs`, `answer` or both. The other keys narrow it; a key that i
 | `seed`       | Whole number that picks which requests `share` and a delay range take. Default 0.                                                                |
 | `times`      | How often the rule acts. After that it matches nothing.                                                                                          |
 | `delayMs`    | Milliseconds to wait, up to 300000, or `[lowest, highest]`. Real time: a fixed or stepped simulated clock does not change it.                    |
-| `answer`     | `503`, `500`, `timeout` or `drop`.                                                                                                               |
-| `retryAfter` | Seconds sent in `Retry-After` with a 503.                                                                                                        |
+| `answer`     | `503`, `500`, `429`, `timeout` or `drop`.                                                                                                        |
+| `retryAfter` | Seconds in `Retry-After` (0 to 86400). A 429 defaults to 1 second. A 503 omits this header unless set.                                           |
 
 - Every request has one operation: `create` does not include `createMultiple`, and `action` does not include the bulk
   messages. A `PATCH` that upserts is `update`. A `$ref` write or a `DELETE` of one column is `update`.
@@ -692,7 +695,8 @@ A rule needs `delayMs`, `answer` or both. The other keys narrow it; a key that i
 - `timeout` keeps the connection open until the client gives up, at most 300 seconds, then closes it. `drop` closes it at
   once. A stopping runtime closes both. Some clients repeat a request by themselves after a closed connection; Mirage
   counts that as another request.
-- `503` and `500` answer the Web API error shape, `{ "error": { "code", "message" } }`, and name the rule in the message.
+- `503`, `500` and `429` use the Web API error shape, `{ "error": { "code", "message" } }`, and name the rule in the
+  message. A `429` uses the request count code `0x80072322` independently of `serviceProtection`.
   Microsoft Learn lists
   [503 as "the web API service isn't available"](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/compose-http-requests-handle-errors#identify-status-codes)
   and documents `Retry-After` for
@@ -2005,6 +2009,12 @@ implemented.
 
 ### Elastic tables and search
 
+An elastic collection returns at most 500 rows per Web API page. Follow `@odata.nextLink` for the rest. Use one
+non-lookup column to sort. [Elastic tables lack composite indexes and lookup ordering](https://learn.microsoft.com/power-apps/maker/data-platform/create-edit-elastic-tables#elastic-tables-feature-support).
+A composite `$orderby` returns HTTP 400 `0x80048d0b`, as observed on `flowruns`. Mirage models the same error for lookup
+orders and for FetchXML orders that need a composite index. Collection `$expand` and FetchXML `link-entity` return
+the same code with the message "Link entities are not supported".
+
 Elastic records have partition-aware identity and expiry (`ttlinseconds`); the same primary id can exist in distinct
 partitions, and bulk operations keep each target's partition. `ExecuteCosmosSqlQuery` evaluates a Cosmos SQL subset
 locally and returns an `expando` result with scoped paging cookies; unsupported SQL fails explicitly. A table with a
@@ -2387,8 +2397,9 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 The [site map table](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/sitemap)
 is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator does not write that file.
 
-- They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution table with the same name replaces
-  the stand-in; nothing writes into a Solution mapping.
+- They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution or preset mapping replaces the
+  stand-in. For elastic tables the runtime fills in a missing table type and partition key. An explicit `tableType`
+  takes precedence. Dataverse reads include missing standard navigations without adding them to portal mappings.
 - The portal sees a standard table only through `Webapi/<table>/enabled` and table permissions (until enabled,
   `/_api/accounts` answers 404 `9004010C`).
 - A contact or lead write composes `fullname` from `firstname`, `middlename` and `lastname` in the organization's

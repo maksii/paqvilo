@@ -370,14 +370,14 @@ test('module views render their data on first entry, act through the real app an
   );
   assert.ok(calls.includes('POST /__sim/api/flow-waits/fx-approval'));
 
-  // Run rows name the flow, show local times (date and UTC on hover) and link the run's step in Activity.
+  // Run rows name the flow, show local dates and times (UTC on hover) and link the run's step in Activity.
   const first = page.locator('table[data-table="flow-runs"] tbody tr').first();
   assert.equal(
     await first.getByRole('link', { name: 'Activity of run run-1' }).getAttribute('href'),
     '#activity/fx-trace-1/fx-span-1',
   );
   const started = first.locator('time');
-  assert.match(await started.first().innerText(), /^\d{2}:\d{2}:\d{2}\.\d{3}$/);
+  assert.match(await started.first().textContent(), /^2026-10-2[12] \d{2}:\d{2}:\d{2}\.\d{3}$/);
   assert.match(
     await started.first().getAttribute('title'),
     /^2026-10-2[12] \d{2}:\d{2}:00\.000 UTC[+−]\d{2}:\d{2} · 2026-10-22T09:00:00\.000Z$/,
@@ -885,6 +885,8 @@ test('Home guides the first run, Health counters and the places that change thin
     .getByRole('link', { name: 'Activity of record fx-item-1' })
     .and(page.locator('[href="#activity?table=x_item&recordId=fx-item-1"]'))
     .waitFor();
+  assert.equal(await page.locator('#entity-select-filter').getAttribute('autocomplete'), 'off');
+  assert.equal(await page.locator('#record-search').getAttribute('autocomplete'), 'off');
   assert.deepEqual(await clippedControls(page), []);
   assert.deepEqual(errors, []);
 });

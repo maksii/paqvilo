@@ -2139,5 +2139,8 @@ export function createExternalSignIn({
     get identityProvider() {
       return idp;
     },
+    get signInOrigin() {
+      return idp && providerList().length ? idp.origin : null;
+    },
   };
 }

@@ -544,7 +544,7 @@ label {
   color: var(--ui-t-455773, #455773);
   margin-bottom: 7px;
 }
-.form-grid input,
+.form-grid input:not([type='checkbox'], [type='radio']),
 .form-grid select {
   width: 100%;
 }
@@ -553,6 +553,20 @@ label {
   color: var(--ui-muted, #5b6a80);
   margin: 6px 0 0;
   line-height: 1.6;
+}
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+.checkbox-label > input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--ui-accent);
 }
 .checkbox-line {
   display: flex;

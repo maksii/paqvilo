@@ -1,6 +1,6 @@
 // Schema validation of preset and generated rows: every row written into a
 // schema-complete table must use columns of the solution's field list and
-// option values (and labels) of the column's option set. Data packs check
+// respect option sets, lookup targets and text lengths. Data packs check
 // their presets against a field index derived from solution XML
 // (schemaFieldIndex); `data generate` checks generated rows against the
 // bootstrapped state's mapping metadata (fieldIndexFromMappings).
@@ -17,19 +17,30 @@ function fieldEntry(definition) {
   return (definition.options ?? []).map((option) => [option.value, option.label]);
 }
 
+// Keep the fields array/null format. Older saved indexes lack constraints and still check columns and choices.
+function indexTable(definitions) {
+  const constraints = {};
+  const fields = Object.fromEntries(
+    Object.entries(definitions).map(([field, definition]) => {
+      const { targets, maxLength } = definition;
+      if (targets?.length) constraints[field] = { targets: [...targets] };
+      else if (Number(maxLength) > 0) constraints[field] = { maxLength: Number(maxLength) };
+      return [field, fieldEntry(definition)];
+    }),
+  );
+  return { schemaComplete: true, fields, ...(Object.keys(constraints).length ? { constraints } : {}) };
+}
+
 /** Index of schema-complete tables from a raw solution schema (importSolutionData().schema). */
 export function schemaFieldIndex(schema, tableNames) {
   const tables = {};
-  for (const name of [...new Set(tableNames)].sort(/* NOSONAR: preserve default string coercion */)) {
+  for (const name of [...new Set(tableNames)].sort((a, b) => (a < b ? -1 : Number(a > b)))) {
     const table = Object.hasOwn(schema.tables, name) ? schema.tables[name] : undefined;
     if (!table?.schemaComplete) continue;
-    const fields = {};
-    for (const [field, definition] of Object.entries(tableFields(schema, name, { provenance: false })))
-      fields[field] = fieldEntry(definition);
-    tables[name] = {
-      schemaComplete: true,
-      fields: Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : Number(a > b)))),
-    };
+    const fields = tableFields(schema, name, { provenance: false });
+    tables[name] = indexTable(
+      Object.fromEntries(Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : Number(a > b)))),
+    );
   }
   return { tables };
 }
@@ -39,14 +50,7 @@ export function fieldIndexFromMappings(mappings = {}) {
   const tables = {};
   for (const [name, mapping] of Object.entries(mappings)) {
     if (mapping?.schemaComplete !== true || !mapping.fieldMetadata) continue;
-    const fields = {};
-    for (const [field, definition] of Object.entries(mapping.fieldMetadata))
-      fields[field] = fieldEntry({
-        dataverseType: definition.dataverseType,
-        options: definition.options,
-        optionSetOpen: definition.optionSetOpen,
-      });
-    tables[name] = { schemaComplete: true, fields };
+    tables[name] = indexTable(mapping.fieldMetadata);
   }
   return { tables };
 }
@@ -66,7 +70,7 @@ const optionValues = (value) => {
 /**
  * Violations of `tables` ({ table: rows[] }) against `index`. Internal
  * simulator keys (`__sim…`, `@odata…`) are ignored. Each violation:
- * { table, column, kind: "unknown-column" | "option-value" | "option-label",
+ * { table, column, kind: "unknown-column" | "option-value" | "option-label" | "lookup-target" | "max-length",
  *   value?, label?, expected?, rows, sample }.
  */
 export function schemaViolations(
@@ -97,10 +101,20 @@ function inspectRow(table, row, definition, add) {
       add(table, column, 'unknown-column', row);
       continue;
     }
+    const constraint = definition.constraints?.[column];
+    if (constraint) inspectConstraint(table, row, column, value, constraint, add);
     const options = definition.fields[column];
     if (!options) continue;
     inspectOptions(table, row, column, value, options, add);
   }
+}
+
+function inspectConstraint(table, row, column, value, { targets, maxLength }, add) {
+  if (typeof value === 'string' && value.length > maxLength)
+    add(table, column, 'max-length', row, { value: value.length, expected: maxLength });
+  const target = value?.logical_name;
+  if (targets && target && !targets.some((name) => name.toLowerCase() === String(target).toLowerCase()))
+    add(table, column, 'lookup-target', row, { value: target, expected: targets });
 }
 
 function inspectOptions(table, row, column, value, options, add) {
@@ -118,6 +132,10 @@ export function formatViolations(
 ) {
   return violations.map((v) => {
     if (v.kind === 'unknown-column') return `${v.table}.${v.column}: unknown column (${v.rows} rows, e.g. ${v.sample})`;
+    if (v.kind === 'max-length')
+      return `${v.table}.${v.column}: length ${v.value} exceeds maximum ${v.expected} (${v.rows} rows, e.g. ${v.sample})`;
+    if (v.kind === 'lookup-target')
+      return `${v.table}.${v.column}: target ${v.value} outside [${v.expected.join(', ')}] (${v.rows} rows, e.g. ${v.sample})`;
     if (v.kind === 'option-value')
       return `${v.table}.${v.column}: value ${v.value} outside option set [${v.expected.join(', ')}] (${v.rows} rows)`;
     return `${v.table}.${v.column}: label "${v.label}" for ${v.value}, metadata "${v.expected}" (${v.rows} rows)`;

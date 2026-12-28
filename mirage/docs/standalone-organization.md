@@ -69,8 +69,9 @@ A version 1 project file with an unknown key still loads; `inspect` and the runt
 
 ## Companion services
 
-A version 2 `dataverse-api` or `model-driven` project can launch [trusted local companion services](data-packs.md#companion-services).
-Add a top-level `companionServices` list. Paths resolve from the project file's directory. This example assumes a
+A `dataverse-api` or `model-driven` runtime can launch [trusted local companion services](data-packs.md#companion-services).
+Set `sites.<id>.mirage.companionServices` in the catalogue or a top-level `companionServices` list in a version 2
+project. The project's list wins. Paths resolve from the file that declares the list. This example assumes a
 worker that binds to `127.0.0.1` on the supplied `PORT` and a Solution defining `sample_ServiceUrl`.
 
 ```yaml

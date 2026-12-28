@@ -9,6 +9,7 @@ on:
       - main
       - 0.9.9
       - 1.0.0
+      - 1.0.1
     paths:
       - Dockerfile
       - .dockerignore

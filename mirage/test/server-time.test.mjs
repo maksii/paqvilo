@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
+import { createServerClock } from '../lib/server-clock.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { connectRuntime } from '../testing/runtime.mjs';
@@ -29,6 +30,23 @@ test('a runtime without the setting has the real time, says nothing of it and ke
     assert.equal(body.running.time, undefined);
     assert.equal(sim.store.state.simulator?.time, undefined);
   }
+});
+
+test('a running clock reports exactly its offset even when each read takes a millisecond', async (t) => {
+  let ms = Date.parse(YEAR_END);
+  const clock = createServerClock({ real: () => ms++ });
+  const [{ sim }] = await startAdminHosts(t, { portal: { clock } });
+  const check = ({ offsetMs, server, real, moved }, expected) => {
+    assert.equal(offsetMs, expected);
+    assert.equal(Date.parse(server) - Date.parse(real), expected);
+    assert.equal(moved, expected !== 0);
+  };
+  check(sim.time.status(), 0);
+  check((await sim.time.shift('+12h')).status, 12 * HOUR);
+  check((await sim.time.advance('1h', { dryRun: true })).status, 13 * HOUR);
+  check((await sim.time.shift('-12h', { dryRun: true })).status, 0);
+  check(sim.time.status(), 12 * HOUR);
+  check((await sim.time.set(undefined, { offsetMs: 1 })).status, 1);
 });
 
 test('both hosts change the time through the route, with the administration token only', async (t) => {

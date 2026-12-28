@@ -114,6 +114,10 @@ test('applying a base preset brings the slice of the running profile back as it 
   const store = app.store;
   const before = store.tableRows('item').map((row) => row.itemid);
   assert.equal(before.length, 2);
+  const versions = () => store.tableRows('item').map((row) => row.versionnumber);
+  const started = versions();
+  assert.ok(started.every((version) => Number.isSafeInteger(version) && version > 0));
+  assert.equal(new Set(started).size, 2);
   await store.create('item', { itemid: 'created' }, { admin: true });
   assert.equal(store.tableRows('item').at(-1).activeTeam, 'first');
   assert.equal((await call('/_sim/api/plugins', 'POST', rule('local'))).status, 201);
@@ -121,6 +125,8 @@ test('applying a base preset brings the slice of the running profile back as it 
   assert.equal(batch.status, 200);
   assert.equal(store.state.pluginBatchUndo.id, batch.json.batchId);
   await app.applyPreset('core');
+  assert.ok(versions().every((version) => version > Math.max(...started)));
+  assert.equal(new Set(versions()).size, 2);
   assert.deepEqual(
     store.tableRows('item').map((row) => row.itemid),
     before,

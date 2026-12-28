@@ -152,6 +152,37 @@ function overProfile(options, settings) {
   );
 }
 
+// Azure settings on a profile can be partial. Keep true/false switches and omitted fields as written.
+function freeAzurePorts(options) {
+  const { providers } = options;
+  const azureEndpoints = structuredClone(providers?.azureEndpoints);
+  if (!azureEndpoints || typeof azureEndpoints !== 'object') return;
+  for (const key of ['blobPort', 'queuePort', 'tablePort'])
+    if (azureEndpoints.storage?.[key]) azureEndpoints.storage[key] = 0;
+  if (azureEndpoints.serviceBus?.port) azureEndpoints.serviceBus.port = 0;
+  options.providers = { ...providers, azureEndpoints };
+}
+
+// Embedded tests can run beside the development server. As with the portal listener, only the caller
+// can pin a port. A shared organization also reads the profile's own ports when merging its listeners.
+function freeConfiguredPorts(options, settings) {
+  const { dataverse, startupProfile } = options;
+  if (dataverse)
+    options.dataverse = {
+      ...dataverse,
+      port: 0,
+      ...(dataverse.tlsPort && { tlsPort: 0 }),
+      ...(dataverse.tds?.port && { tds: { ...dataverse.tds, port: 0 } }),
+    };
+  freeAzurePorts(options);
+  if (!startupProfile) return;
+  const profile = { ...startupProfile };
+  if (profile.dataverse?.port !== undefined)
+    profile.dataverse = { ...profile.dataverse, port: settings.dataverse?.port ?? 0 };
+  freeAzurePorts(profile);
+  options.startupProfile = profile;
+}
+
 function sourceOptions(selection, startupProfile, kind) {
   const { cfg, project, selected, profileConfig, solutionOrder } = selection;
   if (!cfg && !project) return {};
@@ -213,7 +244,13 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
   const portal = kind === POWER_PAGES ? selected : null;
   const startupProfile = startupProfileOf(profile, selection, kind);
   // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
-  const configured = runtimeOptions({ project, portal, catalogue, args: startupProfile ? { profile } : {} });
+  const configured = runtimeOptions({
+    project,
+    portal,
+    catalogue,
+    args: { runtime: kind, ...(startupProfile && { profile }) },
+  });
+  freeConfiguredPorts(configured, settings);
   return {
     ...configured,
     configuredSettings: configuredSettingKeys({ project, portal, catalogue }),
@@ -225,7 +262,7 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
     ...(startupProfile || configuredPreset ? presetOptions(selection, { profile, preset: settings.preset }) : {}),
     // Providers that the caller passes win over those of the profile, which the runtime would apply again.
     ...(startupProfile?.providers && settings.providers !== undefined
-      ? { startupProfile: { ...startupProfile, providers: undefined } }
+      ? { startupProfile: { ...configured.startupProfile, providers: undefined } }
       : {}),
     ...settings,
     ...(startupProfile ? overProfile(configured, settings) : {}),

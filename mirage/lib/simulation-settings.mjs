@@ -54,7 +54,7 @@ const FAULT_KEYS = [
   'times',
 ];
 export const FAULT_METHODS = Object.freeze(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
-export const FAULT_ANSWERS = Object.freeze([503, 500, 'timeout', 'drop']);
+export const FAULT_ANSWERS = Object.freeze([503, 500, 429, 'timeout', 'drop']);
 export const MAX_FAULT_RULES = 50;
 export const MAX_FAULT_DELAY_MS = 300000;
 const MAX_RETRY_AFTER = 86400;
@@ -111,7 +111,9 @@ function faultRule(value, label, operations) {
   read('retryAfter', whole(0, MAX_RETRY_AFTER));
   read('times', whole(1, Number.MAX_SAFE_INTEGER));
   require(rule.delayMs !== undefined || rule.answer !== undefined, `${label} needs delayMs, answer or both`);
-  require(rule.retryAfter === undefined || rule.answer === 503, `${label}.retryAfter is sent only with answer 503`);
+  require(rule.retryAfter === undefined ||
+    rule.answer === 503 ||
+    rule.answer === 429, `${label}.retryAfter is sent only with answer 503 or 429`);
   return rule;
 }
 

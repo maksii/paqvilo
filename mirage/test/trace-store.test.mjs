@@ -1933,6 +1933,7 @@ test('a traceId filter takes an 8-character prefix, ignores case and spaces, and
   assert.deepEqual(names({ traceId: id.slice(0, 8) }), ['GET /prefixed']);
   assert.deepEqual(names({ traceId: `  ${id.toUpperCase()}  ` }), ['GET /prefixed']);
   assert.throws(() => names({ traceId: id.slice(0, 7) }), { code: 'InvalidTraceFilter', parameter: 'traceId' });
+  assert.throws(() => traces.spans({ traceId: 'abcdef1-' }), { code: 'InvalidTraceFilter', parameter: 'traceId' });
   assert.deepEqual(
     traces.spans({ traceId: id.slice(0, 8) }).items.map((span) => span.name),
     ['GET /prefixed'],

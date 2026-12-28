@@ -2821,10 +2821,11 @@ function launchSelection(cfg, args) {
 
 async function launchSettings(cfg, args, options, runtimeIdentity) {
   const identity = runtimeIdentity(options);
-  if (!options.startupProfile || !cfg.site?.organization) return identity;
+  if (!cfg.site?.organization) return identity;
   // A sibling's changed service command or slice invalidates the process too. Hash the whole group in
   // catalogue order so starting through another member can reuse its listener under the same settings.
   const members = await additionalPortalOptions(cfg, args);
+  if (!options.startupProfile && !members.some((member) => member.startupProfile)) return identity;
   const profiles = new Map(
     members.map((member) => [
       member.setup.site,

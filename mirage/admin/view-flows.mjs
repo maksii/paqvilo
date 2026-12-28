@@ -72,8 +72,8 @@ function runDetail(ctx, d, flowName) {
   const facts = kit.kv([
     ['Process', `<code>${e(run.processId ?? '—')}</code>`],
     ['Result', result(run.status)],
-    ['Started', kit.time(run.starttime)],
-    ['Ended', kit.time(run.endtime)],
+    ['Started', kit.time(run.starttime, { date: true })],
+    ['Ended', kit.time(run.endtime, { date: true })],
     ['Trigger', e(run.triggertype ?? '—')],
     ['Correlation id', `<code>${e(run.correlationId ?? '—')}</code>`],
     ['Wait', e(run.wait ? `${run.wait.kind} ${run.wait.id}` : 'none')],
@@ -190,9 +190,9 @@ function runsPanel(ctx, d) {
           label: 'Started',
           sortKey: 'starttime',
           info: kit.timeZoneNote(),
-          render: (item) => kit.time(item.starttime),
+          render: (item) => kit.time(item.starttime, { date: true }),
         },
-        { label: 'Ended', sortKey: 'endtime', render: (item) => kit.time(item.endtime) },
+        { label: 'Ended', sortKey: 'endtime', render: (item) => kit.time(item.endtime, { date: true }) },
         { label: 'Trigger', render: (item) => e(item.triggertype ?? '—') },
         {
           label: 'Actions',
@@ -309,7 +309,7 @@ function waitsPanel(ctx, d) {
           label: 'Run',
           render: (item) => `<a href="#flows?run=${encodeURIComponent(item.runId)}"><code>${e(item.runId)}</code></a>`,
         },
-        { label: 'Until / timeout', render: (item) => kit.time(item.until ?? item.timeoutAt) },
+        { label: 'Until / timeout', render: (item) => kit.time(item.until ?? item.timeoutAt, { date: true }) },
         {
           label: 'Assigned to',
           render: (item) => e(Array.isArray(item.assignedTo) ? item.assignedTo.join(', ') : (item.assignedTo ?? '—')),

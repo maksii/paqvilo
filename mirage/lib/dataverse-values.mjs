@@ -526,6 +526,21 @@ export function choiceOptions(value) {
   return [...new Set(numbers)].sort((a, b) => a - b);
 }
 
+/**
+ * A list of string literals compared with a text column, as in coercePair's text comparison.
+ * Keep both spellings: a decorated GUID matches its bare id, but a non-GUID that folds to a
+ * GUID (such as an accented letter) compares as text even against a GUID.
+ */
+export function textListMatcher(values, collation) {
+  const key = (value) => foldText(padless(value), collation);
+  const keys = new Set(values.map(key));
+  const ids = new Set(values.map(guidKey).filter(Boolean));
+  return (value) => {
+    const raw = scalar(value);
+    return raw != null && (keys.has(key(raw)) || ids.has(guidKey(raw)));
+  };
+}
+
 /** Equality under Dataverse collation, GUID and numeric coercions. */
 export function valuesEqual(stored, literal, options) {
   const pair = coercePair(stored, literal, options);

@@ -1,5 +1,51 @@
 # Release notes
 
+## 1.0.1
+
+This patch fixes issues in 1.0.0. If you are moving from 0.9.x, read [Upgrading](#upgrading) first.
+
+### Dataverse and data packs
+
+- [OData filters](../mirage/docs/runtime-performance.md#filtering-many-rows) reuse relationship metadata during a
+  read. Looking up several text codes with `or` now compares each value against the set of codes once. Large
+  reads can still scan every row.
+- Applying a preset gives each new row a stored `versionnumber` that matches its ETag. Keeping an existing
+  checkpoint preserves its rows, including those without a version. Back up your local changes before
+  reapplying a preset, then refresh cached rows and version checkpoints. Earlier ETags derived from row
+  contents were unrelated to the sequence of writes.
+- [Auditing](../mirage/docs/dataverse-api.md#auditing) records changes to tables from Solutions and respects
+  excluded columns. Changes made while the old version missed the events have no history to recover.
+- A partial mapping for a standard [elastic table](../mirage/docs/dataverse-api.md#elastic-tables-and-search)
+  keeps its elastic limits, including 500 rows per page. Ordering by multiple columns or a lookup now fails.
+  Use one supported sort column and follow the next link.
+- Expand `roletemplateid` on a role or follow `role_template_roles` back to its roles.
+- To test retry handling for one table, add `{ table: account, answer: 429, retryAfter: 5, times: 2 }` to
+  [dataverse.faults](../mirage/docs/dataverse-api.md#failures-on-request). Other tables keep answering normally.
+- Fixture checks report lookups to the wrong table and text that exceeds the column length. Rebuild any saved
+  field index with `schemaFieldIndex` to include these checks. Existing indexes still load.
+
+### Power Pages and administration
+
+- Confined pages can complete the form redirect to the runtime's local sign-in provider. A web role membership
+  for another website no longer triggers a missing role warning. It still grants no access on the selected site.
+- For an unexpected empty Liquid query, check Activity for `LIQUID_FETCH_INFERRED_TABLE`. The finding points
+  to the query that used a guessed mapping, including a linked table. Mirage keeps the inferred table and
+  existing rows across reloads.
+- Closing a grid form leaves focus on the next row menu or dialog if you have already opened it.
+- Flow runs and waits show local dates beside times. Checkboxes stay beside their labels on Time and Activity.
+- [Tracing](../mirage/docs/tracing.md) labels sends as `servicebus`, `eventhub` or `eventgrid` under `messaging`.
+  Existing webhook filters still match them. Trace watch and stored queries accept the same ID prefixes.
+- A running tenant clock now reports the same offset in each organization, including previews.
+
+### Project configuration
+
+- [createSimulator](public-api.md) chooses free Dataverse and Azure ports when loading a configuration.
+  Pass the desired ports in the call to pin them. The CLI continues to use configured ports.
+- A catalogue site can declare [companion services](../mirage/docs/data-packs.md#companion-services) under
+  `mirage.companionServices`. A profile can replace that list or set it to `[]`.
+- Help for `--profile` distinguishes a startup profile from a data generation or scaffold profile.
+  The [TypeScript guide](public-api.md) explains when to include Node types.
+
 ## 1.0.0
 
 Changes since 0.9.9. Read [Upgrading](#upgrading) before you change the version: several changes need an action.
@@ -2303,8 +2349,9 @@ solution asset layers`, also after a restart. An organization that is full takes
   `loadProjectConfig(file)` returns a resolved project file.
 - A `signal` [cancels a start](public-api.md#cancel-a-start) with an `AbortError`. A cancelled or failed start closes what
   it opened and leaves the state files as they were.
-- Every public entry point ships TypeScript declarations that need no `@types/node`; only the Code Apps entry points need
-  the types of `vite` and `@microsoft/power-apps`. The [guide](public-api.md#the-simulator-object) lists every member of the
+- Every public entry point ships TypeScript declarations. Include `DOM` in `lib` or load `@types/node` for web globals.
+  The Code Apps entry points also need types from `vite` and `@microsoft/power-apps`.
+  The [guide](public-api.md#the-simulator-object) lists every member of the
   simulator object.
 - `connectRuntime` reads and changes operations and plug-in rules, and `runtime.logs({ before })` reads earlier lines.
 - `simulator.time` and `connectRuntime().time` set, freeze and advance the server time and move the dates of records

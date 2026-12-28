@@ -279,14 +279,14 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 
 ## Continuous integration
 
-| Workflow                                                                                 | Runs on                                                            | Required gate   |
-| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | --------------- |
-| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`, PRs to `main`, `0.9.9` and `1.0.0`, release      | `CI gate`       |
-| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                                        | `Security gate` |
-| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes and eligible PRs to `main`, `0.9.9` and `1.0.0`             | none            |
-| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes on pushes and PRs to `main`, manual dispatch          | none            |
-| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch                         | none            |
-| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes on `main` pushes and eligible PRs, release, dispatch | none            |
+| Workflow                                                                                 | Runs on                                                                | Required gate   |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------- |
+| [CI](https://github.com/maksii/paqvilo/blob/main/.github/workflows/ci.yml)               | Pushes to `main`, PRs to `main`, `0.9.9`, `1.0.0` and `1.0.1`, release | `CI gate`       |
+| [Security](https://github.com/maksii/paqvilo/blob/main/.github/workflows/security.yml)   | Same pushes and PRs; weekly                                            | `Security gate` |
+| [SonarQube](https://github.com/maksii/paqvilo/blob/main/.github/workflows/sonarqube.yml) | Pushes and eligible PRs to `main`, `0.9.9`, `1.0.0` and `1.0.1`        | none            |
+| [Pages](https://github.com/maksii/paqvilo/blob/main/.github/workflows/pages.yml)         | Site changes on pushes and PRs to `main`, manual dispatch              | none            |
+| [Release](https://github.com/maksii/paqvilo/blob/main/.github/workflows/release.yml)     | `v*` tags except previews; manual dispatch                             | none            |
+| [Docker image](https://github.com/maksii/paqvilo/blob/main/.github/workflows/docker.yml) | Image changes on `main` pushes and eligible PRs, release, dispatch     | none            |
 
 - PR runs select Lense, Mirage and example suites from the complete merge-base-to-head diff and literal import consumers.
   Pushes to `main` use the pushed range. Manual runs and preview releases run all suites and package smoke. Stable

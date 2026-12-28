@@ -117,7 +117,7 @@ test('dataverse.faults takes checked rules only and is absent unless it is set',
     [Array.from({ length: 51 }, () => ({ answer: 503 })), /at most 50 rules/],
     [[{ answer: 503, tabel: 'x' }], /Unknown dataverse\.faults\[0\] key 'tabel'; expected table/],
     [[{ table: 'x_project' }], /faults\[0\] needs delayMs, answer or both/],
-    [[{ answer: 502 }], /answer must be one of 503, 500, timeout, drop/],
+    [[{ answer: 502 }], /answer must be one of 503, 500, 429, timeout, drop/],
     [[{ answer: '503' }], /answer must be one of/],
     [[{ answer: 503, operation: 'write' }], /operation must be one of read, create, update, delete, action, batch/],
     [[{ answer: 503, path: 'api/data' }], /path must be the start of a URL path/],
@@ -130,7 +130,8 @@ test('dataverse.faults takes checked rules only and is absent unless it is set',
     [[{ delayMs: [20, 10] }], /delayMs must be/],
     [[{ delayMs: [1, 2, 3] }], /delayMs must be/],
     [[{ delayMs: 300001 }], /delayMs must be/],
-    [[{ answer: 500, retryAfter: 1 }], /retryAfter is sent only with answer 503/],
+    [[{ answer: 500, retryAfter: 1 }], /retryAfter is sent only with answer 503 or 429/],
+    [[{ answer: 429, retryAfter: -1 }], /retryAfter must be an integer from 0 to 86400/],
   ])
     assert.throws(() => dataverseSettings({ faults: value }), message, JSON.stringify(value).slice(0, 80));
 });
@@ -289,6 +290,32 @@ test('without the setting the listener serves as before, with no mark, status en
   assert.equal(Object.hasOwn(app.state().dataverse, 'faults'), false);
   assert.equal(Object.hasOwn((await admin('/dataverse')).body.environment, 'faults'), false);
   assert.equal(await faultFinding(), undefined);
+});
+
+test('a 429 can throttle just two reads of one table without consuming the caller’s service limits', async (t) => {
+  const { call, setFaults } = await start(t, {
+    faults: [{ table: 'account', operation: 'read', answer: 429, retryAfter: 5, times: 2 }],
+    serviceProtection: { requestsPer300s: 3 },
+  });
+  assert.equal((await call('accounts', { method: 'POST', body: { name: 'A' } })).status, 204);
+  for (let i = 0; i < 2; i++) {
+    const response = await call('accounts?$select=name');
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('retry-after'), '5');
+    assert.equal(response.headers.get('x-sim-fault'), '1');
+    assert.equal((await response.json()).error.code, '0x80072322');
+    if (i === 0) assert.equal((await call('contacts')).status, 200);
+  }
+  assert.equal((await call('accounts')).status, 200);
+  const limited = await call('accounts');
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('x-sim-fault'), null);
+
+  assert.equal((await setFaults([{ table: 'account', answer: 429 }])).status, 200);
+  const throttled = await call('accounts');
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.headers.get('x-sim-fault'), '1');
+  assert.equal(throttled.headers.get('retry-after'), '1');
 });
 
 test('rules are set and cleared while the runtime runs, named in status and diagnostics, and a failed write stores nothing', async (t) => {

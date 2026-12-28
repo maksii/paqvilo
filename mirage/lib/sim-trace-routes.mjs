@@ -156,8 +156,17 @@ const hex = (value, length) =>
   length === 32 && UUID.test(value)
     ? value.replaceAll('-', '').toLowerCase()
     : createHash('sha256').update(String(value)).digest('hex').slice(0, length);
-// SERVER, CLIENT, PRODUCER (a web hook or Service Bus delivery), CONSUMER; others INTERNAL (1)
-const SPAN_KIND = { http: 2, 'http-out': 3, connector: 3, webhook: 4, job: 5 };
+// SERVER, CLIENT, PRODUCER (messaging sends and legacy webhook spans), CONSUMER; others INTERNAL (1)
+const SPAN_KIND = {
+  http: 2,
+  'http-out': 3,
+  connector: 3,
+  servicebus: 4,
+  eventhub: 4,
+  eventgrid: 4,
+  webhook: 4,
+  job: 5,
+};
 function anyValue(value) {
   if (typeof value === 'boolean') return { boolValue: value };
   if (typeof value === 'number') return Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value };

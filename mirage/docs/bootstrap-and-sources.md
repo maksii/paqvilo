@@ -83,6 +83,10 @@ metadata and packs supply project behaviour. State writes follow the
   enabled Web API settings. A mapping or a table with rows that the state has stays as it is. A table that no selected
   Solution defines gets an inferred mapping and the finding `TABLE_METADATA_MISSING`, which is gone once a Solution
   defines the table, you give it another entity set or primary key, or the portal no longer names it.
+  When a Liquid query reads a table whose name and key were guessed, check Activity for
+  `LIQUID_FETCH_INFERRED_TABLE`. The finding identifies the query, template and line when available. Check the
+  spelling of both the root table and its links. A result of zero rows can come from an empty inferred table.
+  Correcting a template keeps the old table in state so that a reload cannot discard any rows you added.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a page part
   that names a table no Solution defines and none did before; a change of the data presets;

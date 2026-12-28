@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { stampSeededVersions } from './dataverse-changes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { packDirectory } from './preset-registry.mjs';
@@ -222,6 +224,31 @@ function loadSchemaRecords(state, schemaRecords, schemaTables, authoritativeSche
     }
 }
 
+function restoreVersion(row, before) {
+  if (before?.versionnumber == null) return;
+  const { versionnumber, ...fields } = before;
+  for (const name of ['createdby', 'modifiedby', 'ownerid', 'owninguser', 'owningteam', 'owningbusinessunit'])
+    if (!Object.hasOwn(row, name)) delete fields[name];
+  if (isDeepStrictEqual(row, fields)) row.versionnumber = versionnumber;
+}
+
+// A DATA file without versions is authoritative, but reading the same row again is not a write. Reuse its
+// checkpoint version when the file agrees, disregarding the owner and creator columns the runtime itself adds.
+function loadRows(state, table, rows, owner) {
+  const prior = state.tables[table];
+  const loaded = structuredClone(rows);
+  if (prior?.length && loaded.some((row) => row.versionnumber == null)) {
+    const identity = (row) => rowIdentity(row, state.mappings?.[table], owner.idColumn);
+    const previous = new Map(prior.map((row) => [identity(row), row]));
+    for (const row of loaded) {
+      if (row.versionnumber != null) continue;
+      const before = previous.get(identity(row));
+      restoreVersion(row, before);
+    }
+  }
+  state.tables[table] = loaded;
+}
+
 function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
   if (entry.newTablesPath) {
     const tables = at(entry.document, entry.newTablesPath);
@@ -237,13 +264,13 @@ function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
       const owner = { entry, path: [...entry.newTablesPath, table], idColumn: state.mappings?.[table]?.idColumn };
       validateRows(table, rows, owner, state);
       owners.set(table, owner);
-      state.tables[table] = structuredClone(rows);
+      loadRows(state, table, rows, owner);
     }
   }
   for (const [table, owner] of Object.entries(entry.tables)) {
     const rows = at(entry.document, owner.path);
     validateRows(table, rows, owner, state);
-    state.tables[table] = structuredClone(rows);
+    loadRows(state, table, rows, owner);
   }
 }
 
@@ -549,6 +576,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       }
       state.tables ??= {};
       for (const entry of descriptors) loadEntryTables(state, entry, owners, runtimeTables, validateRows);
+      stampSeededVersions(state, owners.keys());
       return state;
     },
     activate(state) {

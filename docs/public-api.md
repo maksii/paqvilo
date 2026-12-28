@@ -56,11 +56,11 @@ the options of the record methods of a `DataStore` and of its `transact`, which 
 `browserLaunchOptions` and `windowsLaunchOptions` take everything that
 Playwright launches with, including a device descriptor such as `...devices['Desktop Edge']`.
 
-Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
-in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
-declarations need neither `@types/node` nor `skipLibCheck`; only the Code Apps entry points need `vite` and
-`@microsoft/power-apps` in your project for theirs. If your `lib` leaves out `DOM`, add `@types/node`: it then declares
-`fetch`, `URL` and `AbortSignal`.
+Every entry point ships TypeScript declarations. A misspelt option is an error in the editor too. Documents whose
+fields depend on your sources, such as the state or a report, have open types. With `DOM` in `lib`, the declarations
+outside Code Apps need neither `@types/node` nor `skipLibCheck`. If your `lib` leaves out `DOM`, add `@types/node`
+and include `"node"` in `compilerOptions.types` for `fetch`, `URL` and `AbortSignal`. The Code Apps entry points
+also use types from `vite` and `@microsoft/power-apps`.
 
 The acceptance and testing functions take the pages, contexts and browsers of your project's own `playwright-core` or
 `playwright`, also of another version than the one Paqvilo installs, and what they return has your types. The parameter
@@ -229,10 +229,12 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 - `startupTimeout`, `preStart` and `nodeHeapMb` belong to the commands that start a runtime. They have no effect here.
 - Any other `createSimulator` option can be added and wins over the configuration. `dataPacks` are added to the configured
   packs. An option whose value is `undefined` counts as not passed. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
-  `dataverse: { port: 0 }` keeps the site's applications.
-- The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
-  file. Pass `port` and `stateFile` to change that. The state
-  of a runtime started by a command is never used.
+  `dataverse: { port: 0 }` keeps the site's applications. Without `profile`, passing `dataverse` replaces the whole
+  setting, including the list of applications.
+- The runtime uses free ports and keeps its state in memory, even when the configuration or startup profile sets
+  fixed ports or a state file. This covers the main listener, Dataverse (HTTP, TLS and TDS) and the
+  [Azure endpoints](../mirage/docs/azure-sdk-endpoints.md). To pin ports in your test, set them in the call
+  under `port`, `dataverse` or `providers.azureEndpoints`. Pass `stateFile` to keep the state.
 - `companionServices` of a standalone runtime, and `companionServices` in the body of a `startupProfile` for a portal,
   take the [shape of the configuration files](../mirage/docs/data-packs.md#companion-services). An invalid entry is
   refused by name before anything starts. Operation groups belong to a configuration: list `operations` instead.

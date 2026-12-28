@@ -73,6 +73,7 @@ const QUERY_FINDINGS = new Set([
   'WEBAPI_LINK_TYPE_IGNORED',
   'WEBAPI_NESTED_EXPAND_EMPTY',
   'LIQUID_FETCH_CREATE_OPENS_TABLE',
+  'LIQUID_FETCH_INFERRED_TABLE',
   'LIQUID_FETCH_RIGHT_UNRECORDED',
   'liquid-fetchxml-error',
   'WEBAPI_REFERENCE_TARGET_UNCHECKED',
@@ -83,7 +84,7 @@ const CAUSE_FIELDS = ['code', 'table', 'readTable', 'view', 'path', 'selector', 
 // A failed query of a page has a tag. A tag of a known template fails for one cause on every page that shows it.
 const TAG_FIELDS = ['code', 'table', 'variable', 'reason', 'template', 'file', 'line'];
 function causeFields({ code, template }) {
-  if (code !== 'liquid-fetchxml-error') return CAUSE_FIELDS;
+  if (code !== 'liquid-fetchxml-error' && code !== 'LIQUID_FETCH_INFERRED_TABLE') return CAUSE_FIELDS;
   return template ? TAG_FIELDS : [...TAG_FIELDS, 'path'];
 }
 // The address of a portal Web API or OData feed read, and a key in it: what stands in parentheses, quoted text included

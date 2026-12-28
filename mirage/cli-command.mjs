@@ -205,10 +205,7 @@ const OPTION_HELP = Object.freeze({
   pack: ['PACK_ID', 'Data pack whose rows generate merges into the state (generate only).'],
   'dataverse-enabled': ['', 'Enable the local Dataverse API.'],
   'dataverse-port': ['PORT', 'Enable the local Dataverse API on this port (0 chooses a free port).'],
-  profile: [
-    'NAME',
-    'Catalogue startup profile for serve. Generation profile (generate: default deep; scaffold: smoke or dev, default smoke).',
-  ],
+  profile: ['NAME', 'Catalogue startup profile for serve and preflight, generation profile for data.'],
   seed: ['S', 'Random seed: generate passes it to the pack, scaffold uses it for its rows.'],
   rows: ['N', 'Rows scaffold generates per table (scaffold only).'],
   out: [
@@ -270,13 +267,20 @@ const COMMAND_HELP = Object.freeze({
     exit: '0 nothing blocking in scope; 1 blocking requirement(s); 2 invocation or configuration error.',
   },
 });
+function profileHelp(command, action) {
+  if (command !== 'data') return 'Catalogue startup profile.';
+  if (action === 'generate') return 'Generation profile (default deep).';
+  if (action === 'scaffold') return 'Scaffold profile (smoke or dev, default smoke).';
+  return 'Generation profile (generate defaults to deep, scaffold to smoke).';
+}
+
 /** One help line per option: --name VALUE, then what it does. */
-const mirageOptionLines = (names) =>
+const mirageOptionLines = (names, command, action) =>
   names
     .map((name) => {
       const [value, text] = OPTION_HELP[name];
       const flag = value ? `--${name} ${value}` : `--${name}`;
-      return `  ${flag}  ${text}`;
+      return `  ${flag}  ${name === 'profile' && command ? profileHelp(command, action) : text}`;
     })
     .join('\n');
 /** The usage lines of one data action: its own command line, without that of the other action. */
@@ -301,7 +305,11 @@ function mirageCommandHelp(command, action) {
     ...usage.map((line) => `  ${line}`),
     '',
     'Options:',
-    mirageOptionLines(MIRAGE_COMMAND_OPTIONS[command].filter((name) => !refused?.includes(name))),
+    mirageOptionLines(
+      MIRAGE_COMMAND_OPTIONS[command].filter((name) => !refused?.includes(name)),
+      command,
+      action,
+    ),
     ...(MIRAGE_COMMAND_OPTIONS[command].includes('json') ? [] : [HELP_JSON_LINE]),
     '  -h, --help  Show this help.',
     ...(exit ? ['', `Exit status: ${exit}`] : []),
@@ -1739,6 +1747,8 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             ),
             // Settings of every registered key (config-keys.mjs: project portal, project, catalogue site).
             ...runtimeOptions({ project, portal: configuredPortal, catalogue: siteMirage, args }),
+            // Offline rendering and asset capture do not launch the site's companion processes.
+            ...(command !== 'serve' && { startupProfile: undefined }),
             ...selectedPluginSettings(siteMirage),
             configuredSettings: configuredSettingKeys({ project, portal: configuredPortal, catalogue: siteMirage }),
             onStartup: reportStartup,

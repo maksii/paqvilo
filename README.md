@@ -111,7 +111,7 @@ build tooling). It runs on Windows, macOS and Linux.
 
 ## Documentation
 
-- [What's new in 1.0.0 and how to upgrade](https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md)
+- [What's new in 1.0.1 and how to upgrade](https://github.com/maksii/paqvilo/blob/main/docs/release-notes.md)
 - [Test contact permissions with Azure Functions](https://github.com/maksii/paqvilo/tree/main/examples/implicit-grant)
 - [Documentation index](https://github.com/maksii/paqvilo/blob/main/docs/index.md) and
   [FAQ](https://github.com/maksii/paqvilo/blob/main/docs/faq.md)

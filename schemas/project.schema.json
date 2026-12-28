@@ -271,7 +271,7 @@
       "maximum": 1048576
     },
     "companionServices": {
-      "description": "Trusted local companions of a standalone version 2 project.",
+      "description": "Trusted local companions of a catalogue site or standalone version 2 project.",
       "type": ["array", "null"],
       "items": {
         "type": "object",
@@ -1725,7 +1725,7 @@
                       { "type": "null" }
                     ]
                   },
-                  "answer": { "enum": [503, 500, "timeout", "drop", null] },
+                  "answer": { "enum": [503, 500, 429, "timeout", "drop", null] },
                   "retryAfter": { "type": ["integer", "null"], "minimum": 0, "maximum": 86400 },
                   "times": { "type": ["integer", "null"], "minimum": 1 }
                 },

@@ -4,7 +4,7 @@ import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
-import { fetchErrorFinding, renderedNode } from './liquid-fetch-finding.mjs';
+import { fetchErrorFinding, renderedNode, sourcePlace } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
 //
 // The engine (liquid-engine.mjs) reproduces DotLiquid at SyntaxCompatibility.DotLiquid20,
@@ -1139,11 +1139,14 @@ async function evaluateAttributes(markup, context) {
   for (const { key, value } of tagAttributes(markup).values()) args[key] = await context.resolve(value);
   return args;
 }
-function fetchDiagnostics(context, value) {
+function fetchDiagnostics(context, value, query) {
   const diagnostics = value?.permissionQuery?.diagnostics ?? [unreportedFinding(value)].filter(Boolean);
   for (const diagnostic of diagnostics)
     context.diagnostic(diagnostic.code, diagnostic.message, {
       ...diagnostic,
+      ...(query && diagnostic.code === 'LIQUID_FETCH_INFERRED_TABLE'
+        ? { variable: query.variable, ...sourcePlace(query.rendered) }
+        : {}),
       path: context.engine.portalHost.request(context)?.path,
     });
 }
@@ -1165,7 +1168,8 @@ async function shownRead(kind, read) {
   }
 }
 /** Runs the query of a tag. Without a table permission that grants Read the result is empty, not an error. */
-async function runFetchXml({ xml, host, context, right }) {
+async function runFetchXml(query) {
+  const { xml, host, context, right } = query;
   context.state.fetchCache ??= new FetchRenderCache();
   const options = {
     right,
@@ -1182,7 +1186,7 @@ async function runFetchXml({ xml, host, context, right }) {
     if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
     return { entities: [], permission_granted: false, global_permission_granted: false };
   }
-  fetchDiagnostics(context, result);
+  fetchDiagnostics(context, result, query);
   return result;
 }
 /** `results` of a query: the members of its EntityCollection. */

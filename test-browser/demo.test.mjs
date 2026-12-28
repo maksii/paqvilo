@@ -417,8 +417,20 @@ test(
     await nativeCreate.locator('#firstname').fill('Casey');
     await nativeCreate.locator('#lastname').fill('Browser Native');
     await nativeCreate.locator('#jobtitle').fill('Coordinator');
-    await nativeCreate.locator('#InsertButton').click();
-    await page.locator('.modal-form-insert').waitFor({ state: 'hidden' });
+    // The grid restores focus when Bootstrap announces hidden, after the dialog disappears.
+    // Wait for that handoff before scrolling to the next action. A separate grid test covers
+    // opening the next menu while the first dialog is still fading.
+    const closeGridDialog = async (kind, button) => {
+      const dialog = page.locator('.modal-form-' + kind);
+      const closed = await dialog.evaluateHandle((element) => ({
+        hidden: new Promise((resolve) => window.jQuery(element).one('hidden.bs.modal', () => resolve())),
+      }));
+      await button.click();
+      await dialog.waitFor({ state: 'hidden' });
+      await closed.evaluate((record) => record.hidden);
+      await closed.dispose();
+    };
+    await closeGridDialog('insert', nativeCreate.locator('#InsertButton'));
     const nativeRow = page.locator('#Contacts tr[data-id]').filter({ hasText: 'Casey Browser Native' });
     await nativeRow.waitFor();
     assert.equal(
@@ -432,11 +444,14 @@ test(
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
     await nativeRow.getByRole('button', { name: 'action menu', exact: true }).click();
+    stage = 'native contact edit menu';
     await nativeRow.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    stage = 'native contact edit form';
     const nativeEdit = page.frameLocator(`iframe[src*="entityformid=${formIds.edit}"]`);
     await nativeEdit.locator('#jobtitle').fill('Native Director');
-    await nativeEdit.locator('#UpdateButton').click();
-    await page.locator('.modal-form-edit').waitFor({ state: 'hidden' });
+    stage = 'native contact edit save';
+    await closeGridDialog('edit', nativeEdit.locator('#UpdateButton'));
+    stage = 'native contact edit refresh';
     // The successful postback closes the dialog while the grid is still fetching its updated rows.
     await nativeRow.getByRole('cell', { name: 'Native Director', exact: true }).waitFor();
     stage = 'native contact details';
@@ -445,11 +460,10 @@ test(
     await nativeRead.locator('#jobtitle').waitFor();
     assert.equal(await nativeRead.locator('#jobtitle').inputValue(), 'Native Director');
     assert.equal(await nativeRead.locator('#UpdateButton').count(), 0);
-    await page
-      .locator('.modal-form-details:visible')
-      .getByRole('button', { name: 'Close', exact: true })
-      .first()
-      .click();
+    await closeGridDialog(
+      'details',
+      page.locator('.modal-form-details:visible').getByRole('button', { name: 'Close', exact: true }).first(),
+    );
     stage = 'native contact delete';
     await nativeRow.evaluate(async (row) => {
       row.scrollIntoView({ block: 'center', behavior: 'instant' });

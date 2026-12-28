@@ -200,19 +200,25 @@ test("the schema's object-keyed table flag drives auditing when the mapping says
   ]) {
     const store = new DataStore({ state: fixtureState() });
     delete store.state.mappings.widget.dataverseMetadata;
+    delete store.state.mappings.widget.logicalName;
     const api = apiFor(store, allowed(...READ), { tables: { widget: { logicalName: 'widget', isAuditEnabled } } });
     install(api);
     await store.create('widget', { name: 'A' }, IDENTITY);
     await flush(api);
     assert.equal(auditRows(api).length, expected, `isAuditEnabled ${isAuditEnabled}`);
     await assert.doesNotReject(
-      api.hooks.afterWrite({ identity: IDENTITY }, store.state.mappings.widget, {
+      api.hooks.afterWrite({ identity: IDENTITY }, store.resolveMapping('widget'), {
         operation: 'associate',
         id: 'w1',
         relationship: 'widget_tags',
       }),
     );
     assert.equal(auditRows(api).length, expected + (isAuditEnabled ? 1 : 0));
+    await writeAudit(api, { entity: 'widget', id: 'w1', action: AUDIT_ACTION.share, identity: IDENTITY });
+    assert.deepEqual(
+      auditRows(api).map((row) => row.action),
+      isAuditEnabled ? [1, 33, 14] : [],
+    );
   }
 });
 
@@ -346,6 +352,7 @@ test('owner and customer columns read as lookups with the navigation of the refe
   assert.equal(created[1]._secretid_value, null);
   assert.equal(Object.hasOwn(created[1], 'secretid'), false);
   // A value stored as a plain id belongs to the table that holds the row.
+  delete mappings.person.logicalName;
   const row = tables.audit.at(-2);
   api.store.state.dataverse.auditDetails[row.auditid].newValue.buyerid = CALLER;
   const attribute = await op(api, 'RetrieveAttributeChangeHistory').handle({

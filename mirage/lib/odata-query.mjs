@@ -30,6 +30,7 @@ import {
   parseDateValue,
   scalar,
   valuesEqual,
+  textListMatcher,
   MANAGED_MEMBERS,
   isManagedProperty,
 } from './dataverse-values.mjs';
@@ -613,6 +614,23 @@ function joinedHierarchyFilter(ast, mapping, ctx) {
   return filterWithJoinedHierarchy(ast, joined);
 }
 
+// A code lookup often names the same column once per code. Resolve and fold it once per row.
+// Keep mixed predicates, navigations and non-text columns on their ordinary comparison paths.
+function textAlternatives(node) {
+  const literals = [];
+  let column;
+  const collect = (part) => {
+    if (part.type === 'or') return collect(part.right) && collect(part.left);
+    if (part.type !== 'compare' || part.op !== 'eq' || part.left.type !== 'path' || part.left.segments.length !== 1)
+      return false;
+    column ??= part.left.segments[0];
+    if (column !== part.left.segments[0] || part.right.type !== 'literal' || part.right.kind !== 'string') return false;
+    literals.push(part.right.value);
+    return true;
+  };
+  return collect(node) ? { column, literals } : null;
+}
+
 /**
  * Compile an AST into a predicate over store rows.
  * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
@@ -753,6 +771,20 @@ export function compileODataPredicate(ast, mapping, ctx) {
       (node.type === 'not' && conditionless(node.operand)) ||
       (node.type === 'compare' && [node.left, node.right].some((side) => side.type === 'not')) ||
       (['and', 'or'].includes(node.type) && conditionless(node.left) && conditionless(node.right)));
+  // Only the root row has the mapping known here. Lambda bodies can use the same name for another column.
+  const textFilter = (node) => {
+    const group = textAlternatives(node);
+    if (!group || fieldKind(ctx.definition(mapping.logicalName, group.column)) !== 'string') return null;
+    const { column, literals } = group;
+    if ((ctx.relationships?.(mapping) ?? mapping.relationships)?.[column]) return null;
+    const matches = textListMatcher(literals, settings.collation);
+    return (row) => {
+      if (ctx.hiddenColumn?.(mapping, column)?.(row) === true) return null;
+      const value = columnValue(row, column);
+      if (isEmpty(scalar(value))) return ctx.odataNullEquality ? false : null;
+      return matches(value);
+    };
+  };
   const truth = (node) => {
     if (conditionless(node)) return () => true;
     if (['and', 'or'].includes(node.type)) {
@@ -951,7 +983,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
         return (row, m, s) => {
           const resolved = subject.type === 'path' ? resolvePath(subject.segments, row, m, s) : null;
           if (resolved && !joined(resolved)) return false;
-          const value = subjectFn(row, m, s);
+          const value = resolved ? resolved.value : subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
           if (isEmpty(value)) return ctx.nativeQuery || ctx.negatedTextMatchesNull ? false : null;
           return matcher(value, resolved?.definition);
@@ -1088,7 +1120,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
         unsupported(`Unsupported OData expression ${node.type}`);
     }
   };
-  const predicate = truth(joinedHierarchyFilter(ast, mapping, ctx));
+  const root = joinedHierarchyFilter(ast, mapping, ctx);
+  const predicate = (root.type === 'or' ? textFilter(root) : null) ?? truth(root);
   const readable = ctx.readableLambdas ?? [];
   return (row) =>
     predicate(row, mapping, new Map()) === true &&

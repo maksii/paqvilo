@@ -31,7 +31,7 @@ const notRetained = (id) => `No retained trace has the id ${id}. ${NOT_RETAINED}
 const SHOW_USAGE =
   'trace show needs one TRACE_ID \\(or a unique prefix of at least 8 hexadecimal characters of the id\\), or --latest\\.';
 
-async function fixture(t, { endStream = false, failures = false } = {}) {
+async function fixture(t, { endStream = false, failures = false, delivery = false } = {}) {
   let time = START;
   const traces = createTraceStore({ settings: { level: 'full' }, now: () => time });
   const page = traces.start({
@@ -107,6 +107,15 @@ async function fixture(t, { endStream = false, failures = false } = {}) {
           .end({ status: 'error', attributes: { browserProbe: true, statusCode: 404 } });
         traces.start({ kind: 'job', name: 'Invented failing step', module: 'jobs' }).end({ status: 'error' });
       }
+      if (delivery)
+        traces
+          .start({
+            kind: 'servicebus',
+            name: 'Send local/items',
+            module: 'messaging',
+            traceId: 'abcdef00-1234-4000-8000-000000000001',
+          })
+          .end();
       // Once the frames reach the socket, drop the connection the way a stopping runtime does.
       if (endStream) res.write(': closing\n\n', () => res.destroy());
       return;
@@ -525,6 +534,23 @@ test('watch prints ended spans or traces that match its filters and stops after 
   assert.equal(frame.trace.spanCount, 2);
   const human = await cli('watch', '--trace-end', '--count', '1', '--kind', 'job', '--origin', origin);
   assert.match(human.stdout, /^\S+ {2}ok {2}0 ms {2}1 span {2}0 errors {2}Invented job {2}trace \S+$/m);
+});
+
+// @test-kind compatibility: legacy kind and module filters still find bus deliveries in the live stream
+test('watch filters messaging spans and traces by transport, legacy labels and trace prefix', async (t) => {
+  const { origin } = await fixture(t, { endStream: true, delivery: true });
+  for (const flags of [
+    ['--kind', 'servicebus', '--module', 'messaging', '--trace-id', 'ABCDEF00'],
+    ['--kind', 'webhook', '--module', 'webhooks'],
+    ['--trace-end', '--kind', 'webhook', '--module', 'webhooks'],
+  ]) {
+    const result = await cli('watch', ...flags, '--origin', origin, '--json');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).result.span.name, 'Send local/items');
+  }
+  const stats = await json('stats', '--module', 'messaging', '--origin', origin);
+  assert.equal(stats.byKind.servicebus.count, 3);
+  assert.equal(stats.byKind.webhook, undefined);
 });
 
 // @test-kind contract: watch --has-errors reports failed steps, and a browser probe's 404 answer is not one

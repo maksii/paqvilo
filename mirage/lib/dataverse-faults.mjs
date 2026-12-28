@@ -7,6 +7,8 @@ import { entitySetOwner } from './dataverse-values.mjs';
 // A DELETE of these removes a value or a link of a row, not the row.
 const ROW_PARTS = new Set(['property', 'value', 'ref', 'navigationRef']);
 const ERRORS = {
+  // The request-count code from dataverse-limits.mjs. A simulated throttle has no sliding window.
+  429: ['0x80072322', 'Too many requests.'],
   // Learn documents the 503 status and the error envelope, whose code is often empty; the message is local.
   503: ['', 'Service Unavailable.'],
   // Learn, web service error codes: 0x80040216 UnExpected.
@@ -47,6 +49,7 @@ function subjectOf(store, method, pathname) {
 
 const errorAnswer = ({ status, retryAfter, reason, requestId }) => {
   const [code, message] = ERRORS[status];
+  if (status === 429) retryAfter ??= 1;
   return {
     status,
     headers: {

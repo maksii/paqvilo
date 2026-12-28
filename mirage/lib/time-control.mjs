@@ -195,9 +195,10 @@ function createTimeControl({ store, clock, settings = null, calendar, records, s
     if (kept) return kept.source;
     return settingText ? 'setting' : 'default';
   };
-  const describe = (server, frozen, from, name) => {
-    const real = realNow(clock),
-      offsetMs = owned ? Math.round(server - real) : 0;
+  // A tenant copies this offset to the other organizations. Sampling real time again can lose a millisecond
+  // between the two readings, or much more when a preview has to inspect records first.
+  const describe = ({ at: server, frozen, offsetMs }, from, name) => {
+    const real = owned ? server - offsetMs : realNow(clock);
     const moves = records.list();
     return {
       controlled: owned,
@@ -218,11 +219,18 @@ function createTimeControl({ store, clock, settings = null, calendar, records, s
       records: { active: moves.length, moves },
     };
   };
-  const status = () => {
-    const result = describe(now(), owned && clock.frozen, source(), saved()?.situation ?? situation);
-    // Two readings of a running clock may differ by a millisecond; the clock knows whether it was moved.
-    return owned && !clock.moved ? { ...result, moved: false, offsetMs: 0, offset: '0s', real: result.server } : result;
-  };
+  const status = () =>
+    describe(
+      owned ? clock.state() : { at: now(), frozen: false, offsetMs: 0 },
+      source(),
+      saved()?.situation ?? situation,
+    );
+  const previewStatus = (at, target, from, name) =>
+    describe(
+      { at, frozen: target.at !== null, offsetMs: target.at === null ? target.offsetMs : at - clock.real() },
+      from,
+      name,
+    );
 
   const requireOwned = () => {
     if (!owned)
@@ -290,7 +298,7 @@ function createTimeControl({ store, clock, settings = null, calendar, records, s
       if (again) Object.assign(change, await rolledBack(() => again(at)));
       const effect = again ? null : await preview(moves, undo, at);
       if (effect) change.records = effect;
-      return { status: target ? describe(at, target.at !== null, from, name) : status(), change };
+      return { status: target ? previewStatus(at, target, from, name) : status(), change };
     }
     const effect = await inTransaction(async () => {
       let result = null;
@@ -488,7 +496,7 @@ function createTimeControl({ store, clock, settings = null, calendar, records, s
         if (dryRun) {
           // A recurrence plans its following occurrence when it has run, so only the next one is known here.
           change.due = (scheduler()?.dueUntil(at) ?? []).map(({ name, due }) => ({ name, at: iso(due) }));
-          return { status: describe(at, frozen, 'state', null), change };
+          return { status: previewStatus(at, target, 'state', null), change };
         }
         // Kept first: a process that ends on the way starts again at the target, where the rest is due.
         await store.transact(() => keep(target, 'state'), { nested: true, tracked: true, cloneResult: false });

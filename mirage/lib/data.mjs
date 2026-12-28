@@ -30,6 +30,7 @@ import {
 } from './native-form-association.mjs';
 import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
+import { stampSeededVersions } from './dataverse-changes.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { membershipMapping } from './site-tables.mjs';
@@ -64,6 +65,7 @@ import { assertElasticRecord, isElastic, samePartition, recordKey, sessionToken 
 import { unpublishedRow } from './dataverse-unpublished.mjs';
 import { columnOptions, editedChoices, withEditedOptions } from './column-options.mjs';
 import {
+  completeElasticMappings,
   customerAddressColumns,
   inheritedNavigation,
   relationshipsOf,
@@ -172,7 +174,7 @@ import {
 } from './custom-table-permission.mjs';
 import { expandLambdas, filterLambdas, lambdaTables, refusesNestedLambda } from './lambda-permissions.mjs';
 import { rebindPermissionQuery } from './permission-query-mutation.mjs';
-import { assertPortalAggregateOrders, preparePortalFetchXml } from './portal-fetchxml.mjs';
+import { assertPortalAggregateOrders, inferredFetchTables, preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { zoneOffsetFunction } from './portal-query-time-zone.mjs';
 import { providerFetchQuery, providerODataFetch, providerODataRequest } from './portal-provider-query.mjs';
 import {
@@ -262,6 +264,7 @@ import {
 import {
   fieldKind,
   formattedValue,
+  isLookupProperty,
   formatDotNetDate,
   primaryNameColumn,
   primaryNameValue,
@@ -387,6 +390,37 @@ const portalZones = new Map();
 // The comparable key of a provider row id (data.mjs providerOrder).
 const providerRowKey = (value) => guidKey(scalar(value)) ?? String(scalar(value) ?? '').toLowerCase();
 const lookupColumn = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
+
+// Dataverse has no composite indexes or ordering on lookup columns for elastic tables. A composite OData
+// order answered this error on 2026-12-27. The code and text for a lookup or FetchXML order are modelled.
+function assertElasticOrder(store, mapping, columns, options) {
+  if (!columns.length) return;
+  const first = lookupColumn(columns[0]);
+  const definition =
+    store.fieldDefinition(mapping.logicalName, first, options.columnMetadata ?? options.metadata) ??
+    standardFields(mapping.logicalName)[first];
+  if (columns.length > 1 || isLookupProperty(mapping, first, definition))
+    throw new DataError(
+      'The order by query does not have a corresponding composite index that it can be served from.',
+      400,
+      'InvalidRequest',
+      { innerCode: '0x80048d0b' },
+    );
+}
+
+function assertElasticFetch(store, mapping, plan, options) {
+  if (plan.links.length)
+    throw new DataError('Link entities are not supported', 400, 'InvalidRequest', { innerCode: '0x80048d0b' });
+  const aliases = new Map();
+  const orders = [];
+  for (const { name, attrs } of plan.root.children) {
+    if (name === 'attribute' && attrs.alias) aliases.set(attrs.alias, attrs.name);
+    if (name === 'order') orders.push(attrs);
+  }
+  const columns = orders.map(({ attribute, alias }) => attribute ?? aliases.get(alias));
+  assertElasticOrder(store, mapping, columns, options);
+}
+
 // Whether a negated text function takes the rows without a value: in every read of the Dataverse dialect and every portal
 // request (recorded 2026-12-22, two runs, for the Dataverse and the portal Web API). The extended dialect keeps them unknown.
 const negatedTextMatchesNull = (options) => options.portalRequest === true || options.dialect === 'dataverse';
@@ -1775,6 +1809,8 @@ function normalizeState(
   validateStateShape(result);
   validateStateTables(result);
   validateStateMappings(result);
+  // A preset can replace mappings after the organization seeded the standard tables.
+  if (result.dataverse) completeElasticMappings(result.mappings);
   validateStatePermissions(result);
   validateStatePlugins(result);
   return reconcilePermissionDiagnostics(applyPlatformConfig(result, platform));
@@ -7223,6 +7259,13 @@ export class DataStore {
     };
     // A filter asks for the definition of its columns at each row it reads; a query reads one version of them.
     const definitions = new Map();
+    // Navigation, lambda and scalar paths share the same relationship projection for this query and caller.
+    const projections = new Map();
+    const relationships = (mapping) => {
+      const name = mapping.logicalName;
+      if (!projections.has(name)) projections.set(name, this.relationshipsFor(mapping, identity));
+      return projections.get(name);
+    };
     return {
       dialect: options.dialect ?? 'extended',
       odataNullEquality: options.odataNullEquality === true,
@@ -7258,7 +7301,7 @@ export class DataStore {
       navigateUnchecked,
       navigate: (mapping, row, name) => {
         const rel =
-          this.relationshipsFor(mapping, identity)[name] ??
+          relationships(mapping)[name] ??
           (options.nativeQuery === true ? options.readLookup?.(mapping, name) : undefined);
         if (!rel) return null;
         const target = this.resolveMapping(rel.entity);
@@ -7281,7 +7324,7 @@ export class DataStore {
       column: (logical, attribute) => this.columnStatus(logical, attribute, options.columnMetadata ?? options.metadata),
       lookupName,
       identity,
-      relationships: (mapping) => this.relationshipsFor(mapping, identity),
+      relationships,
       settings: this.querySettings(options),
       now: this.clock.now(),
     };
@@ -7361,8 +7404,7 @@ export class DataStore {
   pathMapping(ctx, mapping, segments) {
     let currentMapping = mapping;
     for (const segment of segments) {
-      const rel =
-        this.relationshipsFor(currentMapping, ctx.identity)[segment] ?? ctx.readLookup?.(currentMapping, segment);
+      const rel = ctx.relationships(currentMapping)[segment] ?? ctx.readLookup?.(currentMapping, segment);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${currentMapping.logicalName}.${segment}`,
@@ -7386,8 +7428,7 @@ export class DataStore {
   /** Compile nested $expand options once per query. */
   prepareExpand(ctx, mapping, specs, query, portalPrimaryOrder = false) {
     return specs.map((spec) => {
-      const rel =
-        this.relationshipsFor(mapping, ctx.identity)[spec.navigation] ?? ctx.readLookup?.(mapping, spec.navigation);
+      const rel = ctx.relationships(mapping)[spec.navigation] ?? ctx.readLookup?.(mapping, spec.navigation);
       if (!rel)
         throw new DataError(
           `No relationship mapping for ${mapping.logicalName}.${spec.navigation}`,
@@ -8128,9 +8169,18 @@ export class DataStore {
     const columnReads = () => (options.backendRowFilter ? null : odataColumnReads(p, queryOptions));
     const ctx = this.queryContext(identity, { ...options, dialect, columnReads });
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
+    const authoredOrder = parseOrderBy(p.$orderby, queryOptions);
+    // Tracked paging supplies its own version and partition order. It is not a client query.
+    if (isElastic(m) && !paging?.tracked && dialect === 'dataverse' && !options.portalRequest)
+      assertElasticOrder(
+        this,
+        m,
+        authoredOrder.map(({ path }) => path[0]),
+        options,
+      );
     // Ordering on a calculated column over a parent or another calculated column is
     // ignored without an error.
-    const order = parseOrderBy(p.$orderby, queryOptions)
+    const order = authoredOrder
       .map((spec) => (options.nativeQuery ? this.nativeOrder(ctx, m, spec, p.$expand) : spec))
       .filter((spec) => spec.path.length !== 1 || this.sortableColumn(m.logicalName, spec.path[0]));
     // An order through a navigation is kept on the joined link, which the platform applies after the table's own orders.
@@ -8160,7 +8210,7 @@ export class DataStore {
     if (spec.path.length !== 2 || (expanded && !(declared && this.pathDefinition(ctx, mapping, [column])))) return spec;
     const target = this.pathMapping(ctx, mapping, [navigation]);
     if (column === target.idColumn) {
-      const { from = navigation } = this.relationshipsFor(mapping, ctx.identity)[navigation] ?? {};
+      const { from = navigation } = ctx.relationships(mapping)[navigation] ?? {};
       return { ...spec, path: [from] };
     }
     return this.pathDefinition(ctx, mapping, [column]) ? { ...spec, path: [column] } : spec;
@@ -8208,23 +8258,23 @@ export class DataStore {
     if (p.$filter != null && String(p.$filter).trim() !== '' && !(options.nativeQuery === true && p.$apply)) {
       const expression = parseODataExpression(p.$filter, queryOptions);
       const lambdas = this.lambdaReads(expression, mapping, ctx, options);
-      const joinsTables = options.nativeQuery === true && this.expandsLookup(mapping, p.$expand, ctx.identity);
+      const joinsTables = options.nativeQuery === true && this.expandsLookup(mapping, p.$expand, ctx);
       rows = rows.filter(compileODataPredicate(expression, mapping, { ...ctx, ...lambdas, joinsTables }));
     }
     return rows;
   }
   /** Whether an $expand names a lookup, whose table a direct Dataverse read joins to the rows. */
-  expandsLookup(mapping, expand, identity) {
+  expandsLookup(mapping, expand, ctx) {
     if (!expand) return false;
-    const relationships = this.relationshipsFor(mapping, identity);
+    const relationships = ctx.relationships(mapping);
     return parseExpand(expand, 0, 'dataverse').some(({ navigation }) => relationships[navigation]?.many === false);
   }
   /** The permissions and relationships that decide which rows the lambdas of a $filter read (lambda-permissions.mjs). */
-  lambdaTables({ identity }) {
+  lambdaTables({ identity, relationships }) {
     return lambdaTables(
       (table) => this.rules(table, 'read', identity),
       (table, navigation) => {
-        const link = this.relationshipsFor(this.resolveMapping(table), identity)[navigation];
+        const link = relationships(this.resolveMapping(table))[navigation];
         return link
           ? { table: this.resolveMapping(link.entity).logicalName, manyToMany: Boolean(link.intersect) }
           : null;
@@ -8250,7 +8300,7 @@ export class DataStore {
   /** Whether a row points at a permitted row of its own table: the test of an `any` over the rows that point at it. */
   pointsAtReadableRow(mapping, navigation, ctx, options) {
     const { logicalName: table } = mapping;
-    const { from, to } = this.relationshipsFor(mapping, ctx.identity)[navigation];
+    const { from, to } = ctx.relationships(mapping)[navigation];
     options.reportUncheckedRead?.({
       code: 'PERMISSION_LAMBDA_OWN_TABLE',
       severity: 'warning',
@@ -11242,6 +11292,8 @@ export class DataStore {
           for (const [table, rows] of fileRows) this.state.tables[table] = rows;
           this.state = normalizeState(this.state, this.presetLibrary, this.platformConfig, true);
           releaseStamps(this); // as replaceState: the applied preset is stamped from the clock again
+          if (startup || this.state.rowVersion != null)
+            stampSeededVersions(this.state, Object.keys(preset.tables ?? {}));
           return returnSnapshot ? this.state : undefined;
         },
         { cloneResult: returnSnapshot },
@@ -11922,6 +11974,7 @@ export class DataStore {
       ...(options.portalRequest === true ? this.liquidFetchPermissionOptions(options, identity, xml) : {}),
     });
     permissionQuery.authoredXml = authoredXml;
+    if (options.liquidTag) permissionQuery.diagnostics.push(...inferredFetchTables(authoredFetch, this.state.mappings));
     const forced = permissionQuery.diagnostics.find((entry) => entry.code === 'PERMISSION_QUERY_DISTINCT_FORCED');
     if (forced) options.diagnostic?.({ ...forced, severity: 'info', table: entity });
     // Liquid reports the diagnostics of its result itself.
@@ -12148,6 +12201,7 @@ export class DataStore {
     if (!options.noBackendAdmission)
       this.tableReadGuards?.get(rootMapping.logicalName)?.({ fetchRoot: validated.root });
     const elastic = isElastic(rootMapping);
+    if (elastic && !options.portalRequest) assertElasticFetch(this, rootMapping, validated, options);
     const count = Number(validated.fetch.attrs.count);
     const plan = elastic
       ? {

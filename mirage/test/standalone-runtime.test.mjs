@@ -765,3 +765,49 @@ test('standalone close settles an accepted admin write before tearing down its o
   assert.equal(closed, true);
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Accepted write');
 });
+
+// @test-kind contract: a data pack's initial rows and later writes share one organization-wide version counter.
+test('a version filter sees preset rows from startup, then only the updated row', async (t) => {
+  const accounts = [1, 2, 3].map((n) => ({
+    accountid: `77777777-7777-4777-8777-00000000000${n}`,
+    name: `Example ${n}`,
+  }));
+  const pack = {
+    id: 'seed',
+    name: 'Seed',
+    description: 'Invented',
+    matches: () => true,
+    presets: () => ({
+      accounts: {
+        name: 'Accounts',
+        tables: { account: accounts, x_item: [{ x_itemid: APP, x_name: 'Existing', versionnumber: 50 }] },
+      },
+    }),
+  };
+  const { sim } = await fixture(t, {
+    runtime: { kind: 'dataverse-api' },
+    dataverse: { tls: false, tds: { enabled: false } },
+    packs: [pack],
+    preset: 'accounts',
+  });
+  const org = await client(sim);
+  const changes = async (version) => {
+    const selected = await body(
+      await org('GET', `/accounts?$select=versionnumber&$filter=versionnumber gt ${version}&$orderby=versionnumber`),
+    );
+    for (const row of selected.value) assert.equal(row['@odata.etag'], `W/"${row.versionnumber}"`);
+    return selected.value;
+  };
+  const before = await changes(0);
+  assert.equal(before.length, 3);
+  assert.equal(sim.store.tableRows('x_item')[0].versionnumber, 50);
+  assert.ok(before[0].versionnumber > 50);
+  assert.equal(new Set(before.map((row) => row.versionnumber)).size, 3);
+  const changed = await body(await org('PATCH', `/accounts(${accounts[0].accountid})`, { name: 'Changed' }));
+  const after = await changes(before.at(-1).versionnumber);
+  assert.deepEqual(
+    after.map((row) => [row.accountid, row.versionnumber]),
+    [[accounts[0].accountid, changed.versionnumber]],
+  );
+  assert.equal((await changes(0)).length, 3);
+});

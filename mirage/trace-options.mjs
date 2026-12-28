@@ -1,6 +1,6 @@
 // Selection, filters and settings can be checked before runtime discovery.
 import { runtimeOrigin } from './testing/runtime.mjs';
-import { TRACE_EXPORT_MAX, checkTraceFilters } from './lib/trace-store.mjs';
+import { TRACE_EXPORT_MAX, checkTraceFilters, isTraceIdPrefix } from './lib/trace-store.mjs';
 import { mergeTraceSettings } from './lib/trace-settings.mjs';
 
 // The span filters, which watch also applies to the frames it receives.
@@ -55,7 +55,6 @@ function settingsChange(values) {
 const SHOW_USAGE =
   'trace show needs one TRACE_ID (or a unique prefix of at least 8 hexadecimal characters of the id), or --latest.';
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PREFIX = /^[0-9a-f]{8}[0-9a-f-]*$/i;
 
 // show takes exactly one of a trace id (a full UUID or a prefix of one) and --latest.
 function validateTracePositionals(action, rest, latest) {
@@ -65,7 +64,7 @@ function validateTracePositionals(action, rest, latest) {
   }
   const [id] = rest;
   if (rest.length > 1 || Boolean(id) === Boolean(latest)) throw invalid(SHOW_USAGE);
-  if (id && !UUID.test(id) && !PREFIX.test(id)) throw invalid(SHOW_USAGE);
+  if (id && !isTraceIdPrefix(id)) throw invalid(SHOW_USAGE);
 }
 
 function validateTraceFilters(action, filtered, change, latest) {

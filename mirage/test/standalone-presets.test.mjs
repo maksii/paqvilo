@@ -118,6 +118,8 @@ test('a failing pack loader at first launch leaves bootstrap available for the n
 test('Dataverse bootstrap after a pack is removed reports unavailable choices and retains the saved rows', async (t) => {
   const { start, file } = await fixture(t);
   const first = await start({ preset: 'first', presetMode: 'bootstrap' });
+  const version = first.store.tableRows('x_item')[0].versionnumber;
+  assert.ok(version > 0);
   await first.close();
   const checkpoint = await fs.readFile(file, 'utf8');
   await assert.rejects(start({ preset: 'first', presetMode: 'always', packs: [] }), /Unknown preset first/);
@@ -125,6 +127,7 @@ test('Dataverse bootstrap after a pack is removed reports unavailable choices an
   const sim = await start({ preset: 'first', presetMode: 'bootstrap', packs: [] });
   const status = await read(sim, 'status');
   assert.equal(status.hasStateFile, true);
+  assert.equal(sim.store.tableRows('x_item')[0].versionnumber, version);
   assert.deepEqual(status.startupPreset, { name: 'first', mode: 'bootstrap', applied: false });
   assert.equal(status.lastAppliedPreset, null);
   const missing = status.presets.find((item) => item.id === 'first');
@@ -197,6 +200,15 @@ test('standalone startup keeps DATA-owned rows while reporting the applied prese
   const status = await read(sim, 'status');
   assert.equal(status.simulation.recordPersistence, 'pack-data-files');
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'From file');
+  const version = sim.store.tableRows('x_item')[0].versionnumber;
+  assert.ok(version > 0);
+  await sim.close();
+  const restarted = await start({ ...options, preset: 'seed' });
+  assert.equal(restarted.store.tableRows('x_item')[0].versionnumber, version);
+  await restarted.close();
   assert.equal(await fs.readFile(data, 'utf8'), value);
   assert.deepEqual(status.lastAppliedPreset, { id: 'seed', via: 'startup' });
+  await fs.writeFile(data, value.replace('From file', 'Edited externally'));
+  const edited = await start({ ...options, preset: 'seed' });
+  assert.ok(edited.store.tableRows('x_item')[0].versionnumber > version);
 });

@@ -101,6 +101,52 @@ const owned = async (t, starting) => {
 const admin = async (sim, route) => (await fetch(new URL(`/_sim/api/${route}`, sim.adminUrl))).json();
 const greeting = (state) => state.plugins.find(({ id }) => id === 'greeting');
 
+test('embedded starts leave configured Dataverse ports to the development runtime', async (t) => {
+  const { root, ...site } = await profileSite(t);
+  const dev = await owned(t, createSimulator({ ...site, dataverse: { enabled: true }, watch: false }));
+  const port = Number(new URL(dev.dataverse.origin).port);
+  const edited = structuredClone(catalogue);
+  const mirage = edited.sites.contoso.mirage;
+  Object.assign(mirage.dataverse, { enabled: true, port, tlsPort: port, tds: { enabled: true, port } });
+  mirage.profiles.plain.dataverse = { port };
+  await fs.writeFile(site.config, JSON.stringify(edited));
+  const selection = await resolveRuntimeSelection(site);
+  const configured = runtimeOptions({ catalogue: selection.cfg.mirageConfig }).dataverse;
+  assert.equal(configured.port, port);
+  const api = configuredRuntimeOptions(selection).dataverse;
+  assert.deepEqual(api, { ...configured, port: 0, tlsPort: 0, tds: { enabled: true, port: 0 } });
+  const plain = await owned(t, createSimulator({ ...site, watch: false }));
+  const context = await createMirageContext(site);
+  const profiled = await owned(t, context.createSimulator({ profile: 'plain', watch: false }));
+  assert.equal(new Set([dev, plain, profiled].map((sim) => sim.dataverse.origin)).size, 3);
+  await assert.rejects(createSimulator({ ...site, profile: 'plain', dataverse: { port }, watch: false }), /EADDRINUSE/);
+  await assert.rejects(fs.stat(path.join(root, 'state.json')), { code: 'ENOENT' });
+});
+
+test('a site can start companions without a profile and a profile can replace that list', async (t) => {
+  const { root: _root, ...site } = await profileSite(t);
+  const edited = structuredClone(catalogue);
+  const mirage = edited.sites.contoso.mirage;
+  mirage.preset = 'core';
+  mirage.companionServices = mirage.profiles['dev-companion'].companionServices;
+  mirage.profiles.quiet = { companionServices: [] };
+  mirage.profiles.derived = { extends: 'quiet' };
+  await fs.writeFile(site.config, JSON.stringify(edited));
+  const selection = await resolveRuntimeSelection(site);
+  for (const profile of ['quiet', 'derived'])
+    assert.deepEqual(configuredRuntimeOptions(selection, { profile }).startupProfile.companionServices, []);
+  for (const profile of [undefined, 'plain']) {
+    const sim = await owned(t, createSimulator({ ...site, profile, watch: false }));
+    const receipt = sim.state().status.startupPreset;
+    assert.equal(receipt.profile, profile);
+    assert.equal(receipt.companionServices, 'ready');
+    const { to } = sim.state().config.pluginOutbound.rewrites.find(({ from }) => from === HOSTED);
+    assert.equal(await (await fetch(to)).text(), 'ready');
+    await sim.close();
+    await assert.rejects(fetch(to));
+  }
+});
+
 for (const [name, start] of [
   ['createSimulator({ config, site, profile })', (site, options) => createSimulator({ ...site, ...options })],
   [

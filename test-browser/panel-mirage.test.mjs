@@ -457,7 +457,10 @@ test('Mirage panel inspects permissions, templates, forms and Solution sources, 
   assert.deepEqual(errors, []);
 });
 
-test("Mirage panel signs this browser in and out through the site's identity provider", async (t) => {
+test("Mirage panel signs this browser in and out through the site's identity provider", (t) => panelSignIn(t, false));
+test('Mirage panel signs in and out through the local provider under portal confinement', (t) => panelSignIn(t, true));
+
+async function panelSignIn(t, confinePortalPages) {
   const work = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-panel-idp-')));
   const portalDir = path.join(work, 'portal');
   // The site settings of a portal with OpenID Connect sign-in (synthetic provider values).
@@ -473,6 +476,7 @@ test("Mirage panel signs this browser in and out through the site's identity pro
   write(portalDir, { ...PORTAL, 'sitesetting.yml': `${PORTAL['sitesetting.yml']}\n${providerSettings}` });
   const app = await createSimulator({
     sourceDir: portalDir,
+    contentPolicyDefaults: { confinePortalPages },
     stateFile: path.join(work, 'state', 'state.json'),
     watch: false,
     initial: {
@@ -595,4 +599,4 @@ test("Mirage panel signs this browser in and out through the site's identity pro
   );
   assert.equal((await browserSession()).signedIn, false);
   assert.deepEqual(errors, []);
-});
+}

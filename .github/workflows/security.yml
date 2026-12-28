@@ -8,6 +8,7 @@ on:
       - main
       - 0.9.9
       - 1.0.0
+      - 1.0.1
   schedule:
     - cron: 19 6 * * 1
   workflow_dispatch: null

@@ -336,9 +336,12 @@ test('an Event Hubs mapping captures a JSON execution context', async (t) => {
     fields: { messageformat: 2 },
     endpoints: hubMapping,
   });
+  store.traces = createTraceStore();
   await create(store);
   await runner.drain();
   assert.equal(job().statuscode, 30);
+  const [send] = store.traces.spans({ kind: 'eventhub', module: 'messaging' }).items;
+  assert.equal(send.attributes.channel, 'hub');
   const [message] = bus.peek('event-hub/widgets');
   assert.equal(message.contentType, 'application/json');
   assert.equal(message.messageId, `${message.body.OperationId}:${STEP}`);
@@ -360,7 +363,8 @@ test('an awaited synchronous step traces the event envelope and no endpoint cred
   await traces.run(request, () => create(store));
   request.end();
   const { spans } = traces.tree(request.traceId);
-  const send = spans.find((span) => span.kind === 'webhook');
+  const send = spans.find((span) => span.kind === 'eventgrid');
+  assert.equal(send.module, 'messaging');
   assert.equal(send.attributes.transport, 'eventgrid');
   assert.equal(send.attributes.external, false);
   assert.equal(send.input.contentType, 'application/json');

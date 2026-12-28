@@ -6,6 +6,8 @@
 // A token's stamp is the log's epoch, so a token from another log (a restart, a reset) is expired, not replayed.
 // ponytail: in-memory ring, so a token outlives the process only as an "expired" answer; persist the log if that matters.
 // ponytail: epochs are whole seconds, made distinct per store; a new store in the same clock second as the old log aliases its tokens.
+import { batchRecordEdits, pagedRecordsOf } from './record-tables.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 import { DataError } from './data-error.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 
@@ -14,6 +16,49 @@ const rowVersionOf = (store) => store.state?.rowVersion ?? 0;
 export function nextRowVersion(store) {
   store.state.rowVersion = rowVersionOf(store) + 1;
   return store.state.rowVersion;
+}
+
+export function maxRowVersion(state) {
+  let max = 0;
+  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
+    const stored = pagedRecordsOf(rows);
+    if (stored) {
+      max = Math.max(max, stored.maximumVersion());
+      continue;
+    }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const version = Number(row?.versionnumber);
+      if (Number.isSafeInteger(version) && version > max) max = version;
+    }
+  }
+  return max;
+}
+
+// A pack bypasses the create pipeline. Stamp only the tables it supplies, leaving other rows (including rows
+// without a stored version, whose ETag follows the content) alone. Count from the highest version already present.
+export function stampSeededVersions(state, tables, added = (_table, rows) => rows.length) {
+  const store = { state };
+  const names = [...tables];
+  if (!names.length) return;
+  state.rowVersion = Math.max(Number(state.rowVersion ?? 0), maxRowVersion(state));
+  for (const table of names) {
+    const rows = untrackedMember(state.tables, table);
+    if (!Array.isArray(rows) || !rows.length) continue;
+    const count = added(table, rows);
+    if (count) stampLastRows(store, state.tables[table], count);
+  }
+}
+
+// A dataset appends rows to an existing table. Keep earlier rows, including unversioned ones, untouched.
+function stampLastRows(store, rows, count) {
+  const paged = pagedRecordsOf(rows);
+  batchRecordEdits(rows, () => {
+    for (let index = rows.length - count; index < rows.length; index++) {
+      const row = paged ? paged.raw(index) : rows[index];
+      if (row && typeof row === 'object' && row.versionnumber == null)
+        rows[index] = { ...row, versionnumber: nextRowVersion(store) };
+    }
+  });
 }
 
 const DEFAULT_LIMIT = 10000;

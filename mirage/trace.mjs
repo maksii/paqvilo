@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
-import { idMatches, searchText, traceFailed } from './lib/trace-store.mjs';
+import { idMatches, searchText, traceFailed, traceValueMatches } from './lib/trace-store.mjs';
 import { printable, printableText } from '../lense/printable.mjs';
 import { checkTraceSyntax, createTraceFilters, invalid, UUID } from './trace-options.mjs';
 
@@ -157,13 +157,6 @@ function human(action, result, { utc = false } = {}) {
   return [`Cleared every trace; ${result.retained} retained.`];
 }
 
-function traceValueMatches(key, actual, values, trace, span, lower, equal) {
-  return (
-    values[key] === undefined ||
-    (trace ? actual.some((value) => lower(value) === values[key].toLowerCase()) : equal(key, span[key]))
-  );
-}
-
 function frameStatusMatches(filters, span, trace, lower) {
   if (filters.status === undefined) return true;
   if (trace && ['error', 'denied'].includes(filters.status.toLowerCase()))
@@ -194,7 +187,7 @@ function frameResultMatches(filters, span, trace, lower) {
         .split(',')
         .map((value) => value.trim())
         .includes(lower(trace ? trace.result : span.status))) &&
-    (filters.traceId === undefined || span.traceId === filters.traceId) &&
+    (filters.traceId === undefined || idMatches(span.traceId, lower(filters.traceId))) &&
     (filters.parentSpanId === undefined || span.parentSpanId === filters.parentSpanId) &&
     (filters.depth === undefined || span.depth === Number(filters.depth))
   );
@@ -218,6 +211,13 @@ function frameFilter(filters) {
   const f = Object.fromEntries(Object.entries(filters).map(([key, value]) => [key, String(value).trim()]));
   const equal = (key, actual) => f[key] === undefined || lower(actual) === f[key].toLowerCase();
   return ({ span, trace }) => {
+    const matchesValue = (key, values) => {
+      if (f[key] === undefined) return true;
+      const wanted = lower(f[key]);
+      return trace
+        ? values.some((value) => traceValueMatches(key, value, wanted))
+        : traceValueMatches(key, span[key], wanted);
+    };
     const start = Date.parse(span.startedAt);
     const search = f.search?.toLowerCase();
     const status = frameStatusMatches(f, span, trace, lower);
@@ -229,9 +229,9 @@ function frameFilter(filters) {
     const duration = trace ? trace.totalDurationMs : span.durationMs;
     return (
       status &&
-      traceValueMatches('kind', trace ? Object.keys(trace.kinds ?? {}) : [], f, trace, span, lower, equal) &&
-      traceValueMatches('module', trace?.modules ?? [], f, trace, span, lower, equal) &&
-      traceValueMatches('entity', trace?.entities ?? [], f, trace, span, lower, equal) &&
+      matchesValue('kind', Object.keys(trace?.kinds ?? {})) &&
+      matchesValue('module', trace?.modules ?? []) &&
+      matchesValue('entity', trace?.entities ?? []) &&
       equal('operation', span.operation) &&
       frameIdentityMatches(f, span, equal, actorKey) &&
       frameResultMatches(f, span, trace, lower) &&

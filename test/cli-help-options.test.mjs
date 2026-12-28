@@ -91,6 +91,21 @@ test('every command lists exactly the options its parser accepts and accepts eac
   assert.deepEqual(fs.readdirSync(cwd), [], 'help writes nothing');
 });
 
+test('Mirage describes --profile for the selected command and data action', async (t) => {
+  const { run } = await helpFixture(t);
+  for (const [command, description] of [
+    ['serve', 'Catalogue startup profile.'],
+    ['preflight', 'Catalogue startup profile.'],
+    ['data', 'Generation profile (generate defaults to deep, scaffold to smoke).'],
+    ['data generate', 'Generation profile (default deep).'],
+    ['data scaffold', 'Scaffold profile (smoke or dev, default smoke).'],
+  ]) {
+    const help = await run(['mirage', ...command.split(' '), '--help']);
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(/^ {2}--profile NAME {2}(.*)$/m.exec(help.stdout)?.[1], description, command);
+  }
+});
+
 test('bare paqvilo mirage prints what paqvilo mirage --help prints, with every lifecycle command', async (t) => {
   const { run } = await helpFixture(t);
   const [bare, flag, word] = await Promise.all([run(['mirage']), run(['mirage', '--help']), run(['mirage', 'help'])]);

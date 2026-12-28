@@ -125,6 +125,15 @@ The administration state counts the rows each table shows the session's visitor.
 the grants, the visitor or the loaded portal changes. A Custom Access grant can compare with the current time, so with
 one every state request counts again.
 
+## Filtering many rows
+
+The Dataverse Web API reuses each table’s relationship metadata when it checks an OData query and again when it
+evaluates the filter. A lookup such as `$filter=code eq 'A' or code eq 'B'` on a text column compares each visible
+value with a set of codes. The same text comparison applies to `Microsoft.Dynamics.CRM.In` and FetchXML `in`.
+These filters can still scan the whole table, even with `$top`. If large reads delay other requests, see
+[reads on more than one thread](dataverse-api.md#reads-on-more-than-one-thread) for the memory cost and limits
+of parallel reads.
+
 ## Model-driven catalogue
 
 The model-driven shell requests `/_apps/api/index` (apps, navigation, table identities), then
