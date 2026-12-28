@@ -18,6 +18,14 @@ import { npmCliPath } from '../scripts/npm-cli.mjs';
 import { packedPackage } from '../scripts/npm-pack.mjs';
 import { packageDependencyEvidence } from '../scripts/package-dependency-evidence.mjs';
 
+test('the linked example lock tracks both runtime and development dependencies of the root package', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const lock = new URL('../examples/company-operations/package-lock.json', import.meta.url);
+  const linked = JSON.parse(fs.readFileSync(lock, 'utf8')).packages['../..'];
+  assert.deepEqual(linked.dependencies, pkg.dependencies);
+  assert.deepEqual(linked.devDependencies, pkg.devDependencies);
+});
+
 test('release requires the lightweight Lense command-help dependency', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   assert.ok(REQUIRED_RELEASE_FILES.includes('lense/cli-help.mjs'));

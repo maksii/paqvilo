@@ -95,10 +95,14 @@ decides whether record edits stay in memory (`dry-run`) or are written to declar
 
 Mirage appends debugger metadata to exported scripts, stylesheets, inline scripts and model-driven client resources. Set
 `mirage.sourceMaps: false` on a catalogue site, or `sourceMaps: false` in a Mirage project, to serve the original bytes
-(applies on restart). The catalogue's top-level `sourceMaps` controls Lense overlays separately. Each listener accepts
-only its own `Host` and the registered identity-provider reply origin, so a proxy in front of Mirage is not supported.
+(applies on restart). The catalogue's top-level `sourceMaps` controls Lense overlays separately. Source maps stay on
+loopback even when a gateway serves the site.
 
 ## Boundaries
+
+To serve a site through a private gateway, [list its HTTPS origins](docs/runtime-identity.md#public-names-of-a-site)
+and preserve the original `Host` header. Verify that `/_sim/` returns 403 through the gateway. The local identity
+provider requires a browser on the machine running Mirage.
 
 Local data and configuration changes in `/_sim/` stay in Mirage. On a Power Pages runtime, **Live connection** can
 route page and data requests through a connected browser to a real portal. Use it only with permission for that

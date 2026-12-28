@@ -32,7 +32,9 @@ requirements weekly. Review the PCF and Solution MSBuild packages together when 
 - **Root lockfile.** npm 12 neither reads nor packs `npm-shrinkwrap.json`. The package ships `paqvilo-lock.json`, an
   exact copy of `package-lock.json` that the installed-package bootstrap uses to repair dependencies. The glob and minimatch
   overrides keep the coverage tooling on patched releases. After changing root dependencies, copy
-  `package-lock.json` to `paqvilo-lock.json`. The release check fails while they differ.
+  `package-lock.json` to `paqvilo-lock.json`. The release check fails while they differ. Refresh the linked copy of
+  the root package metadata with `npm install --prefix examples/company-operations --package-lock-only --ignore-scripts`.
+  Check both steps when reviewing Dependabot updates.
 - **Node.js.** `package.json` `engines` only tells npm where it may install the package. npm passes over a release whose
   range excludes the running Node and installs an older one without a warning, so the range stays broad and the
   `paqvilo` command checks `MINIMUM_NODE` when it starts (`bin/paqvilo.mjs` holds an equal copy).
