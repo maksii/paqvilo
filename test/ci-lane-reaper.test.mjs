@@ -290,35 +290,48 @@ test('an interrupted run ends its lanes, removes their records and releases its 
   const lock = path.join(directory, '.paqvilo', 'ci', 'workspace.lock');
   const ci = new URL('../scripts/ci.mjs', import.meta.url).href;
   const lease = new URL('../scripts/ci-workspace-lease.mjs', import.meta.url).href;
-  // The child stands in for a runner interrupted while its lane runs. It reports the lane PID on stdout (a synchronous
-  // write, so it survives the exit) and then raises SIGINT in-process.
+  // Wait for both workers to own a running lane before interrupting. Give the scheduler time to finish
+  // before releasing the lease, so a lane wrongly started on close cannot escape detection at process exit.
   const script = `
     import fs from 'node:fs';
     import path from 'node:path';
+    import { setTimeout as delay } from 'node:timers/promises';
     import { acquireCiWorkspaceLease } from ${JSON.stringify(lease)};
     import { endOnShutdown, runSteps } from ${JSON.stringify(ci)};
+    const directory = ${JSON.stringify(directory)};
     const runs = ${JSON.stringify(runs)};
     const record = path.join(runs, 'lanes.json');
     const environment = {};
-    const release = await acquireCiWorkspaceLease(${JSON.stringify(directory)}, environment);
-    endOnShutdown(release);
-    runSteps([{ label: 'interrupted', commands: [['-e', 'setInterval(() => {}, 1000)']] }], 1, {
-      cwd: ${JSON.stringify(directory)},
+    const release = await acquireCiWorkspaceLease(directory, environment);
+    // On POSIX a graceful stop can return zero. Even then the next command in that lane must not run.
+    const active = ['-e', [
+      'process.on("SIGTERM", () => process.exit(0));',
+      'require("node:fs").writeFileSync(process.pid + ".ready", "");',
+      'setInterval(() => {}, 1000);',
+    ].join(' ')];
+    const queued = ['-e', 'require("node:fs").writeFileSync("unexpected", "")'];
+    const steps = [
+      { label: 'first', commands: [active, queued] },
+      { label: 'second', commands: [active, queued] },
+      { label: 'queued', commands: [queued] },
+      { label: 'exclusive', commands: [queued], exclusive: true },
+    ];
+    endOnShutdown(async () => {
+      fs.writeSync(1, 'outcome ' + await running + '\\n');
+      await release();
+    });
+    const running = runSteps(steps, 2, {
+      cwd: directory,
       logs: path.join(runs, 'logs'),
       environment,
-    }).catch(() => {});
-    await new Promise((resolve) => {
-      const watcher = fs.watch(runs, () => {
-        if (!fs.existsSync(record)) return;
-        watcher.close();
-        resolve();
-      });
-      if (fs.existsSync(record)) {
-        watcher.close();
-        resolve();
-      }
-    });
-    fs.writeSync(1, 'lane-pid ' + JSON.parse(fs.readFileSync(record, 'utf8'))[0].pid + '\\n');
+    }).then(() => 'completed', (error) => error.message);
+    let lanes;
+    for (;;) {
+      lanes = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
+      if (lanes.length === 2 && lanes.every(({ pid }) => fs.existsSync(path.join(directory, pid + '.ready')))) break;
+      await delay(20);
+    }
+    for (const lane of lanes) fs.writeSync(1, 'lane-pid ' + lane.pid + '\\n');
     process.emit('SIGINT');
   `;
   const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
@@ -330,11 +343,20 @@ test('an interrupted run ends its lanes, removes their records and releases its 
   let errors = '';
   child.stderr.on('data', (chunk) => (errors += chunk));
   const [code] = await once(child, 'close');
-  // The runner's own [ci] lines share stdout with the PID line, so the PID is matched rather than read whole.
-  const lanePid = Number(output.match(/^lane-pid (\d+)$/m)?.[1]);
-  assert.ok(Number.isInteger(lanePid) && lanePid > 0, `the child reported its lane PID ${errors}`);
+  const lanePids = Array.from(output.matchAll(/^lane-pid (\d+)$/gm), (match) => Number(match[1]));
+  assert.equal(new Set(lanePids).size, 2, `the child reported both lane PIDs ${errors}`);
   assert.equal(code, 130, 'the run exits with the SIGINT code');
-  assert.equal(isAlive(lanePid), false, 'its lane tree has ended');
+  for (const pid of lanePids) {
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    assert.equal(isAlive(pid), false, 'its lane tree has ended');
+  }
+  assert.match(output, /^outcome Validation interrupted\.$/m);
+  assert.equal(fs.existsSync(path.join(directory, 'unexpected')), false, 'no further command runs');
+  assert.deepEqual(
+    fs.readdirSync(path.join(runs, 'logs')).sort((a, b) => a.localeCompare(b)),
+    ['first.log', 'second.log'],
+    'no queued work starts',
+  );
   assert.equal(fs.existsSync(path.join(runs, 'lanes.json')), false, 'its lane record is removed');
   assert.equal(fs.existsSync(lock), false, 'its workspace lease is released');
 });

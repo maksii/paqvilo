@@ -954,6 +954,7 @@ export async function runSteps(
   const failed = [],
     timings = [];
   await runStepBatches(steps, jobs, async (step) => {
+    if (shutdown) throw new Error('Validation interrupted.');
     const start = performance.now();
     const log = path.join(logs, step.label.replace(/[^\w.-]+/g, '-') + '.log');
     const { output, logError } = openStepLog(parallel, log);
@@ -963,6 +964,7 @@ export async function runSteps(
       env: { PAQ_TEST_PROCESS_SLOTS: String(budget), ...step.env },
     };
     const code = await executeStepCommands(boundedStep, output, cwd, logError, run, removeDirectory, laneIdentity);
+    if (shutdown) throw new Error('Validation interrupted.');
     reportStepResult(step, code, start, log, parallel, failed, timings);
   });
   if (parallel) console.log(`[ci] step times: ${timings.map(([label, time]) => label + ' ' + time).join(', ')}`);
@@ -1010,6 +1012,7 @@ async function executeStepCommands(step, output, cwd, logError, run, removeDirec
   const lane = { file: path.join(run, LANE_RECORD), label: step.label, identity: laneIdentity };
   try {
     for (const command of step.commands) {
+      if (shutdown) break;
       // A command is node arguments, or { args, env, cwd, coverage } for one lane's browser channel, package
       // directory or coverage mode.
       const { args, env = {}, cwd: directory = cwd } = Array.isArray(command) ? { args: command } : command;
@@ -1081,6 +1084,8 @@ const LANE_RECORD = 'lanes.json';
 const SHUTDOWN_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 // The lane processes this process started and has not seen close, by PID.
 const liveLanes = new Map();
+// Closing a lane frees a worker. Once shutdown takes its snapshot no worker may start more work.
+let shutdown;
 
 /** The root processes of one run folder's lanes with their start identities, until each lane closes. A record file
  * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. */
@@ -1299,11 +1304,9 @@ async function endLiveLanes() {
  * workspace lease) and exits with that signal's code. The first signal starts the stop; guardShutdownSignals absorbs
  * the signals that follow it. */
 export function endOnShutdown(release) {
-  let stopping = false;
   const onSignal = (signal) => {
-    if (stopping) return;
-    stopping = true;
-    guardShutdownSignals(async () => {
+    if (shutdown) return;
+    shutdown = guardShutdownSignals(async () => {
       await endLiveLanes();
       await release();
     })
@@ -1944,6 +1947,8 @@ async function main() {
   } catch (error) {
     failure = error;
   }
+  // An interrupted scheduler can return while other lane trees are still closing. Only shutdown releases the lease then.
+  if (shutdown) return shutdown;
   stopShutdown();
   try {
     await endLease();
