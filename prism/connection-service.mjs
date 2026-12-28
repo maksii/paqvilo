@@ -511,7 +511,7 @@ export function connectionService({
           binding === original.refract?.connectionId
             ? client.connections.update(binding, refractProfile(original, { brokerOrigin }))
             : client.connections.remove(binding);
-        await undo.catch((failure) => log(`Could not restore the Refract profile: ${failure.message}`));
+        await undo.catch((error_) => log(`Could not restore the Refract profile: ${error_.message}`));
       }
       throw error;
     }
