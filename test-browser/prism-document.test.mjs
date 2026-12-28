@@ -43,7 +43,12 @@ test('Prism allows scripts only in the isolated original document and keeps the 
   });
   owner.add(prism.close);
   const page = await browser.newPage();
-  await page.goto(prism.url);
+  await checkDocument(page, prism.url);
+  await checkDocument(page, prism.url.replace('127.0.0.1', 'localhost'));
+});
+
+async function checkDocument(page, url) {
+  await page.goto(url);
   await page.locator('#content .prism-page').waitFor();
   const response = page.waitForResponse((response) =>
     new URL(response.url()).pathname.startsWith('/api/prism/scripted-document/'),
@@ -74,4 +79,4 @@ test('Prism allows scripts only in the isolated original document and keeps the 
     }),
     undefined,
   );
-});
+}

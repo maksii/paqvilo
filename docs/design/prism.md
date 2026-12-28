@@ -106,7 +106,12 @@ A Prism connection is one record, stored without secrets in `.paqvilo/prism/conn
   "environment": "local",
   "url": "http://127.0.0.1:53124",
   "auth": { "type": "mirage-application", "tenantId": "…", "clientId": "…" },
-  "mirage": { "simOrigin": "http://127.0.0.1:53000", "site": "portal" },
+  "mirage": {
+    "adminUrl": "http://127.0.0.1:53000",
+    "site": "portal",
+    "stateFile": "/project/.paqvilo/mirage/portal.json",
+    "projectFolder": "/project"
+  },
   "refract": { "connectionId": "46d0…" }
 }
 ```
@@ -141,8 +146,8 @@ upstream secret.
 
 `connection-service.mjs` owns the connection lifecycle. Every five seconds it reads Mirage's discovery files in the
 watched folders (the working folder, each `--mirage-dir`, the project folder of every connected runtime and folders
-added in the UI, kept in `.paqvilo/prism/watch.json`). It reads the state file identity, site and Dataverse
-configuration through `GET /_sim/api/status`. Prism follows a runtime across port changes only when its identity
+added in the UI, kept in `.paqvilo/prism/watch.json`). It reads the site from discovery and confirms the state file
+identity and Dataverse configuration through `GET /_sim/api/status`. Prism follows a runtime across port changes only when its identity
 matches. It does not attach to a different runtime reusing an old administration address.
 
 For a local authority, Prism registers a `Paqvilo Prism` application through `POST /_sim/api/dataverse/applications`.

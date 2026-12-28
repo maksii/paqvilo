@@ -40,7 +40,7 @@ const CSP = [
   "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "connect-src 'self'",
-  'frame-src http://127.0.0.1:* data: blob:',
+  "frame-src 'self' http://127.0.0.1:* data: blob:",
   "base-uri 'none'",
   "form-action 'self'",
   "frame-ancestors 'none'",
@@ -301,7 +301,7 @@ export async function startPrism({
   const apiRoutes = {
     'POST /api/prism/scripted-document': {
       verify: true,
-      run: async (req) => [201, documents.create(origin, (await jsonBody(req)).html)],
+      run: async (req, own) => [201, documents.create(own, (await jsonBody(req)).html)],
     },
     'GET /api/prism/connections': { run: async () => [200, (await store.list()).map(connections.view)] },
     'POST /api/prism/connections': {
@@ -435,7 +435,7 @@ export async function startPrism({
     const route = apiRoutes[`${req.method} ${pathname}`];
     if (route) {
       if (route.verify) verified(req, own);
-      const [status, body] = await route.run(req, res);
+      const [status, body] = await route.run(req, own);
       return respond(res, status, body);
     }
     const connection = CONNECTION_PATH.exec(pathname);

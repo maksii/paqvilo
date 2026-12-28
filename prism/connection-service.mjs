@@ -4,6 +4,7 @@ import { refractProfile } from './connections.mjs';
 import {
   issueMirageSecret,
   listMirageTargets,
+  matchesMirageAuthority,
   mirageDataverse,
   registerMirageApplication,
   revokeMirageSecret,
@@ -16,17 +17,9 @@ const BROKERED = new Set(['mirage-application', 'client-secret']);
 const POLL_MS = 5_000;
 const CHECK_TIMEOUT_MS = 20_000;
 
-function sharedRegistration(dataverse, auth) {
-  return (
-    auth?.type === 'client-secret' &&
-    auth.tenantId === dataverse.tenantId &&
-    dataverse.trustedAuthority?.some((origin) => auth.authority === `${origin}/${dataverse.tenantId}`)
-  );
-}
-
 function sharedRegistrationRequired() {
   return prismError(
-    'This Mirage organization uses another runtime for sign-in. Refresh the list and connect with an app registered in both runtimes.',
+    'The sign-in authority does not match this Mirage organization. Check the linked app registration or reconnect to the standalone runtime.',
     'mirage_shared_registration_required',
     409,
   );
@@ -185,16 +178,7 @@ export function connectionService({
         if (error.code !== 'connection_not_found') throw error;
       }
     }
-    const created = await client.connections.create(profile, { signal });
-    if (id && replace) {
-      try {
-        await removeProfile(id);
-      } catch (error) {
-        await client.connections.remove(created.id).catch(() => {});
-        throw error;
-      }
-    }
-    return created.id;
+    return (await client.connections.create(profile, { signal })).id;
   }
 
   async function sync(connection) {
@@ -233,15 +217,21 @@ export function connectionService({
     await revokeMirageSecret(adminUrl ?? held.adminUrl, held.appId, held.secretId, { stateFile: held.stateFile });
   }
 
-  // Follows a Mirage connection to where its runtime runs now and holds a secret for this run.
-  async function attach(connection, { reconnect = false } = {}) {
-    if (connection.kind !== 'mirage' || !connection.mirage?.adminUrl) return connection;
+  // Use discovery only to locate the listener. It may have changed state or sign-in authority since the last poll.
+  async function currentRuntime(connection) {
     const target = targetFor(connection);
     const adminUrl = target?.adminUrl ?? connection.mirage.adminUrl;
     const { stateFile } = connection.mirage;
     const dataverse = target
       ? await mirageDataverse(adminUrl, { stateFile }).catch(() => null)
       : await probe(connection);
+    return { adminUrl, dataverse };
+  }
+
+  // Follows a Mirage connection to where its runtime runs now and holds a secret for this run.
+  async function attach(connection, { reconnect = false } = {}) {
+    if (connection.kind !== 'mirage' || !connection.mirage?.adminUrl) return connection;
+    const { adminUrl, dataverse } = await currentRuntime(connection);
     if (!dataverse) {
       setHealth(connection.id, {
         state: 'offline',
@@ -249,7 +239,7 @@ export function connectionService({
       });
       return connection;
     }
-    if (dataverse.trustedAuthority && !sharedRegistration(dataverse, connection.auth)) {
+    if (!matchesMirageAuthority(dataverse, connection.auth)) {
       const error = sharedRegistrationRequired();
       setHealth(connection.id, { state: 'error', code: error.code, message: error.message });
       throw error;
@@ -442,7 +432,7 @@ export function connectionService({
       },
     };
     if (dataverse.trustedAuthority || auth) {
-      if (!sharedRegistration(dataverse, auth)) throw sharedRegistrationRequired();
+      if (!dataverse.trustedAuthority || !matchesMirageAuthority(dataverse, auth)) throw sharedRegistrationRequired();
       return create({ ...definition, auth });
     }
     const registered = await registerMirageApplication(adminUrl, { stateFile });
@@ -479,28 +469,70 @@ export function connectionService({
     }
   }
 
+  async function validateMirageEdit(changed, previous) {
+    if (!changed.mirage?.adminUrl) return;
+    const { dataverse } = await currentRuntime(changed);
+    if (!dataverse) {
+      if (changed.auth.authority || previous.auth.authority)
+        throw prismError(
+          'Start the linked Mirage runtime to verify its sign-in authority.',
+          'mirage_state_changed',
+          409,
+        );
+      return;
+    }
+    if (!matchesMirageAuthority(dataverse, changed.auth)) throw sharedRegistrationRequired();
+  }
+
+  async function saveEdit(id, patch) {
+    let original, binding;
+    const bind = async (changed, previous) => {
+      await validateMirageEdit(changed, previous);
+      original = previous;
+      const replace =
+        changed.url !== previous.url ||
+        changed.environment !== previous.environment ||
+        JSON.stringify(changed.auth) !== JSON.stringify(previous.auth) ||
+        JSON.stringify(changed.mirage) !== JSON.stringify(previous.mirage);
+      binding = await syncProfile(changed, replace);
+      return binding;
+    };
+    const publish = async () => {
+      const old = original.refract?.connectionId;
+      if (old && old !== binding) await removeProfile(old);
+    };
+    try {
+      const updated = await store.update(id, patch, bind, publish);
+      return { updated, replaced: binding !== original.refract?.connectionId };
+    } catch (error) {
+      if (binding) {
+        // A failed local write may have staged a replacement or renamed the original in place.
+        const undo =
+          binding === original.refract?.connectionId
+            ? client.connections.update(binding, refractProfile(original, { brokerOrigin }))
+            : client.connections.remove(binding);
+        await undo.catch((failure) => log(`Could not restore the Refract profile: ${failure.message}`));
+      }
+      throw error;
+    }
+  }
+
   /** Changes a connection; Refract refusing the change puts the previous definition back. */
   function update(id, patch) {
     return locked(id, async () => {
       // Never let an old tool, or a stale picker, follow a profile into a different environment or identity.
       // Publish the edited definition and its new binding in the same store write, after Refract accepts the change.
-      let replace = false;
-      const updated = await store.update(id, patch, async (changed, previous) => {
-        const runtime = changed.mirage?.adminUrl && targetFor(changed)?.dataverse;
-        if (runtime?.trustedAuthority && !sharedRegistration(runtime, changed.auth)) throw sharedRegistrationRequired();
-        replace =
-          changed.url !== previous.url ||
-          changed.environment !== previous.environment ||
-          JSON.stringify(changed.auth) !== JSON.stringify(previous.auth) ||
-          JSON.stringify(changed.mirage) !== JSON.stringify(previous.mirage);
-        const binding = await syncProfile(changed, replace);
-        if (binding !== previous.refract?.connectionId) replace = true;
-        return binding;
-      });
-      if (!replace) return updated;
+      const { updated, replaced } = await saveEdit(id, patch);
+      if (!replaced) return updated;
       health.delete(id);
       await retire(id);
-      if (updated.mirage?.adminUrl) return prepareNow(updated);
+      if (updated.mirage?.adminUrl) {
+        // The edit has committed. A subsequent restart or issuer change affects readiness, not whether it was saved.
+        return prepareNow(updated).catch((error) => {
+          setHealth(id, { state: 'error', ...explainFailure(error, updated) });
+          return store.get(id);
+        });
+      }
       if (INTERACTIVE.has(updated.auth.type))
         setHealth(id, { state: 'signin', message: 'Sign in to use this connection.' });
       else await checkNow(updated);
@@ -513,9 +545,9 @@ export function connectionService({
   }
 
   async function removeNow(id) {
-    const current = await store.get(id);
-    if (current.refract?.connectionId) await removeProfile(current.refract.connectionId);
-    const removed = await store.remove(id);
+    const removed = await store.remove(id, async (current) => {
+      if (current.refract?.connectionId) await removeProfile(current.refract.connectionId);
+    });
     await retire(id);
     health.delete(id);
     return removed;

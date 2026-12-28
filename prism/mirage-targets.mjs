@@ -85,6 +85,16 @@ export async function mirageDataverse(adminUrl, { signal, stateFile } = {}) {
   };
 }
 
+/** A linked runtime must still trust the saved issuer. Removing the link also revokes that authority. */
+export function matchesMirageAuthority(dataverse, auth) {
+  if (!dataverse.trustedAuthority) return !auth?.authority;
+  return (
+    auth?.type === 'client-secret' &&
+    auth.tenantId === dataverse.tenantId &&
+    dataverse.trustedAuthority.some((origin) => auth.authority === `${origin}/${dataverse.tenantId}`)
+  );
+}
+
 /**
  * Running Mirage runtimes discovered from `.paqvilo/simulator` under each folder in `directories`, each with the
  * Dataverse API it serves (null when the runtime has none).

@@ -85,6 +85,7 @@ export async function pptbHost({
   const themeListeners = new Set();
   const checkListeners = new Set();
   const additionalBindings = new Map();
+  let bindingLost = false;
   let suspended = '';
   function suspend(message) {
     suspended = message;
@@ -94,6 +95,7 @@ export async function pptbHost({
   // connection is announced.
   let lookup = 0;
   async function refresh(initial = false) {
+    if (bindingLost) return;
     const sequence = ++lookup;
     suspend('Checking the selected connection…');
     let next;
@@ -190,13 +192,36 @@ export async function pptbHost({
     return connection;
   }
 
+  async function rebind(params) {
+    try {
+      return await worker.request('refract/sessions/rebind', params);
+    } catch (error) {
+      const code = error?.data?.code;
+      if (
+        [
+          'connection_not_found',
+          'plugin_connection_rejected',
+          'additional_connection_required',
+          'oauth_browser_sign_in_required',
+        ].includes(code)
+      )
+        throw error;
+      // Refract can switch organizations before saving its selection or returning the reply.
+      // Another PPTB selection event cannot establish which binding the worker kept.
+      bindingLost = true;
+      lookup++;
+      suspend('The connection switch could not be verified. Close and reopen this tool in PPTB.');
+      throw new HostError(suspended, { code: 'session_binding_changed', status: 409 });
+    }
+  }
+
   async function dispatch(method, params, picked) {
     const selecting = method === 'refract/sessions/open' || method === 'refract/sessions/rebind';
     if (suspended && (selecting || SESSION_ACTIONS.has(method))) throw changed(suspended);
     const sequence = lookup;
     const binding = selecting && (await prepareConnection(params, picked, sequence));
     if (selecting && sequence !== lookup) throw changed();
-    const result = await worker.request(method, params);
+    const result = method === 'refract/sessions/rebind' ? await rebind(params) : await worker.request(method, params);
     if (binding && params.additional) {
       additionalBindings.set(params.connectionId, binding);
       if (sequence !== lookup) await refresh();
@@ -231,6 +256,7 @@ export async function pptbHost({
     kit,
     connections: {
       active: () => active,
+      primaryRequestHint: 'Change the primary connection in PPTB.',
       suspended: () => suspended,
       onCheck: (listener) => {
         checkListeners.add(listener);

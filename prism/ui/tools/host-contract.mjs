@@ -10,6 +10,7 @@
 //                                                 the Refract renderer kit served with the selected Refract build.
 // host.kit.scriptedDocumentUrl(html)              Optional: stages an isolated document and returns its one-use URL.
 // host.connections.active()                       The tool connection (connection-shape.mjs toolConnection) or null.
+// host.connections.primaryRequestHint             Optional guidance when only the host can select a new primary.
 // host.connections.list()                         Resolves to every connection this host offers, as tool connections.
 // host.connections.onChange(listener)             Called with the new active connection; returns an unsubscribe.
 // host.ui.notify({ title, body, type })           A transient message.

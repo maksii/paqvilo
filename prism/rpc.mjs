@@ -121,12 +121,13 @@ async function legacyTarget(client, args) {
   return { packageId, version, sha256, connectionId };
 }
 
-async function forceClose(client, id) {
+async function forceClose(client, id, revisions) {
   try {
     await client.sessions.close(id);
   } catch (error) {
     if (error.code !== 'session_not_found') throw error;
   }
+  revisions.delete(id.toLowerCase());
 }
 
 const sessionId = (params) => guid(params.sessionId, 'sessionId');
@@ -142,6 +143,7 @@ export function refractMethods({ client, approvals }) {
   // An open may be blocked on a dialog before the session becomes visible. Track it from the approval check
   // onwards so revoking this identity also cancels that work. Refract pins the selected package before activation.
   const openings = new Set();
+  const revisions = new Map();
   async function approvedSession(identity, open) {
     const key = identityKey(identity);
     const controller = new AbortController();
@@ -170,7 +172,7 @@ export function refractMethods({ client, approvals }) {
         )
           throw revoked();
       } catch (error) {
-        await forceClose(client, session.id);
+        await forceClose(client, session.id, revisions);
         throw error;
       }
       return snapshot;
@@ -244,7 +246,7 @@ export function refractMethods({ client, approvals }) {
       const closing = (await client.sessions.list()).filter(
         (item) => identityKey(sessionIdentity(item)) === identityKey(identity) && item.status !== 'stopped',
       );
-      await Promise.all(closing.map((item) => forceClose(client, item.id)));
+      await Promise.all(closing.map((item) => forceClose(client, item.id, revisions)));
       return { revoked: true, closed: closing.map((item) => item.id) };
     },
     'refract/connections/list': async () =>
@@ -373,13 +375,12 @@ export function refractMethods({ client, approvals }) {
     },
   };
 
-  return guardSessionBindings(methods);
+  return guardSessionBindings(methods, revisions);
 }
 
 // Two browser pages can restore the same worker. Keep the revision each page actually saw,
 // and exclude rebinding while a user action on the previous connection is still in flight.
-function guardSessionBindings(methods) {
-  const revisions = new Map();
+function guardSessionBindings(methods, revisions) {
   const switching = new Map();
   const active = new Map();
   const mutations = new Set(['load', 'event', 'message', 'duplicate', 'requestClose', 'clipboardWrite', 'answer']);
@@ -387,21 +388,25 @@ function guardSessionBindings(methods) {
   async function rebind(id, revision, run, params) {
     if (active.has(id)) throw busy();
     switching.set(id, params.viewerId);
+    // Reserve revision zero too. Closing a worker during the switch removes this
+    // entry, so its late response cannot recreate a binding for a dead worker.
+    revisions.set(id, revision);
     try {
       const result = await run(params);
-      revisions.set(id, revision + 1);
+      if (revisions.has(id)) revisions.set(id, revision + 1);
       return { ...result, session: { ...result.session, bindingRevision: revision + 1 } };
     } catch (error) {
       // Refract can switch the worker before saving the selection or sending its response.
       // Do not assume that a failed response means the previous binding is still active.
       if (['invalid_params', 'session_not_found', 'connection_not_found'].includes(error.code)) throw error;
-      revisions.set(id, revision + 1);
+      if (revisions.has(id)) revisions.set(id, revision + 1);
       throw prismError(
         `${error.message} Reload Prism to verify this tool's connection.`,
         'session_binding_changed',
         409,
       );
     } finally {
+      if (revisions.get(id) === 0) revisions.delete(id);
       switching.delete(id);
     }
   }
@@ -444,9 +449,12 @@ function guardSessionBindings(methods) {
           'session_binding_changed',
           409,
         );
+      // Reloading loses the page that initiated the switch. A current viewer can still
+      // force-close the blocked worker, but cannot approve a dialog for another viewer.
       if (
+        operation !== 'close' &&
         switching.has(id) &&
-        (switching.get(id) !== params.viewerId || !['dialog', 'answer', 'close'].includes(operation))
+        (switching.get(id) !== params.viewerId || !['dialog', 'answer'].includes(operation))
       )
         throw busy();
       if (operation === 'rebind') return rebind(id, revision, run, params);

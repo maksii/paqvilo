@@ -270,7 +270,9 @@ export class ConnectionStore {
   }
 
   async list() {
+    if (this.beforePublish) return structuredClone(this.beforePublish);
     const document = await readJson(this.file, { schemaVersion: 1, connections: [] });
+    if (this.beforePublish) return structuredClone(this.beforePublish);
     if (document?.schemaVersion !== 1 || !Array.isArray(document.connections))
       throw prismError(`${this.file} is not a Prism connection list.`, 'prism_state_invalid', 500);
     return document.connections;
@@ -282,11 +284,24 @@ export class ConnectionStore {
     return connection;
   }
 
-  change(operation) {
+  change(operation, publish) {
     const next = Promise.resolve(this.queue).then(async () => {
       const connections = await this.list();
+      const previous = publish && structuredClone(connections);
       const result = await operation(connections);
-      await writeJson(this.file, { schemaVersion: 1, connections });
+      // Retire the old profile only after a successful disk write. Readers, including the token broker,
+      // keep seeing the previous definition until Refract accepts the retirement.
+      this.beforePublish = previous;
+      try {
+        await writeJson(this.file, { schemaVersion: 1, connections });
+        if (publish)
+          await publish(result).catch(async (error) => {
+            await writeJson(this.file, { schemaVersion: 1, connections: previous });
+            throw error;
+          });
+      } finally {
+        this.beforePublish = null;
+      }
       return result;
     });
     this.queue = next.catch(() => {});
@@ -303,7 +318,7 @@ export class ConnectionStore {
     });
   }
 
-  update(id, patch, bind) {
+  update(id, patch, bind, publish) {
     return this.change(async (connections) => {
       const index = connections.findIndex((item) => item.id === id);
       if (index === -1) throw prismError('Connection was not found.', 'connection_not_found', 404);
@@ -313,7 +328,7 @@ export class ConnectionStore {
       if (bind) connection.refract.connectionId = await bind(connection, connections[index]);
       connections[index] = connection;
       return connection;
-    });
+    }, publish);
   }
 
   /** Puts a stored connection back exactly as it was, after a change Refract refused. */
@@ -341,11 +356,11 @@ export class ConnectionStore {
     });
   }
 
-  remove(id) {
+  remove(id, publish) {
     return this.change((connections) => {
       const index = connections.findIndex((item) => item.id === id);
       if (index === -1) throw prismError('Connection was not found.', 'connection_not_found', 404);
       return connections.splice(index, 1)[0];
-    });
+    }, publish);
   }
 }

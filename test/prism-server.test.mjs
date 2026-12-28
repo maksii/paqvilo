@@ -443,6 +443,29 @@ test('the token broker turns the per-run key into an upstream token without expo
   assert.equal((await token({ client_secret: 'x', grant_type: 'password' })).status, 400);
 });
 
+test('a running worker cannot refresh through a former linked issuer before Prism polls', async (t) => {
+  const { call, upstream, refract, paths } = await prism(t);
+  const stateFile = path.join(paths.root, 'linked-state.json');
+  const dataverse = {
+    enabled: true,
+    tenantId: TENANT,
+    origin: 'http://127.0.0.1:41234',
+    trustedAuthority: [upstream.origin],
+  };
+  const admin = await listen(async (req, res) => send(res, 200, { dataverse, stateFile }));
+  t.after(admin.close);
+  const definition = clientSecretConnection(dataverse.origin);
+  definition.auth.authority = upstream.origin + '/' + TENANT;
+  definition.mirage = { adminUrl: admin.origin + '/_sim/', stateFile };
+  const connection = await (await call('/api/prism/connections', { body: definition })).json();
+  assert.equal(connection.health.state, 'ready');
+  const before = upstream.requests.length;
+  delete dataverse.trustedAuthority;
+  const endpoint = refract().origin + '/api/v1/connections/' + connection.refract.connectionId + '/test';
+  assert.equal((await fetch(endpoint, { method: 'POST' })).status, 401);
+  assert.equal(upstream.requests.length, before);
+});
+
 test('the broker never invents a token type or a lifetime for an invalid authority reply', async (t) => {
   const { call, upstream } = await prism(t);
   const connection = await (
@@ -562,6 +585,43 @@ test('revoking approval reports a failed close and still removes consent', async
   assert.equal(revoked.status, 500);
   assert.equal(revoked.body.code, 'close_failed');
   assert.equal((await rpc('refract/sessions/open', IDENTITY)).status, 409);
+});
+
+test('revocation retires only closed workers’ binding revisions, including a late rebind response', async () => {
+  const [closed, pending, retained] = Array.from({ length: 3 }, () => crypto.randomUUID());
+  const running = new Set([closed, pending, retained]);
+  const gate = Promise.withResolvers();
+  const methods = refractMethods({
+    approvals: { revoke: async () => {} },
+    client: {
+      sessions: {
+        list: async () => [...running].map((id) => ({ ...IDENTITY, id, packageSha256: SHA, status: 'running' })),
+        rebind: async (id) => (id === pending ? gate.promise : { session: { id } }),
+        close: async (id) => {
+          if (id === retained) throw new Error('Could not close worker.');
+          running.delete(id);
+          return { closed: true };
+        },
+        state: async (id) => {
+          if (!running.has(id)) throw Object.assign(new Error('Closed.'), { code: 'session_not_found' });
+          return {};
+        },
+      },
+    },
+  });
+  const rebind = (sessionId) => methods['refract/sessions/rebind']({ sessionId, connectionId: crypto.randomUUID() });
+  await rebind(closed);
+  await rebind(retained);
+  const late = rebind(pending);
+  try {
+    await assert.rejects(methods['refract/plugins/revoke'](IDENTITY), /Could not close worker/);
+  } finally {
+    gate.resolve({ session: { id: pending } });
+    await late;
+  }
+  for (const sessionId of [closed, pending])
+    await assert.rejects(methods['refract/sessions/state']({ sessionId }), { code: 'session_not_found' });
+  await assert.rejects(methods['refract/sessions/state']({ sessionId: retained }), { code: 'session_binding_changed' });
 });
 
 test('a session is closed if the approval record becomes unreadable during startup', async (t) => {
@@ -696,6 +756,35 @@ test('a second workbench page cannot act on a session another page is rebinding 
   await event(first);
   await event(await attachPage());
   assert.deepEqual(actions, [original, target, target]);
+});
+
+test('a reloaded page can force close a worker blocked on a rebind dialog but cannot answer it', async () => {
+  const sessionId = crypto.randomUUID();
+  const resume = Promise.withResolvers();
+  const methods = refractMethods({
+    client: {
+      sessions: {
+        rebind: async () => resume.promise,
+        answer: async () => true,
+        close: async () => ({ closed: true }),
+      },
+    },
+  });
+  const pending = methods['refract/sessions/rebind']({
+    sessionId,
+    viewerId: 'before',
+    connectionId: crypto.randomUUID(),
+  });
+  const page = { sessionId, viewerId: 'after' };
+  try {
+    await assert.rejects(methods['refract/sessions/answer']({ ...page, dialogId: crypto.randomUUID() }), {
+      code: 'session_busy',
+    });
+    assert.deepEqual(await methods['refract/sessions/close'](page), { closed: true });
+  } finally {
+    resume.reject(Object.assign(new Error('Closed'), { code: 'session_not_found' }));
+    await assert.rejects(pending, { code: 'session_not_found' });
+  }
 });
 
 test('a failed response after rebinding invalidates older views and exports survive the next close', async () => {

@@ -448,6 +448,85 @@ test('a linked Mirage uses a shared registration at its current authority and is
   assert.ok(calls.every((call) => call.startsWith('GET')));
 });
 
+async function linkedFixture(t) {
+  const fixture = await discoveryFixture(t);
+  const issuer = 'http://127.0.0.1:41234';
+  fixture.status.trustedAuthority = [issuer];
+  const auth = {
+    type: 'client-secret',
+    clientId: '00000000-0000-4000-8000-000000000001',
+    tenantId: TENANT,
+    secretEnvironmentVariable: 'PRISM_TEST_SHARED_APP',
+    authority: issuer + '/' + TENANT,
+  };
+  const current = await fixture.service.connectMirage({ adminUrl: fixture.adminUrl, auth });
+  return { ...fixture, current, edit: { auth: { ...auth, secretEnvironmentVariable: 'PRISM_TEST_OTHER_APP' } } };
+}
+
+test('a linked edit before the next poll checks the current issuer before retiring any profile', async (t) => {
+  const { service, status, client, current, edit, store } = await linkedFixture(t);
+  status.trustedAuthority = ['http://127.0.0.1:41235'];
+  await assert.rejects(service.update(current.id, edit), { code: 'mirage_shared_registration_required' });
+  assert.deepEqual(await store.get(current.id), current);
+  assert.deepEqual([...client.profiles.keys()], [current.refract.connectionId]);
+  status.trustedAuthority = ['http://127.0.0.1:41234'];
+  status.stateFile += '.other';
+  await assert.rejects(service.update(current.id, edit));
+  assert.deepEqual(await store.get(current.id), current);
+  assert.deepEqual([...client.profiles.keys()], [current.refract.connectionId]);
+});
+
+test('a standalone runtime no longer accepts a previously linked issuer', async (t) => {
+  const { service, status, client, current, edit, store } = await linkedFixture(t);
+  delete status.trustedAuthority;
+  await assert.rejects(service.reconnect(current.id), { code: 'mirage_shared_registration_required' });
+  assert.equal(service.view(current).health.code, 'mirage_shared_registration_required');
+  await assert.rejects(service.update(current.id, edit), { code: 'mirage_shared_registration_required' });
+  assert.deepEqual(await store.get(current.id), current);
+  assert.deepEqual([...client.profiles.keys()], [current.refract.connectionId]);
+});
+
+test('a runtime change during an accepted edit reports the saved connection and its failed health check', async (t) => {
+  const { service, status, client, current, edit, store } = await linkedFixture(t);
+  const create = client.connections.create;
+  client.connections.create = (profile) => {
+    status.trustedAuthority = ['http://127.0.0.1:41235'];
+    return create(profile);
+  };
+  const saved = await service.update(current.id, edit);
+  assert.deepEqual(await store.get(saved.id), saved);
+  assert.notEqual(saved.refract.connectionId, current.refract.connectionId);
+  assert.equal(service.view(saved).health.code, 'mirage_shared_registration_required');
+});
+
+test('a failed connection file write discards the replacement and preserves the previous Refract profile', async (t) => {
+  const { service, client, store } = await discoveryFixture(t);
+  const current = await service.create({
+    name: 'Organization',
+    url: 'https://one.example',
+    auth: { type: 'device-code' },
+  });
+  const original = [...client.profiles];
+  const write = fs.writeFile;
+  const failure = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+    if (String(file).startsWith(store.file + '.'))
+      throw Object.assign(new Error('Cannot save connections'), { code: 'ENOSPC' });
+    return write(file, ...args);
+  });
+  for (const patch of [{ environment: 'prod' }, { name: 'Renamed' }]) {
+    await assert.rejects(service.update(current.id, patch), { code: 'ENOSPC' });
+    assert.deepEqual(await store.get(current.id), current);
+    assert.deepEqual([...client.profiles], original);
+  }
+  await assert.rejects(service.remove(current.id), { code: 'ENOSPC' });
+  assert.deepEqual(await store.get(current.id), current);
+  assert.deepEqual([...client.profiles], original);
+  failure.mock.restore();
+  const retried = await service.update(current.id, { environment: 'prod' });
+  assert.notEqual(retried.refract.connectionId, current.refract.connectionId);
+  assert.deepEqual([...client.profiles.keys()], [retried.refract.connectionId]);
+});
+
 test('a change of organization, credentials or environment retires the old profile before publishing the edit', async (t) => {
   const { service, client, store } = await discoveryFixture(t);
   let current = await service.create({
@@ -467,7 +546,14 @@ test('a change of organization, credentials or environment retires the old profi
   }
   const remove = client.connections.remove;
   client.connections.remove = async (id) => {
-    if (id === current.refract.connectionId) throw new Error('Rejected retirement');
+    if (id === current.refract.connectionId) {
+      assert.deepEqual(
+        await store.get(current.id),
+        current,
+        'readers still see the previous binding during retirement',
+      );
+      throw new Error('Rejected retirement');
+    }
     return remove(id);
   };
   await assert.rejects(service.update(current.id, { environment: 'test' }), /Rejected retirement/);

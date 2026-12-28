@@ -463,6 +463,10 @@ export async function mountOriginalTool(
 
   // An original tool can ask for another organization (a second source or a target). The user picks one here.
   async function connectionRequest(kind, additionalIds, sequence) {
+    if (kind === 'primary' && host.connections.primaryRequestHint) {
+      fill(hostRequest, icon('plug'), h('span', { text: host.connections.primaryRequestHint }));
+      return;
+    }
     const choices = (await host.connections.list()).filter(
       (item) =>
         item?.refractConnectionId &&

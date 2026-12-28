@@ -63,11 +63,15 @@ test('PPTB suspends the tool until the chosen organization is bound, including a
         if (method === 'refract/sessions/files') return [];
         if (['refract/sessions/open', 'refract/sessions/rebind'].includes(method)) {
           window.bindings.push(params.connectionId);
+          if (window.dropReply) throw new Error('Failed to save the selection after switching.');
           return {
             state: {
               kind: 'root',
               loadStatus: 'loaded',
-              host: { connectionRequested: method === 'refract/sessions/open', connectionRequestKind: 'additional' },
+              host: {
+                connectionRequested: true,
+                connectionRequestKind: method === 'refract/sessions/open' ? 'additional' : 'primary',
+              },
             },
           };
         }
@@ -113,11 +117,25 @@ test('PPTB suspends the tool until the chosen organization is bound, including a
   await page.getByRole('button', { name: 'Try again' }).click();
   await page.getByRole('button', { name: 'Switch on Production' }).click();
   await page.locator('#tool:not([inert]) .prism-tool-connection-name', { hasText: 'live' }).waitFor();
+  assert.match(await page.locator('.prism-tool-request').innerText(), /change the primary connection in PPTB/i);
+  assert.equal(await page.getByLabel('Connection for the tool').count(), 0);
   await page.evaluate(() => window.select('missing'));
   await page.locator('#tool[inert]').waitFor();
   await page.evaluate(() => window.select(null));
   await page.getByText('Choose a connection in PPTB first.').waitFor();
   assert.deepEqual(await page.evaluate(() => window.bindings), ['local', 'live']);
+  await page.evaluate(() => {
+    window.dropReply = true;
+    return window.select('local');
+  });
+  await page
+    .locator('#status')
+    .getByText(/close and reopen this tool/i)
+    .waitFor();
+  await page.evaluate(() => window.select('live'));
+  assert.ok(await page.locator('#tool').evaluate((node) => node.inert));
+  assert.match(await page.locator('#status').textContent(), /close and reopen this tool/i);
+  assert.deepEqual(await page.evaluate(() => window.bindings), ['local', 'live', 'local']);
   assert.deepEqual(errors, []);
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   assert.equal(await page.evaluate(() => window.disposed), true);

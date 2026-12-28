@@ -216,6 +216,55 @@ test('PPTB rejects a secondary selection reclassified after its tool prompt was 
   await host.dispose();
 });
 
+test('an explicit refusal that kept the previous PPTB connection allows a retry', async () => {
+  const { toolbox, worker, update } = fixture();
+  const host = await pptbHost({ toolbox });
+  toolbox.connections.getActiveConnection = async () => second;
+  await update();
+  const request = worker.request;
+  const change = () =>
+    host.refract.call('refract/sessions/rebind', { sessionId: 'running', connectionId: 'profile-b' });
+  worker.request = async (method, params) => {
+    if (method === 'refract/sessions/rebind')
+      throw Object.assign(new Error('Kept the original connection.'), { data: { code: 'plugin_connection_rejected' } });
+    return request(method, params);
+  };
+  await assert.rejects(change(), { code: 'plugin_connection_rejected' });
+  worker.request = request;
+  await change();
+  assert.equal(host.connections.suspended(), '');
+  await host.dispose();
+});
+
+// @test-kind security: a failed reply cannot prove that the worker stayed on the previously selected organization.
+test('PPTB keeps a session paused after an ambiguous switch even if the old slot is selected again', async () => {
+  const { toolbox, worker, update, calls } = fixture();
+  const request = worker.request;
+  const host = await pptbHost({ toolbox });
+  const sessionId = 'running';
+  await host.refract.call('refract/sessions/open', { sessionId, connectionId: 'profile-a' });
+  toolbox.connections.getActiveConnection = async () => second;
+  await update();
+  let bound = 'profile-a';
+  worker.request = async (method, params) => {
+    if (method === 'refract/sessions/rebind') {
+      bound = params.connectionId;
+      throw new Error('Failed to save the selection.');
+    }
+    return request(method, params);
+  };
+  await assert.rejects(host.refract.call('refract/sessions/rebind', { sessionId, connectionId: 'profile-b' }), {
+    code: 'session_binding_changed',
+  });
+  assert.equal(bound, 'profile-b');
+  toolbox.connections.getActiveConnection = async () => first;
+  await update();
+  assert.match(host.connections.suspended(), /close and reopen/i);
+  await assert.rejects(host.refract.call('refract/sessions/event', { sessionId }), { code: 'connection_changed' });
+  assert.ok(!calls.some(({ method }) => method === 'refract/sessions/event'));
+  await host.dispose();
+});
+
 test('PPTB suspends actions immediately during lookup and while an attached secondary slot is missing', async () => {
   const { toolbox, update, calls } = fixture();
   const host = await pptbHost({ toolbox });

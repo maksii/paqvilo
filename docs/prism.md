@@ -115,6 +115,10 @@ archive match a featured tool classified as read-only. For example, FetchXML Bui
 If a tool cannot start, the bar says why and offers **Try again**. Tools keep running in Refract when
 the page reloads and come back as tabs.
 
+If another window changes the connection, reload Prism before continuing. Finish any connection dialog in the
+window that started the switch. If that window has been reloaded and the dialog is still blocking the tool, use
+**Force close** and reopen the tool. Unsaved changes can be lost.
+
 ## PPTB packages
 
 ```sh
@@ -135,6 +139,7 @@ For a local PPTB 1.2.8 developer build, follow the
    `artifacts/pptb` for the developer build.
 3. Configure one matching Refract profile for each organization selected in PPTB, including any secondary connection.
    Refract signs in separately. Review the worker and original package approvals before opening tools.
+   Select the primary connection in PPTB. If PPTB cannot confirm a switch, close and reopen the tool before continuing.
 
 Local checks cover the macOS ARM64 worker through PPTB's worker manager and the generated page in Edge with a
 simulated PPTB host. Full Electron installation, marketplace distribution and hosted sign-in remain unverified.

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { prismError } from './state.mjs';
 import { upstreamTokenEndpoint } from './connections.mjs';
+import { matchesMirageAuthority, mirageDataverse } from './mirage-targets.mjs';
 
 const ROUTE = /^\/_prism\/oauth\/([0-9a-f-]{36})\/token$/;
 const MAX_FORM = 16 * 1024;
@@ -54,6 +55,17 @@ function secretFor(connection, vault, env) {
 
 /** Requests an organization token with client credentials from the connection's own authority. */
 async function acquireToken(connection, { vault, env = process.env, signal } = {}) {
+  // A running tool may refresh a token before the next discovery poll. Recheck the pinned runtime first.
+  if (connection.mirage?.adminUrl) {
+    const { adminUrl, stateFile } = connection.mirage;
+    const runtime = await mirageDataverse(adminUrl, { stateFile, signal }).catch(() => null);
+    if (runtime?.origin !== connection.url || !matchesMirageAuthority(runtime, connection.auth))
+      throw prismError(
+        'The Mirage runtime or its sign-in authority changed. Reconnect in Prism.',
+        'mirage_state_changed',
+        401,
+      );
+  }
   const response = await fetch(upstreamTokenEndpoint(connection), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },

@@ -637,7 +637,7 @@ async function mirageSource(ctx) {
     h(
       'p',
       { class: 'prism-muted' },
-      'Prism registers its own app in the simulator you choose and keeps its secret in memory.',
+      'Prism registers an app in standalone simulators and keeps its secret in memory. Linked simulators need an app registered in both runtimes.',
     ),
     h(
       'div',
