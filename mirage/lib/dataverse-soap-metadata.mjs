@@ -141,7 +141,19 @@ function childrenXml(object, hint) {
     .join('');
 }
 
+// Unlike nullable metadata members, the SDK's value types reject an explicit xsi:nil. When a projected
+// query omits a property, leave its DataContract member absent so the SDK supplies the value-type default.
+const NON_NULLABLE_MEMBERS = new Set([
+  'EntityKeyIndexStatus',
+  'IsEntityReferenceStored',
+  'IsHidden',
+  'IsValidODataAttribute',
+  'RelationshipType',
+  'ValueAttributeTypeCode',
+]);
+
 function memberXml(name, value, prefix) {
+  if (value == null && NON_NULLABLE_MEMBERS.has(name)) return '';
   const tag = `${prefix}:${name}`;
   if (value == null) return `<${tag} i:nil="true"/>`;
   // Web API represents EntityKeyMetadata.AsyncJob as a GUID. The SDK contract

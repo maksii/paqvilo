@@ -359,6 +359,24 @@ const entityNamesOf = (result) =>
     .children.map((e) => textOfChild(e, 'LogicalName'))
     .sort();
 
+// @test-kind compatibility: Plugin Registration reads attribute names through the SDK's non-nullable managed property enum.
+test('RetrieveMetadataChanges omits a missing ValueAttributeTypeCode on projected managed properties', () => {
+  const sample = { idColumn: 'sampleid', fields: { iscustomizable: { dataverseType: 'managedproperty' } } };
+  const read = metadataRequests({ ...api, store: { state: { mappings: { sample } } } }).get('RetrieveMetadataChanges');
+  const query = queryParameter(
+    '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+      '<c:string>LogicalName</c:string><c:string>Attributes</c:string></m:PropertyNames></m:Properties>' +
+      '<m:AttributeQuery><m:Properties><m:AllProperties>false</m:AllProperties>' +
+      '<m:PropertyNames><c:string>LogicalName</c:string></m:PropertyNames></m:Properties></m:AttributeQuery>',
+  );
+  const entity = valueOf(read(new Map([['Query', query]])), 'EntityMetadata').children[0];
+  const managed = child(entity, 'Attributes').children.find(
+    (item) => textOfChild(item, 'LogicalName') === 'iscustomizable',
+  );
+  assert.equal(typeOfNode(managed), 'm:ManagedPropertyAttributeMetadata');
+  assert.equal(child(managed, 'ValueAttributeTypeCode'), undefined);
+});
+
 // @test-kind compatibility: original SDK tools load columns lazily only when a projected table has no Attributes member.
 test('RetrieveMetadataChanges distinguishes unrequested collections from requested empty results', () => {
   const project = (properties, children = '') => {
@@ -388,6 +406,34 @@ test('RetrieveMetadataChanges distinguishes unrequested collections from request
       '</m:Conditions></m:Criteria></m:AttributeQuery>',
   );
   assert.deepEqual(child(filtered, 'Attributes').children, []);
+});
+
+// @test-kind compatibility: SQL 4 CDS completes a typed column using projected attributes and relationships from the SDK.
+test('RetrieveMetadataChanges omits unselected non-nullable relationship types while keeping the requested columns', () => {
+  const properties = (...selected) =>
+    '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+    selected.map((name) => `<c:string>${name}</c:string>`).join('') +
+    '</m:PropertyNames></m:Properties>';
+  const query = queryParameter(
+    properties('LogicalName', 'Attributes', 'ManyToOneRelationships') +
+      '<m:Criteria><m:Conditions>' +
+      stringCondition('LogicalName', 'Equals', 'invented_widget') +
+      '</m:Conditions></m:Criteria>' +
+      `<m:AttributeQuery>${properties('LogicalName', 'AttributeType', 'IsValidForRead')}</m:AttributeQuery>` +
+      `<m:RelationshipQuery>${properties('ReferencedEntity', 'ReferencingAttribute')}</m:RelationshipQuery>`,
+  );
+  const [widget] = valueOf(run('RetrieveMetadataChanges', [['Query', query]]), 'EntityMetadata').children;
+  const quantity = child(widget, 'Attributes').children.find(
+    (item) => textOfChild(item, 'LogicalName') === 'invented_qty',
+  );
+  assert.equal(typeOfNode(quantity), 'm:IntegerAttributeMetadata');
+  assert.equal(textOfChild(quantity, 'AttributeType'), 'Integer');
+  assert.equal(textOfChild(quantity, 'IsValidForRead'), 'true');
+  const owner = child(widget, 'ManyToOneRelationships').children.find(
+    (item) => textOfChild(item, 'ReferencingAttribute') === 'invented_ownerid',
+  );
+  assert.equal(textOfChild(owner, 'ReferencedEntity'), 'invented_owner');
+  assert.equal(child(owner, 'RelationshipType'), undefined);
 });
 
 test('RetrieveMetadataChanges without a Query, or with a nil one, is a full read of every table', () => {
