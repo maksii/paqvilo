@@ -9856,6 +9856,39 @@ export function createRecordHandlers({
     });
   }
 
+  function requestContext(ctx) {
+    const native = readsNatively(ctx);
+    if (!native) checkQuery(ctx.url, { nativeSyntax: Boolean(ctx.dataverseHttpReader) });
+    const mapping = mappingForSet(ctx.route.set);
+    if (native) assertRouteOptions(ctx, mapping);
+    const c = {
+      ...ctx,
+      mapping,
+      identity: ctx.portal ? ctx.identity : { ...ctx.identity, dataverseWebApi: true },
+      // Binding a filter asks about every path, including every occurrence of the same column.
+      // Keep the declared navigations for this read only. Inferred ones still check the caller each time.
+      navigationProjections: ctx.method === 'GET' ? new Map() : undefined,
+      readLookup: lookupReader(ctx),
+      unmasked: ctx.url.searchParams.get('UnMaskedData') === 'true',
+      include: ctx.prefer.annotations == null ? null : annotationMatcher(ctx.prefer.annotations),
+      // Money formatted values carry the organization currency symbol, "$" when none is configured.
+      formatter: createWebApiFormatter({
+        store,
+        identity: ctx.identity,
+        navigationOf: ctx.portal ? undefined : (source, name) => readNavigation(c, source, name),
+        metadata: readFieldsOf,
+        formatting: {
+          ...store.state.settings,
+          currencySymbol: baseCurrency()?.currencysymbol ?? store.state.settings.currencySymbol ?? '$',
+        },
+      }),
+    };
+    if (isElastic(mapping)) {
+      c.partitionId = requestPartition(ctx);
+    }
+    return c;
+  }
+
   const handlers = {
     payloadModel,
     projectRow: readProjection,
@@ -9883,35 +9916,8 @@ export function createRecordHandlers({
     // Each request reads in its own row scope (data.mjs withRequestRows): rows a source hook lists stay with it.
     handle(ctx) {
       const run = async () => {
-        const native = readsNatively(ctx);
-        if (!native) checkQuery(ctx.url, { nativeSyntax: Boolean(ctx.dataverseHttpReader) });
-        const mapping = mappingForSet(ctx.route.set);
-        if (native) assertRouteOptions(ctx, mapping);
-        const c = {
-          ...ctx,
-          mapping,
-          identity: ctx.portal ? ctx.identity : { ...ctx.identity, dataverseWebApi: true },
-          // Binding a filter asks about every path, including every occurrence of the same column.
-          // Keep the declared navigations for this read only. Inferred ones still check the caller each time.
-          navigationProjections: ctx.method === 'GET' ? new Map() : undefined,
-          readLookup: lookupReader(ctx),
-          unmasked: ctx.url.searchParams.get('UnMaskedData') === 'true',
-          include: ctx.prefer.annotations == null ? null : annotationMatcher(ctx.prefer.annotations),
-          // Money formatted values carry the organization currency symbol, "$" when none is configured.
-          formatter: createWebApiFormatter({
-            store,
-            identity: ctx.identity,
-            navigationOf: ctx.portal ? undefined : (source, name) => readNavigation(c, source, name),
-            metadata: readFieldsOf,
-            formatting: {
-              ...store.state.settings,
-              currencySymbol: baseCurrency()?.currencysymbol ?? store.state.settings.currencySymbol ?? '$',
-            },
-          }),
-        };
-        if (isElastic(mapping)) {
-          c.partitionId = requestPartition(ctx);
-        }
+        const c = requestContext(ctx);
+        const { mapping } = c;
         const operation = WEB_API_OPERATION[c.route.kind]?.[ctx.method] ?? String(ctx.method).toLowerCase();
         const tracing = store.traces?.enabled === true;
         const response = await traced(
