@@ -116,6 +116,7 @@ function membershipModel(
   const memberships = [],
     diagnostics = [],
     seen = new Set();
+  const membershipsByContact = new Map();
   let otherRoles;
   const belongsElsewhere = (roleId) => {
     otherRoles ??= otherWebsiteRoles(portal, state);
@@ -139,14 +140,12 @@ function membershipModel(
       continue;
     }
     if (!seen.has(key)) {
+      const assigned = membershipsByContact.get(contactId) ?? [];
+      assigned.push(roleId);
+      membershipsByContact.set(contactId, assigned);
       memberships.push({ contactId, roleId });
       seen.add(key);
     }
-  }
-  const membershipsByContact = new Map();
-  for (const assignment of memberships) {
-    if (!membershipsByContact.has(assignment.contactId)) membershipsByContact.set(assignment.contactId, []);
-    membershipsByContact.get(assignment.contactId).push(assignment.roleId);
   }
   return { webRoles, roles, contacts, memberships, membershipsByContact, diagnostics };
 }
