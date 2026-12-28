@@ -1096,6 +1096,56 @@ test('RetrieveMetadataChanges filters before expansion and normalizes a large ca
   assert.equal(service.retrieveMetadataChanges(query).EntityMetadata[0].OneToManyRelationships.length, 0);
 });
 
+// @test-kind contract: projected catalog reads should expand only requested collections and rank relationships once.
+test('RetrieveMetadataChanges projects summaries and related columns without rebuilding the catalog per table', () => {
+  let reads = 0;
+  let columns = 0;
+  const catalog = Object.fromEntries(
+    Array.from({ length: 32 }, (_, i) => [
+      `bench${i}`,
+      {
+        idColumn: `bench${i}id`,
+        fields: {
+          title: {
+            get dataverseType() {
+              columns++;
+              return 'nvarchar';
+            },
+          },
+        },
+      },
+    ]),
+  );
+  const service = createMetadataService({
+    organizationId: ORG,
+    mappings: () => {
+      reads++;
+      return catalog;
+    },
+  });
+  const project = (...names) =>
+    service.retrieveMetadataChanges({ Properties: { PropertyNames: ['LogicalName', ...names] } }).EntityMetadata;
+  const summary = project();
+  assert.equal(summary.length, 32);
+  assert.deepEqual(summary[0].Attributes, []);
+  assert.deepEqual(summary[0].OneToManyRelationships, []);
+  assert.equal(columns, 0, 'a table summary should not construct each attribute');
+  catalog.bench0.relationships = {
+    peers: { entity: 'bench1', from: 'bench0id', to: 'bench1id', many: true, schemaName: 'bench0_peers' },
+    others: { entity: 'bench2', from: 'bench0id', to: 'bench2id', many: true, schemaName: 'bench0_others' },
+  };
+  reads = 0;
+  const result = project('Attributes', 'OneToManyRelationships');
+  assert.ok(result[0].Attributes.some((item) => item.LogicalName === 'title'));
+  assert.deepEqual(
+    result[0].OneToManyRelationships.map((item) => item.SchemaName),
+    ['bench0_peers', 'bench0_others'],
+  );
+  assert.ok(reads < result.length * 20, `projection normalized the catalog repeatedly: ${reads} reads`);
+  delete catalog.bench0.relationships;
+  assert.deepEqual(project('OneToManyRelationships')[0].OneToManyRelationships, []);
+});
+
 test('RetrieveMetadataChanges LabelQuery.FilterLanguages keeps only the requested labels', () => {
   const labelled = createMetadataService({
     organizationId: ORG,

@@ -2531,8 +2531,7 @@ export function createMetadataService({
   // HTTP relationship collections put platform reference templates before source relationships and the file/duplicate
   // templates after them (live open27 table.115, open28 *.045). SDK registration order remains unchanged; every rank
   // comes from the source-derived catalogue.
-  function httpRelationshipRecords() {
-    const records = relationshipRecords();
+  function httpRelationshipRecords(records = relationshipRecords()) {
     const generated = logicalNames().flatMap((logical) => implicitRelationships(source(logical)));
     const generatedNames = new Set(generated.map((rel) => rel.schemaName.toLowerCase()));
     const terminal = (rel) => ['fileattachment', 'duplicaterecord'].includes(rel.referencingEntity);
@@ -2565,11 +2564,11 @@ export function createMetadataService({
 
   // column number of their lookup column (unknown numbers last, in registration order).
   // all: the relationship records of the request, when it has read them already.
-  function httpManyToOneRecords(logical, all = relationshipRecords()) {
+  function httpManyToOneRecords(logical, all = relationshipRecords(), columns) {
     const src = source(logical);
     const records = all.filter((r) => r.type === '1:N' && r.referencingEntity === logical);
     if (!src || !customTable(src)) return records;
-    const attributes = httpAttributesOf(src);
+    const attributes = columns ?? httpAttributesOf(src);
     const typed = (stem) =>
       attributes
         .filter((a) => a['@odata.type'] === `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`)
@@ -3071,17 +3070,21 @@ export function createMetadataService({
     );
   }
 
-  // Full metadata of one table: the source of every RetrieveMetadataChanges answer.
-  const fullEntity = (src, entity, getRelationships) => {
-    const records = getRelationships();
+  // Use the HTTP definitions directly. A custom table also needs its lookup column numbers for relationship order.
+  const changeEntity = (src, entity, { getRelationships, requested }) => {
+    const attributes = requested('Attributes') ? httpAttributesOf(src) : undefined;
     return {
       ...entity,
-      Attributes: attributesOf(src),
-      Keys: keysOf(src),
-      OneToManyRelationships: oneToManyOf(src.logical, records),
-      ManyToOneRelationships: manyToOneOf(src.logical, records),
-      ManyToManyRelationships: manyToManyOf(src.logical, records),
-      Privileges: privilegesOf(src),
+      Attributes: attributes ?? [],
+      Keys: requested('Keys') ? httpKeysOf(src) : [],
+      OneToManyRelationships: requested('OneToManyRelationships') ? oneToManyOf(src.logical, getRelationships()) : [],
+      ManyToOneRelationships: requested('ManyToOneRelationships')
+        ? manyToOneOf(src.logical, httpManyToOneRecords(src.logical, getRelationships(), attributes))
+        : [],
+      ManyToManyRelationships: requested('ManyToManyRelationships')
+        ? manyToManyOf(src.logical, getRelationships())
+        : [],
+      Privileges: requested('Privileges') ? httpPrivilegesOf(src) : [],
     };
   };
 
@@ -3176,7 +3179,7 @@ export function createMetadataService({
   // One table's item. A changed table returns its own properties with HasChanged true, and all children with their own flag.
   // An unchanged table whose children changed returns those children with HasChanged true and HasChanged false on itself.
   // Null when nothing changed, unless its Privileges were named in the query (they are returned regardless of the stamp).
-  function changeOf(logical, query, index, wantsPrivileges, getRelationships) {
+  function changeOf(logical, query, index, wantsPrivileges, projection) {
     const full = index.full;
     const own = full || index.entities.has(logical);
     const src = source(logical);
@@ -3190,13 +3193,7 @@ export function createMetadataService({
     if (!criteriaNeedsChildren(query?.Criteria) && !matchesAll(entity, query?.Criteria)) return null;
     // Columns are the Web API's definitions of them (live cov2-operations metadata-changes-not-equals-and-greater-than:
     // a custom table's column numbers are tested and written as the definitions read them).
-    const item = {
-      ...fullEntity(src, entity, getRelationships),
-      Attributes: httpAttributesOf(src),
-      Keys: httpKeysOf(src),
-      ManyToOneRelationships: manyToOneOf(src.logical, httpManyToOneRecords(src.logical, getRelationships())),
-      Privileges: httpPrivilegesOf(src),
-    };
+    const item = changeEntity(src, entity, projection);
     const attrChanged = (a) =>
       full ||
       index.attributes.has(`${logical}.${a.LogicalName}`) ||
@@ -3228,10 +3225,7 @@ export function createMetadataService({
         shaped[key] = shaped[key].map((child) => projectChange(child, query?.[section])).filter(Boolean);
     }
     if (query?.Properties == null) return shaped;
-    // Relationships follow the Web API's order of them, the platform's own ones first.
-    const order = new Map(httpRelationshipRecords().map((rel, index) => [rel.schemaName.toLowerCase(), index]));
-    const rank = (schema) => order.get(String(schema).toLowerCase()) ?? order.size;
-    const complete = completeChange(shaped, query, full, out, rank);
+    const complete = completeChange(shaped, query, full, out, projection.rank);
     // A custom table's labels carry their ids, as the Web API writes them (live cov-operations
     // metadata-changes-attribute-and-label-query).
     return customTable(src) ? withLabelIds(complete, metadataIdOf('entity', logical)) : complete;
@@ -3656,12 +3650,27 @@ export function createMetadataService({
         clientVersionStamp == null || String(clientVersionStamp) === '' ? null : sinceOf(clientVersionStamp);
       const index = changeIndex(since);
       // Privileges come back whenever they are named, even for an unchanged table.
-      const wantsPrivileges = listOf(query?.Properties?.PropertyNames).includes('Privileges');
+      const names = new Set(listOf(query?.Properties?.PropertyNames));
+      const wantsPrivileges = names.has('Privileges');
+      // Deltas and collection criteria can depend on children even when the response omits them.
+      const expandAll =
+        !index.full || !query?.Properties || query.Properties.AllProperties || criteriaNeedsChildren(query.Criteria);
       // Mutable metadata is normalized once per request, never cached across schema updates.
-      let relationships;
+      let relationships, order;
       const getRelationships = () => (relationships ??= relationshipRecords());
+      const projection = {
+        getRelationships,
+        requested: (name) => expandAll || names.has(name),
+        rank(schema) {
+          // Sort a copy: the SDK and the other relationship lists keep registration order.
+          order ??= new Map(
+            httpRelationshipRecords([...getRelationships()]).map((rel, i) => [rel.schemaName.toLowerCase(), i]),
+          );
+          return order.get(String(schema).toLowerCase()) ?? order.size;
+        },
+      };
       const EntityMetadata = logicalNames()
-        .map((name) => changeOf(name, query, index, wantsPrivileges, getRelationships))
+        .map((name) => changeOf(name, query, index, wantsPrivileges, projection))
         .filter(Boolean);
       // LabelQuery.FilterLanguages limits the labels of every returned item (the argument wins when a caller passes one).
       const languages = labelLanguages ?? query?.LabelQuery?.FilterLanguages ?? null;
