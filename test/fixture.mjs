@@ -1,3 +1,4 @@
+// @test-kind tooling: shared local Git repositories and loopback fixtures for toolkit tests.
 // Builds a small paportal extract inside a temporary git repository.
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import fs from 'node:fs';
@@ -83,7 +84,7 @@ export const ONLINE_HOME = [
   '',
 ].join('\r\n');
 
-function git(cwd, ...args) {
+export function git(cwd, ...args) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
   // No detached auto-maintenance: it writes .git/objects/maintenance.lock while tests copy the repository.

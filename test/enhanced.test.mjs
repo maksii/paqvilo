@@ -4,7 +4,6 @@ import { test, before, after, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import {
   PortalModel,
   detectFormat,
@@ -15,7 +14,7 @@ import {
 } from '../lense/portal-model.mjs';
 import { GitBaseline } from '../lense/git.mjs';
 import { HtmlRewriter } from '../lense/html-rewriter.mjs';
-import { SITE, tempDirSync } from './fixture.mjs';
+import { git as fixtureGit, SITE, tempDirSync } from './fixture.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
 import { OverlaySession } from '../lense/session.mjs';
 import { editSource } from '../lense/source-edit.mjs';
@@ -51,12 +50,7 @@ const put = (id, xml) => {
   fs.writeFileSync(path.join(dir, 'powerpagecomponents', id, 'powerpagecomponent.xml'), xml);
 };
 const xmlOf = (id) => path.join(dir, 'powerpagecomponents', id, 'powerpagecomponent.xml');
-const git = (...args) =>
-  execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.hooksPath=', '-c', 'commit.gpgsign=false', ...args], {
-    cwd: dir,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
+const git = (...args) => fixtureGit(dir, ...args);
 
 // The committed export is built once (three Git processes); every test edits its own copy, .git included.
 let template;
@@ -142,6 +136,12 @@ function editField(id, field, change) {
 
 const rewriter = (site = SITE) =>
   new HtmlRewriter({ model: new PortalModel(dir), site, baseline: new GitBaseline(dir, 'HEAD'), sourceMaps: true });
+
+// @test-kind tooling: detached Git maintenance can remove objects/maintenance.lock during the template copy.
+test('enhanced fixture Git disables background maintenance before copying the repository', () => {
+  assert.doesNotThrow(() => git('config', '--get', 'maintenance.auto', '^false$'));
+  assert.doesNotThrow(() => git('config', '--get', 'gc.auto', '^0$'));
+});
 
 test('component page source labels distinguish the root and localized record without inventing a language', async () => {
   const origin = 'http://127.0.0.1:1234',
