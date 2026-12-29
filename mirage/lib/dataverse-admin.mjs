@@ -305,7 +305,7 @@ export function createDataverseAdmin({
             ...fields,
           });
         });
-        json(res, 201, { appId, systemuserid, secret });
+        json(res, 201, { appId, systemuserid, secret, secretId: entry.id });
       });
 
     // Edits the registration's name, grants, redirect URIs and client type; secrets and certificates have their own routes.

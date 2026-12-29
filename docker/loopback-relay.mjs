@@ -14,6 +14,8 @@ const TCP_LISTEN = '0A';
 // 127.0.0.1 as /proc/net/tcp prints it on a little-endian host. Only this address: the relay connects to 127.0.0.1,
 // and other loopback listeners, such as Docker's embedded DNS on 127.0.0.11, are not the runtime's.
 const LOOPBACK = '0100007F';
+// In a process's environment this keeps its listeners, which authenticate nobody, inside the container (Prism's Refract).
+const PRIVATE = 'PAQVILO_CONTAINER_RELAY=off';
 
 /** The 127.0.0.1 TCP listeners in a /proc/net/tcp table: their ports and socket inodes, by port. */
 export function loopbackListeners(table) {
@@ -54,7 +56,7 @@ export function portFilter(spec) {
 
 /**
  * The processes that own socket inodes, from /proc/<pid>/fd: Map inode → pid. Only processes this one may inspect are
- * listed (its own user's, in its own PID namespace).
+ * listed (its own user's, in its own PID namespace), without the ones marked private.
  */
 export async function socketOwners(proc = '/proc', { readlink = fs.readlink } = {}) {
   const owners = new Map();
@@ -67,6 +69,8 @@ export async function socketOwners(proc = '/proc', { readlink = fs.readlink } = 
       } catch {
         return; // another user's process, or one that has exited
       }
+      const environment = await fs.readFile(`${proc}/${pid}/environ`, 'utf8').catch(() => null);
+      if (environment === null || environment.split('\0').includes(PRIVATE)) return;
       for (const descriptor of descriptors) {
         const target = await readlink(`${proc}/${pid}/fd/${descriptor}`).catch(() => '');
         const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
@@ -127,18 +131,19 @@ const stopMirror = ({ server, sockets }) =>
 
 /**
  * Judges new listeners: adds the inodes that no process of this container owns to `foreign`, logging each once, and the
- * others to `own`. Owners that cannot be read (no /proc) make every listener this container's.
+ * others to `own`. If the owner table is unavailable, the next scan tries again before publishing anything new.
  */
 async function judgeOwners(listeners, { owners, own, foreign, log }) {
   if (!listeners.length) return;
   const owner = await owners();
+  if (!owner) return;
   for (const { port, inode } of listeners) {
-    if (!owner || !inode || owner.has(inode)) {
+    if (inode && owner.has(inode)) {
       own.add(inode);
       continue;
     }
     foreign.add(inode);
-    log(`not relaying port ${port}: it belongs to a process outside this container`);
+    log(`not relaying port ${port}: it belongs to a private process or one outside this container`);
   }
 }
 
@@ -153,7 +158,7 @@ export function startLoopbackRelay({
   bindPort = (port) => port,
   target = '127.0.0.1',
   accept = () => true,
-  // Which processes own the listeners (socketOwners); null when that cannot be read, and then every listener counts.
+  // Which processes own the listeners (socketOwners), or null when the table cannot be read.
   owners = () => socketOwners().catch(() => null),
   intervalMs = 250,
   log = () => {},

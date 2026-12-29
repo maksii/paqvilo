@@ -803,6 +803,11 @@ test('the admin payload lists grant names, federated credentials and the Connect
   const entry = listing.body.applications.find((item) => item.appId === APP_ID);
   assert.deepEqual(entry.federatedCredentials, [{ issuer: ISSUER, subject: SUBJECT, audiences: [AUDIENCE] }]);
   assert.equal(entry.secrets[0].hint, created.secret.slice(0, 3));
+  assert.equal(
+    created.secretId,
+    entry.secrets[0].id,
+    'the issuer can revoke the initial secret without a second write',
+  );
   assert.equal(listing.body.origin, app.dataverse.origin);
   assert.equal(listing.body.authority, app.dataverse.authority);
   assert.equal(listing.body.tdsPort, app.dataverse.tdsPort);

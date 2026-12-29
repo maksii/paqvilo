@@ -23,7 +23,7 @@ function walk(dir) {
     else if (/\.(?:mjs|js)$/.test(entry.name)) files.push(file);
   }
 }
-for (const dir of ['bin', 'docker', 'lense', 'scripts', 'test', 'test-browser', 'mirage', 'examples'])
+for (const dir of ['bin', 'docker', 'lense', 'prism', 'scripts', 'test', 'test-browser', 'mirage', 'examples'])
   walk(path.join(root, dir));
 // One `node --check` per file keeps Node's own format detection; run them on every core, report in file order.
 // A hang guard only: a check that never ends is reported as such, never as a syntax error.

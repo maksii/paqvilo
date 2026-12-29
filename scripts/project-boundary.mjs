@@ -31,7 +31,7 @@ function runtimeImports(source, file, directory) {
 
 /* NOSONAR */ function inspectProjectFile(file, name, rel, directory, findings) {
   const runtime =
-    /^(?:lense|mirage)\//.test(rel) &&
+    /^(?:lense|mirage|prism)\//.test(rel) &&
     !/^(?:lense|mirage)\/(?:test|test-browser|testing|docs)\//.test(rel) &&
     /\.[cm]?js$/.test(name);
   // Only empty templates and runtime modules have content rules; other files are not read.
@@ -67,6 +67,7 @@ export function inspectProjectBoundary(directory = root) {
     'bin',
     'lense',
     'mirage',
+    'prism',
     'scripts',
     'test',
     'test-browser',

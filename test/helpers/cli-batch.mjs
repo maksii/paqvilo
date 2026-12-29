@@ -19,6 +19,7 @@ async function dispatch(words) {
   const [group, command, ...args] = words;
   const help = words.includes('--help');
   if (group === 'setup' || command === 'setup') return entry('bin/paqvilo.mjs', words);
+  if (group === 'prism') return entry('prism/cli.mjs', words.slice(1));
   if (group === 'lense') return entry('lense/cli.mjs', words.slice(1));
   if (group === 'dataverse') return entry('lense/dataverse/cli.mjs', words.slice(1));
   if (group === 'analyze' && !help) return entry('lense/cli.mjs', words);

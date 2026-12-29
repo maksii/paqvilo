@@ -1,11 +1,11 @@
 # Command-line usage
 
 Run `npx --no-install paqvilo --help`, then append `--help` to any command for its own options: every Lense command,
-every Mirage command and lifecycle action, every public Mirage tool and every `paqvilo dataverse <command>`
+every Mirage command and lifecycle action, every public Mirage tool and each Dataverse or Prism command
 (`paqvilo lense resources --help`, `paqvilo mirage serve --help`, `paqvilo dataverse plan --help`);
 `paqvilo lense --help` lists every Lense and catalogue Mirage lifecycle option. Help needs no configuration, nor does
-`--version` (`paqvilo`, `paqvilo lense` and `paqvilo mirage` accept it). `paqvilo`, `paqvilo lense`, `paqvilo mirage`
-and `paqvilo dataverse` without a command print help and exit 0. Unknown commands and options fail as
+`--version` (accepted by all command groups). `paqvilo`, `paqvilo lense`, `paqvilo mirage`,
+`paqvilo dataverse` and `paqvilo prism` without a command print help and exit 0. Unknown commands and options fail as
 [argument errors](#argument-errors) describe, also beside `--help`. Public Mirage tool help
 (`paqvilo mirage liquid-conformance --help`) checks any arguments beside it against the tool's options without running
 it.
@@ -18,7 +18,7 @@ To check syntax without starting a session, request help for the exact action. F
 action; without the action the help covers every action of the command. Tool help also gives the defaults and the exit
 status. Every help accepts `--json`, also of a command that is interactive or prints text only. For example,
 `paqvilo lense dev --help --json` returns `{ schemaVersion, command: "help", ok, usage }`. It does not start a browser.
-`--version` (or `-v`) after `paqvilo`, `paqvilo lense`, `paqvilo mirage` or `paqvilo dataverse` prints the toolkit
+`--version` (or `-v`) after `paqvilo`, `paqvilo lense`, `paqvilo mirage`, `paqvilo dataverse` or `paqvilo prism` prints the toolkit
 version.
 Help checks option names and actions. A successful help request does not validate paths, credentials
 or the values required to run the command.
@@ -38,6 +38,7 @@ or the values required to run the command.
 | `paqvilo doctor --setup`                        | Check installed dependencies, Node and Git, and that the browser named by `--browser`, `--config` or `./paqvilo.config.yml` is installed; with none of these, or with an unreadable `./paqvilo.config.yml`, it reports the browser as not checked and why. An explicit `--config` that cannot be read fails. `doctor` without `--setup` fails | [Getting started](getting-started.md)                      |
 | `paqvilo analyze`                               | Offline source review (same as `lense analyze`)                                                                                                                                                                                                                                                                                               | [Static analysis](static-analysis.md)                      |
 | `paqvilo dataverse <command>`                   | Register a provisioning app, plan/apply/publish metadata and data, export Solutions                                                                                                                                                                                                                                                           | [Dataverse provisioning](dataverse-provisioning.md)        |
+| `paqvilo prism <command>`                       | `dev`, `status`, `stop`, `doctor`, `connections`, `pptb` for original XrmToolBox tools through Refract                                                                                                                                                                                                                                        | [Prism](prism.md)                                          |
 
 ## Paths and quoting
 
@@ -193,14 +194,14 @@ An unknown command or subcommand is one stderr line naming it and the valid choi
 `mirage operations`, `mirage baseline-suite`, `dataverse`):
 
 ```text
-paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, analyze, init, setup or doctor. Run paqvilo --help for options.
+paqvilo: Unknown command "bogus". Choose lense, mirage, dataverse, prism, analyze, init, setup or doctor. Run paqvilo --help for options.
 ```
 
 A mistyped command, action or option also names the closest one the command accepts, at most two edits away:
 `Closest command: list.`, `Closest action: start.` or `Closest option: --config.`. In JSON the same name is
 `error.suggestion`.
 
-With `--json`, an unknown command of `paqvilo`, `lense`, `mirage` or `dataverse` has the code `unknown_command`. An
+With `--json`, an unknown command of `paqvilo`, `lense`, `mirage`, `dataverse` or `prism` has the code `unknown_command`. An
 unknown action of a command is an argument error with its family's code from the table below: `lense model-driven bogus`
 is `invalid_argument`, `mirage data bogus` is `MIRAGE_FAILED` and `mirage trace bogus` is `InvalidArguments`.
 `lense agent` answers an unknown action in JSON on stdout, like its other errors (`invalid_argument`, exit 1).

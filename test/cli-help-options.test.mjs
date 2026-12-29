@@ -26,7 +26,12 @@ const everyName = new Set([
   ...[ANALYZE_OPTIONS, DATAVERSE_OPTIONS, LENSE_OPTIONS].flatMap(Object.keys),
   ...Object.values(MIRAGE_COMMAND_OPTIONS).flat(),
   ...Object.keys(MIRAGE_TOOLS).flatMap((name) => listedOptions(mirageToolHelp(name)).map(([option]) => option)),
-  ...['../lense/cli-options.mjs', '../mirage/cli-options.mjs', '../mirage/tool-options.mjs'].flatMap((file) =>
+  ...[
+    '../lense/cli-options.mjs',
+    '../prism/cli-options.mjs',
+    '../mirage/cli-options.mjs',
+    '../mirage/tool-options.mjs',
+  ].flatMap((file) =>
     [
       ...fs
         .readFileSync(new URL(file, import.meta.url), 'utf8')

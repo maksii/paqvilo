@@ -12,6 +12,9 @@ export const runtimeEntries = [
   'mirage/fixtures.mjs',
   'lense/setup/app.mjs',
   'lense/setup/quick.mjs',
+  'prism/cli.mjs',
+  'prism/ui/app.mjs',
+  'prism/pptb/tool.mjs',
   'mirage/admin/view-services.mjs',
   'mirage/admin/view-packs.mjs',
   'mirage/admin/view-activity.mjs',
@@ -97,6 +100,7 @@ export const runtimeEntries = [
 export const runtimeProject = [
   'bin/**/*.mjs',
   'lense/**/*.{mjs,js}',
+  'prism/**/*.mjs',
   'mirage/*.mjs',
   'mirage/lib/**/*.{mjs,js}',
   'mirage/admin/**/*.mjs',

@@ -267,6 +267,13 @@ export const REQUIRED_RELEASE_FILES = [
   'docs/design/power-pages-permission-test-harness.md',
   'docs/design/dataverse-plugin-observation.md',
   'docs/design/dataverse-api.md',
+  'prism/cli.mjs',
+  'prism/cli-options.mjs',
+  'prism/server.mjs',
+  'prism/ui/index.html',
+  'prism/ui/tools/original-tool.mjs',
+  'docs/prism.md',
+  'docs/design/prism.md',
   'examples/company-operations/README.md',
   'examples/company-operations/package.json',
   'examples/company-operations/prepare-schema.mjs',
@@ -532,6 +539,7 @@ export function validateReleaseFiles(files) {
     'docs/design/dataverse-plugin-observation.md',
     'docs/design/dataverse-api.md',
     'docs/design/tracing.md',
+    'docs/design/prism.md',
   ]);
   const demoSources =
     /^examples\/project\/(?:portal|solution|code-solution|metadata|components|deployment)\/[a-zA-Z0-9/_.{}, +()-]+\.(?:yml|html|css|js|mjs|ts|xml|json|resx|md|sl|pcfproj|cdsproj)$/;
@@ -558,6 +566,7 @@ export function validateReleaseFiles(files) {
     /^licenses\/[a-z0-9-]+(?:\.\d+)?\.txt$/,
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
+    /^prism\/[a-z0-9/-]+\.(?:mjs|html|css)$/,
     /^lense\/setup\/favicon\.svg$/,
     /^schemas\/(?:catalogue|project)\.schema\.json$/,
     /^docs\/[a-z0-9-]+\.md$/,

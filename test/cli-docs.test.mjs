@@ -189,7 +189,7 @@ test('a command that the text of a guide names exists', () => {
   for (const file of docs)
     for (const [index, line] of fs.readFileSync(path.join(root, file), 'utf8').split(/\r?\n/).entries())
       for (const [, group, command] of line.matchAll(
-        /`(?:paqvilo )?(lense|mirage|(?<=paqvilo )dataverse) ([a-z][a-z-]*)(?=[ `])/g,
+        /`(?:paqvilo )?(lense|mirage|(?<=paqvilo )(?:dataverse|prism)) ([a-z][a-z-]*)(?=[ `])/g,
       )) {
         count++;
         try {

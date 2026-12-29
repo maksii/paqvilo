@@ -17,6 +17,7 @@ import { MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, MIRAGE_TOOLS } from '../../mira
 import { TOOL_ACTIONS, parseToolCommand, parseToolHelp } from '../../mirage/tool-options.mjs';
 import { checkTraceSyntax } from '../../mirage/trace-options.mjs';
 import { checkOperationsSyntax } from '../../mirage/operations-options.mjs';
+import { PRISM_COMMAND_OPTIONS, PRISM_OPTIONS } from '../../prism/cli-options.mjs';
 import { timeRequest } from '../../mirage/time-options.mjs';
 
 const optionsOf = (options) => (args) => parseOptions({ args, options });
@@ -39,6 +40,7 @@ export const routes = [
   ...Object.keys(roots),
   ...expand('lense', Object.keys(LENSE_COMMAND_OPTIONS), lenseActions),
   ...Object.keys(DATAVERSE_COMMAND_OPTIONS).map((name) => 'dataverse ' + name),
+  ...Object.keys(PRISM_COMMAND_OPTIONS).map((name) => 'prism ' + name),
   ...MIRAGE_LIFECYCLE.map((name) => 'mirage ' + name),
   ...expand('mirage', MIRAGE_CORE_COMMANDS, (name) => TOOL_ACTIONS[name]),
   ...expand('mirage', Object.keys(MIRAGE_TOOLS), (name) => TOOL_ACTIONS[name]),
@@ -129,8 +131,18 @@ export function parseInvocation(argv) {
   const root = Object.hasOwn(roots, group) ? group : group + ' ' + command;
   if (Object.hasOwn(roots, root))
     return checked(root, roots[root](argv.slice(root.split(' ').length)), null, root === 'init' ? 1 : 0);
-  if (['mirage', 'lense', 'dataverse'].includes(group) && ['--version', '-v'].includes(command) && !args.length)
+  if (
+    ['mirage', 'lense', 'dataverse', 'prism'].includes(group) &&
+    ['--version', '-v'].includes(command) &&
+    !args.length
+  )
     return { route: group };
+  if (group === 'prism') {
+    if (Object.hasOwn(PRISM_COMMAND_OPTIONS, command))
+      return checked(root, parseOptions({ args, options: PRISM_OPTIONS }), PRISM_COMMAND_OPTIONS[command]);
+    if (command && !['--help', '-h', 'help'].includes(command)) throw new Error('Unknown Prism command: ' + command);
+    return checked(group, parseOptions({ args, options: PRISM_OPTIONS }), ['json']);
+  }
   if (group === 'lense') return parseLense(argv);
   if (group === 'mirage') return parseMirage(argv);
   if (group === 'dataverse' && Object.hasOwn(DATAVERSE_COMMAND_OPTIONS, command))

@@ -99,6 +99,7 @@ test('failures of every family have schemaVersion, ok false and an error code', 
     ['mirage', 'webapi-inventory', '--portal', 'absent', '--json'],
     ['lense', 'list', '--config', 'absent.yml', '--json'],
     ['dataverse', 'data-query', '--json'],
+    ['prism', 'pptb', '--json'],
     ['init', '--bogus', '--json'],
     ['setup', '--port', 'x', '--json'],
     ['doctor', '--json'],
@@ -115,7 +116,7 @@ test('failures of every family have schemaVersion, ok false and an error code', 
 
 test('help beside --json is the same text in one JSON document, also for the root and the group overviews', async (t) => {
   const { run } = smallPortal(t);
-  const commands = [[], ['lense'], ['mirage'], ['dataverse'], ['analyze'], ['init'], ['setup'], ['doctor']];
+  const commands = [[], ['lense'], ['mirage'], ['dataverse'], ['prism'], ['analyze'], ['init'], ['setup'], ['doctor']];
   const results = await Promise.all(
     commands.flatMap((words) => [run(...words, '--help'), run(...words, '--help', '--json')]),
   );
@@ -129,10 +130,10 @@ test('help beside --json is the same text in one JSON document, also for the roo
   }
 });
 
-test('lense, mirage and dataverse print the toolkit version', async (t) => {
+test('lense, mirage, dataverse and prism print the toolkit version', async (t) => {
   const { run } = smallPortal(t);
   const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  const commands = [[], ['lense'], ['mirage'], ['dataverse']].flatMap((words) => [
+  const commands = [[], ['lense'], ['mirage'], ['dataverse'], ['prism']].flatMap((words) => [
     [...words, '--version'],
     [...words, '-v'],
   ]);

@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- [Prism](prism.md) adds a preview workbench for original XrmToolBox tools. Run `paqvilo prism dev` with a
+  [Refract](https://github.com/maksii/paqvilo-refract) build to connect to Mirage or online Dataverse, approve
+  specific tool versions and open each tool on its own connection. Use `paqvilo prism pptb` to package a featured
+  tool for Power Platform ToolBox.
+
 ## 1.0.0
 
 Changes since 0.9.9. Read [Upgrading](#upgrading) before you change the version: several changes need an action.

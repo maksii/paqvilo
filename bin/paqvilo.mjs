@@ -43,9 +43,10 @@ Usage: paqvilo lense <command> [options]
        paqvilo init [dir] [options]
        paqvilo setup [--config FILE | --project FILE] [--open]
        paqvilo dataverse <command> [options]
+       paqvilo prism <command> [options]
        paqvilo analyze --source DIR | --project FILE | --config FILE [options]
        paqvilo doctor --setup [--json] [--config FILE] [--browser CHANNEL]
-       paqvilo --version | -v   Print the toolkit version (also after lense, mirage or dataverse).
+       paqvilo --version | -v   Print the toolkit version (also after lense, mirage, dataverse or prism).
 
   lense   Overlay local sources, inspect resources and browser sessions.
           dev, list, use, doctor, analyze, map, status, audit, resources, verify, agent, model-driven
@@ -58,8 +59,10 @@ Usage: paqvilo lense <command> [options]
   init    Scaffold a consumer project; --check, --ready and --refresh-editor maintain it.
   setup   Local configuration workspace at /_setup/, including incomplete projects.
   dataverse  Register a provisioning app, plan/apply metadata, publish and export.
+  prism   Run original XrmToolBox tools through Paqvilo Refract against Mirage and online organizations.
+          dev, status, stop, doctor, connections, pptb
 
-Run paqvilo lense --help, paqvilo mirage --help or paqvilo dataverse --help for options.
+Run paqvilo lense --help, paqvilo mirage --help, paqvilo dataverse --help or paqvilo prism --help for options.
 Every --help also accepts --json.
 `;
 const DOCTOR_HELP =
@@ -109,7 +112,11 @@ function failure(error, code, label = 'paqvilo', items = args) {
 const argumentFailureCode = (error, fallback) =>
   ['invalid_argument', 'unsupported_option', 'CONFIG_NOT_FOUND'].includes(error.code) ? error.code : fallback;
 const toolkitVersion = () => JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
-if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && ['--version', '-v'].includes(args[0])) {
+if (
+  ['lense', 'mirage', 'dataverse', 'prism'].includes(product) &&
+  args.length === 1 &&
+  ['--version', '-v'].includes(args[0])
+) {
   // The products are part of the toolkit and share its version.
   console.log(toolkitVersion());
 } else if (['--version', '-v', '--help', '-h'].includes(product)) {
@@ -244,13 +251,13 @@ if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && [
     // With --help as without it, a refused argument exits with the tool's own argument-error code.
     process.exitCode = MIRAGE_TOOL_USAGE_EXIT[args[0]] ?? 1;
   }
-} else if (!['lense', 'mirage', 'dataverse', 'analyze'].includes(product)) {
+} else if (!['lense', 'mirage', 'dataverse', 'prism', 'analyze'].includes(product)) {
   const error = unknownNameError(
-    `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, analyze, init, setup or doctor.`,
+    `Unknown command ${JSON.stringify(product)}. Choose lense, mirage, dataverse, prism, analyze, init, setup or doctor.`,
     {
       kind: 'command',
       name: product,
-      names: ['lense', 'mirage', 'dataverse', 'analyze', 'init', 'setup', 'doctor'],
+      names: ['lense', 'mirage', 'dataverse', 'prism', 'analyze', 'init', 'setup', 'doctor'],
       next: ' Run paqvilo --help for options.',
     },
   );
@@ -261,6 +268,9 @@ if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && [
   let program, forwarded;
   if (product === 'dataverse') {
     program = '../lense/dataverse/cli.mjs';
+    forwarded = args;
+  } else if (product === 'prism') {
+    program = '../prism/cli.mjs';
     forwarded = args;
   } else if (product === 'analyze') {
     program = LENSE_CLI;
@@ -281,9 +291,9 @@ if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && [
     program = '../mirage/cli.mjs';
     forwarded = args.length ? args : ['--help'];
   }
-  if (program === LENSE_CLI || program === '../mirage/functions-host.mjs') {
-    // The lense command line (lense, analyze and the Mirage lifecycle) and the Functions host run in this process: a second
-    // Node process only to relay its arguments, output and exit code cost every command a process start.
+  if (program === LENSE_CLI || program === '../mirage/functions-host.mjs' || product === 'prism') {
+    // Keep foreground commands in their launch process. Prism owns Refract's stdin here so losing the
+    // launcher also closes the daemon, even when the launcher cannot forward a termination signal.
     process.argv.splice(1, Infinity, fileURLToPath(new URL(program, import.meta.url)), ...forwarded);
     // A signal that ends the command when nothing handles it ends it with the exit code of that signal, as the
     // relaying process reported it. Windows reports a console interrupt by its own exit code, in one process as in two.

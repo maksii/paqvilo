@@ -8,6 +8,7 @@ import defaultImport from 'eslint-plugin-import-x/rules/default';
 import { meta as importMeta } from 'eslint-plugin-import-x/meta';
 import { createNodeResolver } from 'eslint-plugin-import-x/node-resolver';
 import node from 'eslint-plugin-n';
+import unicorn from 'eslint-plugin-unicorn';
 import prettier from 'eslint-config-prettier';
 import tseslint from 'typescript-eslint';
 
@@ -54,6 +55,7 @@ const sources = [
   'docker/**/*.{mjs,js}',
   'lense/**/*.{mjs,js}',
   'mirage/**/*.{mjs,js}',
+  'prism/*.mjs',
   'scripts/**/*.{mjs,js}',
   '.github/scripts/**/*.{mjs,js}',
   'test/**/*.{mjs,js}',
@@ -68,6 +70,7 @@ const browsers = [
   'lense/setup/{app,quick}.mjs',
   'examples/implicit-grant/portal/**/*.js',
   'mirage/admin/**/*.mjs',
+  'prism/{ui,pptb}/**/*.mjs',
   'mirage/lib/**/*.js',
   'mirage/lib/model-driven/{app,client-runtime,pcf-runtime,controls,choice-control,date-control,duration-control,lookup-control,lookup-dialog}.mjs',
 ];
@@ -145,6 +148,12 @@ export default [
         { patterns: [{ group: ['node:*'], message: 'Browser modules must not depend on Node built-ins.' }] },
       ],
     },
+  },
+  {
+    // Catch Sonar S7727 when Prism passes connection and file projectors to array methods.
+    files: ['prism/ui/**/*.mjs'],
+    plugins: { unicorn },
+    rules: { 'unicorn/no-array-callback-reference': 'error' },
   },
   {
     files: ['bin/**/*.mjs', 'docker/**/*.mjs', 'scripts/**/*.mjs', '.github/scripts/**/*.mjs'],
