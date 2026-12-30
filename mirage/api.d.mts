@@ -85,6 +85,44 @@ export interface Scheduler {
   };
 }
 
+export interface SceneActor {
+  fetch(path: string, options?: Pick<RequestInit, 'method' | 'headers' | 'body'>): Promise<Response>;
+  get(path: string): Promise<Response>;
+  post(path: string, data: JsonObject): Promise<Response>;
+  patch(path: string, data: JsonObject): Promise<Response>;
+  delete(path: string): Promise<Response>;
+}
+
+export interface SceneContext {
+  readonly signal: AbortSignal;
+  /** A local contact on Power Pages, or a local system user on a standalone host. */
+  actor(id: string): SceneActor;
+  wait(milliseconds: number): Promise<void>;
+  progress(completed: number, total: number, message?: string): void;
+}
+
+export interface Scene {
+  id: string;
+  name: string;
+  description: string;
+  packId: string;
+  run: null | {
+    runId: string;
+    status: 'running' | 'stopping' | 'completed' | 'stopped' | 'failed';
+    startedAt: string;
+    finishedAt: string | null;
+    completed: number;
+    total: number;
+    message: string;
+  };
+}
+
+export interface SceneMethods {
+  list(): { scenes: Scene[] };
+  start(id: string, expectedRunId?: string | null): { scene: Scene };
+  stop(id: string, runId: string): { scene: Scene };
+}
+
 /** A data pack module (mirage/docs/data-packs.md). */
 export interface DataPack extends JsonObject {
   id: string;
@@ -92,6 +130,7 @@ export interface DataPack extends JsonObject {
   description: string;
   /** Whether the pack serves this portal. It must return exactly true. */
   matches(context: { portal: Portal }): boolean;
+  scenes?: Record<string, { name?: string; description?: string; run(context: SceneContext): void | Promise<void> }>;
   /** The dates of the pack's rows (mirage/docs/data-packs.md, Dates that stay fresh). */
   time?: Pick<TimeSettings, 'asOf' | 'exclude' | 'situations'>;
 }
@@ -571,6 +610,7 @@ export interface RuntimeHandle {
   readonly csrf: string;
   readonly trace: TraceMethods;
   readonly time: TimeMethods;
+  readonly scenes: SceneMethods;
   preflight(request?: PreflightRequest): Promise<PreflightReport>;
   /** Resolves when the queued asynchronous work of the runtime has run. */
   settle(): Promise<unknown>;

@@ -41,6 +41,7 @@ never reads it.
 | `serve`          | Runs one foreground runtime without the development browser; stop with Ctrl+C                  |
 | `inspect`        | Prints what the importer read from the sources (`--json`)                                      |
 | `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
+| `scene`          | Runs and monitors [scripted activity](docs/scenes.md) in the current workspace                 |
 | `preflight`      | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
 | `trace`          | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
 | `operations`     | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |

@@ -209,15 +209,19 @@ test('a tracked transaction copies the tables it reaches, never the whole state,
   assert.equal(store.tableRows('small')[0].name, 'changed');
 
   const failure = new Error('rolled back');
+  const counts = store.tableCounts();
   const rolledBack = await workDelta(store, () =>
     assert.rejects(
       store.transact(
         () => {
+          // Reading the lengths must not cause a backup of every table.
+          assert.deepEqual(store.tableCounts(), counts);
           const rows = store.tableRows('small');
           rows.push({ smallid: 'new' });
           rows[1].name = 'gone';
           store.state.mappings.small.fields.added = { type: 'string' };
           store.state.tables.created = [{ createdid: 1 }];
+          assert.deepEqual(store.tableCounts(), { ...counts, small: 4, created: 1 });
           store.state.settings.permissionMode = 'permissive';
           throw failure;
         },
@@ -227,8 +231,61 @@ test('a tracked transaction copies the tables it reaches, never the whole state,
     ),
   );
   assert.deepEqual([rolledBack.stateCopies, rolledBack.backupRows], [0, 3]);
+  assert.deepEqual(store.tableCounts(), counts);
   before.tables.small[0].name = 'changed';
   assert.deepEqual(store.snapshot(), before);
+});
+
+for (const paged of [false, true])
+  test(`two names for a ${paged ? 'paged' : 'plain'} table stay together through rollback and isolated writes`, async (t) => {
+    const store = new DataStore();
+    t.after(() => store.close());
+    const rows = [{ id: 'a', name: 'initial' }];
+    store.state.tables.alpha = store.state.tables.beta = paged ? store.ensureRecordSession().from(rows) : rows;
+    const failure = new Error('rollback');
+    await assert.rejects(
+      store.transact(
+        () => {
+          store.state.tables.alpha[0].name = 'changed';
+          throw failure;
+        },
+        { tracked: true },
+      ),
+      failure,
+    );
+    assert.equal(store.state.tables.beta[0].name, 'initial');
+    assert.equal(store.state.tables.alpha, store.state.tables.beta);
+    await store.transact(
+      () => {
+        store.state.tables.alpha[0].name = 'committed';
+      },
+      { isolated: true },
+    );
+    assert.equal(store.state.tables.beta[0].name, 'committed');
+    assert.equal(store.state.tables.alpha, store.state.tables.beta);
+  });
+
+test('two names for a mapping stay together through tracked and journaled rollback and isolated writes', async () => {
+  const mapping = { idColumn: 'id', displayName: 'initial' };
+  const store = new DataStore({ state: { mappings: { alpha: mapping, beta: mapping } } });
+  const failure = new Error('rollback');
+  const rename = (name) => {
+    store.state.mappings.alpha.displayName = name;
+  };
+  for (const options of [{ tracked: true }, { incremental: true }]) {
+    await assert.rejects(
+      store.transact(() => {
+        rename('changed');
+        throw failure;
+      }, options),
+      failure,
+    );
+    assert.equal(store.state.mappings.beta.displayName, 'initial');
+    assert.equal(store.state.mappings.alpha, store.state.mappings.beta);
+  }
+  await store.transact(() => rename('committed'), { isolated: true });
+  assert.equal(store.state.mappings.beta.displayName, 'committed');
+  assert.equal(store.state.mappings.alpha, store.state.mappings.beta);
 });
 
 test('a transaction that does not ask for tracking still copies the whole state, so a reference kept from before it rolls back', async () => {

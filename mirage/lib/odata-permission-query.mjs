@@ -96,11 +96,11 @@ function readGrants(permissions, identity, rules) {
 }
 
 /** Whether a read passes from `child` to its parent permission; `seen` holds the chain in order, up to `child`. */
-const parentSteps = (selected, identity, byId) => (child, parent, seen) => {
+const parentSteps = (selected, identity, byId, contactPath) => (child, parent, seen) => {
   const signedIn = !isAnonymous(identity);
   let right = 'read';
   for (const [index, id] of [...seen].entries())
-    right = parentRight(right, byId.get(id) ?? child, { direct: index === 0, signedIn });
+    right = parentRight(right, byId.get(id) ?? child, { direct: index === 0, signedIn, contactPath, byId });
   return selected(parent.entity, right).some((grant) => key(grant.id) === key(parent.id));
 };
 
@@ -287,6 +287,7 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
     identity = {},
     mappings = {},
     rules,
+    contactPath,
     grantOrder,
     pageInfo = {},
     returnTotal = true,
@@ -314,7 +315,7 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
   const primary = (entity) => mappings[entity]?.idColumn ?? `${entity}id`;
   const selected = readGrants(permissions, identity, rules);
   const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
-  const passesTo = parentSteps(selected, identity, byId);
+  const passesTo = parentSteps(selected, identity, byId, contactPath);
   let grants = selected(table);
   // A permission below an inactive parent, without another one, sends no filter either (recorded 2026-12-23, two runs).
   const global = bypass || identity.admin || grants.some(opensEveryRow);

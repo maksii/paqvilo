@@ -176,6 +176,36 @@ async function failure(promise) {
 
 const lowerId = (value) => String(value?.id ?? value).toLowerCase();
 
+// @test-kind contract: page projection reuses only identical selections and validates changes made by a record hook.
+test('row formatting keeps root and expanded selections separate and observes changes to the current list', async (t) => {
+  const hooks = createRecordHooks();
+  const orders = [];
+  let nextSelect = 'code';
+  hooks.add('project', (c, mapping, _row, { ordered }) => {
+    if (mapping.logicalName !== 'widget') return;
+    orders.push(ordered);
+    if (orders.length === 1) c.url.searchParams.set('$select', nextSelect);
+  });
+  const runtime = await setup({ hooks });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  for (const code of ['a', 'b', 'c']) {
+    const widgetid = randomUUID();
+    runtime.store.state.tables.widget.push({ widgetid, code, name: code });
+    runtime.store.state.tables.gadget.push({ gadgetid: randomUUID(), widgetid, name: 'child-' + code });
+  }
+  const path = `/api/data/${VERSION}/widgets?$select=name&$orderby=code&$expand=widget_gadgets($select=name)`;
+  const result = await runtime.send('GET', path);
+  assert.deepEqual(orders, [['code'], [], []]);
+  assert.deepEqual(
+    result.body.value.map((row) => row.widget_gadgets[0].name),
+    ['child-a', 'child-b', 'child-c'],
+  );
+  nextSelect = 'name,!';
+  orders.length = 0;
+  await assert.rejects(runtime.send('GET', path), /Unsupported \$select item !/);
+  assert.deepEqual(orders, [['code']]);
+});
+
 test('wide single-record reads reuse metadata during projection and observe later changes', async (t) => {
   const fields = {
     widgetid: { dataverseType: 'primarykey' },

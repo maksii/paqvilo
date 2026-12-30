@@ -12,6 +12,7 @@ import {
   PCF_RESOURCE_PATH,
 } from '../lense/pcf-resources.mjs';
 import { importCodeComponents } from '../mirage/lib/code-components.mjs';
+import { GitBaseline } from '../lense/git.mjs';
 import { OverlaySession } from '../lense/session.mjs';
 import { interceptOrigin } from '../lense/intercept.mjs';
 import { enablePanel } from '../lense/panel.mjs';
@@ -393,15 +394,19 @@ test('the resources a page declares are answered from the Solution files and rec
   );
 });
 
-test('a paused or out-of-scope resource goes to the portal and the ledger says why', async (t) => {
-  const { root } = solution(t);
-  // Scope "changed vs Git": the Solution folder is committed in its own repository and unchanged there.
+function commitSolution(root) {
   for (const args of [
     ['init', '-q'],
     ['add', '.'],
     ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'x'],
   ])
     execFileSync('git', args, { cwd: root });
+}
+
+test('a paused or out-of-scope resource goes to the portal and the ledger says why', async (t) => {
+  const { root } = solution(t);
+  // Scope "changed vs Git": the Solution folder is committed in its own repository and unchanged there.
+  commitSolution(root);
   const { load, ledger, session } = await overlay(t, { root, site: { scope: 'changed' } });
   await load('/widget', 'Document');
   const unchanged = await load(`/_pcfwebresource/${G.bundle}`);
@@ -498,12 +503,7 @@ test('an edit of a code component img or html resource is a needsDeploy row, nev
     resources: `${DEFAULT_RESOURCES}<img path="img/logo.png" /><img path="img/icon.svg" /><html path="html/help.html" />`,
     extra: { 'img/logo.png': 'invented png', 'img/icon.svg': '<svg/>', 'html/help.html': '<p>help</p>' },
   });
-  for (const args of [
-    ['init', '-q'],
-    ['add', '.'],
-    ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'x'],
-  ])
-    execFileSync('git', args, { cwd: root });
+  commitSolution(root);
   // Edited before the session starts: Git reports it once the page declares the control.
   const help = path.join(control, 'html', 'help.html');
   fs.writeFileSync(help, '<p>changed help</p>');
@@ -544,6 +544,94 @@ test('an edit of a code component img or html resource is a needsDeploy row, nev
   session.refresh([help]);
   await settled();
   assert.deepEqual(unserved(), [[ref('img/logo.png'), reason('img', 'img/logo.png')]]);
+});
+
+test('a scoped request waiting on a superseded Git scan uses the new scan', async (t) => {
+  const { root, control } = solution(t);
+  const { load, session } = await overlay(t, { root, site: { scope: 'changed' } });
+  await load('/widget', 'Document');
+  const started = Promise.withResolvers();
+  const first = Promise.withResolvers();
+  const current = Promise.withResolvers();
+  const scans = [first, current];
+  t.mock.method(GitBaseline, 'create', async () => ({
+    available: true,
+    changedFilesAsync() {
+      started.resolve();
+      return scans.shift().promise;
+    },
+  }));
+  const requested = load(`/_pcfwebresource/${G.bundle}`);
+  await started.promise;
+  session.refresh();
+  first.resolve(new Set([path.join(control, 'bundle.js')]));
+  // Settle the superseded scan before the replacement decides the file is unchanged.
+  await new Promise(setImmediate);
+  current.resolve(new Set());
+  assert.equal((await requested).method, 'Fetch.continueRequest');
+  assert.equal(scans.length, 0);
+});
+
+test('a late control reuses the Solution Git scan until a full refresh updates both resources', async (t) => {
+  const { root, control } = solution(t, {
+    resources: `${DEFAULT_RESOURCES}<html path="html/help.html" />`,
+    extra: { 'html/help.html': '<p>help</p>' },
+  });
+  const banner = path.join(root, 'WebResources', 'inv_banner.html');
+  fs.mkdirSync(path.dirname(banner));
+  fs.writeFileSync(banner, '<p>banner</p>');
+  fs.writeFileSync(`${banner}.data.xml`, '<WebResource/>');
+  commitSolution(root);
+  const help = path.join(control, 'html', 'help.html');
+  fs.writeFileSync(help, '<p>edited help</p>');
+  fs.writeFileSync(banner, '<p>edited banner</p>');
+  const { load, session } = await overlay(t, { root, site: { scope: 'changed' } });
+  assert.equal(body(await load('/_webresource/inv_banner.html', 'Document')), '<p>edited banner</p>');
+  const scan = session.solutionChanges.get(root);
+  assert.ok((await scan).has(help));
+  const rows = () => session.rewriter.unsupported.filter((row) => row.pcfUnserved).map((row) => row.rel);
+  assert.deepEqual(rows(), []);
+  await load('/widget', 'Document');
+  assert.equal(session.solutionChanges.get(root), scan);
+  const helpRef = `@${path.basename(root)}/Controls/${SCHEMA}/html/help.html`;
+  assert.deepEqual(rows(), [helpRef]);
+  // A forced refresh has no file list. It must still pick up edits and reversions in known Solution roots.
+  fs.writeFileSync(help, '<p>help</p>');
+  fs.writeFileSync(banner, '<p>banner</p>');
+  await session.refreshAsync([]);
+  await session.solutionChanges.get(root);
+  await load('/widget', 'Document');
+  assert.deepEqual(rows(), []);
+  assert.equal((await load('/_webresource/inv_banner.html', 'Document')).method, 'Fetch.continueRequest');
+  fs.writeFileSync(help, '<p>edited again</p>');
+  session.refresh();
+  await session.solutionChanges.get(root);
+  assert.deepEqual(rows(), [helpRef]);
+});
+
+test('without Solution Git history, watched and manual saves both report unserved resources in changed scope', async (t) => {
+  const { root, control } = solution(t, {
+    resources: `${DEFAULT_RESOURCES}<img path="img/logo.png" /><html path="html/help.html" />`,
+    extra: { 'img/logo.png': 'invented png', 'html/help.html': '<p>help</p>' },
+  });
+  const { load, session } = await overlay(t, { root, site: { scope: 'changed' } });
+  await load('/widget', 'Document');
+  const settled = () => Promise.all(session.solutionChanges.values());
+  const unserved = () => session.rewriter.unsupported.filter((row) => row.pcfUnserved).map((row) => row.rel);
+  const ref = (rel) => `@${path.basename(root)}/Controls/${SCHEMA}/${rel}`;
+  await settled();
+  assert.deepEqual(unserved(), []);
+  const logo = path.join(control, 'img', 'logo.png');
+  fs.writeFileSync(logo, 'changed png');
+  const watched = await session.refreshAsync([logo], { deferChangeTracking: true });
+  assert.equal(watched.changeTrackingDeferred, false);
+  await settled();
+  assert.deepEqual(unserved(), [ref('img/logo.png')]);
+  const help = path.join(control, 'html', 'help.html');
+  fs.writeFileSync(help, '<p>changed help</p>');
+  session.refresh([help]);
+  await settled();
+  assert.deepEqual(unserved(), [ref('img/logo.png'), ref('html/help.html')]);
 });
 
 test('a save in a mapped control folder is a relevant change and the folder is announced for watching', async (t) => {
@@ -770,4 +858,59 @@ test('the inspection report lists the page code component resources for X-ray', 
       [`/_pcfwebresource/${G.strings}`, 'inv_Missing.Control'],
     ],
   );
+});
+
+test('a late Solution Git result redraws changed panel badges and warnings, but an unchanged scan does not', async (t) => {
+  const { root, control } = solution(t, {
+    resources: `${DEFAULT_RESOURCES}<html path="html/help.html" />`,
+    extra: { 'html/help.html': '<p>help</p>' },
+  });
+  const { load, session, tab, b } = await overlay(t, { root });
+  await load('/widget', 'Document');
+  await session.solutionChanges.get(root);
+  const url = `/_pcfwebresource/${G.bundle}`;
+  await load(url);
+  const panel = enablePanel(b.context, session, { headless: true });
+  t.after(() => panel.dispose());
+  await panel.ready;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const evaluate = t.mock.method(tab.page, 'evaluate');
+  let answer = Promise.withResolvers();
+  t.mock.method(GitBaseline, 'create', async () => ({
+    available: true,
+    changedFilesAsync: () => answer.promise,
+  }));
+  const settle = async () => {
+    await session.solutionChanges.get(root);
+    t.mock.timers.tick(250);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const warnings = () => tab.page.drawn.needsDeploy.filter((row) => row.pcfUnserved).length;
+  const edited = () => tab.page.drawn.items.find((entry) => entry.url === url).edited;
+
+  // The save is visible before Git can say it was a revert.
+  session.refresh([path.join(control, 'html', 'help.html')]);
+  await panel.draw(tab.page);
+  assert.equal(warnings(), 1);
+  assert.equal(edited(), false);
+  answer.resolve(new Set());
+  await settle();
+  assert.equal(warnings(), 0);
+  assert.equal(evaluate.mock.callCount(), 2);
+
+  const bundle = path.join(control, 'bundle.js');
+  session.refresh([bundle]);
+  await settle();
+  assert.equal(evaluate.mock.callCount(), 2, 'no extra draw for unchanged files');
+  answer = Promise.withResolvers();
+  session.refresh([bundle]);
+  answer.resolve(new Set([bundle]));
+  await settle();
+  assert.equal(edited(), true);
+  assert.equal(evaluate.mock.callCount(), 3);
+  answer = Promise.withResolvers();
+  session.refresh([bundle]);
+  answer.resolve(new Set([bundle, path.join(root, 'unrelated.txt')]));
+  await settle();
+  assert.equal(evaluate.mock.callCount(), 3, 'unmapped Solution edits do not redraw the panel');
 });

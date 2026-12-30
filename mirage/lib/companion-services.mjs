@@ -8,9 +8,11 @@ import { companionLogs } from './companion-log.mjs';
 import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
 import { outboundGuard, proxyVariables } from './outbound-guard.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
+import { dotnetToolchain } from './clr-toolchain.mjs';
 import os from 'node:os';
 import path from 'node:path';
-import { startCodeAppDevServers } from '../../lense/code-app-dev-servers.mjs';
+import { startCodeAppDevServers, windowsCommandFile } from '../../lense/code-app-dev-servers.mjs';
+import { environmentValue } from '../../lense/environment-names.mjs';
 import { childGroupRecorder, endLeftoverGroups } from '../../lense/child-groups.mjs';
 import { onShutdownSignals } from '../../lense/signal-forwarding.mjs';
 import { takeWriterLock, releaseWriterLock } from './transactional-files.mjs';
@@ -119,6 +121,26 @@ function readinessAddress({ name, readinessTemplate }, url, resolve) {
   return address.href;
 }
 
+// A bare Windows dotnet can launch an already built service from a runtime-only PATH entry.
+// Only look in the standard SDK folders when neither an explicit SDK nor that command is available.
+function windowsCompanionCommand(command, cwd, env) {
+  if (!/^dotnet(?:\.exe)?$/i.test(command[0])) return null;
+  const read = (key) => environmentValue(env, key, 'win32');
+  const root = read('DOTNET_ROOT');
+  const explicit = root && dotnetToolchain({ env: { DOTNET_ROOT: root }, folders: [] });
+  // Reuse the PATH lookup to identify a batch shim. A native program keeps its bare name in spawn diagnostics.
+  if (!explicit) {
+    const file = windowsCommandFile(command[0], cwd, env);
+    if (file) return { command, file };
+  }
+  const sdk =
+    explicit ||
+    dotnetToolchain({
+      env: { ProgramFiles: read('ProgramFiles'), USERPROFILE: read('USERPROFILE'), LOCALAPPDATA: read('LOCALAPPDATA') },
+    });
+  return { command: sdk ? [sdk.dotnet, ...command.slice(1)] : command, file: sdk?.dotnet };
+}
+
 function serviceApp(service, urls, owner, context, revocations, plan) {
   const { devServer, name } = service;
   const url = urls.get(name);
@@ -213,13 +235,7 @@ async function prepare(services, reservations, context, signal, revocations) {
   return plan;
 }
 
-/** Switches the guard on for the services that ask for it. Returns it, or undefined when none does. */
-function guardOutbound(plan, context) {
-  const guarded = plan.apps.filter((app) => app.outbound);
-  if (!guarded.length) return undefined;
-  const guard = outboundGuard(
-    effectiveRewrites(context.outboundPolicy(plan), context.dataverse?.authorityOrigin ?? context.dataverse?.origin),
-  );
+function guardOutbound(guarded, guard, context) {
   for (const { name, devServer } of guarded) {
     const proxies = proxyVariables(devServer.env);
     if (proxies.length)
@@ -236,7 +252,6 @@ function guardOutbound(plan, context) {
       }),
     );
   }
-  return guard;
 }
 
 // A start that fails takes the folder of the records away again.
@@ -295,9 +310,16 @@ export async function startCompanions(services, context) {
       if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
       logs = companionLogs(plan.apps, context.portals ?? [context], context.stateDir);
-      guard = guardOutbound(plan, context);
+      const guarded = plan.apps.filter((app) => app.outbound);
+      if (guarded.length) {
+        // Own the guard before preparing the first environment: a later service may reject its setup.
+        const origin = context.dataverse?.authorityOrigin ?? context.dataverse?.origin;
+        guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), origin));
+        guardOutbound(guarded, guard, context);
+      }
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
+        windowsCommand: windowsCompanionCommand,
         kind: 'Companion service',
         nextStep,
         signal: controller.signal,

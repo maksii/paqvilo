@@ -18,29 +18,31 @@ export const wallToUtc = (wall, offset) => {
 };
 
 const formatters = new Map();
-const formatterOf = (zone) => {
-  if (!formatters.has(zone))
-    formatters.set(
-      zone,
-      new Intl.DateTimeFormat('en-US', {
-        timeZone: zone,
-        hourCycle: 'h23',
-        year: 'numeric',
-        month: 'numeric',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: 'numeric',
-        second: 'numeric',
-      }),
-    );
-  return formatters.get(zone);
-};
+/** Portal queries and grid cells use the same wall-clock parts, including daylight saving time. */
+export function zoneFormatter(zone) {
+  const cached = formatters.get(zone);
+  if (cached) return cached;
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  });
+  // A grid client can supply many spellings of a zone in its timeZoneCode cookie.
+  if (formatters.size >= 64) formatters.delete(formatters.keys().next().value);
+  formatters.set(zone, format);
+  return format;
+}
 
 /** Whether `zone` is a time zone name this runtime's Intl data knows. */
 export function isTimeZoneName(zone) {
   if (typeof zone !== 'string' || !zone || zone.length > 64) return false;
   try {
-    formatterOf(zone);
+    zoneFormatter(zone);
     return true;
   } catch {
     return false;
@@ -55,7 +57,7 @@ const QUARTER_HOUR = 15 * 60000;
  */
 export function zoneOffsetFunction(zone) {
   const name = zone === 'runtime' ? Intl.DateTimeFormat().resolvedOptions().timeZone : zone;
-  const format = formatterOf(name);
+  const format = zoneFormatter(name);
   const cache = new Map();
   return (ms) => {
     const bucket = Math.floor(ms / QUARTER_HOUR);

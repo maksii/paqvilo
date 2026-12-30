@@ -15,7 +15,7 @@ import { DataError } from './data-error.mjs';
 import { nugetPackageFiles } from './clr-nuget.mjs';
 import { InvalidAssembly, inspectAssembly, inspectPackage } from './clr-assembly-reader.mjs';
 import { readLocalFileSync } from '../../lense/local-file.mjs';
-import { buildFailureNote } from './clr-toolchain.mjs';
+import { buildFailureNote, clrRuntime } from './clr-toolchain.mjs';
 import { buildClrRuntime, releaseClrRuntime } from './plugin-clr.mjs';
 import { organizationRecord } from './organization-context.mjs';
 
@@ -186,7 +186,7 @@ function classicSandbox(bytes, env) {
   )
     return [];
   const name = 'Newtonsoft.Json.dll';
-  const target = process.platform === 'win32' ? 'net45' : 'net6.0';
+  const target = clrRuntime() === 'netfx' ? 'net45' : 'net6.0';
   const [file] = nugetPackageFiles('Newtonsoft.Json', '13.0.4', [`lib/${target}/${name}`], { env });
   return [{ name, bytes: readLocalFileSync(file, { root: path.dirname(file), maxBytes: SANDBOX_BYTES }) }];
 }

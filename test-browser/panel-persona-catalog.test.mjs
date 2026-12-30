@@ -66,6 +66,37 @@ test('co-occurring web roles beyond the first 24 can be selected by keyboard and
   assert.equal(await role.count(), 0);
 });
 
+test('persona filters offer alternatives matching every other filter and the current search', async (t) => {
+  const personas = [
+    ['Sample A', 'reader', 'north'],
+    ['Sample B', 'writer', 'north'],
+    ['Sample C', 'reader', 'south'],
+    ['Sample D', 'helper', 'west'],
+    ['Other', 'reviewer', 'north'],
+  ].map(([name, role, tag], i) => ({ name, contactId: contactId(i + 1), roles: [role], tags: [tag] }));
+  const panel = await openCatalogue(t, {
+    ok: true,
+    session: { supported: true },
+    personas,
+    personaIndex: personas.map((person) => ({
+      ...person,
+      key: person.contactId,
+      text: person.name.toLowerCase(),
+      group: '__other',
+    })),
+  });
+  await panel.locator('[data-act=persona-filters]').click();
+  await panel.locator('[data-panel-persona-query]').fill('sample');
+  const options = (name) => panel.locator(`[data-act=persona-facet][data-facet=${name}]`);
+  await options('roles').filter({ hasText: 'reader' }).click();
+  await options('tags').filter({ hasText: 'north' }).click();
+  assert.deepEqual(await options('roles').allTextContents(), ['reader', 'writer']);
+  assert.deepEqual(await options('tags').allTextContents(), ['north', 'south']);
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 1);
+  await options('roles').filter({ hasText: 'writer' }).click();
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 2);
+});
+
 test('a partial subgroup shortcut filters to that subgroup, excluding siblings and direct members', async (t) => {
   const teams = [...Array(3).fill(undefined), ...Array(45).fill('red'), ...Array(15).fill('blue')];
   const personas = teams.map((subgroup, i) => ({

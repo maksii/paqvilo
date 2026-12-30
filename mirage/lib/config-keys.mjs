@@ -1054,6 +1054,8 @@ function companionEnvironmentIdentity(options) {
 /** The options that decide whether a running runtime can be reused; secret-bearing ones are hashed. */
 export function runtimeIdentity(options = {}) {
   const identity = companionEnvironmentIdentity(options);
+  // A running process keeps its original environment. Keep default identities compatible with older sessions.
+  if (process.platform === 'win32' && process.env.PAQVILO_CLR_RUNTIME === 'dotnet') identity.clrRuntime = 'dotnet';
   if (options.analysisLimits) identity.analysisLimits = stable(options.analysisLimits);
   // Record false too. Earlier portal runtimes always held load and recorded no setting.
   if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')

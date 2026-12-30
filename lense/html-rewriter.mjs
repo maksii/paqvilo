@@ -1100,6 +1100,15 @@ function rootedState(aligned, ids) {
   return undefined;
 }
 
+// Scope lasts one response. A local edit changes offsets, and a baseline or other version
+// substitutes sources, so only reuse the working copy's alignment for exactly the same HTML.
+function workingAlignment(body, scope) {
+  if (scope.working?.body === body) return scope.working.aligned;
+  const aligned = alignDocument(body, scope.index, scope.route);
+  scope.working = { body, aligned };
+  return aligned;
+}
+
 function alignmentSummary(alignment) {
   if (alignment.failed) return { failed: alignment.failed };
   return {
@@ -1514,6 +1523,7 @@ export class HtmlRewriter {
     const { site, model } = this;
     this.fieldReader = createSourceReader(model);
     this.baselineReader = createSourceReader(null, { readRaw: (file) => this.baseline.show(file) });
+    this.#versionSources = null;
     const changed = this.prepared?.changed ?? this.changedFiles ?? this.baseline.changedFiles();
     this.readValidity = this.prepared?.valid ?? new Map();
     this.prepared = null;
@@ -1639,47 +1649,43 @@ export class HtmlRewriter {
       return;
     }
     const isChanged = changed.has(src.file);
-    const enabledKinds = src.mode === 'block' ? inlineKinds : markupKinds;
-    if (isChanged && !enabledKinds.has(src.kind) && !this.disabled.has(src.rel)) {
-      const text = read(src);
-      const base = baseOf(src);
-      if (text != null && normEol(text) !== normEol(base ?? ''))
-        this.unsupported.push({
-          rel: src.rel,
-          reason: `${src.kind} preview is disabled in this site's ${src.mode === 'block' ? 'inline' : 'markup'} settings; deploy this change to apply it online`,
-        });
-    }
-    if (src.mode === 'block') {
+    const block = src.mode === 'block';
+    if (block && inlineKinds.has(src.kind)) {
       this.#refreshBlockSource(src, isChanged, state);
       return;
     }
+    if (!isChanged) return;
+    const paused = this.disabled.has(src.rel);
+    if (block && paused) return;
+    const base = baseOf(src);
+    const overlay = !block && !paused && markupKinds.has(src.kind);
     // What the baseline holds of a changed markup file, whether or not its change is laid over the page: the served
     // page is compared with it to tell whether the baseline is what the portal has.
-    if (isChanged)
-      this.changedMarkup.push({
-        ...src,
-        baseText: baseOf(src),
-        // whether this file's change is laid over pages (its kind is enabled and the override is not paused)
-        overlay: markupKinds.has(src.kind) && !this.disabled.has(src.rel),
+    if (!block) this.changedMarkup.push({ ...src, baseText: base, overlay });
+    if (paused) return;
+    const text = read(src);
+    // A shared metadata file can change without changing this field.
+    if (text == null || text === base) return;
+    if (overlay) {
+      this.#preparePatch(src, text, base);
+      this.#prepareReferencePatch(src, text, base);
+    } else if (normEol(text) !== normEol(base ?? ''))
+      this.unsupported.push({
+        rel: src.rel,
+        reason: `${src.kind} preview is disabled in this site's ${block ? 'inline' : 'markup'} settings; deploy this change to apply it online`,
       });
-    if (markupKinds.has(src.kind) && isChanged && !this.disabled.has(src.rel)) {
-      const text = read(src);
-      if (text != null) this.#preparePatch(src, text, baseOf(src));
-      this.#prepareReferencePatch(src, text, baseOf(src));
-    }
   }
 
   // The value of a snippet or record field can stand in the page as text as well: a server control writes a web link's
   // name into title="…" and a snippet into an element with character references. Those places get a patch of their own.
   #prepareReferencePatch(src, text, base) {
     if (src.encoding || !['content-snippet', 'metadata-markup'].includes(src.kind)) return;
-    if (text == null || base == null || hasLiquid(text) || hasLiquid(base)) return;
+    if (base == null || hasLiquid(text) || hasLiquid(base)) return;
     this.#preparePatch({ ...src, encoding: 'html-text', referencesOnly: true }, encodeMarkup(text), encodeMarkup(base));
   }
 
   #refreshBlockSource(src, isChanged, state) {
-    const { inlineKinds, read, baseOf } = state;
-    if (!inlineKinds.has(src.kind)) return;
+    const { read, baseOf } = state;
     const text = read(src);
     if (text == null) return;
     const base = isChanged ? baseOf(src) : null;
@@ -1876,7 +1882,7 @@ export class HtmlRewriter {
     if (scope && this.changedMarkup.length) out = this.#layLiteral(out, scope, applied, notes, provenance);
     // What the document holds beyond the local changes laid over it: every other tag is matched against the export,
     // so an element the portal rendered from an unchanged template is identified as well.
-    const alignment = provenance ? this.#alignProvenance(out, provenance, sourceIndex, urlPath) : null;
+    const alignment = provenance ? this.#alignProvenance(out, provenance, scope) : null;
     const finalized = provenance
       ? finalizePortalProvenance({
           fragment: { text: out, intervals: provenance.intervals },
@@ -1919,12 +1925,12 @@ export class HtmlRewriter {
   }
 
   // What the document holds beyond the local changes laid over it: the tags matched against the export.
-  #alignProvenance(out, provenance, sourceIndex, urlPath) {
+  #alignProvenance(out, provenance, scope) {
     let alignment;
     const wrappers = provenance.intervals.filter((interval) => interval.mapping === 'wrapper');
     provenance.intervals = provenance.intervals.filter((interval) => interval.mapping !== 'wrapper');
     try {
-      alignment = alignDocument(out, sourceIndex, pageKey(urlPath, this.model));
+      alignment = workingAlignment(out, scope);
     } catch (error) {
       alignment = { failed: String(error?.message ?? error).split(/\r?\n/)[0], byStart: new Map() };
     }
@@ -1951,36 +1957,22 @@ export class HtmlRewriter {
     return alignment;
   }
 
-  #provenanceSource(src, index, text) {
+  #blockSource(src, index) {
     if (!index) return null;
-    const field =
-      src.field?.replace(/^(?:adx|mspp)_/, '') ??
-      {
-        'web-template': 'source',
-        'content-snippet': 'value',
-        'page-copy': 'copy',
-        'page-summary': 'summary',
+    const source = this.#indexSource(index, src, {
+      recordId: src.componentId ?? src.recordId,
+      blockField: {
         'page-js': 'customjavascript',
         'basic-form-js': 'customjavascript',
         'list-js': 'customjavascript',
         'advanced-form-step-js': 'customjavascript',
         'page-css': 'customcss',
-      }[src.kind];
-    const candidates = [...index.sources.values()].filter(
-      (source) =>
-        source.file &&
-        source.file.toLowerCase() === src.file.toLowerCase() &&
-        source.fieldPath?.at(-1) === field &&
-        (src.lcid === undefined || source.lcid === src.lcid) &&
-        (!(src.componentId ?? src.recordId) ||
-          source.recordId === String(src.componentId ?? src.recordId).toLowerCase()),
-    );
-    return candidates.length === 1 && candidates[0].contentRevision === createHash('sha256').update(text).digest('hex')
-      ? candidates[0]
-      : null;
+      }[src.kind],
+    });
+    return source && source.contentRevision === createHash('sha256').update(src.text).digest('hex') ? source : null;
   }
 
-  #inlineBlockReplacement(block, src, replace, provenance, notes) {
+  #inlineBlockReplacement(block, src, source, notes) {
     const m = block.m;
     const content = m[3];
     const lead = /^\s*/.exec(content)[0];
@@ -1995,8 +1987,7 @@ export class HtmlRewriter {
       return null;
     }
     const replacement = `${m.opening}${newContent}${m.closing}`;
-    const source = this.#provenanceSource(src, provenance?.index, src.text);
-    const intervals = source && replace ? this.#blockSourceIntervals(m, src, source, lead, eol) : [];
+    const intervals = source ? this.#blockSourceIntervals(m, src, source, lead, eol) : [];
     return { replacement, intervals };
   }
 
@@ -2041,7 +2032,7 @@ export class HtmlRewriter {
     const external = this.sourceMaps && staysExternal(block, src, identical);
     // The element the portal wrote for this field (a page's custom JavaScript, a form's, a list's): bound to that
     // field whether its text is replaced or not.
-    const source = this.#provenanceSource(src, provenance?.index, src.text);
+    const source = this.#blockSource(src, provenance?.index);
     const wrapper = (openingLength) => wrapperIntervals(source, block.tag, src, openingLength);
     if (!replace && !external) {
       if (!source) return null;
@@ -2060,7 +2051,7 @@ export class HtmlRewriter {
       replacement = externalScriptTag(m, src);
       intervals = wrapper(replacement.indexOf('>') + 1);
     } else {
-      const inline = this.#inlineBlockReplacement(block, src, replace, provenance, notes);
+      const inline = this.#inlineBlockReplacement(block, src, source, notes);
       if (!inline) return null;
       ({ replacement, intervals } = inline);
       intervals = [...wrapper(m.opening.length), ...intervals];
@@ -2161,7 +2152,7 @@ export class HtmlRewriter {
       return out;
     }
     if (provenance) {
-      const source = this.#provenanceSource(src, provenance.index, src.text);
+      const source = this.#blockSource(src, provenance.index);
       const start = opening.length + (src.tag === 'style' ? 0 : '\n'.length);
       const intervals = source
         ? [
@@ -2240,25 +2231,9 @@ export class HtmlRewriter {
   }
 
   #patchSourceReference(patch, provenance) {
-    const field =
-      patch.field?.replace(/^(?:adx|mspp)_/, '') ??
-      { 'web-template': 'source', 'content-snippet': 'value', 'page-copy': 'copy', 'page-summary': 'summary' }[
-        patch.kind
-      ];
-    const sourceCandidates = provenance
-      ? [...provenance.index.sources.values()].filter(
-          (source) =>
-            source.file &&
-            source.file.toLowerCase() === patch.file.toLowerCase() &&
-            source.fieldPath?.at(-1) === field &&
-            (patch.lcid === undefined || source.lcid === patch.lcid) &&
-            (!(patch.componentId ?? patch.recordId) ||
-              source.recordId === String(patch.componentId ?? patch.recordId).toLowerCase()),
-        )
-      : [];
-    return sourceCandidates.length === 1 && sourceCandidates[0].contentRevision === patch.contentRevision
-      ? sourceCandidates[0]
-      : null;
+    if (!provenance) return null;
+    const source = this.#indexSource(provenance.index, patch, { recordId: patch.componentId ?? patch.recordId });
+    return source?.contentRevision === patch.contentRevision ? source : null;
   }
 
   #patchValue(whole, expr, match, state) {
@@ -2475,7 +2450,7 @@ export class HtmlRewriter {
   #literalEdits(out, scope, targets) {
     let aligned;
     try {
-      aligned = alignDocument(out, scope.index, scope.route);
+      aligned = workingAlignment(out, scope);
     } catch {
       return [];
     }
@@ -2505,7 +2480,7 @@ export class HtmlRewriter {
   }
 
   /** The source of the export's index that is this markup file (or this field of a record file); null unless one is. */
-  #indexSource(index, src) {
+  #indexSource(index, src, { recordId, blockField } = {}) {
     let byFile = this.#indexFiles.get(index);
     if (!byFile) {
       byFile = new Map();
@@ -2521,9 +2496,14 @@ export class HtmlRewriter {
       src.field?.replace(/^(?:adx|mspp)_/, '') ??
       { 'web-template': 'source', 'content-snippet': 'value', 'page-copy': 'copy', 'page-summary': 'summary' }[
         src.kind
-      ];
+      ] ??
+      blockField;
+    const record = recordId && String(recordId).toLowerCase();
     const own = (byFile.get(String(src.file ?? '').toLowerCase()) ?? []).filter(
-      (source) => source.fieldPath?.at(-1) === field && (src.lcid === undefined || source.lcid === src.lcid),
+      (source) =>
+        source.fieldPath?.at(-1) === field &&
+        (src.lcid === undefined || source.lcid === src.lcid) &&
+        (!record || source.recordId === record),
     );
     return own.length === 1 ? own[0] : null;
   }
@@ -2556,7 +2536,10 @@ export class HtmlRewriter {
       extra.push({ id: 'version:' + id, text: other, like: id, name: own.name });
       stand.set('version:' + id, { own, text: other });
     }
-    return { aligned: alignDocument(body, scope.index, scope.route, { extra, exclude }), stand };
+    const aligned = exclude.length
+      ? alignDocument(body, scope.index, scope.route, { extra, exclude })
+      : workingAlignment(body, scope);
+    return { aligned, stand };
   }
 
   /**
@@ -2581,16 +2564,19 @@ export class HtmlRewriter {
     return { fits: matched > 0 && places === 0, matched, places };
   }
 
+  // Build only when a history search needs it. Group descriptors, never the bytes of a particular version.
+  #versionSources;
+
   /** The text one version of a file gives the source `sourceRefId` names; `readRaw(file)` reads that version. */
   versionText(sourceIndex, sourceRefId, readRaw) {
     const source = sourceIndex.sources.get(sourceRefId);
     if (!source?.file) return null;
-    const src = this.model.inlineSources.find(
-      (candidate) =>
-        candidate.mode !== 'block' &&
-        candidate.file?.toLowerCase() === source.file.toLowerCase() &&
-        this.#indexSource(sourceIndex, candidate)?.id === sourceRefId,
-    );
+    this.#versionSources ??= Map.groupBy(this.model.inlineSources, (candidate) => candidate.file?.toLowerCase());
+    const src = this.#versionSources
+      .get(source.file.toLowerCase())
+      ?.find(
+        (candidate) => candidate.mode !== 'block' && this.#indexSource(sourceIndex, candidate)?.id === sourceRefId,
+      );
     if (!src) return null;
     try {
       return createSourceReader(null, { readRaw })(src);
@@ -2731,9 +2717,9 @@ export class HtmlRewriter {
   // `record` is where the result is written ({applied, notes, provenance}); `page` is the response being rewritten
   // ({isHtml, urlPath, scope, deployed}).
   #applyPatch(out, patch, { applied, notes, provenance }, { isHtml, urlPath, scope = null }) {
-    const sourceRef = this.#patchSourceReference(patch, provenance);
     if (!isHtml && patch.kind !== 'web-template') return out;
     if (patch.pageUrl && urlKey(patch.pageUrl) !== pageKey(urlPath, this.model)) return out;
+    const sourceRef = this.#patchSourceReference(patch, provenance);
     // each file is applied to the result of the previous one, so two files changing the same
     // spot (a template line and the snippet printed on it) both take effect
     const page = pageText(out, patch);

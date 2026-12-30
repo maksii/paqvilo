@@ -494,20 +494,21 @@ const isSettledFile = (stat, readAtNs) =>
   [stat.mtimeNs, stat.ctimeNs].every((time) => time < readAtNs - FILE_TIME_STEP_NS);
 // The digests read for one owner (a runtime's file list, a pooled session), by path, with the file's state at that time.
 const clrDigests = new WeakMap();
-/** The SHA-256 of a file, read again only when the file system reports another state than when it was last read here. The
- * change time is part of it, so a rewrite that restores the size and the modification time is read again. */
-function clrDigestSync(owner, file) {
+/** A host start always reads the bytes for its new copy, seeding only the digest for later calls.
+ * A running host checks the change time too, so a rewrite that restores the size and modification time is read again. */
+function clrDigestSync(owner, file, needBytes = false) {
   if (!clrDigests.has(owner)) clrDigests.set(owner, new Map());
   const known = clrDigests.get(owner);
   return withClrFileSync(file, (fd, stat) => {
     const last = known.get(file);
-    if (last && sameFileState(last.stat, stat)) return last.sha256;
+    if (!needBytes && last && sameFileState(last.stat, stat)) return last;
     const readAtNs = BigInt(Date.now()) * 1_000_000n,
-      sha256 = sha(readClrBytesSync(fd, Number(stat.size)));
+      bytes = readClrBytesSync(fd, Number(stat.size)),
+      checked = { stat, sha256: sha(bytes) };
     known.delete(file);
     if (isSettledFile(stat, readAtNs) && sameFileState(stat, syncFs.fstatSync(fd, { bigint: true })))
-      known.set(file, { stat, sha256 });
-    return sha256;
+      known.set(file, checked);
+    return needBytes ? { bytes, sha256: checked.sha256 } : checked;
   });
 }
 // A snapshot whose host is not verified stopped is kept, and this note names it.
@@ -662,12 +663,12 @@ async function prepareSharedClrRuntime(sharedRuntimes, descriptor, options) {
 // installed toolchain's.
 const hostLauncher = (runtime) =>
   runtime.launcher !== undefined ? runtime.launcher : (clrToolchain()?.launcher ?? null);
-/** The toolchain that builds and starts the host: .NET Framework on Windows, a .NET SDK on macOS and Linux. */
+/** The toolchain that builds and starts the host. Windows defaults to .NET Framework. */
 function requireClrPlatform() {
   const toolchain = clrToolchain();
   if (!toolchain)
     fail(
-      `The built-in CLR host needs the .NET Framework on Windows, or the .NET ${DOTNET_MIN_MAJOR} SDK or later on macOS and Linux (https://dot.net); configure mocks otherwise.`,
+      `The selected CLR host needs the .NET ${DOTNET_MIN_MAJOR} SDK or later (https://dot.net). Check DOTNET_ROOT or PATH.`,
       'LocalPluginClrUnavailable',
       501,
     );
@@ -2612,35 +2613,67 @@ export function executeSdkFetch(store, xml, execute) {
   return answer;
 }
 
-/** Checks the prepared files, their sources and the host source. `read` answers the bytes too and hashes every file again,
- * as a host start needs; a call in a running host hashes only a file whose state changed (clrDigestSync). */
-function verifyClrRuntimeFiles(runtime, { read }) {
-  const changed = () => fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-  const digest = (file) => (read ? sha(readClrFileSync(file)) : clrDigestSync(runtime.files, file));
-  if (
-    path.relative(canonicalClrDirectorySync(runtime.directory), path.resolve(runtime.directory)) !== '' ||
-    syncFs.readdirSync(runtime.directory).some((name) => !runtime.allowedFiles.includes(name))
-  )
-    fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+// A missing or inaccessible file says nothing about its digest. Keep the local path in the diagnostic only.
+function accessHostFile(file, diagnostic, access, kind = 'file') {
+  try {
+    return access(file);
+  } catch (error) {
+    if (error instanceof DataError || !error.code) throw error;
+    const message = (name) =>
+      `Cannot access CLR host ${kind} ${name} (${error.code}). Check file permissions, application control and antivirus logs.`;
+    reportSafely(diagnostic, { code: 'PLUGIN_CLR_HOST_REFUSED', severity: 'error', message: message(file) });
+    throw workerFault(error, message(path.basename(file)));
+  }
+}
+
+const accessHostDirectory = (directory, diagnostic, access) =>
+  accessHostFile(directory, diagnostic, access, 'directory');
+const makeExecutionDirectory = (runtime, prefix, diagnostic) =>
+  accessHostDirectory(path.dirname(runtime.directory), diagnostic, (root) => makeClrDirectory(root, prefix));
+const writeExecutionCopy = (directory, file, diagnostic) =>
+  accessHostFile(path.join(directory, file.name), diagnostic, (name) =>
+    syncFs.writeFileSync(name, file.bytes, { flag: 'wx' }),
+  );
+
+function verifyClrFolders(runtime, diagnostic) {
+  accessHostDirectory(runtime.directory, diagnostic, (directory) => {
+    if (
+      path.relative(canonicalClrDirectorySync(directory), path.resolve(directory)) !== '' ||
+      syncFs.readdirSync(directory).some((name) => !runtime.allowedFiles.includes(name))
+    )
+      refuseChangedDirectory();
+  });
   // Each check walks every parent folder, and most files share one: a folder is checked once per call.
   const checked = new Set([runtime.directory]);
-  const checkFolderOf = (file) => {
+  return (file) => {
     const folder = path.dirname(file);
-    if (!checked.has(folder)) canonicalClrDirectorySync(folder);
+    if (!checked.has(folder)) accessHostDirectory(folder, diagnostic, canonicalClrDirectorySync);
     checked.add(folder);
+  };
+}
+
+/** Check the prepared files, their sources and the host source. Only a running session can reuse a digest. */
+function verifyClrRuntimeFiles(runtime, diagnostic, session) {
+  const changed = () => fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
+  const checkFolderOf = verifyClrFolders(runtime, diagnostic);
+  const pooled = runtime.descriptor.persistentHost === true;
+  const verify = (file) => {
+    if (pooled) return clrDigestSync(runtime.files, file, !session);
+    const bytes = readClrFileSync(file);
+    return { bytes, sha256: sha(bytes) };
   };
   const verified = [];
   for (const file of runtime.files) {
     checkFolderOf(file.path);
-    const bytes = read ? readClrFileSync(file.path) : null;
-    if ((bytes ? sha(bytes) : digest(file.path)) !== file.sha256) changed();
+    const { bytes, sha256 } = accessHostFile(file.path, diagnostic, verify);
+    if (sha256 !== file.sha256) changed();
     if (file.sourcePath) {
       checkFolderOf(file.sourcePath);
-      if (digest(file.sourcePath) !== file.sha256) changed();
+      if (verify(file.sourcePath).sha256 !== file.sha256) changed();
     }
     verified.push({ name: path.basename(file.path), bytes, sha256: file.sha256, toolchain: file.toolchain === true });
   }
-  if (digest(hostSource) !== runtime.provenance.hostSourceSha256)
+  if (verify(hostSource).sha256 !== runtime.provenance.hostSourceSha256)
     fail('CLR host source changed; restart to prepare the new host.', 'LocalPluginSourceChanged', 409);
   return verified;
 }
@@ -2653,8 +2686,9 @@ function* clrSteps(runtime, input, options) {
   const { diagnostic = () => {} } = options;
   options = { hostExitGuardMs: CLR_HOST_EXIT_GUARD_MS, ...options, diagnostic };
   clrTimeout(runtime.descriptor);
-  const pooled = runtime.descriptor.persistentHost === true,
-    verified = verifyClrRuntimeFiles(runtime, { read: !pooled });
+  const pooled = runtime.descriptor.persistentHost === true;
+  const session = pooled && pooledHosts.get(runtime.directory);
+  const verified = verifyClrRuntimeFiles(runtime, diagnostic, session);
   const contextBytes = Buffer.byteLength(JSON.stringify(input));
   if (contextBytes > SANDBOX_MESSAGE_LIMIT)
     throw new DataError(
@@ -2663,12 +2697,12 @@ function* clrSteps(runtime, input, options) {
       'LocalPluginInputLimit',
       { innerCode: '0x80040216' },
     );
-  if (pooled) return yield* executePooledClr(runtime, input, options, verified);
+  if (pooled) return yield* executePooledClr(runtime, input, options, session, verified);
   // The host starts from the runtime's own executable, verified above: a newly written executable image costs its first
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
   // whose runtime file no longer matches the plug-in's reference binds from the copy beside the plug-in.
-  const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-run-'),
+  const directory = makeExecutionDirectory(runtime, 'clr-run-', diagnostic),
     snapshot = {
       directory,
       executable: runtime.executable,
@@ -2683,7 +2717,7 @@ function* clrSteps(runtime, input, options) {
         !file.toolchain &&
         file.sha256 !== runtime.provenance.sdkSha256
       )
-        syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
+        writeExecutionCopy(directory, file, diagnostic);
     return yield* executeClrSnapshot(runtime, input, options, snapshot);
   } finally {
     try {
@@ -2727,12 +2761,20 @@ function stopClrHost(session, diagnostic = () => {}, { failed = false, guardMs =
     report(snapshotKeptNote(session.snapshot.directory));
     return absent;
   }
-  try {
-    removeClrSnapshot(session.snapshot.directory, session.files);
-  } catch (cause) {
-    report({ code: 'PLUGIN_CLR_CLEANUP', message: 'Owned pooled CLR snapshot cleanup failed: ' + cause.code });
-  }
+  removePooledSnapshot(session.snapshot.directory, session.files, report);
   return absent;
+}
+
+// A denied copy may also prevent removal. Keep the original failure visible to the caller.
+function removePooledSnapshot(directory, files, diagnostic) {
+  try {
+    removeClrSnapshot(directory, files);
+  } catch (cause) {
+    reportSafely(diagnostic, {
+      code: 'PLUGIN_CLR_CLEANUP',
+      message: 'Owned pooled CLR snapshot cleanup failed: ' + cause.code,
+    });
+  }
 }
 
 // A hang guard: a host that has not exited this long after it was killed is reported as not verified stopped. Never
@@ -2764,15 +2806,21 @@ function closePooledPort(session) {
   session.port1.close();
 }
 
-function pooledSnapshotIntact(session, verified) {
+function verifyPooledSnapshot(session, verified, diagnostic) {
+  const { directory } = session.snapshot;
+  const digest = (name) => clrDigestSync(session, name).sha256;
+  const changed = () => fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
   try {
-    return (
-      syncFs.readdirSync(session.snapshot.directory).length === verified.length &&
-      verified.every((file) => clrDigestSync(session, path.join(session.snapshot.directory, file.name)) === file.sha256)
-    );
-  } catch {
-    /* Best-effort diagnostics and teardown must not mask the primary plugin result. */
-    return false;
+    const count = accessHostDirectory(directory, diagnostic, syncFs.readdirSync).length;
+    // Check each expected file even if one disappeared, so its name and the read failure reach the caller.
+    for (const file of verified) {
+      const sha256 = accessHostFile(path.join(directory, file.name), diagnostic, digest);
+      if (sha256 !== file.sha256) changed();
+    }
+    if (count !== verified.length) changed();
+  } catch (error) {
+    stopClrHost(session, diagnostic, { failed: true });
+    throw error;
   }
 }
 /** Stop only hosts created by this process. Campaigns must close their pool in
@@ -3009,33 +3057,34 @@ function startClrWorker(pooled, data) {
 /** One long-lived host per prepared runtime, shared by its types, steps, messages and depths: assembly static state
  * survives between executions as in the native sandbox worker (native sandbox constructedInDomain under one
  * domainStamp; depth: nested steps run in the caller's process). Each execution constructs a new plug-in instance. */
-function* executePooledClr(runtime, input, options, verified) {
+function* executePooledClr(runtime, input, options, checkedSession, verified) {
   const key = runtime.directory;
   if (pluginExecutionDepth() + 1 > pluginDepthLimit()) throw pluginDepthFault();
   drainPooledSessions(options.diagnostic);
   let session = pooledHosts.get(key);
+  // Draining can retire a stale host. Its cached digests cannot supply a new host's execution copy.
+  if (session !== checkedSession) verified = verifyClrRuntimeFiles(runtime, options.diagnostic, session);
   if (!session) {
-    verified = verifyClrRuntimeFiles(runtime, { read: true });
     // ponytail: past 32 hosts an idle one is replaced; active hosts are bounded by the depth cap, so none waits.
     if (pooledHosts.size >= 32) {
       const idle = [...pooledHosts.values()].find((host) => !host.active);
       if (idle) stopClrHost(idle, options.diagnostic);
     }
-    const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-pool-');
+    const directory = makeExecutionDirectory(runtime, 'clr-pool-', options.diagnostic);
     const snapshot = {
       directory,
       executable: path.join(directory, path.basename(runtime.executable)),
       assembly: path.join(directory, path.basename(runtime.assembly)),
     };
     try {
-      for (const file of verified) syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
+      for (const file of verified) writeExecutionCopy(directory, file, options.diagnostic);
       session = startClrWorker(true, {
         executable: snapshot.executable,
         launcher: hostLauncher(runtime),
         label: runtime.hostLabel?.() ?? null,
       });
     } catch (error) {
-      removeClrSnapshot(directory, verified);
+      removePooledSnapshot(directory, verified, options.diagnostic);
       throw error;
     }
     session.worker.unref();
@@ -3055,10 +3104,7 @@ function* executePooledClr(runtime, input, options, verified) {
   }
   // The opened execution copy remains immutable and gets checked independently
   // of the source/compiled runtime checks above on every reused invocation.
-  if (!pooledSnapshotIntact(session, verified)) {
-    stopClrHost(session, options.diagnostic, { failed: true });
-    fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
-  }
+  verifyPooledSnapshot(session, verified, options.diagnostic);
   return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
 const requestNameOf = (message) =>

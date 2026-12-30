@@ -774,6 +774,49 @@ test('the live-writes switch is disabled, with the reason, unless the runtime wa
   assert.deepEqual(allowed.errors, []);
 });
 
+test('Records uses declared routes and draws one loading and one result frame on table and Health changes', async (t) => {
+  const workspace = await fixture(t);
+  const { page, errors, app } = workspace;
+  // Count navigation only. A Health poll can otherwise queue a second round during a slow initial request.
+  await page.clock.install({ time: new Date('2029-12-31T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:00:00Z'));
+  const calls = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/__sim/api/')) calls.push(url.pathname.slice('/__sim/api'.length));
+  });
+  const summary = page.waitForResponse((response) => response.url().endsWith('/api/state?summary=1'));
+  await openWorkspace(workspace, t, 'records?entity=contact');
+  await page.locator('#content[aria-busy=false]').waitFor();
+  const status = (await (await summary).json()).status;
+  const expected = await fetch(app.url + '/_sim/api/status').then((response) => response.json());
+  assert.ok(expected.routes.includes('/dashboard'));
+  assert.deepEqual(status.routes, expected.routes);
+  assert.deepEqual(status.eventChannels, expected.eventChannels);
+  const probes = ['/dashboard', '/flow-runs', '/packs', '/scenes', '/trace', '/time'];
+  assert.deepEqual(
+    calls.filter((name) => probes.includes(name)),
+    ['/time'],
+  );
+  const draws = await page.evaluateHandle(() => {
+    const frames = [];
+    new MutationObserver((changes) => {
+      for (const change of changes) if (change.addedNodes.length && change.removedNodes.length) frames.push('draw');
+    }).observe(document.getElementById('content'), { childList: true });
+    return frames;
+  });
+  const count = () => draws.evaluate((frames) => frames.splice(0).length);
+  await page.locator('#entity-select').selectOption('item');
+  await page.getByRole('row', { name: /Local item/ }).waitFor();
+  assert.equal(await count(), 2);
+  await page.locator('#navigation a[href="#health"]').click();
+  await page.locator('.dm-hero').waitFor();
+  await page.locator('#content[aria-busy=false]').waitFor();
+  assert.equal(await count(), 2);
+  assert.equal(calls.filter((name) => name === '/dashboard').length, 1);
+  assert.deepEqual(errors, []);
+});
+
 test('record search supersedes slow results and describes an empty search at phone width', async (t) => {
   const fixtureResult = await fixture(t);
   const { page, errors } = fixtureResult;

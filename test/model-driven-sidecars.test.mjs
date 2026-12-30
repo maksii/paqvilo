@@ -1,3 +1,4 @@
+// @test-kind contract+security: debugger sidecars must stay within the declared local files, routes and map budgets
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -70,6 +71,35 @@ test('explicit sidecars serve only the admitted map, retain embedded original so
   assert.equal(overlay.report().applied, 1);
   assert.equal(overlay.report().resources.length, 1);
   assert.equal(overlay.report().debuggerMaps.length, 1);
+});
+
+// @test-kind contract: all declared aliases of one script share one sidecar and leave other scripts alone
+test('an explicit sidecar decodes the script once and follows its aliases only', async (t) => {
+  const { root, imported, write } = await fixture(t);
+  const mappings = await write();
+  mappings.push({ resource: 'demo_bundle.js', path: '/native/alias.js' });
+  const name = 'other.js';
+  imported.resources.push({ name });
+  imported.assets.set(name, {
+    name,
+    file: path.join(root, name),
+    data: Buffer.from('other();'),
+    mime: 'text/javascript',
+  });
+  const decode = t.mock.method(imported.assets.get('bundle').data, 'toString');
+  const options = { origin: 'http://127.0.0.1:3210', imported, mappings };
+  const overlay = createModelDrivenOverlay(options);
+  assert.equal(decode.mock.callCount(), 1);
+  const primary = await request(overlay, '/WebResources/demo_bundle.js');
+  const alias = await request(overlay, '/native/alias.js');
+  assert.deepEqual(alias.body, primary.body);
+  assert.match(alias.body.toString(), /sourceMappingURL=\/WebResources\/bundle\.js\.map/);
+  assert.match(
+    (await request(overlay, '/WebResources/other.js')).body.toString(),
+    /^other\(\);\n\/\/# sourceMappingURL=data:/,
+  );
+  assert.throws(() => overlay.replace(imported, [...mappings, mappings[0]]), /only one source-map/);
+  assert.deepEqual((await request(overlay, '/native/alias.js')).body, primary.body);
 });
 
 test('sidecar directives preserve executable literals resembling source-map comments byte for byte', async (t) => {

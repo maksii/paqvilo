@@ -714,13 +714,34 @@ test('Activity reports Service Bus under messaging and keeps old delivery links 
   assert.deepEqual(errors, []);
 });
 
+test('Activity uses routes published only by /status to open available tabs and skip absent ones', async (t) => {
+  for (const powerPages of [false, true]) {
+    const routes = powerPages ? ['/trace', '/session'] : ['/_sim/api/trace', '/__sim/api/diagnostics'];
+    const { origin, calls } = await host(t, {
+      state: { capabilities: { powerPages }, data: {} },
+      status: { docs, routes, eventChannels: ['trace'] },
+      traces: createTraceStore({ settings: { level: 'summary' } }),
+      answers: { '/diagnostics': { diagnostics: [] } },
+    });
+    const { page, errors } = await open(t, origin, '#activity?tab=findings');
+    await workspaceSettled(page);
+    assert.equal(await page.locator('#activity-tabs-tab-findings').count(), powerPages ? 0 : 1);
+    const selected = powerPages ? 'activities' : 'findings';
+    assert.equal(await page.locator(`#activity-tabs-tab-${selected}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#activity-tabs-tab-pages').count(), 0);
+    assert.equal(calls.includes('GET /__sim/api/diagnostics'), !powerPages);
+    assert.equal(calls.filter((call) => call === 'GET /__sim/api/status').length, 1);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('old addresses land on the view that replaced them, with filters in the Activity vocabulary (Lense deep links)', async (t) => {
   const traces = createTraceStore({ settings: { level: 'summary' } });
   const api = recordTraffic(traces),
     root = traces.tree(api.traceId).root;
   const { origin } = await host(t, {
     state: structuredClone(MONITOR_STATE),
-    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace'], eventChannels: ['logs', 'trace'] },
+    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace', '/render-sources'], eventChannels: ['logs', 'trace'] },
     traces,
   });
   const { page, errors } = await open(t, origin, '#home');

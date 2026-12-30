@@ -257,6 +257,7 @@ const TOOL_VARIABLES = new Set([
   'PAQVILO_DEBUG',
   'PAQVILO_KEEP_TEMP',
   'PAQVILO_XRM_SDK',
+  'PAQVILO_CLR_RUNTIME',
   'PAQVILO_PAC_EXECUTABLE',
   'PAQVILO_GIT_EXECUTABLE',
   'PAQVILO_TOOL_CACHE',
@@ -505,12 +506,11 @@ function storedCase(file) {
 export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
   assertKnownOptions('loadCatalogue(options)', opts, CATALOGUE_OPTIONS);
   const cwd = path.resolve(opts.cwd ?? process.cwd());
-  const localConfig = storedCase(path.join(cwd, 'paqvilo.config.yml'));
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.
-  let configFile = opts.config ? storedCase(path.resolve(opts.config)) : localConfig;
-  if (!opts.config && !fs.existsSync(localConfig)) {
-    if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(localConfig);
+  let configFile = storedCase(opts.config ? path.resolve(opts.config) : path.join(cwd, 'paqvilo.config.yml'));
+  if (!opts.config && !fs.existsSync(configFile)) {
+    if (!(opts.source || opts.project) || opts.site) throw catalogueNotFound(configFile);
     configFile = SAMPLE_CATALOGUE;
   }
   const base = readYamlFile(configFile, readText, cwd);

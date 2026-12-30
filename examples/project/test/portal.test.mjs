@@ -1,6 +1,7 @@
 // @test-kind contract+security: the example project runs end to end in Mirage (pages, forms, server logic, the cloud flow API with shell.ajaxSafePost headers) and refuses anonymous and reader writes by web role; Paqvilo design over invented data
 import { ownedFixture } from 'paqvilo/mirage/testing/owned-fixture.mjs';
 import { sdkMessages } from '../pack/dataverse-plugins.mjs';
+import demo from '../pack/pack.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -178,4 +179,94 @@ test('account demo renders source metadata, enforces sign-in and supports relate
   assert.equal((await (await read('/_api/accounts')).json()).value.length, 0);
   await sim.applyPreset('example-demo');
   assert.equal((await (await read('/_api/accounts')).json()).value.length, 12);
+});
+
+test('office scenes edit new accounts as the editors of the selected preset', async (t) => {
+  // Hold the second write until every editor has created a row, then advance all the waits together.
+  const waits = [];
+  let resume;
+  const scenes = Object.fromEntries(
+    Object.entries(demo.scenes).map(([id, scene]) => [
+      id,
+      {
+        ...scene,
+        run: (context) =>
+          scene.run({
+            ...context,
+            wait(ms) {
+              waits.push(ms);
+              return resume.promise;
+            },
+          }),
+      },
+    ]),
+  );
+  const sim = await createSimulator({
+    sourceDir: file('portal'),
+    solutionRoots: [file('metadata'), file('code-solution'), file('solution')],
+    solutionOrder: 'explicit',
+    observed: { sdkMessages },
+    packs: [{ ...demo, scenes }],
+    preset: 'example-demo',
+    port: 0,
+    watch: false,
+  });
+  ownedFixture(t).add(() => sim.close());
+  const { contact, account } = JSON.parse(await fs.readFile(file('pack/fixtures.json'), 'utf8'));
+  const accounts = sim.url + '/_api/accounts';
+  const reader = signInHeaders(sim, contact[1].contactid);
+  const rows = async () => {
+    const result = await fetch(accounts + '?$select=accountid,name,telephone1', { headers: reader });
+    assert.equal(result.status, 200);
+    return (await result.json()).value;
+  };
+  const denied = async (person) => {
+    const response = await fetch(accounts, {
+      method: 'POST',
+      headers: {
+        ...signInHeaders(sim, person.contactid),
+        'Content-Type': 'application/json',
+        __RequestVerificationToken: sim.csrf,
+      },
+      body: JSON.stringify({ name: 'Reader attempt' }),
+    });
+    assert.equal(response.status, 403);
+  };
+  async function run(id, editors, interval) {
+    waits.length = 0;
+    resume = Promise.withResolvers();
+    const current = () => sim.scenes.list().scenes.find((entry) => entry.id === id).run;
+    sim.scenes.start(id);
+    await t.waitFor(() => assert.ok(waits.length === editors.length || current().status !== 'running'), {
+      timeout: 30_000,
+    });
+    assert.deepEqual(
+      waits.sort((a, b) => a - b),
+      editors.map((_, i) => (i + 1) * interval),
+    );
+    assert.equal(current().completed, editors.length);
+    const drafts = (await rows()).filter((item) => item.name.startsWith('Office of '));
+    assert.equal(drafts.length, editors.length);
+    assert.ok(drafts.every((item) => !item.telephone1));
+    resume.resolve();
+    await t.waitFor(() => assert.notEqual(current().status, 'running'), { timeout: 30_000 });
+    const { status, completed, total } = current();
+    assert.deepEqual([status, completed, total], ['completed', editors.length * 2, editors.length * 2]);
+    const saved = await rows();
+    assert.equal(saved.length, account.length + editors.length);
+    const added = saved.filter((item) => item.name.startsWith('Office of '));
+    assert.equal(new Set(added.map((item) => item.accountid)).size, editors.length);
+    for (const editor of editors) {
+      const edited = added.find((item) => item.name === 'Office of ' + editor.fullname);
+      assert.equal(edited?.telephone1, editor.telephone1);
+    }
+  }
+  await denied(contact[2]);
+  await run('solo', [contact[0]], 2_000);
+  await sim.applyPreset('example-team');
+  await denied(contact[1]);
+  await run('busy-office', contact.slice(2, 12), 4_000);
+  await sim.applyPreset('example-demo');
+  await denied(contact[2]);
+  assert.equal((await rows()).length, account.length);
 });

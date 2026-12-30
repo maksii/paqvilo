@@ -232,13 +232,18 @@ function withoutNavigations(item, names, expand) {
 // Numbers as the JSON writer spells their Edm type: an integral Edm.Double keeps its ".0", Edm.Decimal never uses an
 // exponent, and Edm.Int64 is exact (a Double past its range is the range's end).
 const INT64 = ['-9223372036854775808', '9223372036854775807'];
+// Number rounds both Int64 limits to magnitudes of 2^63. Use the same exact text in JSON and SOAP.
+export function metadataInt64Limit(value) {
+  if (!Number.isFinite(value) || Math.abs(value) < 2 ** 63) return null;
+  return INT64[value > 0 ? 1 : 0];
+}
+
 function primitiveJson(value, type) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return value;
   let text = null;
   if (type === 'Double' && Number.isInteger(value) && Math.abs(value) < 1e21) text = `${value}.0`;
   else if (type === 'Decimal' && /e/i.test(String(value))) text = decimalText(decimalParts(value));
-  else if (type === 'Int64' && !Number.isSafeInteger(value) && Math.abs(value) >= 2 ** 63)
-    text = INT64[value > 0 ? 1 : 0];
+  else if (type === 'Int64') text = metadataInt64Limit(value);
   return text === null ? value : { $type: 'DataverseNumeric', numericType: 'Literal', value: text, lexeme: text };
 }
 
@@ -320,6 +325,7 @@ const COMPACT_TYPES = new Set(['file', 'image', 'virtual', 'partylist', 'managed
 const CHOICE_TYPES = new Set(['picklist', 'multiselectpicklist', 'state', 'status']);
 // EntityFilters flags (RetrieveEntity): Default and Entity are 1, All is 15.
 const ENTITY_FILTERS = { default: 1, entity: 1, attributes: 2, privileges: 4, relationships: 8, all: 15 };
+const ENTITY_COLLECTION_FILTERS = ENTITY_FILTERS.attributes | ENTITY_FILTERS.privileges | ENTITY_FILTERS.relationships;
 // DeletedMetadataFilters flags (Web API enum: no Entity member, Default stands for entities).
 const DELETED_FILTERS = { default: 1, attribute: 2, relationship: 4, label: 8, optionset: 16, all: 31 };
 // Deleted kinds in filter order: [DeletedMetadata key, filter bit, change-log kind].
@@ -558,7 +564,7 @@ const NESTED = {
   ManyToManyRelationships: 'RelationshipQuery',
 };
 const ALIASES = { AttributeTypeCode: 'AttributeType' };
-const ENTITY_CHILD_COLLECTIONS = new Set([...Object.keys(NESTED), 'Keys', 'Privileges']);
+const ENTITY_CHILD_COLLECTIONS = new Set([...Object.keys(NESTED), 'Privileges']);
 
 export { metadataComponentId } from './metadata-component-id.mjs';
 
@@ -1070,8 +1076,8 @@ const completeEntityAnswer = (entity) => {
   return out;
 };
 
-function projectChange(item, section) {
-  if (!matchesAll(item, section?.Criteria)) return null;
+function projectChange(item, section, checkCriteria = true) {
+  if (checkCriteria && !matchesAll(item, section?.Criteria)) return null;
   const props = section?.Properties ?? { AllProperties: true };
   const names = listOf(props.PropertyNames);
   const out = {};
@@ -1683,6 +1689,40 @@ function genericAttribute(src, attribute) {
   if (attribute.AttributeType !== 'Uniqueidentifier') return false;
   const image = src.fields[attribute.LogicalName.replace(/id$/, '')];
   return String(image?.columnMetadata?.type ?? image?.dataverseType ?? '').toLowerCase() === 'image';
+}
+
+// Native omits the discriminator of generic columns in an expanded collection too.
+function expandedHttpAttributes(src, columns, optionSets) {
+  // RetrieveEntity includes local option sets (live cov-operations retrieve-entity-by-name-empty-id).
+  const hidden = optionSets ? ['GlobalOptionSet'] : ['OptionSet', 'GlobalOptionSet'];
+  const generic = [...hidden, '@odata.type'];
+  return columns
+    .toSorted(compareLogicalNames)
+    .map((attribute) => withoutNavigations(attribute, genericAttribute(src, attribute) ? generic : hidden));
+}
+
+function selectMetadata(item, select) {
+  const names = listOf(select);
+  if (!names.length) return item;
+  const out = {};
+  for (const key of ['@odata.type', 'MetadataId']) if (Object.hasOwn(item, key)) out[key] = item[key];
+  for (const name of names) {
+    const top = name.split('/')[0];
+    if (Object.hasOwn(item, top)) out[top] = item[top];
+  }
+  // Entity() materializes these navigation arrays only for an explicit $expand. A sibling scalar $select
+  // must not discard them; this also covers expanded empty collections without inventing missing metadata.
+  // They keep the item's order, which is the order $expand named them.
+  for (const name of Object.keys(item)) if (Object.hasOwn(NESTED, name)) out[name] = item[name];
+  return out;
+}
+
+// A platform template must never fill in an authored record.
+function addImplicitRelationships(records, src) {
+  for (const rel of implicitRelationships(src)) {
+    const key = rel.schemaName.toLowerCase();
+    if (!records.has(key)) records.set(key, rel);
+  }
 }
 
 // An exported column of a custom table, with the facts its kind implies.
@@ -2498,41 +2538,18 @@ export function createMetadataService({
       }
     }
     const mappingStore = storeOf();
-    for (const logical of logicalNames())
+    const names = logicalNames();
+    for (const logical of names)
       for (const [nav, rel] of Object.entries(relationshipsOf(mappingStore, logical, source(logical).m?.relationships)))
         mappedRecords(logical, nav, rel).forEach(add);
-    for (const logical of logicalNames())
-      for (const rel of implicitRelationships(source(logical), { existing: [...records.keys()] })) add(rel);
+    for (const logical of names) addImplicitRelationships(records, source(logical));
     return [...records.values()];
-  }
-
-  // One expanded navigation collection of a table. These relationship collections declare their exact metadata type:
-  // OData JSON omits the redundant discriminator; internal/SDK metadata keeps it.
-  function expansionOf(src, nav, http) {
-    const httpExpansions = {
-      // Native omits the discriminator of the generic columns (genericAttribute) in an expanded collection too.
-      Attributes: () =>
-        httpAttributesOf(src)
-          .sort(compareLogicalNames)
-          .map((attribute) => {
-            const shaped = withoutNavigations(attribute, ['OptionSet', 'GlobalOptionSet']);
-            if (!genericAttribute(src, attribute)) return shaped;
-            const { '@odata.type': _type, ...rest } = shaped; // NOSONAR: binding is excluded from the rest object
-            return rest;
-          }),
-      Keys: () => httpKeysOf(src),
-      OneToManyRelationships: () => oneToManyOf(src.logical, httpRelationshipRecords()),
-      ManyToOneRelationships: () => manyToOneOf(src.logical, httpManyToOneRecords(src.logical)),
-    };
-    const values = http && httpExpansions[nav] ? httpExpansions[nav]() : EXPANSIONS[nav](src);
-    return nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
   }
 
   // HTTP relationship collections put platform reference templates before source relationships and the file/duplicate
   // templates after them (live open27 table.115, open28 *.045). SDK registration order remains unchanged; every rank
   // comes from the source-derived catalogue.
-  function httpRelationshipRecords() {
-    const records = relationshipRecords();
+  function httpRelationshipRank(records) {
     const generated = logicalNames().flatMap((logical) => implicitRelationships(source(logical)));
     const generatedNames = new Set(generated.map((rel) => rel.schemaName.toLowerCase()));
     const terminal = (rel) => ['fileattachment', 'duplicaterecord'].includes(rel.referencingEntity);
@@ -2543,33 +2560,67 @@ export function createMetadataService({
       ...generated.filter(terminal),
     ];
     const rank = new Map(order.map((rel, index) => [rel.schemaName.toLowerCase(), index]));
-    return records.sort(
-      (a, b) => (rank.get(a.schemaName.toLowerCase()) ?? Infinity) - (rank.get(b.schemaName.toLowerCase()) ?? Infinity),
-    );
+    return (schema) => rank.get(String(schema).toLowerCase()) ?? Infinity;
+  }
+
+  function relationshipsByTable(records) {
+    const tables = new Map();
+    const add = (name, record) => {
+      if (!tables.has(name)) tables.set(name, []);
+      tables.get(name).push(record);
+    };
+    for (const record of records) {
+      const left = record.type === '1:N' ? record.referencedEntity : record.entity1;
+      const right = record.type === '1:N' ? record.referencingEntity : record.entity2;
+      add(left, record);
+      if (left !== right) add(right, record);
+    }
+    return tables;
+  }
+
+  // Keep a single-table read cheap. Once a second table needs relationships, group both ends in registration order.
+  function relationshipReader() {
+    let records, first, tables, rank;
+    const all = () => (records ??= relationshipRecords());
+    return {
+      getRelationships(logical) {
+        first ??= logical;
+        if (logical === first) return all();
+        tables ??= relationshipsByTable(all());
+        return tables.get(logical) ?? [];
+      },
+      rank(schema) {
+        rank ??= httpRelationshipRank(all());
+        return rank(schema);
+      },
+    };
   }
 
   // The platform lookups of every custom table (lk_<table>_createdby and the others), which only its many-to-one list
   // writes: RelationshipDefinitions names them too, by SchemaName and by id (live cov11b-operations 1797708784469
   // r11-key-value-case-global-choice-and-relationship.probe-owner.definitions.native and
   // r11-key-name-case-and-foreign-key-names.probe-owner.definitions.id: 200).
-  function platformLookupRelationships() {
-    const all = relationshipRecords();
+  function platformLookupRelationships(all, { byId, wanted }) {
     const known = new Set(all.map((r) => r.schemaName));
-    return logicalNames()
-      .filter((logical) => customTable(source(logical)))
-      .flatMap((logical) => httpManyToOneRecords(logical, all))
-      .filter((r) => !known.has(r.schemaName));
+    const tables = relationshipsByTable(all);
+    return (
+      logicalNames()
+        // Every implicitLookupRelationships template includes the table's logical name. IDs give no such hint.
+        .filter((logical) => (byId || wanted.includes(logical)) && customTable(source(logical)))
+        .flatMap((logical) => httpManyToOneRecords(logical, tables.get(logical) ?? []))
+        .filter((r) => !known.has(r.schemaName))
+    );
   }
 
   // A table's many-to-one relationships over HTTP: the platform lookups of a custom table first, then the others by the
 
   // column number of their lookup column (unknown numbers last, in registration order).
   // all: the relationship records of the request, when it has read them already.
-  function httpManyToOneRecords(logical, all = relationshipRecords()) {
+  function httpManyToOneRecords(logical, all = relationshipRecords(), columns) {
     const src = source(logical);
     const records = all.filter((r) => r.type === '1:N' && r.referencingEntity === logical);
     if (!src || !customTable(src)) return records;
-    const attributes = httpAttributesOf(src);
+    const attributes = columns ?? httpAttributesOf(src);
     const typed = (stem) =>
       attributes
         .filter((a) => a['@odata.type'] === `#Microsoft.Dynamics.CRM.${stem}AttributeMetadata`)
@@ -2725,20 +2776,68 @@ export function createMetadataService({
   }
 
   const relationshipShape = (r) => (r.type === 'N:N' ? manyToManyShape(r) : oneToManyShape(r));
-  const oneToManyOf = (logical, records = relationshipRecords()) =>
-    records.filter((r) => r.type === '1:N' && r.referencedEntity === logical).map(oneToManyShape);
+  const oneToManyOf = (logical, records = relationshipRecords(), rank) => {
+    const rows = records.filter((r) => r.type === '1:N' && r.referencedEntity === logical).map(oneToManyShape);
+    return rank ? rows.sort((a, b) => rank(a.SchemaName) - rank(b.SchemaName)) : rows;
+  };
   const manyToOneOf = (logical, records = relationshipRecords()) =>
     records.filter((r) => r.type === '1:N' && r.referencingEntity === logical).map(oneToManyShape);
   const manyToManyOf = (logical, records = relationshipRecords()) =>
     records.filter((r) => r.type === 'N:N' && (r.entity1 === logical || r.entity2 === logical)).map(manyToManyShape);
 
-  const EXPANSIONS = {
-    Attributes: (src) => attributesOf(src),
-    Keys: (src) => keysOf(src),
-    OneToManyRelationships: (src) => oneToManyOf(src.logical),
-    ManyToOneRelationships: (src) => manyToOneOf(src.logical),
-    ManyToManyRelationships: (src) => manyToManyOf(src.logical),
-  };
+  // Share one catalogue across a request's tables and expansions. Only the HTTP one-to-many list uses HTTP order.
+  function entityReader(http, expand, { optionSets = false, privileges = true } = {}) {
+    const { getRelationships, rank } = relationshipReader();
+    const expansions = {
+      Attributes: http ? (src, columns) => expandedHttpAttributes(src, columns, optionSets) : attributesOf,
+      Keys: http ? httpKeysOf : keysOf,
+      OneToManyRelationships: ({ logical }) => oneToManyOf(logical, getRelationships(logical), http ? rank : undefined),
+      ManyToOneRelationships: ({ logical }, columns) => {
+        const records = getRelationships(logical);
+        return manyToOneOf(logical, http ? httpManyToOneRecords(logical, records, columns) : records);
+      },
+      ManyToManyRelationships: ({ logical }) => manyToManyOf(logical, getRelationships(logical)),
+    };
+    const navs = listOf(expand).filter((nav) => Object.hasOwn(expansions, nav));
+    const needsColumns = http && navs.includes('Attributes');
+    return (src) => {
+      const out = http ? httpEntity(src, entityOf(src)) : entityOf(src);
+      if (http) out.Privileges = privileges ? httpPrivilegesOf(src) : [];
+      const columns = needsColumns ? httpAttributesOf(src) : undefined;
+      for (const nav of navs) {
+        const values = expansions[nav](src, columns);
+        // The relationship collections declare their exact metadata type, so omit the redundant discriminator.
+        out[nav] = nav.endsWith('Relationships') ? values.map(({ '@odata.type': _type, ...value }) => value) : values;
+      }
+      return out;
+    };
+  }
+
+  // RetrieveEntity and RetrieveAllEntities use the same filters, but their HTTP and SDK shapes differ.
+  function httpMessageReader(bits) {
+    const expand = [
+      ...(bits & 2 ? ['Attributes', 'Keys'] : []),
+      ...(bits & 8 ? ['OneToManyRelationships', 'ManyToOneRelationships', 'ManyToManyRelationships'] : []),
+    ];
+    const readEntity = entityReader(true, expand, { optionSets: true, privileges: Boolean(bits & 4) });
+    return (src) => completeEntityAnswer(readEntity(src));
+  }
+
+  function sdkMessageReader(bits) {
+    const { getRelationships } = relationshipReader();
+    return (src) => {
+      const out = { '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata', ...entityOf(src) };
+      if (bits & 2) Object.assign(out, { Attributes: sdkAttributesOf(src), Keys: keysOf(src) });
+      if (bits & 4) out.Privileges = privilegesOf(src);
+      if (bits & 8) {
+        const records = getRelationships(src.logical);
+        out.OneToManyRelationships = oneToManyOf(src.logical, records);
+        out.ManyToOneRelationships = manyToOneOf(src.logical, records);
+        out.ManyToManyRelationships = manyToManyOf(src.logical, records);
+      }
+      return out;
+    };
+  }
 
   const globalOptionSetOf = (set) => ({
     '@odata.type': '#Microsoft.Dynamics.CRM.OptionSetMetadata',
@@ -2896,21 +2995,6 @@ export function createMetadataService({
       navigation,
     );
   }
-  function selectMetadata(item, select) {
-    const names = listOf(select);
-    if (!names.length) return item;
-    const out = {};
-    for (const key of ['@odata.type', 'MetadataId']) if (Object.hasOwn(item, key)) out[key] = item[key];
-    for (const name of names) {
-      const top = name.split('/')[0];
-      if (Object.hasOwn(item, top)) out[top] = item[top];
-    }
-    // Entity() materializes these navigation arrays only for an explicit $expand. A sibling scalar $select
-    // must not discard them; this also covers expanded empty collections without inventing missing metadata.
-    // They keep the item's order, which is the order $expand named them.
-    for (const name of Object.keys(item)) if (Object.hasOwn(EXPANSIONS, name)) out[name] = item[name];
-    return out;
-  }
 
   const matchKey = (item, key) => {
     const named = keyName(key);
@@ -2935,12 +3019,11 @@ export function createMetadataService({
     // Single-valued navigation is named after its lookup; a polymorphic lookup adds the target table.
     const singleNav = (lookup, target) =>
       (lookup.Targets ?? []).length > 1 ? `${lookup.LogicalName}_${target}` : lookup.LogicalName;
-    const oneToMany = relationshipRecords().filter(
+    const relationships = relationshipRecords();
+    const oneToMany = relationships.filter(
       (r) => r.type === '1:N' && known.has(r.referencingEntity) && known.has(r.referencedEntity),
     );
-    const manyToMany = relationshipRecords().filter(
-      (r) => r.type === 'N:N' && known.has(r.entity1) && known.has(r.entity2),
-    );
+    const manyToMany = relationships.filter((r) => r.type === 'N:N' && known.has(r.entity1) && known.has(r.entity2));
     addOrganizationPartners(tables, oneToMany);
     const navs = buildCsdlNavigationMap({ names, known, tables, oneToMany, manyToMany, lookupOf, singleNav });
     const edm = (attribute, field) => {
@@ -3071,17 +3154,23 @@ export function createMetadataService({
     );
   }
 
-  // Full metadata of one table: the source of every RetrieveMetadataChanges answer.
-  const fullEntity = (src, entity, getRelationships) => {
-    const records = getRelationships();
+  // Use the HTTP definitions directly. A custom table also needs its lookup column numbers for relationship order.
+  const changeEntity = (src, entity, { getRelationships, requested }) => {
+    const attributes = requested('Attributes') ? httpAttributesOf(src) : undefined;
     return {
       ...entity,
-      Attributes: attributesOf(src),
-      Keys: keysOf(src),
-      OneToManyRelationships: oneToManyOf(src.logical, records),
-      ManyToOneRelationships: manyToOneOf(src.logical, records),
-      ManyToManyRelationships: manyToManyOf(src.logical, records),
-      Privileges: privilegesOf(src),
+      Attributes: attributes ?? [],
+      Keys: requested('Keys') ? httpKeysOf(src) : [],
+      OneToManyRelationships: requested('OneToManyRelationships')
+        ? oneToManyOf(src.logical, getRelationships(src.logical))
+        : [],
+      ManyToOneRelationships: requested('ManyToOneRelationships')
+        ? manyToOneOf(src.logical, httpManyToOneRecords(src.logical, getRelationships(src.logical), attributes))
+        : [],
+      ManyToManyRelationships: requested('ManyToManyRelationships')
+        ? manyToManyOf(src.logical, getRelationships(src.logical))
+        : [],
+      Privileges: requested('Privileges') ? httpPrivilegesOf(src) : [],
     };
   };
 
@@ -3176,7 +3265,7 @@ export function createMetadataService({
   // One table's item. A changed table returns its own properties with HasChanged true, and all children with their own flag.
   // An unchanged table whose children changed returns those children with HasChanged true and HasChanged false on itself.
   // Null when nothing changed, unless its Privileges were named in the query (they are returned regardless of the stamp).
-  function changeOf(logical, query, index, wantsPrivileges, getRelationships) {
+  function changeOf(logical, query, index, wantsPrivileges, projection) {
     const full = index.full;
     const own = full || index.entities.has(logical);
     const src = source(logical);
@@ -3187,16 +3276,10 @@ export function createMetadataService({
       ...httpEntity(src, entityOf(src)),
       HasChanged: own,
     };
-    if (!criteriaNeedsChildren(query?.Criteria) && !matchesAll(entity, query?.Criteria)) return null;
+    if (!projection.needsChildren && !matchesAll(entity, query?.Criteria)) return null;
     // Columns are the Web API's definitions of them (live cov2-operations metadata-changes-not-equals-and-greater-than:
     // a custom table's column numbers are tested and written as the definitions read them).
-    const item = {
-      ...fullEntity(src, entity, getRelationships),
-      Attributes: httpAttributesOf(src),
-      Keys: httpKeysOf(src),
-      ManyToOneRelationships: manyToOneOf(src.logical, httpManyToOneRecords(src.logical, getRelationships())),
-      Privileges: httpPrivilegesOf(src),
-    };
+    const item = changeEntity(src, entity, projection);
     const attrChanged = (a) =>
       full ||
       index.attributes.has(`${logical}.${a.LogicalName}`) ||
@@ -3221,17 +3304,14 @@ export function createMetadataService({
       ...out.ManyToManyRelationships,
     ].some((c) => c.HasChanged);
     if (!own && !childChanged && !wantsPrivileges) return null;
-    const shaped = projectChange(out, query);
+    const shaped = projectChange(out, query, projection.needsChildren);
     if (!shaped) return null;
     for (const [key, section] of Object.entries(NESTED)) {
       if (Array.isArray(shaped[key]))
         shaped[key] = shaped[key].map((child) => projectChange(child, query?.[section])).filter(Boolean);
     }
     if (query?.Properties == null) return shaped;
-    // Relationships follow the Web API's order of them, the platform's own ones first.
-    const order = new Map(httpRelationshipRecords().map((rel, index) => [rel.schemaName.toLowerCase(), index]));
-    const rank = (schema) => order.get(String(schema).toLowerCase()) ?? order.size;
-    const complete = completeChange(shaped, query, full, out, rank);
+    const complete = completeChange(shaped, query, full, out, projection.rank);
     // A custom table's labels carry their ids, as the Web API writes them (live cov-operations
     // metadata-changes-attribute-and-label-query).
     return customTable(src) ? withLabelIds(complete, metadataIdOf('entity', logical)) : complete;
@@ -3426,11 +3506,9 @@ export function createMetadataService({
 
     // http: the Web API's EntityDefinitions shape, which carries the structural Privileges collection; the SDK shapes
     // (RetrieveEntity, RetrieveAllEntities) add Privileges only when their EntityFilters ask for it.
-    entities({ http = false } = {}) {
-      return logicalNames().map((name) => {
-        const src = source(name);
-        return http ? { ...httpEntity(src, entityOf(src)), Privileges: httpPrivilegesOf(src) } : entityOf(src);
-      });
+    entities({ http = false, expand } = {}) {
+      const readEntity = entityReader(http, expand);
+      return logicalNames().map((name) => readEntity(source(name)));
     },
 
     // The EntityDefinitions(key)/Privileges property path.
@@ -3442,10 +3520,7 @@ export function createMetadataService({
     entity(key, { expand, labelLanguages, http = false } = {}) {
       const src = sourceFor(key);
       if (!src) return null;
-      const out = http ? httpEntity(src, entityOf(src)) : entityOf(src);
-      if (http) out.Privileges = httpPrivilegesOf(src);
-      for (const nav of listOf(expand)) if (EXPANSIONS[nav]) out[nav] = expansionOf(src, nav, http);
-      return limitLabels(out, labelLanguages);
+      return limitLabels(entityReader(http, expand)(src), labelLanguages);
     },
 
     attributes(name, { cast, key, select, expand, labelLanguages, http = false } = {}) {
@@ -3499,42 +3574,34 @@ export function createMetadataService({
     retrieveEntityResponse(key, entityFilters, { labelLanguages } = {}) {
       const src = sourceFor(key);
       if (!src) return null;
-      const bits = entityFilterBits(entityFilters);
-      const out = { '@odata.type': '#Microsoft.Dynamics.CRM.EntityMetadata', ...entityOf(src) };
-      if (bits & 2) Object.assign(out, { Attributes: sdkAttributesOf(src), Keys: keysOf(src) });
-      if (bits & 4) Object.assign(out, { Privileges: privilegesOf(src) });
-      if (bits & 8)
-        Object.assign(out, {
-          OneToManyRelationships: oneToManyOf(src.logical),
-          ManyToOneRelationships: manyToOneOf(src.logical),
-          ManyToManyRelationships: manyToManyOf(src.logical),
-        });
-      return { EntityMetadata: limitLabels(out, labelLanguages) };
+      const readEntity = sdkMessageReader(entityFilterBits(entityFilters));
+      return { EntityMetadata: limitLabels(readEntity(src), labelLanguages) };
     },
 
     /** The same as the web API writes it. */
     httpEntityResponse(key, entityFilters) {
+      const readEntity = httpMessageReader(entityFilterBits(entityFilters));
+      const src = sourceFor(key);
+      return src ? { EntityMetadata: readEntity(src) } : null;
+    },
+
+    retrieveAllEntities(entityFilters, { http = false, entityDefinitions } = {}) {
+      const names = logicalNames();
+      if (!names.length) return [];
       const bits = entityFilterBits(entityFilters);
-      const expand = [
-        ...(bits & 2 ? ['Attributes', 'Keys'] : []),
-        ...(bits & 8 ? ['OneToManyRelationships', 'ManyToOneRelationships', 'ManyToManyRelationships'] : []),
-      ];
-      const entity = this.entity(key, { expand, http: true });
-      if (!entity) return null;
-      const item = { ...entity, Privileges: bits & 4 ? (this.privileges(key) ?? []) : [] };
-      // The message writes each choice column's option set, which the Web API writes only when $expand names it (live
-      // cov-operations retrieve-entity-by-name-empty-id).
-      if (Array.isArray(item.Attributes)) {
-        const sets = new Map(
-          (this.attributes(key, { http: true, expand: ['OptionSet'] }) ?? [])
-            .filter((attribute) => attribute.OptionSet !== undefined)
-            .map((attribute) => [attribute.LogicalName, attribute.OptionSet]),
-        );
-        item.Attributes = item.Attributes.map((attribute) =>
-          sets.has(attribute.LogicalName) ? { ...attribute, OptionSet: sets.get(attribute.LogicalName) } : attribute,
-        );
+      const readEntity = http ? httpMessageReader(bits) : sdkMessageReader(bits);
+      // Registered definitions answer scalar reads in the message's member order (live operations-functions
+      // RetrieveAllEntities.success). An empty collection on the first table says nothing about later tables.
+      if (http && entityDefinitions && !(bits & ENTITY_COLLECTION_FILTERS)) {
+        const template = Object.entries(readEntity(source(names[0])));
+        if (!template.some(([, value]) => Array.isArray(value) && value.length))
+          return entityDefinitions.map((definition) =>
+            Object.fromEntries(
+              template.map(([name, value]) => [name, Array.isArray(value) ? [] : (definition[name] ?? null)]),
+            ),
+          );
       }
-      return { EntityMetadata: completeEntityAnswer(item) };
+      return names.map((name) => readEntity(source(name)));
     },
 
     // RetrieveAttribute(EntityLogicalName=@e,LogicalName=@n,MetadataId=@m,...) → { AttributeMetadata }; without an entity only a MetadataId can resolve.
@@ -3566,8 +3633,11 @@ export function createMetadataService({
       const logical = String(name).toLowerCase();
       return manyToOneOf(logical, http ? httpManyToOneRecords(logical) : undefined);
     },
-    oneToMany: (name, { http = false } = {}) =>
-      oneToManyOf(String(name).toLowerCase(), http ? httpRelationshipRecords() : undefined),
+    oneToMany(name, { http = false } = {}) {
+      const logical = String(name).toLowerCase();
+      const { getRelationships, rank } = relationshipReader();
+      return oneToManyOf(logical, getRelationships(logical), http ? rank : undefined);
+    },
     manyToMany: (name) => manyToManyOf(String(name).toLowerCase()),
 
     // RelationshipDefinitions(<MetadataId>) or (SchemaName=...): the derived shape with its @odata.type, as the uncast list
@@ -3581,7 +3651,8 @@ export function createMetadataService({
       // r11-key-value-case-global-choice-and-relationship.contact-annotation.definitions.lower: 'contact_annotation' 404).
       const lookup = { byId, named, wanted, idOf: (schemaName) => metadataIdOf('relationship', schemaName) };
       const matches = (r) => relationshipKeyMatches(r, lookup);
-      const hit = relationshipRecords().find(matches) ?? platformLookupRelationships().find(matches);
+      const records = relationshipRecords();
+      const hit = records.find(matches) ?? platformLookupRelationships(records, lookup).find(matches);
 
       if (!hit) return null;
       const shape = relationshipShape(hit);
@@ -3656,12 +3727,19 @@ export function createMetadataService({
         clientVersionStamp == null || String(clientVersionStamp) === '' ? null : sinceOf(clientVersionStamp);
       const index = changeIndex(since);
       // Privileges come back whenever they are named, even for an unchanged table.
-      const wantsPrivileges = listOf(query?.Properties?.PropertyNames).includes('Privileges');
+      const names = new Set(listOf(query?.Properties?.PropertyNames));
+      const wantsPrivileges = names.has('Privileges');
+      // Deltas and collection criteria can depend on children even when the response omits them.
+      const needsChildren = criteriaNeedsChildren(query?.Criteria);
+      const expandAll = !index.full || !query?.Properties || query.Properties.AllProperties || needsChildren;
       // Mutable metadata is normalized once per request, never cached across schema updates.
-      let relationships;
-      const getRelationships = () => (relationships ??= relationshipRecords());
+      const projection = {
+        ...relationshipReader(),
+        needsChildren,
+        requested: (name) => expandAll || names.has(name),
+      };
       const EntityMetadata = logicalNames()
-        .map((name) => changeOf(name, query, index, wantsPrivileges, getRelationships))
+        .map((name) => changeOf(name, query, index, wantsPrivileges, projection))
         .filter(Boolean);
       // LabelQuery.FilterLanguages limits the labels of every returned item (the argument wins when a caller passes one).
       const languages = labelLanguages ?? query?.LabelQuery?.FilterLanguages ?? null;

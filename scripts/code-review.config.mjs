@@ -88,6 +88,7 @@ export const runtimeEntries = [
   'mirage/capture-shell.mjs',
   'mirage/trace.mjs',
   'mirage/operations.mjs',
+  'mirage/scene.mjs',
   'mirage/time.mjs',
   'mirage/lib/persona-chooser-client.mjs',
   'mirage/dataverse-parity.mjs',

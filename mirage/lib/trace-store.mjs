@@ -616,9 +616,8 @@ function parseFilters(filters = {}, { entityNames = null } = {}) {
     if (!Number.isFinite(ms)) throw invalid(key, 'must be an ISO date-time or epoch milliseconds');
     return ms;
   };
-  // limit shapes an export (sim-trace-routes.mjs takes it off before filtering); anywhere else it is still checked, so
-  // a bad value is refused rather than ignored.
-  integer('limit', 1, TRACE_EXPORT_MAX);
+  // Only an export uses the limit. Other reads still refuse an invalid value.
+  const limit = integer('limit', 1, TRACE_EXPORT_MAX);
   const traceId = text('traceId');
   if (traceId !== null && !isTraceIdPrefix(traceId))
     throw invalid('traceId', 'must be a full id or a prefix of at least 8 hexadecimal characters', traceId);
@@ -667,6 +666,7 @@ function parseFilters(filters = {}, { entityNames = null } = {}) {
     depth: integer('depth', 0, 10_000),
     page: integer('page', 1, Number.MAX_SAFE_INTEGER),
     pageSize: integer('pageSize', 1, 200),
+    limit,
     order: order ?? 'desc',
     sort: sort ?? 'start',
     bucketMs: integer('bucketMs', 1, Number.MAX_SAFE_INTEGER),
@@ -1508,6 +1508,12 @@ export function createTraceStore({
       const f = parseFilters(filters, { entityNames });
       return paged(matchedTraces(f), f, (trace) => summarize(trace));
     },
+    /** The streaming routes select ids once, then read each tree only when the client can take it. */
+    exportIds(filters, limit) {
+      // Validate page and pageSize as the list does, even though an export has no pages.
+      const rows = matchedTraces(parseFilters(filters, { entityNames }));
+      return { ids: rows.slice(0, limit).map((trace) => trace.traceId), total: rows.length };
+    },
     /** Flat spans matching the filters (also parentSpanId and depth), paged. */
     spans(filters = {}) {
       const f = parseFilters(filters, { entityNames });
@@ -1639,13 +1645,16 @@ export function createTraceStore({
       });
       return () => listeners.delete(listener);
     },
-    /** Every trace matching the filters (no paging) as trees, with the settings in force. */
-    export(filters = {}) {
+    /** The store exports every match. The simulator handle honors an explicit limit, without paging. */
+    export(filters = {}, { applyLimit = false } = {}) {
       const f = parseFilters(filters, { entityNames });
+      const exportedAt = new Date(now()).toISOString();
+      const rows = matchedTraces(f);
+      if (applyLimit && f.limit !== null && f.limit < rows.length) rows.length = f.limit;
       return {
-        exportedAt: new Date(now()).toISOString(),
+        exportedAt,
         settings: { ...settings },
-        traces: matchedTraces(f).map(treeOf),
+        traces: rows.map(treeOf),
       };
     },
     /** Drops every retained trace and remembered key and resets the dropped counter; returns status(). */

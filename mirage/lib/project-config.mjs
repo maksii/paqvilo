@@ -388,6 +388,28 @@ function applyRecordFilterDelay({ recordFilterDelaySeconds: seconds }, label, ob
 
 const observedObject = (item) => item && typeof item === 'object' && !Array.isArray(item);
 
+function enhancedReadGrants(entries, label) {
+  if (!Array.isArray(entries) || entries.length > 5000)
+    throw new Error(`${label}.enhancedReadGrants requires a list of at most 5000 grants`);
+  const seen = new Set();
+  return entries.map((entry, index) => {
+    const field = `${label}.enhancedReadGrants[${index}]`;
+    if (!observedObject(entry) || Object.keys(entry).some((key) => !['webRoleId', 'privilege', 'state'].includes(key)))
+      throw new Error(`${field} requires webRoleId, privilege and state only`);
+    const { webRoleId, privilege, state } = entry;
+    if (typeof webRoleId !== 'string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(webRoleId))
+      throw new Error(`${field}.webRoleId must be a GUID`);
+    if (typeof privilege !== 'string' || !/^prvRead[a-z_][a-z\d_]{0,127}$/i.test(privilege))
+      throw new Error(`${field}.privilege must be a Read privilege name`);
+    if (!['granted', 'missing', 'invalid-filter'].includes(state))
+      throw new Error(`${field}.state must be granted, missing or invalid-filter`);
+    const key = `${webRoleId}:${privilege}`.toLowerCase();
+    if (seen.has(key)) throw new Error(`${field} repeats a web role and privilege`);
+    seen.add(key);
+    return { webRoleId: webRoleId.toLowerCase(), privilege, state };
+  });
+}
+
 function normalizePermissionGroup(group, seen, counter, field, label) {
   if (!Array.isArray(group) || !group.length || group.length > 5000)
     throw new Error(`${label}.${field} requires nonempty bounded GUID groups`);
@@ -847,6 +869,7 @@ const OBSERVED_KEYS = [
   'odataPermissionGrantOrder',
   'webApiTwoDigitYearMax',
   'recordFilterDelaySeconds',
+  'enhancedReadGrants',
   'webApiFetchXmlTransport',
   'webApiReadCache',
   'webApiSelfNnPermissionErrors',
@@ -889,6 +912,8 @@ export function observedConfig(value, label = 'observed') {
   }
   applyObservedBasics(value, label, observed);
   applyRecordFilterDelay(value, label, observed);
+  if (value.enhancedReadGrants != null)
+    observed.enhancedReadGrants = enhancedReadGrants(value.enhancedReadGrants, label);
   applyObservedPermissionOrders(value, label, observed);
   applyObservedFetchSettings(value, label, observed);
   applyObservedPluginSources(value, label, observed);

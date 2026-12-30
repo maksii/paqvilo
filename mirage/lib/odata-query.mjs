@@ -1420,42 +1420,44 @@ export function sortRows(
   return keyed.map((entry) => entry.row);
 }
 
-/* NOSONAR */ function aggregateValue(aggregate, rows, ctx) {
+// Stable ordering picks the first of equal minima and the last of equal maxima.
+function aggregateExtreme(method, values, definition, ctx) {
+  if (!values.length) return null;
+  const options = { definition, rawChoice: true };
+  const minimum = method === 'min';
+  let chosen = values[0];
+  let best = makeSortKey(chosen, options);
+  for (let i = 1; i < values.length; i++) {
+    const key = makeSortKey(values[i], options);
+    const order = compareSortKeys(key, best, ctx.settings?.collation);
+    if (minimum ? order < 0 : order >= 0) {
+      chosen = values[i];
+      best = key;
+    }
+  }
+  let result = isExactNumeric(chosen) ? cloneStateData(chosen) : scalar(chosen);
+  const date = typeof result === 'string' ? parseDateValue(result) : null;
+  if (date && !date.dateOnly) result = new Date(date.ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return ctx.nativeQuery ? extremeAggregate(result, definition) : result;
+}
+
+function aggregateValue(aggregate, rows, ctx) {
   if (aggregate.method === '$count') return rows.length;
   const values = rows.map((row) => ctx.pathValue(row, aggregate.path)).filter((value) => !isEmpty(scalar(value)));
   if (aggregate.method === 'countdistinct') return distinctValues(values, ctx.settings?.collation).length;
   // The page of a direct read answers 0 for a whole number without a value (dataverse-records.mjs nativeApplyPage).
   if (ctx.nativeQuery && !values.length) return null;
-  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average'))
-    return numericAggregate(aggregate.method, values, ctx.pathDefinition(aggregate.path));
+  const definition = ctx.pathDefinition(aggregate.path);
+  if (aggregate.method === 'min' || aggregate.method === 'max')
+    return aggregateExtreme(aggregate.method, values, definition, ctx);
+  if (aggregate.method !== 'sum' && aggregate.method !== 'average') return null;
+  if (ctx.nativeQuery) return numericAggregate(aggregate.method, values, definition);
+  if (values.some(isExactNumeric) || ['decimal', 'money'].includes(fieldKind(definition)))
+    return aggregate.method === 'sum' ? sumNumeric(values) : averageNumeric(values);
   const numbers = values.map((value) => Number(scalar(value))).filter(Number.isFinite);
-  const definition = ctx.pathDefinition(aggregate.path),
-    numericKind = fieldKind(definition),
-    exact = values.some(isExactNumeric) || ['decimal', 'money'].includes(numericKind);
-  let result = null;
-  switch (aggregate.method) {
-    case 'sum':
-      result = exact ? sumNumeric(values) : numbers.reduce((a, b) => a + b, 0);
-      break;
-    case 'average':
-      if (exact) result = averageNumeric(values);
-      else result = numbers.length ? numbers.reduce((a, b) => a + b, 0) / numbers.length : null;
-      break;
-    case 'min':
-    case 'max': {
-      if (!values.length) break;
-      const definition = ctx.pathDefinition(aggregate.path);
-      const keyed = values.map((value) => ({ value, key: makeSortKey(value, { definition, rawChoice: true }) }));
-      keyed.sort((a, b) => compareSortKeys(a.key, b.key, ctx.settings?.collation));
-      const chosen = aggregate.method === 'min' ? keyed[0].value : keyed.at(-1).value;
-      result = isExactNumeric(chosen) ? cloneStateData(chosen) : scalar(chosen);
-      const date = typeof result === 'string' ? parseDateValue(result) : null;
-      if (date && !date.dateOnly) result = new Date(date.ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-      if (ctx.nativeQuery) result = extremeAggregate(result, definition);
-      break;
-    }
-  }
-  return result;
+  const sum = numbers.reduce((a, b) => a + b, 0);
+  if (aggregate.method === 'sum') return sum;
+  return numbers.length ? sum / numbers.length : null;
 }
 
 function projectBucket(bucket, step, properties, ctx, keyOf) {
@@ -1481,6 +1483,8 @@ function dateLikeGroupValue(properties, values, ctx) {
 }
 
 function groupBuckets(properties, rows, ctx, valueOf) {
+  // An ungrouped aggregate has a single bucket, including when its input is empty.
+  if (!properties.length) return new Map([['[]', { values: [], rows }]]);
   const buckets = new Map();
   const nameIndexed =
     properties.length === 1 && properties[0].length === 1 && properties[0][0] === ctx.mapping?.nameColumn;
@@ -1496,7 +1500,6 @@ function groupBuckets(properties, rows, ctx, valueOf) {
     // on the primary name column, read from its index in key order (live cov2-cross collation-groupby).
     if (ctx.nativeQuery && !nameIndexed) bucket.values = values;
   }
-  if (!properties.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
   return buckets;
 }
 

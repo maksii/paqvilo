@@ -485,30 +485,14 @@ async function composeOrganizationRuntime({
   <ReturnType Type="mscrm.RetrieveEntityResponse" Nullable="false" />
 </Function>`,
   );
-  // The organization's own table definitions (dataverseMetadataDocument.entityDefinitions) answer RetrieveAllEntities while
-  // the organization is at the document's metadata version and the filter asks for no collection: each in the member order
-  // of the function's answer, its collections empty (live operations-functions RetrieveAllEntities.success).
-  const suppliedEntities = (filters) => {
-    const current = currentMetadataDocument(api.metadataDocument, metadata.etag());
-    const [own] = metadata.entities();
-    if (!current?.entityDefinitions || !own) return null;
-    const template = metadata.httpEntityResponse(own.LogicalName, filters)?.EntityMetadata;
-    if (!template || Object.values(template).some((value) => Array.isArray(value) && value.length)) return null;
-    return current.entityDefinitions.map((definition) =>
-      Object.fromEntries(
-        Object.entries(template).map(([name, value]) => [name, Array.isArray(value) ? [] : (definition[name] ?? null)]),
-      ),
-    );
-  };
   metadataFunction(
     'RetrieveAllEntities',
     (p) => ({
       Timestamp: String(globalMetadataVersion(store)),
-      EntityMetadata:
-        suppliedEntities(p.EntityFilters ?? null) ??
-        metadata
-          .entities()
-          .map((e) => metadata.httpEntityResponse(e.LogicalName, p.EntityFilters ?? null).EntityMetadata),
+      EntityMetadata: metadata.retrieveAllEntities(p.EntityFilters ?? null, {
+        http: true,
+        entityDefinitions: currentMetadataDocument(api.metadataDocument, metadata.etag())?.entityDefinitions,
+      }),
     }),
     `<ComplexType Name="RetrieveAllEntitiesResponse"><Property Name="EntityMetadata" Type="Collection(mscrm.ComplexEntityMetadata)" /><Property Name="Timestamp" Type="Edm.String" /></ComplexType>
 <Function Name="RetrieveAllEntities"><Parameter Name="EntityFilters" Type="Edm.Int32" /><Parameter Name="RetrieveAsIfPublished" Type="Edm.Boolean" /><ReturnType Type="mscrm.RetrieveAllEntitiesResponse" Nullable="false" /></Function>`,

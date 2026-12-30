@@ -16,24 +16,60 @@ const node = (name, attrs = {}, children = []) => ({ name, attrs, children, text
 export const PARENT_OF_READ = 'parent-of-read'; // Read.
 // The first permission above the one of the table: for a read, for another right, for a write through the parent's collection.
 export const DIRECT_PARENT_OF_READ = 'direct-parent-of-read';
+const DIRECT_LOOKUP_READ = 'direct-lookup-read';
 const DIRECT_PARENT_OF_WRITE = 'direct-parent-of-write';
 const PARENT_OF_COLLECTION_WRITE = 'parent-of-collection-write';
 // The second one above it: below it a permission with Read, or one without.
 const TOP_OF_CHAIN = 'top-of-chain';
+// Keep a signed-in lookup read distinct from a write as it continues past the second parent.
+const TOP_OF_READ_CHAIN = 'top-of-read-chain';
+export const LOOKUP_READ_ANCESTOR = 'lookup-read-ancestor';
 const TOP_ABOVE_NO_READ = 'top-above-no-read';
 const NOT_RECORDED = 'not-recorded'; // No permission answers it.
 const PARENT_RIGHTS = new Set([
   PARENT_OF_READ,
   DIRECT_PARENT_OF_READ,
+  DIRECT_LOOKUP_READ,
   DIRECT_PARENT_OF_WRITE,
   PARENT_OF_COLLECTION_WRITE,
   TOP_OF_CHAIN,
+  TOP_OF_READ_CHAIN,
+  LOOKUP_READ_ANCESTOR,
   TOP_ABOVE_NO_READ,
   NOT_RECORDED,
 ]);
 export const isParentOfRead = (right) => PARENT_RIGHTS.has(right);
 const isLookup = (relationship) => Boolean(relationship) && !relationship.intersect && relationship.many !== true;
 const hasRead = (grant) => (grant.operations ?? ['read']).includes('read');
+const permissionsById = (permissions) => new Map(permissions.map((rule) => [key(rule.id), rule]));
+
+// One evaluation can check the same path for many rows and at each OData hop. Reuse the compiler's
+// index when available. Row checks need no index until the first direct signed-in lookup.
+export function contactLookupPaths(permissions) {
+  const checked = new Map();
+  let index;
+  return (grant, byId) => {
+    index ??= byId ?? permissionsById(permissions);
+    if (!checked.has(grant)) checked.set(grant, contactLookupChain(grant, index));
+    return checked.get(grant);
+  };
+}
+
+// A missing mapped Read was observed between a Contact permission and a descendant on distinct tables.
+// Qualify the entire path from the requested table before allowing that observation at an ancestor.
+function contactLookupChain(grant, byId) {
+  const tables = new Set();
+  let current = grant;
+  while (current.enabled !== false && hasRead(current) && !tables.has(current.entity)) {
+    if (current.scope === 'contact') return !current.identityRelationship;
+    if (current.scope !== 'parent' || belowInactiveParent(current) || !isLookup(current.relationship)) return false;
+    tables.add(current.entity);
+    const parent = byId.get(key(current.parentPermissionId ?? current.parentId));
+    if (!parent || current.relationship.entity !== parent.entity) return false;
+    current = parent;
+  }
+  return false;
+}
 /**
  * What `operation` on a row under the Parent permission `grant` asks of its parent permission. Further up a chain `operation` is
  * the answer for the step below. Without Read, this is recorded (two runs each) for a signed-in visitor and lookups:
@@ -43,18 +79,26 @@ const hasRead = (grant) => (grant.operations ?? ['read']).includes('read');
  * `direct`: `grant` is on the table of the request, not further up its chain. `collectionWrite`: the read stands for a write
  * through the collection of the parent row.
  */
-export function parentRight(operation, grant, { direct = false, signedIn = false, collectionWrite = false } = {}) {
+export function parentRight(
+  operation,
+  grant,
+  { direct = false, signedIn = false, collectionWrite = false, contactPath, byId } = {},
+) {
   const lookup = signedIn && isLookup(grant.relationship);
   // A lookup to the same table is not recorded for a write or further up a chain.
   const recorded = lookup && grant.relationship.entity !== grant.entity;
   if (isParentOfRead(operation)) return rightFurtherUp(operation, grant, recorded);
   if (operation !== 'read') return recorded && direct ? DIRECT_PARENT_OF_WRITE : 'read';
   if (!lookup || !direct) return PARENT_OF_READ;
-  return collectionWrite ? PARENT_OF_COLLECTION_WRITE : DIRECT_PARENT_OF_READ;
+  if (collectionWrite) return PARENT_OF_COLLECTION_WRITE;
+  return contactPath?.(grant, byId) ? DIRECT_LOOKUP_READ : DIRECT_PARENT_OF_READ;
 }
 function rightFurtherUp(below, grant, recorded) {
   if (!hasRead(grant)) return recorded ? TOP_ABOVE_NO_READ : NOT_RECORDED;
-  return recorded && [DIRECT_PARENT_OF_READ, DIRECT_PARENT_OF_WRITE].includes(below) ? TOP_OF_CHAIN : PARENT_OF_READ;
+  if (!recorded) return PARENT_OF_READ;
+  if (below === DIRECT_LOOKUP_READ) return TOP_OF_READ_CHAIN;
+  if (below === TOP_OF_READ_CHAIN || below === LOOKUP_READ_ANCESTOR) return LOOKUP_READ_ANCESTOR;
+  return below === DIRECT_PARENT_OF_WRITE || below === DIRECT_PARENT_OF_READ ? TOP_OF_CHAIN : PARENT_OF_READ;
 }
 const RIGHTS_WITHOUT_READ = ['create', 'update', 'delete', 'append', 'appendTo'];
 // The scopes whose permission does without Read when it has every other right.
@@ -62,6 +106,7 @@ const SCOPES_WITHOUT_READ = {
   [DIRECT_PARENT_OF_READ]: ['global', 'account', 'parent'],
   [DIRECT_PARENT_OF_WRITE]: ['contact', 'parent'],
   [TOP_OF_CHAIN]: ['contact'],
+  [TOP_OF_READ_CHAIN]: ['contact'],
   [TOP_ABOVE_NO_READ]: ['contact'],
 };
 // The same on a site with enhanced authorization (recorded 2026-12-26, two runs): writes also below a Global or Account one,
@@ -73,6 +118,7 @@ const ENHANCED_SCOPES_WITHOUT_READ = {
 };
 /** Whether a parent permission without Read is recorded to let the rows below it be read or written. */
 function passesWithoutRead(grant, right, enhanced) {
+  if (right === DIRECT_LOOKUP_READ) right = DIRECT_PARENT_OF_READ;
   const { scope = 'global', operations = ['read'] } = grant;
   if (scope === 'contact' && (right === DIRECT_PARENT_OF_READ || right === PARENT_OF_COLLECTION_WRITE)) return true;
   if (enhanced && scope === 'contact' && right === DIRECT_PARENT_OF_WRITE) return true;
@@ -245,6 +291,7 @@ export function compilePermissionFetchXml(
     mappings = {},
     operation = 'read',
     rules,
+    contactPath,
     bypass = false,
     maxPathDepth = 32,
     linkedPermissionOrdinals = [],
@@ -278,6 +325,7 @@ export function compilePermissionFetchXml(
     mappings,
     operation,
     rules,
+    contactPath,
     grantOrder,
     unscopedCreate,
     defaultDistinct,
@@ -293,7 +341,6 @@ export function compilePermissionFetchXml(
     principalExists,
     checksAnyLinks,
     portalView,
-    authoredLinkCount: [...walk(tree)].filter((element) => element.name === 'link-entity').length,
     authoredLinks: [...walk(tree)].filter((element) => element.name === 'link-entity'),
     generatedNodes: new Set(),
     diagnostics: [...findings],
@@ -317,33 +364,22 @@ export function compilePermissionFetchXml(
   context.availableRoles = new Set(identity.roles ?? []);
   context.availableIds = new Set((identity.roleIds ?? []).map(key));
   let grants = selectPermissionGrants(context, root.attrs.name, operation);
+  if (grantOrder && grantOrder.normalizedGraphHash !== permissionOrderGraphFingerprint(permissions))
+    throw new DataError(
+      'Observed permission order does not match the current source graph.',
+      501,
+      'PermissionGrantOrderUnqualified',
+    );
   // The Liquid Create right asserts table creation
   // eligibility and executes the authored read without scoped permission joins.
   // The caller opts into this contract only for its Liquid lane.
-  if (unscopedCreate && operation === 'create') {
-    if (grantOrder && grantOrder.normalizedGraphHash !== permissionOrderGraphFingerprint(permissions))
-      throw new DataError(
-        'Observed permission order does not match the current source graph.',
-        501,
-        'PermissionGrantOrderUnqualified',
-      );
-    return finishPermissionQuery(context, grants.length > 0, grants);
-  }
-  if (grantOrder) {
-    if (grantOrder.normalizedGraphHash !== permissionOrderGraphFingerprint(permissions))
-      throw new DataError(
-        'Observed permission order does not match the current source graph.',
-        501,
-        'PermissionGrantOrderUnqualified',
-      );
-    grants = orderPermissionGrants(context, root.attrs.name, grants);
-  }
+  if (unscopedCreate && operation === 'create') return finishPermissionQuery(context, grants.length > 0, grants);
+  grants = orderPermissionGrants(context, root.attrs.name, grants);
   // The classic API lane constrains each authored linked table using
   // existential paths to its principal. The Liquid tag does so for a table under
   // Contact permissions, or Parent permissions of a contact (recorded 2026-12-22).
   // These paths come from source permissions, never a recorded query template.
-  for (const ordinal of linkedPermissionOrdinals)
-    compileLinkedPermission(context, ordinal, (entity, selected) => orderPermissionGrants(context, entity, selected));
+  for (const ordinal of linkedPermissionOrdinals) compileLinkedPermission(context, ordinal);
   if (writeLinkedPermissions && grants.length) writeLinkFilters(context);
   reportAnyLinks(context, grants);
   reportViewJoins(context, grants);
@@ -546,7 +582,7 @@ const CLOSED_BY_MIRAGE = new Set([
  * export above a permission; they are not in `permissions`.
  */
 export function liquidJoinPermissions(permissions, identity) {
-  const byId = new Map(permissions.map((rule) => [key(rule.id), rule]));
+  const byId = permissionsById(permissions);
   const hasRoles = (rule) => Boolean(rule.roles?.length || rule.roleIds?.length);
   // Mirage closes an exported permission without a web role, those below it, and one whose relationship it does not know. On
   // the site they are active.
@@ -756,9 +792,9 @@ function finishPermissionQuery(context, permissionGranted, grantIds = []) {
     opensRoot,
     xml: context.normalizeQuery ? serializePermissionFetchXml(tree) : context.xml,
     authoredXml: context.xml,
-    authoredLinkCount: context.authoredLinkCount,
+    authoredLinkCount: context.authoredLinks.length,
     permissionLinkCount,
-    totalLinkCount: context.authoredLinkCount + permissionLinkCount,
+    totalLinkCount: context.authoredLinks.length + permissionLinkCount,
     generatedLinkOrdinals: finalLinks.flatMap((element, index) => (context.generatedNodes.has(element) ? [index] : [])),
     authoredLinkOrdinals: context.authoredLinks.map((link) => finalLinks.indexOf(link)),
     generatedLinkAliases: finalLinks
@@ -823,11 +859,15 @@ function orderPermissionGrants(context, entity, selectedGrants) {
   return selectedGrants;
 }
 
-function compileLinkedPermission(context, ordinal, orderedGrants) {
+function compileLinkedPermission(context, ordinal) {
   if (context.uncheckedLinks.has(context.authoredLinks[ordinal])) return;
   const link = context.authoredLinks[ordinal];
   if (!link) throw new DataError('Authored permission link ordinal is invalid.', 400, 'InvalidPermission');
-  const linkedGrants = orderedGrants(link.attrs.name, selectPermissionGrants(context, link.attrs.name, 'read'));
+  const linkedGrants = orderPermissionGrants(
+    context,
+    link.attrs.name,
+    selectPermissionGrants(context, link.attrs.name, 'read'),
+  );
   if (linkedGrants.some(opensEveryRow)) return;
   if (!addLinkedAlternatives(context, link, linkedGrants))
     throw new DataError('Table permission denies the authored linked table.', 403, 'PermissionDenied', {
@@ -932,6 +972,7 @@ function linkedAlternative(context, link, grant) {
       identity: context.identity,
       mappings: context.mappings,
       maxPathDepth: context.maxPathDepth,
+      contactPath: context.contactPath,
       rules: (entity, right) => {
         if (firstSelection) {
           firstSelection = false;
@@ -960,7 +1001,7 @@ function linkedAlternative(context, link, grant) {
     alternative: makeLinkedAlternative(path, last, terminal, ancestor, condition, {
       name: principal,
       idColumn: primaryPermissionKey(context, principal),
-      missing: principalMissing(context, grant),
+      missing: principalMissing(context, ancestor),
     }),
     grantPaths: single.grantPaths.map((item) => ({ ...item, authoredTable: link.attrs.name, multiplicative: false })),
   };
@@ -1045,13 +1086,12 @@ function makeLinkedAlternative(path, last, terminal, ancestor, condition, princi
 }
 
 function compileScopedPermissionPaths(context, grants, rank) {
-  const byId = new Map(context.permissions.map((grant) => [key(grant.id), grant]));
   const aliases = new Set([...walk(context.tree)].map((element) => element.attrs.alias).filter(Boolean));
   const sequence = new Map();
   if (context.seedAliasesFromAuthoredLinks)
     for (const link of context.authoredLinks.filter((link) => link.attrs.alias))
       sequence.set(link.attrs.name, (sequence.get(link.attrs.name) ?? 0) + 1);
-  const state = { aliases, sequence, byId, links: [], conditions: [], seenPaths: new Set(), accepted: [] };
+  const state = { aliases, sequence, links: [], conditions: [], seenPaths: new Set(), accepted: [] };
   // The recorded query keeps the permission filter without a condition. No other permission is here then (decidingGrants).
   const open = grants.filter(belowInactiveParent);
   state.accepted.push(...open);
@@ -1150,10 +1190,13 @@ function permissionPathStep(context, state, current, path) {
 
 function parentPermissionStep(context, state, current, { descriptors, right: below }) {
   const relationship = current.relationship;
+  state.byId ??= permissionsById(context.permissions);
   const parent = state.byId.get(key(current.parentPermissionId ?? current.parentId));
   const right = parentRight(below, current, {
     direct: descriptors.length === 0,
     signedIn: !isAnonymous(context.identity),
+    contactPath: context.contactPath,
+    byId: state.byId,
   });
   if (
     !parent ||

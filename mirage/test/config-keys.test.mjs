@@ -380,6 +380,25 @@ test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incomp
   );
 });
 
+test(
+  'a Windows plug-in host switch prevents reuse of the previous Mirage process',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const previous = process.env.PAQVILO_CLR_RUNTIME;
+    t.after(() => {
+      if (previous === undefined) delete process.env.PAQVILO_CLR_RUNTIME;
+      else process.env.PAQVILO_CLR_RUNTIME = previous;
+    });
+    delete process.env.PAQVILO_CLR_RUNTIME;
+    const original = runtimeIdentity();
+    process.env.PAQVILO_CLR_RUNTIME = 'netfx';
+    assert.deepEqual(runtimeIdentity(), original);
+    process.env.PAQVILO_CLR_RUNTIME = 'dotnet';
+    assert.deepEqual(runtimeIdentity(), { ...original, clrRuntime: 'dotnet' });
+    assert.notDeepEqual(runtimeIdentity(), original);
+  },
+);
+
 test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
   const identity = async (dataverseExpandLimit) => {
     const project = await resolveProjectConfig(

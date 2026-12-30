@@ -137,7 +137,6 @@ export function createRuntimeAdminRouter({
     return json(res, 200, sort ? { ...answer, value: sortRows(answer.value, sort, params.get('order')) } : answer);
   }
   const pagedRecords = (res, url, entity) => {
-    const identity = { admin: true };
     const pageSize = queryInteger(url.searchParams, 'pageSize', { max: 100, fallback: 25 });
     const wantedPage = queryInteger(url.searchParams, 'page', { fallback: 1 });
     const search = (url.searchParams.get('search') ?? '').trim().toLowerCase();
@@ -147,13 +146,17 @@ export function createRuntimeAdminRouter({
       search && url.searchParams.get('focus') === 'id'
         ? linkedRecord(store.resolveMapping(entity), search, url.searchParams.get('partitionid'))
         : null;
-    let rows = [];
+    let rows = store.rows(entity, { admin: true }, undefined, undefined, { borrow: true });
     let index = -1;
-    for (const row of store.rows(entity, identity)) {
-      if (index < 0 && target?.(row)) index = rows.length;
-      else if (search && !valueContains(row, search)) continue;
-      rows.push(row);
-    }
+    if (search) {
+      const matches = [];
+      for (const row of rows) {
+        if (index < 0 && target?.(row)) index = matches.length;
+        else if (!valueContains(row, search)) continue;
+        matches.push(row);
+      }
+      rows = matches;
+    } else if (!Array.isArray(rows)) rows = Array.from(rows);
     // sort=<column>&order=asc|desc: the admin's sortable record table sorts the whole table before paging.
     const sortKey = url.searchParams.get('sort');
     if (sortKey) {

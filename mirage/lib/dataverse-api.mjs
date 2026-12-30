@@ -1404,12 +1404,9 @@ export function metadataRead(c, metadata, route) {
   if (set === 'RelationshipDefinitions') return relationshipMetadata(contextState);
   if (set === 'ManagedPropertyDefinitions') return managedPropertyMetadata(contextState);
   if (key == null) {
-    let entities = metadata.entities({ http: true });
-    if (expand.length)
-      entities = entities.map((entity) =>
-        expandedEntity(metadata, metadata.entity(entity.LogicalName, { expand, http: true }), parsedExpand),
-      );
-    else entities = c.registered?.entityDefinitions ?? entities;
+    const entities = expand.length
+      ? metadata.entities({ http: true, expand }).map((entity) => expandedEntity(metadata, entity, parsedExpand))
+      : (c.registered?.entityDefinitions ?? metadata.entities({ http: true }));
     return collection(shape(entities), `${set}${expandedContext(select, parsedExpand)}`, 'EntityMetadata');
   }
   return entityMetadata(contextState);

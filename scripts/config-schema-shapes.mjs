@@ -454,6 +454,19 @@ const observedSettings = {
   odataPermissionGrantOrder: permissionOrder,
   webApiTwoDigitYearMax: integer(99, 9999),
   recordFilterDelaySeconds: integer(0, 86400),
+  enhancedReadGrants: list(
+    {
+      type: 'object',
+      properties: {
+        webRoleId: plainGuid,
+        privilege: pattern('^[Pp][Rr][Vv][Rr][Ee][Aa][Dd][A-Za-z_][A-Za-z0-9_]{0,127}$'),
+        state: choice('granted', 'missing', 'invalid-filter'),
+      },
+      required: ['webRoleId', 'privilege', 'state'],
+      additionalProperties: false,
+    },
+    { maxItems: 5000 },
+  ),
   webApiFetchXmlTransport: closed({
     encoding: choice('double-rfc3986'),
     ...same(['maxHeaderXmlBytes', 'maxUrlXmlBytes', 'maxConstructedXmlBytes'], integer(1, 4_000_000)),

@@ -568,7 +568,7 @@ async function describeConfiguration({
   const [
     { loadOrganizationSources },
     catalogue,
-    { discoverPacks, presetLibrary },
+    { discoverPacks, presetLibrary, registeredScenes },
     { composeHostDescription, activeDeploymentProfile },
   ] = await Promise.all([
     import('./solution-runtime-source.mjs'),
@@ -618,6 +618,8 @@ async function describeConfiguration({
   throwIfAborted(signal);
   // packs: module paths, as createSimulator reads them (one loader); loadedPacks: already discovered packs (internal callers).
   const packs = loadedPacks ?? (await discoverPacks({ project, portal, explicit: dataPacks, packs: packModules }));
+  // A standalone host activates every pack together. Check the same scene IDs before it starts.
+  if (!portal && packs.length > 1) registeredScenes(packs);
   const operationPortal = portal
     ? catalogue.withSolutionOperations(
         portal,

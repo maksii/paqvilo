@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runMirageCommand } from '../cli-command.mjs';
+import { DataStore } from '../lib/data.mjs';
 import { applyStartupDatasets, refreshDataset } from '../lib/data-generation.mjs';
 import { contactId, contoso, mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
 
@@ -262,6 +263,96 @@ const emptyState = () => ({
 });
 const item = { id: 'items', profile: 'items', counts: {}, pack: 'contoso' };
 const sources = (fragment) => ({ packs: [contoso({ datasets: { items: fragment } })], library: {} });
+
+for (const storage of ['array', 'paged']) {
+  test(`runtime patches preserve an omitted explicit version and replace a cleared one (${storage})`, async (t) => {
+    const store = new DataStore();
+    t.after(() => store.close());
+    const state = emptyState();
+    const contacts = [1, 2, 3, 4].map((n) => contact(n, 'Before', { versionnumber: 21 - n }));
+    state.tables.contact =
+      storage === 'array' ? contacts : store.ensureRecordSession().from(contacts, { primaryKey: 'contactid' });
+    const runtime = (rows) => ({
+      ...sources({ patchRows: true, tables: { contact: rows } }),
+      records: store.recordContext(),
+    });
+    // The checkpoint has rows but no stored counter. Clearing its highest version cannot reuse it.
+    await applyStartupDatasets(state, [item], runtime([contact(1, 'Changed', { versionnumber: null })]));
+    assert.equal(state.tables.contact[0].versionnumber, 21);
+    await refreshDataset(
+      state,
+      item,
+      runtime([
+        contact(2, 'Patched once'),
+        contact(3, 'Imported', { versionnumber: 30 }),
+        contact(3, 'Keep explicit'),
+        contact(4, 'Imported', { versionnumber: 50 }),
+        contact(4, 'Clear explicit', { versionnumber: null }),
+        contact(5, 'Added'),
+      ]),
+    );
+    const [, ordinary, retained, cleared, added] = state.tables.contact;
+    assert.equal(retained.versionnumber, 30);
+    assert.deepEqual(
+      new Set([ordinary.versionnumber, cleared.versionnumber, added.versionnumber]),
+      new Set([51, 52, 53]),
+    );
+    assert.equal(state.rowVersion, 53);
+  });
+
+  test(`refreshing a runtime slice advances only changed stored versions above imported versions (${storage})`, async (t) => {
+    const store = await new DataStore().init();
+    t.after(() => store.close());
+    const state = emptyState();
+    const contacts = [
+      contact(1, 'Before', { versionnumber: 6 }),
+      contact(2, 'Same', { versionnumber: 7 }),
+      contact(3, 'Legacy'),
+      contact(4, 'Original', { versionnumber: 8 }),
+      contact(5, 'Old', { versionnumber: 9 }),
+    ];
+    state.tables.contact =
+      storage === 'array' ? contacts : store.ensureRecordSession().from(contacts, { primaryKey: 'contactid' });
+    const runtime = (rows) => ({
+      ...sources({ patchRows: true, tables: { contact: rows } }),
+      records: store.recordContext(),
+    });
+    await applyStartupDatasets(state, [item], runtime([contact(1, 'Before')]));
+    assert.equal(state.tables.contact[0].versionnumber, 6);
+    const ifMatch = store.etag(state.tables.contact[0]);
+    const legacyTag = store.etag(state.tables.contact[2]);
+    await refreshDataset(
+      state,
+      item,
+      runtime([
+        contact(1, 'After'),
+        contact(2, 'Same'),
+        contact(3, 'Changed'),
+        contact(4, 'Temporary'),
+        contact(4, 'Original'),
+        contact(5, 'Imported', { versionnumber: 30 }),
+        contact(6, 'New'),
+        contact(7, 'Imported', { versionnumber: 40 }),
+      ]),
+    );
+    const [changed, same, legacy, reverted, explicit, added, imported] = state.tables.contact;
+    assert.equal(changed.fullname, 'After');
+    assert.ok(changed.versionnumber > 40);
+    assert.throws(() => store.assertPrecondition({ logicalName: 'contact' }, changed, { ifMatch }), {
+      status: 412,
+      code: 'PreconditionFailed',
+    });
+    assert.equal(same.versionnumber, 7);
+    assert.deepEqual(legacy, contact(3, 'Changed'));
+    assert.notEqual(store.etag(legacy), legacyTag);
+    assert.equal(reverted.versionnumber, 8);
+    assert.equal(explicit.versionnumber, 30);
+    assert.ok(added.versionnumber > 40);
+    assert.notEqual(changed.versionnumber, added.versionnumber);
+    assert.equal(imported.versionnumber, 40);
+    assert.equal(state.rowVersion, 42);
+  });
+}
 
 test('a dropped row that other data still refers to stays, with what it refers to, and is named', async () => {
   const account = (n) => ({ accountid: contactId(n), name: 'Account ' + n });

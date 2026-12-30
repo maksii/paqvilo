@@ -170,6 +170,46 @@ test('session status reports the debugger port without claiming to know whether 
   assert.deepEqual(state.debugger, { port: 9333 });
 });
 
+test('agent status counts and lists the same open tabs in one pass without exposing other pages', async (t) => {
+  const fx = await fixture(t, { ownsPage: (page) => !page.unowned });
+  const add = (url, unowned = false) => {
+    const page = Object.assign(new EventEmitter(), {
+      url: () => url,
+      unowned,
+      isClosed: () => false,
+      viewportSize: () => assert.fail('a hidden tab must not be inspected'),
+    });
+    fx.context.emit('page', page);
+    return page;
+  };
+  const outside = add('https://elsewhere.example/private');
+  add('about:blank');
+  add('https://portal.example/unowned', true);
+  const closing = add('https://portal.example/closing');
+  closing.isClosed = () => true;
+  closing.url = () => assert.fail('a closing page must not be read');
+  const urls = t.mock.method(fx.page, 'url');
+  const closed = t.mock.method(fx.page, 'isClosed');
+  fx.page.viewportSize = t.mock.fn(() => ({ width: 640, height: 480 }));
+  const status = async () => (await fx.call('/v1/session')).json();
+  const initial = await status();
+  assert.deepEqual(initial.access, { portalPageCount: 1, externalTabCount: 1, blankTabCount: 1 });
+  assert.deepEqual(
+    initial.pages.map((page) => page.id),
+    ['1'],
+  );
+  assert.deepEqual(initial.pages[0].viewport, { width: 640, height: 480 });
+  assert.doesNotMatch(JSON.stringify(initial.pages), /private|secret|elsewhere|unowned/);
+  assert.equal(fx.page.viewportSize.mock.callCount(), 1);
+  assert.equal(urls.mock.callCount(), 1);
+  assert.equal(closed.mock.callCount(), 1);
+  outside.emit('close');
+  fx.closePage();
+  const after = await status();
+  assert.deepEqual(after.access, { portalPageCount: 0, externalTabCount: 0, blankTabCount: 1 });
+  assert.deepEqual(after.pages, []);
+});
+
 // @test-kind security: event history redacts URL values and secrets and captures only portal tabs
 test('bounded event history redacts URL values and secrets and captures external assets only from portal tabs', async (t) => {
   const fx = await fixture(t, { maxEvents: 6, panel: false });

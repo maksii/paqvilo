@@ -185,6 +185,11 @@ test('the dashboard lands first, renders every node, opens a node drawer, runs p
   await page.getByRole('heading', { name: 'Health', exact: true }).waitFor();
   await page.getByText('The runtime is still starting.', { exact: false }).waitFor();
   assert.equal(
+    calls.filter((name) => name === '/__sim/api/dashboard').length,
+    2,
+    'an older host needs a probe before the first Health read',
+  );
+  assert.equal(
     await page.evaluate(() => Date.now()),
     DASHBOARD_TIME.getTime(),
     'initialization must not advance the poll clock before an explicit test tick',

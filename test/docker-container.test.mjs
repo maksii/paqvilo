@@ -125,7 +125,7 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
     readTable: async () => procTable(...(listed ? [[`0100007F:${port.toString(16).toUpperCase()}`, '0A']] : [])),
     // The mirror takes another port of the same loopback here; in a container it is the same port on eth0.
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -172,7 +172,7 @@ test('the relay delivers everything a listener sends before it closes the connec
   const relay = startLoopbackRelay({
     readTable: async () => procTable([`0100007F:${port.toString(16)}`, '0A']),
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -199,7 +199,7 @@ test('the relay skips a port its bind address cannot take and keeps scanning', a
       return procTable([`0100007F:${port.toString(16)}`, '0A']);
     },
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => port,
     intervalMs: 10,
     log: (message) => messages.push(message),
@@ -543,6 +543,22 @@ test('a probe tells an HTTP answer from a silent or another-protocol listener an
   assert.equal(await answers(silent.address().port, { timeout: 100 }), 'accepted');
   assert.equal(await answers(other.address().port), 'accepted');
   assert.equal(await answers(unused), 'refused');
+});
+
+// @test-kind security: the relay requires ownership evidence before publishing a container listener.
+test('the relay waits for ownership evidence before publishing a listener', async (t) => {
+  let owners = null;
+  const relay = startLoopbackRelay({
+    readTable: async () => procTable(['0100007F:2253', '0A']),
+    bindHosts: [],
+    owners: async () => owners,
+    intervalMs: 10,
+  });
+  t.after(() => relay.close());
+  await relay.started;
+  assert.equal(relay.listening().size, 0);
+  owners = new Map([['1000', '42']]);
+  await until(() => relay.listening().has(8787), 'the owner to become known');
 });
 
 test('socket owners come from the processes descriptor links', async (t) => {

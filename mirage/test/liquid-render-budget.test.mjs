@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createPortalRenderer } from '../lib/liquid.mjs';
+import { choiceColumnsOf, choiceTextRow, createPortalRenderer } from '../lib/liquid.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { FetchRenderCache } from '../lib/fetch-render-cache.mjs';
 import { renderSettings } from '../lib/render-settings.mjs';
@@ -158,6 +158,118 @@ test('render caches invalidate for mutations and identities, preserve returned t
     [guid(101)],
   );
   assert.deepEqual(read({ contactId: 'two', roles: new Set(['outsider']) }).entities, []);
+});
+
+// @test-kind contract: the page converts the user once, consulting metadata only for arrays and bare dates.
+test('Liquid reads column types only for values whose representation depends on them', () => {
+  const reads = [];
+  const fields = new Proxy(
+    { topics: { dataverseType: 'multiselectpicklist' }, starts: { dataverseType: 'datetime' } },
+    {
+      get(target, key) {
+        reads.push(key);
+        return target[key];
+      },
+    },
+  );
+  const metadata = { entities: { contact: { fields } } };
+  const page = { id: 'home', name: 'Home', url: '/', parentId: null };
+  const renderer = createPortalRenderer({ ...portal, pages: [page] }, { metadata });
+  renderer.contextForPage(page); // Build the source index before measuring record conversions.
+  const input = {
+    id: guid(1),
+    roles: ['Reader'],
+    topics: [1, 2],
+    starts: '2026-02-01',
+    caption: '2026-02-01',
+    time: '2026-02-01T12:34:56Z',
+    name: 'Example',
+    count: 2,
+    note: null,
+  };
+  reads.length = 0;
+  const { user } = renderer.contextForPage(page, '/', { user: input });
+  assert.equal(user.topics, '1,2');
+  assert.deepEqual(user.roles, input.roles);
+  assert.equal(user.starts.toISOString(), '2026-02-01T00:00:00.000Z');
+  assert.equal(user.caption, input.caption);
+  assert.equal(user.time.toISOString(), '2026-02-01T12:34:56.000Z');
+  assert.deepEqual(reads, ['roles', 'topics', 'starts', 'caption']);
+
+  reads.length = 0;
+  assert.deepEqual(choiceTextRow(input, choiceColumnsOf(metadata, 'contact')), { ...input, topics: '1,2' });
+  assert.deepEqual(reads, ['roles', 'topics']);
+});
+
+// @test-kind contract: page references use the first matching component from this render's export.
+test('page references index each component list once and pick up replacements between renders', () => {
+  let reads = 0;
+  const forms = Array.from({ length: 40 }, (_, index) => ({
+    get id() {
+      reads++;
+      return 'form' + index;
+    },
+    name: 'Form ' + index,
+  }));
+  const pages = forms.map((_, index) => ({
+    id: 'p' + index,
+    name: 'Page ' + index,
+    url: index ? '/p' + index + '/' : '/',
+    parentId: index ? 'p0' : null,
+    formId: 'FORM' + index,
+    metadata: { adx_entityform: 'form' + index },
+  }));
+  forms.push({ id: 'form1', name: 'Duplicate' });
+  const renderer = createPortalRenderer({ ...portal, pages, forms });
+  const render = () => renderer.contextForPage(pages[1], '/p1/');
+  render();
+  reads = 0;
+  const context = render();
+  assert.equal(context.page.adx_entityform.name, 'Form 1');
+  assert.equal(context.sitemap['/p39/'].adx_entityform.name, 'Form 39');
+  assert.ok(reads <= forms.length * 2, `read ${reads} ids for ${forms.length} forms`);
+  forms[1] = { id: 'form1', name: 'Replacement' };
+  assert.equal(render().page.adx_entityform.name, 'Replacement');
+});
+
+// @test-kind contract: all shortcuts share the page lookup built for this render.
+test('adding shortcuts to the sitemap does not rescan the page array', () => {
+  const home = { id: 'home', name: 'Home', url: '/', parentId: null };
+  const page = { id: 'child', name: 'Child', title: 'Child', url: '/child/', parentId: home.id };
+  let reads = 0;
+  const pages = new Proxy([home, page], {
+    get(target, key) {
+      if (key === '0') reads++;
+      return target[key];
+    },
+  });
+  const shortcuts = [];
+  const renderer = createPortalRenderer({ ...portal, pages, shortcuts, webFiles: [] });
+  renderer.contextForPage(home);
+  reads = 0;
+  assert.equal(renderer.contextForPage(home).page.children.length, 1);
+  const baseline = reads;
+  for (const title of ['First', 'Second'])
+    shortcuts.push({ id: title, title, url: page.url, parentId: home.id, targetPageId: page.id, metadata: {} });
+  reads = 0;
+  const children = renderer.contextForPage(home).page.children;
+  assert.deepEqual(
+    children.map((child) => child.title),
+    ['Child', 'First', 'Second'],
+  );
+  assert.equal(reads, baseline);
+});
+
+// @test-kind contract: the render cache needs a row position index only to merge non-GUID candidates into storage order.
+test('GUID-only fetch indexes avoid a second map while mixed identifiers keep their original order', () => {
+  const cache = new FetchRenderCache();
+  const indexed = [{ owner: guid(1) }, { owner: null }, { owner: guid(2) }, { owner: { id: guid(1) } }];
+  assert.deepEqual(cache.equalRows(indexed, 'owner', guid(1)), [indexed[0], indexed[3]]);
+  assert.equal(cache.indexes.get(indexed).get('owner').positions, undefined);
+
+  const mixed = [{ owner: 'a' }, indexed[0], indexed[2], { owner: 'b' }, indexed[3]];
+  assert.deepEqual(cache.equalRows(mixed, 'owner', guid(1)), [mixed[0], mixed[1], mixed[3], mixed[4]]);
+  assert.deepEqual(cache.equalRows(mixed, 'owner', guid(2)), [mixed[0], mixed[2], mixed[3]]);
 });
 
 test('indexed equality retains GUID decorations, OR predicates, paging totals and invented identifier behavior', () => {

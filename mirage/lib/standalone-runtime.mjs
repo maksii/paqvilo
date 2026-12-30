@@ -20,7 +20,9 @@ import { DataStore } from './data.mjs';
 import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { createSimulationPersistence } from './simulation-persistence.mjs';
-import { discoverPacks, packModules } from './preset-registry.mjs';
+import { discoverPacks, packModules, registeredScenes } from './preset-registry.mjs';
+import { createScenes } from './scenes.mjs';
+import { createSceneActor } from './scene-actor.mjs';
 import { packChangeNotice, watchPackFiles } from './pack-change-notice.mjs';
 import { createSourceRetry, heldFileError, heldFiles } from '../../lense/source-retry.mjs';
 import { listRuntimePresets } from './presets.mjs';
@@ -36,6 +38,7 @@ import {
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
+  GUID_PATTERN,
   managedIdentityStatusReader,
   standaloneDataverseSettings,
 } from './dataverse-settings.mjs';
@@ -68,7 +71,7 @@ import {
 } from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { isInteractiveUser, uuidV5 } from './dataverse-security.mjs';
 import { runtimePort } from './runtime-port.mjs';
 import { OWN_ORIGIN } from './runtime-origin.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
@@ -124,6 +127,7 @@ import {
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
 import { createTimeRoutes, routes as TIME_ROUTES } from './sim-time-routes.mjs';
+import { createSceneRoutes, SCENE_ROUTES } from './sim-scene-routes.mjs';
 import { createPageClock } from './page-clock.mjs';
 import { createServerTime, hostClockOf, timeMethods } from './time-control.mjs';
 import { docsLinks } from './docs-links.mjs';
@@ -133,7 +137,7 @@ import { dateResponses } from './server-clock.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
-import { handleMethods, traceMethods } from './simulator-handle.mjs';
+import { copyReportData, handleMethods, traceMethods } from './simulator-handle.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import {
   STANDALONE_ROUTES,
@@ -148,6 +152,25 @@ import { changeWithBody, requestChunks } from './http-body.mjs';
 
 const fail = (message, status = 400, code = 'RuntimeRequestInvalid') =>
   Object.assign(new Error(message), { status, code });
+
+// Like Code Apps, a scene calls the local Web API with a delegated staff token. No actor inherits local administration.
+function staffSceneActor(dataverse, systemUserId, signal) {
+  if (!dataverse) throw fail('Staff scene actors require the Dataverse API.', 501, 'DataverseApiDisabled');
+  const {
+    origin,
+    organization: { principals },
+  } = dataverse;
+  const user = typeof systemUserId === 'string' && GUID_PATTERN.test(systemUserId) && principals.byId(systemUserId);
+  if (
+    !user ||
+    !isInteractiveUser(user) ||
+    principals.byObjectId(user.azureactivedirectoryobjectid)?.systemuserid !== user.systemuserid
+  )
+    throw fail('A scene actor must be an active staff user.', 401, 'StaffPrincipalUnavailable');
+  const token = dataverse.issueAccessToken({ origin, audience: origin, user });
+  return createSceneActor({ origin, prefix: '/api/data/v9.2/', headers: { authorization: `Bearer ${token}` }, signal });
+}
+
 const toolkitPackage = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 const DOCS = docsLinks(toolkitPackage.version, toolkitPackage.repository?.url ?? toolkitPackage.repository);
 // A /_sim/api write traced as an administration action (D-R3-7): not a trace route (the store's own settings, clear and
@@ -354,6 +377,7 @@ function profileDefaultLocation({ setup, project }) {
   seedStarted = performance.now();
   const packsReadAt = Date.now();
   const packs = await discoverPacks({ project: options.project, explicit: options.dataPacks, packs: options.packs });
+  const scenes = registeredScenes(packs);
   bootstrapTimings.packsMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
   startupPhase('preset-library');
@@ -455,6 +479,7 @@ function profileDefaultLocation({ setup, project }) {
     closing,
     watchedSourceSignature,
     codeAppRecords = [];
+  const sceneController = createScenes({ scenes, actor: (id, signal) => staffSceneActor(dataverse, id, signal) });
   // The mounted /_sim/api routers' prefixes (status `routes`): the runtime admin router's own list, set where it is mounted.
   let adminRoutes = [];
   // PATCH and DELETE /_sim/api/operations/<key>, set where the admin router is mounted.
@@ -622,11 +647,11 @@ function profileDefaultLocation({ setup, project }) {
       certificate: dataverseCertificate,
       managedIdentity: managedIdentitySummary(),
     });
-  const config = () => ({
-    ...store.state.simulator,
+  const config = (simulator = store.state.simulator) => ({
+    ...simulator,
     pluginOutbound: organizationHost.pluginOutbound(),
-    runtime,
-    simulation,
+    runtime: { ...runtime },
+    simulation: simulation && { ...simulation },
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
     permissionMode: store.state.settings.permissionMode,
@@ -683,20 +708,21 @@ function profileDefaultLocation({ setup, project }) {
   };
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
-    runtime,
+    runtime: { ...runtime },
     instance: runtimeIdentity.instance(),
     ...organizationHost.capabilityStatus({ reuse: reuseCapabilities }),
     links: links(),
     adminUrl: `${adminOrigin}/_sim/`,
     simulation: policy(),
     sourceDir: null,
-    solutionRoots,
+    solutionRoots: [...solutionRoots],
     inventory: inventorySummary(sources.inventory),
     providers: providerDescriptors(organizationHost.providers),
     services: organizationHost.providers.serviceFixtures?.describe() ?? [],
     startupPreset: startupPresetStatus(),
     lastAppliedPreset: startupPreset.applied ? { id: startupPreset.name, via: 'startup' } : null,
     presets: listRuntimePresets({ state: store.state, library: boot.presetLibrary }),
+    sceneCount: scenes.size,
     manualPresetApplication: false,
     linkedPresetConfiguration: false,
     hasStateFile: Boolean(stateFile),
@@ -724,6 +750,7 @@ function profileDefaultLocation({ setup, project }) {
       PLUGIN_RULE_ROUTES,
       ENVIRONMENT_ROUTES,
       TIME_ROUTES,
+      SCENE_ROUTES,
       HOST_API_ROUTES,
       adminRoutes,
     ),
@@ -741,19 +768,19 @@ function profileDefaultLocation({ setup, project }) {
       ...mapping,
     }));
   // The state without its rows; `summary` leaves out the lists whose size follows the project, as on the Power Pages host.
-  const exposed = ({ summary: brief = false } = {}) => {
+  const exposed = ({ summary: brief = false } = {}, simulator = store.state.simulator) => {
     const { presets, ...summary } = status();
     return {
       csrf: adminToken,
-      config: config(),
+      config: config(simulator),
       status: {
         ...summary,
         availablePresets: presets,
-        tableCounts: Object.fromEntries(Object.entries(store.state.tables).map(([name, rows]) => [name, rows.length])),
+        tableCounts: store.tableCounts(),
       },
-      runtime,
-      capabilities: organizationHost.capabilityStatus().capabilities,
-      links: links(),
+      runtime: { ...runtime },
+      capabilities: { ...summary.capabilities },
+      links: { ...summary.links },
       simulation: policy(),
       dataverse: dvSummary(),
       recordCapabilities: recordCapabilities(),
@@ -826,6 +853,7 @@ function profileDefaultLocation({ setup, project }) {
     (closing ??= (async () => {
       // Said at once: an advance under way starts nothing more, and its request ends.
       const timeStopped = serverTime.close();
+      const scenesStopped = sceneController.close();
       startup.stop();
       releaseProjectCodeFaults();
       releasePackFiles();
@@ -840,6 +868,7 @@ function profileDefaultLocation({ setup, project }) {
       };
       // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
       await cleanup(() => organization?.api?.flowRuns?.closeResponses());
+      await cleanup(() => scenesStopped);
       await timeStopped;
       await cleanup(() => watcher?.close());
       // The admin listener stops first: its connections close before the main listener's.
@@ -1130,7 +1159,10 @@ function profileDefaultLocation({ setup, project }) {
       state: exposed,
       configuration: config,
       simulation: policy,
-      diagnostics: () => ({ diagnostics: allDiagnostics(), byCode: byCode(allDiagnostics()) }),
+      diagnostics: () => {
+        const entries = allDiagnostics();
+        return { diagnostics: entries, byCode: byCode(entries) };
+      },
       activityExport: (query, res) =>
         writeActivityBundle(res, query, {
           traces,
@@ -1322,6 +1354,12 @@ function profileDefaultLocation({ setup, project }) {
       json,
       jsonObjectBody: readAdminBody,
     });
+    const sceneRoutes = createSceneRoutes({
+      controller: sceneController,
+      adminToken,
+      json,
+      jsonObjectBody: readAdminBody,
+    });
     const setup = await createSetupHandler({
       directory: projectRoot,
       ...(options.setup ?? (options.project?.configFile ? { project: options.project.configFile } : {})),
@@ -1424,7 +1462,12 @@ function profileDefaultLocation({ setup, project }) {
           (await pluginRuleRoutes(req, res, url))
         )
           return;
-        if ((await environmentRoutes(req, res, url)) || (await timeRoutes(req, res, url))) return;
+        if (
+          (await environmentRoutes(req, res, url)) ||
+          (await timeRoutes(req, res, url)) ||
+          (await sceneRoutes(req, res, url))
+        )
+          return;
         if ((await admin(req, res, url)) || (await hostApi(req, res, url)) || (await operationRoute?.(req, res, url)))
           return;
         // Any other path under /_sim/api answers as on the Power Pages host.
@@ -1780,6 +1823,11 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('listener-ready');
     // As on a portal host: a start aborted this late is closed again, so its saved work stays as it was.
     if (!options.signal?.aborted) organizationHost.resume();
+    // HTTP serializes these fields. Only the in-process handle needs private copies.
+    const detachStatus = (payload) => {
+      for (const key of ['bootstrap', 'providers', 'docs', 'project']) payload[key] = copyReportData(payload[key]);
+      return payload;
+    };
     return {
       url: localOrigin,
       origin: localOrigin,
@@ -1801,20 +1849,31 @@ function profileDefaultLocation({ setup, project }) {
       get dataverse() {
         return dataverse;
       },
-      ...handleMethods({ state: exposed, preflight, reload }),
+      ...handleMethods({
+        state(options) {
+          const report = exposed(options, store.snapshot({ sections: ['simulator'] }).simulator);
+          detachStatus(report.status);
+          report.diagnostics = copyReportData(report.diagnostics);
+          return report;
+        },
+        preflight,
+        reload,
+      }),
       // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
       time: timeMethods(serverTime),
+      scenes: { list: sceneController.list, start: sceneController.start, stop: sceneController.stop },
       csrf: adminToken,
       appsToken: csrf,
       status(statusOptions) {
         assertKnownOptions('simulator.status(options)', statusOptions, ['reuseCapabilities']);
-        return status(statusOptions);
+        return detachStatus(status(statusOptions));
       },
       close,
       settle: () => organizationHost.settle(),
       // What close() still waits for, by kind.
       pendingWork: () => ({
         requests: requests.size,
+        ...(scenes.size && { scenes: sceneController.pending() }),
         companions: companions?.running() ?? 0,
         ...organizationHost.pendingWork(),
       }),

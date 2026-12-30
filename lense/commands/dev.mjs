@@ -431,13 +431,15 @@ export function watchSources(
       ignored: (p) => {
         // An explicitly selected checkout/route can itself live below an ignored directory.
         // Ignore generated children relative to watched roots, never their parent directories.
-        const relatives = watchRoots
-          .map((root) => path.relative(root, path.resolve(p)))
-          .filter((rel) => rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-        return (
-          relatives.length > 0 &&
-          relatives.every((rel) => /(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel))
-        );
+        const file = path.resolve(p);
+        let contained = false;
+        for (const root of watchRoots) {
+          const rel = path.relative(root, file);
+          if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
+          if (!/(?:^|[\\/])(?:\.git|node_modules|\.portalconfig|\.paqvilo)(?:[\\/]|$)/.test(rel)) return false;
+          contained = true;
+        }
+        return contained;
       },
       awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 20 },
     },

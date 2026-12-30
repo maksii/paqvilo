@@ -1,3 +1,4 @@
+// @test-kind security+contract: exact role membership, inherited grants and invalid scopes determine access to local records.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildPermissionModel, resolvePortalIdentity, membershipsForRoles } from '../lib/permissions.mjs';
@@ -249,6 +250,11 @@ test('contact memberships use exported IDs/default flags and derive each company
     { contactId: 'alex', roleId: 'role-2' },
   ]);
   assert.throws(() => membershipsForRoles(portal, [{ contactId: 'alex', roles: ['Not exported'] }]), /absent/);
+  const duplicates = ['first', 'second', 'third'].map((id) => ({ kind: 'webrole', id, name: 'Shared' }));
+  assert.throws(
+    () => membershipsForRoles({ records: duplicates }, [{ contactId: 'alex', roles: ['Shared'] }]),
+    /ambiguous/,
+  );
   const manual = resolvePortalIdentity(portal, state, {
     id: 'alex',
     roleSource: 'override',
@@ -263,6 +269,24 @@ test('contact memberships use exported IDs/default flags and derive each company
   assert.equal(resolvePortalIdentity(portal, state).accountId, 'boreal');
   state.tables.contact[0]['_parentcustomerid_value@Microsoft.Dynamics.CRM.lookuplogicalname'] = 'contact';
   assert.equal(resolvePortalIdentity(portal, state).accountId, null);
+});
+
+// @test-kind contract: repeated source role links give one advisory and leave the inherited permissions intact.
+test('enhanced child Read links are distinguished from root-only inheritance', () => {
+  const { portal, state, relationships } = fixture();
+  portal.website = { adx_enhancedauthorization: 3 };
+  const model = () => buildPermissionModel(portal, state, { relationships, source: 'exported' });
+  const repeats = (result) => result.diagnostics.filter((d) => d.code === 'PERMISSION_REPEATED_WEB_ROLE_LINKS');
+  const explicit = model();
+  assert.deepEqual(
+    repeats(explicit).map((d) => d.repeated),
+    [[{ id: 'application-edit', entity: 'application', roleIds: ['role-2', 'role-3'] }]],
+  );
+  portal.records.find((rule) => rule.id === 'application-edit').adx_entitypermission_webrole = [];
+  const inherited = model();
+  assert.deepEqual(repeats(inherited), []);
+  const effective = (result) => result.permissions.map(({ id, roleIds, enabled }) => ({ id, roleIds, enabled }));
+  assert.deepEqual(effective(explicit), effective(inherited));
 });
 
 test('exported hierarchy compiles inherited role grants, scope metadata, append privileges and provenance', () => {

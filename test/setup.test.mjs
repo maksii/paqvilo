@@ -183,7 +183,11 @@ test('bootstrap accepts the distributable dependency snapshot and rejects stale 
   writeJson('paqvilo-lock.json', lock);
   writeJson('node_modules/a/package.json', { version: '1.0.0' });
   fs.writeFileSync(path.join(state, 'node_modules/a/index.js'), 'module.exports = {};');
+  const reads = t.mock.method(fs, 'readFileSync');
   assert.equal(dependencyReadiness(state).ready, true);
+  for (const file of ['package-lock.json', 'paqvilo-lock.json'])
+    assert.equal(reads.mock.calls.filter((call) => call.arguments[0] === path.join(state, file)).length, 1);
+  reads.mock.restore();
   fs.writeFileSync(
     path.join(state, 'package-lock.json'),
     JSON.stringify({ packages: { '': {}, 'node_modules/a': { version: '1.0.0' } } }),
@@ -201,6 +205,59 @@ test('bootstrap accepts the distributable dependency snapshot and rejects stale 
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packed, 'package-lock.json'), 'utf8')), lock);
   });
   assert.equal(fs.existsSync(path.join(packed, 'package-lock.json')), false);
+});
+
+test('setup selects only the project whose dependency fails to load, preserving linked installs', (t) => {
+  const { root, write } = project(t);
+  const script = path.join(root, 'scripts/ensure-dependencies.mjs');
+  write(
+    'scripts/ensure-dependencies.mjs',
+    fs.readFileSync(new URL('../scripts/ensure-dependencies.mjs', import.meta.url), 'utf8'),
+  );
+  const dependencies = { library: '1.0.0' };
+  const lock = { packages: { '': { dependencies }, 'node_modules/library': { version: '1.0.0' } } };
+  write('package.json', { dependencies });
+  write('paqvilo-lock.json', lock);
+  write('mirage/package.json', {});
+  write('mirage/package-lock.json', { packages: { '': {} } });
+  write('node_modules/library/package.json', { version: '1.0.0', main: 'index.js' });
+  write('node_modules/library/index.js', "require('./missing.cjs');");
+  const check = (status) => {
+    const result = spawnSync(process.execPath, [script, '--check', '--json'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: CLI_HANG_GUARD_MS,
+    });
+    assert.equal(result.status, status, result.stderr);
+    return JSON.parse(result.stdout).dependencies;
+  };
+  for (const file of ['paqvilo-lock.json', 'package-lock.json']) {
+    write(file, lock);
+    const broken = check(1);
+    assert.equal(broken.canInstall, true);
+    assert.deepEqual(
+      broken.projects.filter((project) => !project.ready).map(({ name }) => name),
+      ['toolkit'],
+    );
+  }
+  write('mirage/package.json', { dependencies });
+  write('mirage/package-lock.json', lock);
+  assert.deepEqual(
+    check(1).projects.map(({ ready }) => ready),
+    [false, false],
+    'a missing Mirage installation does not hide a broken entry in the toolkit',
+  );
+  write('mirage/node_modules/library/package.json', { version: '1.0.0', main: 'index.js' });
+  write('mirage/node_modules/library/index.js', 'module.exports = {};');
+  const modules = path.join(root, 'node_modules');
+  const target = path.join(root, 'shared');
+  fs.renameSync(modules, target);
+  fs.symlinkSync(target, modules, process.platform === 'win32' ? 'junction' : 'dir');
+  const linked = check(1);
+  assert.equal(linked.canInstall, false);
+  assert.match(linked.reason, /linked node_modules/);
+  write('shared/library/missing.cjs', 'module.exports = {};');
+  assert.equal(check(0).ready, true);
 });
 
 test('bootstrap accepts omitted optional fallback packages but rejects installed version drift', (t) => {

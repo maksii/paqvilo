@@ -1904,8 +1904,9 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   - Keyed `InArgument` and `OutArgument` elements bind activity properties to workflow variables. Inputs also
     accept literal text. The worker supplies `IWorkflowContext`, `IOrganizationServiceFactory` and `ITracingService`.
     The interpreter never loads workflow XAML into the CLR. It executes each registered activity individually.
-  - The first activity uses NuGet package `Microsoft.CrmSdk.Workflow` 9.0.2.60. Windows supplies System.Activities
-    through .NET Framework. macOS and Linux use `UiPath.Workflow.Runtime` 6.0.3. Mirage restores missing packages
+  - The first activity uses NuGet package `Microsoft.CrmSdk.Workflow` 9.0.2.60. The default Windows host gets
+    `System.Activities` from .NET Framework. The [modern host](dataverse-plugins.md#choosing-the-plug-in-host) uses
+    `UiPath.Workflow.Runtime` 6.0.3 on Windows, macOS and Linux. Mirage restores missing packages
     with a .NET 10+ SDK. For offline use, restore these versions in the NuGet global packages folder in advance.
   - These activity bindings and the local mail and assignment steps are local models.
 - Hosted behaviour (observed on a hosted environment; replayed by
@@ -2013,6 +2014,7 @@ implemented.
 
 Mirage returns at most 500 rows per elastic Web API page. Follow `@odata.nextLink` for the rest.
 For ordinary collections, grouped results and saved views, Mirage keeps the initial page size in the link.
+Web API `sql` queries keep their initial page size on both standard and elastic tables.
 This local safeguard prevents gaps or duplicates if a client later changes or omits `odata.maxpagesize`.
 When a client sends a page size, `Preference-Applied` reports the size Mirage used. For hosted
 [Dataverse paging](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/page-results),

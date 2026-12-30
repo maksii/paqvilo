@@ -561,10 +561,10 @@ export function choiceColumnsOf(metadata, entity) {
  * A multi-select column stored as an array reads as its comma text, the form its string-stored row reads;
  * Liquid would otherwise join the items unseparated. Other values are returned unchanged.
  */
-function choiceText(value, multiSelect) {
+function choiceText(value, key, multiSelect) {
   if (
-    !multiSelect ||
     !Array.isArray(value) ||
+    !multiSelect(key) ||
     !value.every((item) => typeof item === 'number' || typeof item === 'string')
   )
     return value;
@@ -572,7 +572,7 @@ function choiceText(value, multiSelect) {
 }
 /** A row with each multi-select column read as its comma text (see choiceText). */
 export function choiceTextRow(row, multiSelect) {
-  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, key, multiSelect)]));
   recordTables.set(out, { table: multiSelect.table, id: row.id });
   return out;
 }
@@ -591,9 +591,10 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
  * date-only format, as the Web API writes it) is a DateTime at midnight in Liquid too: a hosted template rendered such
  * columns as "1/1/2026 12:00:00 AM".
  */
-function liquidValue(value, dateTime = false) {
-  if (typeof value === 'string' && ISO_DATETIME.test(value)) return parseNetDate(value) ?? value;
-  if (dateTime && typeof value === 'string' && DATE_ONLY.test(value))
+function liquidValue(value, key, columns) {
+  if (typeof value !== 'string') return value;
+  if (ISO_DATETIME.test(value)) return parseNetDate(value) ?? value;
+  if (value.length === 10 && DATE_ONLY.test(value) && columns?.dateTime?.(key))
     return parseNetDate(`${value}T00:00:00Z`) ?? value;
   return value;
 }
@@ -608,7 +609,7 @@ export function liquidRecord(record, properties = ENTITY_PROPERTIES, { multiSele
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     // Hidden members such as the store's non-enumerable primary id stay hidden from JSON.
     if ('value' in descriptor)
-      descriptor.value = liquidValue(choiceText(descriptor.value, multiSelect(key)), multiSelect.dateTime?.(key));
+      descriptor.value = liquidValue(choiceText(descriptor.value, key, multiSelect), key, multiSelect);
     Object.defineProperty(out, key, descriptor);
   }
   // EntityDrop: Dataverse attribute names are exact; drop properties are not.
@@ -2079,6 +2080,18 @@ const ENHANCED_REWRITE_PAGES = new Set([
   'pages/search.aspx',
 ]);
 
+/**
+ * A shortcut without a title of its own shows its target's
+ * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
+ * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
+ */
+function shortcutTitle(shortcut, nodes, pagesById) {
+  if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
+  const imported = pagesById.get(shortcut.targetPageId)?.title;
+  const shown = nodes.get(shortcut.targetPageId)?.title;
+  return shown && shown !== imported ? shown : shortcut.title;
+}
+
 /** Render exported templates with Power Pages tags and request-local data/identity. */
 export function createPortalRenderer(
   portal = requiredArgument('createPortalRenderer(portal)', 'a portal (the importPortal result)'),
@@ -2710,17 +2723,34 @@ export function createPortalRenderer(
 
   // `readable` tells whether the visitor may read a page: a reference to another one has no name. What a hosted site prints
   // there is not recorded.
-  function pageEntityReference(id, logicalName, readable) {
-    const lower = String(id).toLowerCase();
-    let name;
-    if (logicalName === 'adx_webpage') {
-      const target = pageById(lower);
-      name = target && readable(target) ? target.name : null;
-    } else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_pagetemplate') name = portal.pageTemplates?.find((t) => t.id === lower)?.name;
-    return { id: lower, logical_name: logicalName, name: name ?? null, is_entity_reference: true };
+  function pageEntityReferences(readable) {
+    // Every sitemap node resolves its references. Index only the collections used by this render, first match wins.
+    const indexes = new Map();
+    const componentName = (records, id) => {
+      if (!records) return null;
+      let byId = indexes.get(records);
+      if (!byId) {
+        byId = new Map();
+        for (const record of records) {
+          const key = record.id;
+          if (!byId.has(key)) byId.set(key, record);
+        }
+        indexes.set(records, byId);
+      }
+      return byId.get(id)?.name;
+    };
+    return (id, logicalName) => {
+      const lower = String(id).toLowerCase();
+      let name;
+      if (logicalName === 'adx_webpage') {
+        const target = pageById(lower);
+        name = target && readable(target) ? target.name : null;
+      } else if (logicalName === 'adx_entityform') name = componentName(portal.forms, lower);
+      else if (logicalName === 'adx_entitylist') name = componentName(portal.lists, lower);
+      else if (logicalName === 'adx_webform') name = componentName(portal.advancedForms, lower);
+      else if (logicalName === 'adx_pagetemplate') name = componentName(portal.pageTemplates, lower);
+      return { id: lower, logical_name: logicalName, name: name ?? null, is_entity_reference: true };
+    };
   }
 
   function addPageAttributePrefixes(attributes) {
@@ -2732,26 +2762,13 @@ export function createPortalRenderer(
           if (!(`${prefix}${key}` in attributes)) attributes[`${prefix}${key}`] = attributes[key];
   }
 
-  /**
-   * A shortcut without a title of its own shows its target's
-   * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
-   * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
-   */
-  function shortcutTitle(shortcut, nodes) {
-    if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
-    const imported = portalPagesById(portal).get(shortcut.targetPageId)?.title;
-    const shown = nodes.get(shortcut.targetPageId)?.title;
-    return shown && shown !== imported ? shown : shortcut.title;
-  }
-
-  function decoratePageNode(base, isCurrent, languageId, readable) {
+  function decoratePageNode(base, isCurrent, languageId, pageEntityReference) {
     const p = localizedPortalPage(base, languageId);
     const attributes = {};
     for (const [key, value] of Object.entries(p.metadata ?? {})) {
       if (key.startsWith('_')) continue;
       const target = ENTITY_REFERENCE_FIELDS[key];
-      attributes[key] =
-        target && typeof value === 'string' ? pageEntityReference(value, target, readable) : liquidValue(value);
+      attributes[key] = target && typeof value === 'string' ? pageEntityReference(value, target) : liquidValue(value);
     }
     addPageAttributePrefixes(attributes);
     const copy = sourceIndex(languageId).source(p.metadata, 'copy');
@@ -2843,15 +2860,17 @@ export function createPortalRenderer(
     // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
     const access = visitorAccess(portal, identity, accessOptions);
     const readable = (target) => access.target(target).allowed;
-    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, readable);
+    const reference = pageEntityReferences(readable);
+    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, reference);
     const current = decorate(page, true);
     current.breadcrumbs = [];
-    let parent = portal.pages.find((p) => p.id === page.parentId);
+    const pagesById = portalPagesById(portal);
+    let parent = pagesById.get(page.parentId);
     const seen = new Set();
     while (parent && !seen.has(parent.id)) {
       seen.add(parent.id);
       current.breadcrumbs.unshift(decorate(parent));
-      parent = portal.pages.find((p) => p.id === parent.parentId);
+      parent = pagesById.get(parent.parentId);
     }
     const pathAndQuery = requestUrl.pathname + requestUrl.search;
     const website = createWebsiteContext(language, escapeDataString(pathAndQuery));
@@ -2861,7 +2880,7 @@ export function createPortalRenderer(
       now: extra.now ?? new Date(clock()),
       page: current,
       website,
-      user: user ? liquidRecord(user, undefined, { multiSelect: choiceColumns('contact') }) : null,
+      user: null,
       snippets: null,
       settings: new SettingsDrop(portal.settings, (name) => {
         const record = portalRecordsOfKind(portal, 'sitesetting').find((item) => nameKey(item.name) === nameKey(name));
@@ -2935,7 +2954,6 @@ export function createPortalRenderer(
     // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
     // too, Home included (recorded 2026-12-24 for page and for the nodes of the site map, with a draft and with a
     // restricted page, two runs each).
-    const pagesById = portalPagesById(portal);
     const readablePage = (id) => {
       const found = pagesById.get(id);
       return found && readable(found) ? found : null;
@@ -2959,7 +2977,7 @@ export function createPortalRenderer(
       const parentNode = nodes.get(shortcut.parentId);
       if (!parentNode || !shortcut.url || !access.shortcut(shortcut).allowed) continue;
       // Shortcut names are internal metadata; sitemap navigation exposes Title.
-      const title = shortcutTitle(shortcut, nodes);
+      const title = shortcutTitle(shortcut, nodes, pagesById);
       const child = {
         ...shortcut,
         name: title,

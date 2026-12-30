@@ -247,12 +247,13 @@ canvas app is a `canvas:app/<name>` row, `satisfied` at `behaviour` or `unsuppor
 the source diagnostic); `canvas:rendering` (`CANVAS_RENDERING_BASELINE`, level `contract`) is `satisfied` only when
 every app is readable and every control renders locally.
 
-What the registered plug-ins need from this machine is a row only while it is unmet. It shares the scope of the steps
-that need it:
+Preflight lists missing plug-in requirements for the steps that need them. It checks whether it can find the compiler
+for the [selected host](dataverse-plugins.md#choosing-the-plug-in-host). It does not start the host or check whether
+application control allows it to run.
 
 | Row                          | Reason                                                                                                                                                                                                                                                                                                           |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `toolchain:dotnet-sdk`       | `CLR_TOOLCHAIN_MISSING`: an operation runs in the CLR host and its toolchain is not installed. Install the .NET SDK, or set `uploadedAssemblies: placeholder`                                                                                                                                                    |
+| `toolchain:dotnet-sdk`       | `CLR_TOOLCHAIN_MISSING` means Mirage could not find the .NET Framework compiler for the default Windows host or the .NET 10 SDK or later for the modern host. To skip uploaded plug-in code, set `uploadedAssemblies: placeholder`.                                                                              |
 | `plugin-build:<dll or path>` | `PLUGIN_ASSEMBLY_BUILD_STALE` (a source is newer than the build), `PLUGIN_ASSEMBLY_BUILD_INVALID`, `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` or `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` (the `pluginAssemblyBuilds` folder does not exist); `diagnostics` has the finding with its `file`, `sourceFile` or `sourceRoot` |
 
 A [Solution root that cannot be read](bootstrap-and-sources.md) is `blocking` in every mode, because a runtime refuses to

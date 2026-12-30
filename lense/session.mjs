@@ -297,8 +297,9 @@ export class OverlaySession extends EventEmitter {
       }),
       onChange: (snapshot) => this.emit('served', snapshot),
     });
+    this.settledSolutionChanges = new Map();
     /** Solution files that answer portal addresses: code component resources, Solution web resources (pcf-resources.mjs) */
-    this.solutionResources = new SolutionResourceIndex();
+    this.solutionResources = new SolutionResourceIndex({ changedByRoot: this.settledSolutionChanges });
     this.rewriter.deployments = () => this.solutionResources.needsDeploy();
     /** @type {WeakMap<object, Set<string>>} code component addresses the page's current documents declare */
     this.pagePcf = new WeakMap();
@@ -306,7 +307,6 @@ export class OverlaySession extends EventEmitter {
     this.pcfSources = null;
     /** Solution root -> Promise of the files Git reports as changed there (null: no Git baseline) */
     this.solutionChanges = new Map();
-    this.settledSolutionChanges = new Map();
     this.route = this.route.bind(this);
   }
 
@@ -362,16 +362,18 @@ export class OverlaySession extends EventEmitter {
         .then((baseline) => (baseline.available ? baseline.changedFilesAsync({ refreshRef: false }) : null))
         .catch(() => null)
         .then((changed) => {
-          if (this.solutionChanges.get(root) === pending) {
-            this.settledSolutionChanges.set(
-              root,
-              changed ? new Set([...changed].map((file) => path.resolve(file))) : null,
-            );
-            // An img or html resource Git reports as changed is an edit the live page cannot show (pcf-resources.mjs).
-            this.solutionResources.settleUnservedEdits(root, this.settledSolutionChanges.get(root));
-            this.#syncPcfRows();
-          }
-          return this.settledSolutionChanges.get(root) ?? null;
+          // A refresh can replace a scan while a scoped request is waiting for it. Follow the replacement.
+          const current = this.solutionChanges.get(root);
+          if (current !== pending) return current;
+          const files = changed ? new Set([...changed].map((file) => path.resolve(file))) : null;
+          const previous = this.settledSolutionChanges.get(root);
+          this.settledSolutionChanges.set(root, files);
+          // Git can settle after the panel drew the save, including a save that reverted an unserved resource.
+          const warningsChanged = this.solutionResources.settleUnservedEdits(root, files);
+          if (warningsChanged) this.#syncPcfRows();
+          if (warningsChanged || this.solutionResources.mappedEditsChanged(root, previous, files))
+            this.emit('solution-edits');
+          return files;
         });
       this.solutionChanges.set(root, pending);
     }
@@ -554,11 +556,18 @@ export class OverlaySession extends EventEmitter {
     return { relevant, ignored, structural };
   }
 
-  #prepareRefresh(files) {
+  #prepareRefresh(files, { deferChangeTracking = false }) {
     // Even files the browser ignores (such as Solution XML) can affect source inspection.
     // The panel refreshes its shared inspector separately.
     this.ownInspector?.invalidate();
-    return files.length ? this.classifyChanges(files) : { relevant: [], structural: true };
+    const { relevant, structural } = files.length ? this.classifyChanges(files) : { relevant: [], structural: true };
+    if (files.length && !relevant.length) return null;
+    // Without a Solution Git baseline the save itself is the only evidence of an unserved img or html edit.
+    if (this.solutionResources.noteUnservedSaves(relevant).length) this.#syncPcfRows();
+    const inlineChanged = relevant.some((file) => inlineKindOf(file));
+    const changeTrackingDeferred =
+      deferChangeTracking && !structural && !inlineChanged && this.cfg.site.scope !== 'changed';
+    return { files: relevant, structural, inlineChanged, changeTrackingDeferred };
   }
 
   #applyRefresh(files, { structural, inlineChanged, baselineChanged }) {
@@ -581,20 +590,21 @@ export class OverlaySession extends EventEmitter {
     if (structural || baselineChanged) this.served.reset();
   }
 
-  /** Asks Git again which Solution files changed, in the Solution roots that hold saved files. */
+  /** Ask Git again for the roots that hold saved files, or every known root on a full refresh. */
   #forgetSolutionChanges(files) {
     const within = (root, file) => {
       const relative = path.relative(root, path.resolve(file));
       return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     };
-    const roots = [...this.solutionChanges.keys()].filter((root) => files.some((file) => within(root, file)));
+    // Replacing each scan deletes and reinserts the key, so iterate a snapshot.
+    const roots = [...this.solutionChanges.keys()];
     for (const root of roots) {
+      if (files.length && !files.some((file) => within(root, file))) continue;
       this.solutionChanges.delete(root);
       void this.#solutionChanges(root);
     }
   }
 
-  /** Re-reads sources after saves. Watchers may defer Git for web-only saves in scope 'all'. */
   /**
    * The export's own view of a page (lense/source-inspection.mjs). The panel shares its inspector with the session;
    * a session without a panel keeps one of its own, made when the first page asks for it.
@@ -611,16 +621,14 @@ export class OverlaySession extends EventEmitter {
     return this.ownInspector;
   }
 
-  refresh(files = [], { deferChangeTracking = false } = {}) {
-    const { relevant, structural } = this.#prepareRefresh(files);
-    if (files.length && !relevant.length)
-      return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
-    files = relevant;
-    // A saved img or html resource of a code component is reported at once: the live page never loads it.
-    if (this.solutionResources.noteUnservedSaves(files).length) this.#syncPcfRows();
-    const inlineChanged = files.some((file) => inlineKindOf(file));
-    const changeTrackingDeferred =
-      deferChangeTracking && !structural && !inlineChanged && this.cfg.site.scope !== 'changed';
+  /** Re-reads sources after saves. Watchers may defer Git for web-only saves in scope 'all'. */
+  refresh(files = [], options = {}) {
+    return this.#refreshSync(this.#prepareRefresh(files, options));
+  }
+
+  #refreshSync(prepared) {
+    if (!prepared) return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
+    const { files, structural, inlineChanged, changeTrackingDeferred } = prepared;
     const baselineChanged =
       !changeTrackingDeferred && this.#acceptChanges(this.baseline.changedFiles(structural ? undefined : { files }));
     this.#applyRefresh(files, { structural, inlineChanged, baselineChanged });
@@ -636,13 +644,10 @@ export class OverlaySession extends EventEmitter {
   }
 
   async #refreshAsync(files, options) {
-    const { relevant, structural } = this.#prepareRefresh(files);
-    if (files.length && !relevant.length)
-      return { ignored: true, files: [], changeTrackingDeferred: false, baselineChanged: false };
-    const inlineChanged = relevant.some((file) => inlineKindOf(file));
+    const prepared = this.#prepareRefresh(files, options);
     // Web-only saves keep their fast path: fresh bytes first, badge tracking afterwards.
-    if (!structural && !inlineChanged && options.deferChangeTracking && this.cfg.site.scope !== 'changed')
-      return this.refresh(relevant, options);
+    if (!prepared || prepared.changeTrackingDeferred) return this.#refreshSync(prepared);
+    const { files: relevant, structural, inlineChanged } = prepared;
     const changed = await this.baseline.changedFilesAsync(structural ? undefined : { files: relevant });
     const baselineChanged = this.#acceptChanges(changed);
     this.#applyRefresh(relevant, { structural, inlineChanged, baselineChanged });
@@ -1023,6 +1028,7 @@ export class OverlaySession extends EventEmitter {
     // 1. web files and explicit routes: answered from disk, the online site is not asked at all
     let readFailed = null;
     let solutionReason = null;
+    let resolved;
     // A code site's local build answers its own files, before the exported web file at the same address.
     if (method === 'GET' || method === 'HEAD') {
       const built = await this.#compiledFile(url, request, type);
@@ -1031,9 +1037,7 @@ export class OverlaySession extends EventEmitter {
         if (served === true) return;
         readFailed = served;
       }
-    }
-    // Code component resources the page declared and Solution web resources: answered from the Solution file.
-    if (method === 'GET' || method === 'HEAD') {
+      // Code component resources the page declared and Solution web resources: answered from the Solution file.
       const solution = await this.#solutionEntry(url);
       if (solution && !this.disabled.has(solution.rel)) {
         if (solution.resourceKind === 'resx' && !acceptsPcfResx(request.headers().accept))
@@ -1053,14 +1057,12 @@ export class OverlaySession extends EventEmitter {
           readFailed = served;
         }
       }
-    }
-    if (method === 'GET' || method === 'HEAD') {
       const found = this.resolver.explain(url.pathname, { document: type === 'document' });
       if (found?.via && !this.disabled.has(this.rel(found.file))) {
         const served = await this.#serveLocal(route, request, url, method, found);
         if (served === true) return;
         readFailed = served;
-      }
+      } else resolved = found;
     }
 
     // 2. pages: what the portal answers, with local inline blocks / markup changes laid over the HTML
@@ -1072,6 +1074,11 @@ export class OverlaySession extends EventEmitter {
       isDocument &&
       method === 'POST' &&
       /^application\/x-www-form-urlencoded/i.test(request.headers()['content-type'] ?? '');
+    // Reuse a synchronous miss (including null) or paused file for the ledger. A failed read or a response
+    // can arrive after sources have changed, so those paths still resolve the address afresh.
+    const passthrough = isDocument
+      ? null
+      : this.#classify(url, method, type, { resolved, readFailed, servedReason: solutionReason });
     // Fetch/XHR can return HTML fragments as well as JSON (a form step that arrives without a page load). The type is
     // not known before the response is there: HTML gets its chance for a changed snippet or template and for a form's
     // or list's custom code, text that a page's template wrote for a changed template, anything else goes on untouched
@@ -1080,7 +1087,7 @@ export class OverlaySession extends EventEmitter {
       (type === 'xhr' || type === 'fetch') &&
       (method === 'GET' || method === 'POST') &&
       (this.rewriter.patches.length > 0 || this.rewriter.blocks.length > 0) &&
-      !['portal-data', 'platform-asset'].includes(this.#classify(url, method, type).class);
+      !['portal-data', 'platform-asset'].includes(passthrough.class);
     if (isDocument || isDataRequest) {
       let navigation;
       try {
@@ -1234,7 +1241,6 @@ export class OverlaySession extends EventEmitter {
         .catch(() => {});
     }
 
-    const fields = this.#classify(url, method, type, { readFailed, servedReason: solutionReason });
     // A form post that is not re-sent (a multipart upload) still opens a new document: the previous one's accounting
     // must not stay, and the new one is named as not overlaid. The post itself goes to the portal once, untouched.
     if (type === 'document' && method !== 'GET' && this.#mainFrame(request, true, false)) {
@@ -1256,7 +1262,7 @@ export class OverlaySession extends EventEmitter {
         },
         { class: 'document', reason },
       );
-    } else this.#ledger(route, fields);
+    } else this.#ledger(route, passthrough);
     return route.fallback();
   }
 
@@ -1652,12 +1658,12 @@ export class OverlaySession extends EventEmitter {
     return { class: 'unidentified', ...provisional };
   }
 
-  #classifyAddress(url, method, type, { servedReason = null, readFailed = null, observed = false } = {}) {
+  #classifyAddress(url, method, type, { servedReason = null, readFailed = null, observed = false, resolved } = {}) {
     const origin = this.cfg.origin;
     if (url.origin !== origin) return platformRule(url, origin) ?? { class: 'external' };
     const provisional = observed ? { reason: 'not-intercepted' } : {};
     if (url.pathname.startsWith(INLINE_PREFIX)) return this.#inlineClass(url, provisional);
-    const found = this.#explain(url, { document: type === 'document' });
+    const found = resolved === undefined ? this.#explain(url, { document: type === 'document' }) : resolved;
     const file = found?.file ?? found?.record;
     if (file) {
       const rel = this.rel(file);

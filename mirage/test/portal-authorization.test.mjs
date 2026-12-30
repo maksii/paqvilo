@@ -175,6 +175,47 @@ async function site(t, state, overrides = {}, permissionSource = 'configured') {
 const mappedUser = (sim) =>
   sim.store.tableRows('systemuser').find((row) => row.fullname === 'Alex Local' && row.systemmanagedusertype === 1);
 
+// @test-kind contract: deriving a shared permission resolves its table once and gives each web role independent grants.
+test('shared permissions resolve the same table once per rule without combining role grants', async (t) => {
+  const { sim } = await site(t, 3);
+  const { store } = sim;
+  const records = Array.from({ length: 8 }, (_, i) => ({ kind: 'webrole', id: 'r' + i, name: 'Role ' + i }));
+  const roleIds = records.map(({ id }) => id);
+  const common = { entity: 'x_item', operations: ['read', 'create', 'update'], scope: 'contact', field: 'x_contactid' };
+  await store.transact(() => {
+    store.state.permissions = [
+      { ...common, id: 'shared', roleIds },
+      { ...common, id: 'extra', roleIds: ['r3'], scope: 'global', operations: ['read'] },
+      { ...common, id: 'absent', roleIds: ['unknown'], scope: 'global' },
+    ];
+  });
+  const principals = createPrincipals(store);
+  const calls = { source: 0, noun: 0 };
+  const bridge = createPortalAuthorization({
+    store,
+    website: () => ({ id: 's1', enhancedauthorization: 3 }),
+    portal: () => {
+      calls.source++;
+      return { records };
+    },
+    principals: {
+      privilegeNoun(logical) {
+        calls.noun++;
+        return principals.privilegeNoun(logical);
+      },
+    },
+    organizationId: store.tableRows('organization')[0].organizationid,
+  });
+  await bridge.prepare({ contactId: 'alex', roleIds, roleSource: 'memberships' });
+  for (const { id, name } of records) {
+    const grants = recordFilters(sim, name);
+    assert.equal(grants.get('prvReadX_item').fetchxml.includes('x_contactid'), id !== 'r3');
+    assert.match(grants.get('prvWriteX_item').fetchxml, /x_contactid/);
+    assert.match(grants.get('prvCreateX_item').fetchxml, /x_contactid/);
+  }
+  assert.deepEqual(calls, { source: 1, noun: 2 });
+});
+
 test('enhanced Dataverse role links distinguish source web role IDs that share a name', async (t) => {
   const { sim, ids } = await site(t, 3, {
     'webrole.yml': files(3)['webrole.yml'].replace('adx_name: Reviewer', 'adx_name: Member'),

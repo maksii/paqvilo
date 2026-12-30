@@ -340,9 +340,12 @@ export async function createSetupHandler(options = {}) {
   const templates = setupTemplates(store.kind),
     catalogue = settingsCatalogue(store.kind);
   // Sites of the last snapshot (id and resolved source folder): the preview list matches running sessions to them.
+  let inspection = null;
   let sites = [],
+    projectRevision = null,
     sourceRoot = null;
   const remember = (value) => {
+    inspection = null;
     sites = (value.sites ?? []).map((site) => {
       const rows = site.sourceChoices?.rows;
       const attached = runtime?.product === 'Mirage' && runtime.site === site.id;
@@ -351,10 +354,27 @@ export async function createSetupHandler(options = {}) {
       return { id: site.id, sourceDir: site.sourceStatus?.path ?? null, choice, profiles: site.mirage?.profiles };
     });
     sourceRoot = value.settings?.resolvedSourceRoot ?? null;
+    projectRevision = store.kind === 'project' && value.settings?.runtime ? value.revision : null;
     return value;
   };
+  // Status and Quick setup share an in-flight read. A preview action must inspect its own target.
+  const inspect = async ({ forAction = false } = {}) => {
+    if (inspection && !forAction) return inspection;
+    const pending = store.snapshot();
+    inspection = pending;
+    try {
+      const value = await pending;
+      if (inspection === pending) remember(value);
+      else if (forAction) throw setupError('The preview selection changed. Refresh before trying again.', 409);
+      return value;
+    } finally {
+      if (inspection === pending) inspection = null;
+    }
+  };
   const sessions = async (origin) => {
-    if (!sites.length) remember(await store.snapshot().catch(() => ({})));
+    // Standalone projects have no sites. Check for external edits without inspecting every Solution on each poll.
+    if (!sites.length && (!projectRevision || (await configuration.revision()) !== projectRevision))
+      await inspect().catch(() => null);
     const serving = live ?? (runtime?.product === 'Mirage' ? origin : null);
     return previewSessions({ kind: store.kind, file: store.file, sites, live: serving });
   };
@@ -419,9 +439,9 @@ export async function createSetupHandler(options = {}) {
     )
       throw setupError('Reload setup before saving (invalid CSRF token/origin).', 403);
   };
-  const snapshot = async () => {
+  const snapshot = async (saved) => {
     try {
-      const value = remember(await store.snapshot());
+      const value = saved ? remember(saved) : await inspect();
       const current = running(value, runtime ? await drift() : {});
       return {
         ...value,
@@ -516,7 +536,7 @@ export async function createSetupHandler(options = {}) {
         );
       } else if (pathname === '/_setup/api/quick' && req.method === 'GET') {
         // Quick setup: the exports found in the project folder, written as the configuration would write them.
-        const value = remember(await store.snapshot());
+        const value = await inspect();
         const candidates = await exportCandidates({
           directory: path.dirname(store.file),
           sourceRoot: value.settings?.resolvedSourceRoot ?? path.dirname(store.file),
@@ -546,7 +566,7 @@ export async function createSetupHandler(options = {}) {
         });
       } else if (pathname === '/_setup/api/folders' && req.method === 'GET') {
         // Quick setup folder picker: folder names and what they hold, read-only; the page chooses, the configuration API saves.
-        if (!sourceRoot) remember(await store.snapshot().catch(() => ({})));
+        if (!sourceRoot && store.kind !== 'project') await inspect().catch(() => null);
         respond(
           res,
           200,
@@ -565,7 +585,7 @@ export async function createSetupHandler(options = {}) {
       else if (pathname === '/_setup/api/preview' && req.method === 'POST') {
         verified(req, origin);
         const { action, site = null, pid } = await body(req);
-        remember(await store.snapshot());
+        await inspect({ forAction: true });
         if (store.kind !== 'project' && !sites.some((item) => item.id === site))
           throw setupError('Choose a configured target to run.');
         respond(res, 202, {
@@ -580,8 +600,8 @@ export async function createSetupHandler(options = {}) {
         });
       } else if (pathname === '/_setup/api/config' && req.method === 'POST') {
         verified(req, origin);
-        const { sharedChanges } = await store.save(await body(req));
-        respond(res, 200, { ...(await snapshot()), ...(sharedChanges ? { sharedChanges } : {}) });
+        const saved = await store.save(await body(req));
+        respond(res, 200, await snapshot(saved));
       } else respond(res, 404, { error: { message: 'Unknown setup endpoint.' } });
     } catch (error) {
       respond(res, error.status ?? 400, { error: { message: error.message } });

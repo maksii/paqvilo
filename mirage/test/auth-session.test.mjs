@@ -793,6 +793,28 @@ test('simulator.identityScope configured (alias all-requests) gives cookie-less 
   }
 });
 
+test('contact sign-ins share one persona snapshot and follow changes to active contacts', async (t) => {
+  const { app } = await simulator(t);
+  const snapshot = t.mock.method(app.store, 'snapshot');
+  for (const id of ['alex', 'blair']) {
+    assert.equal(app.signIn(id).identity.contactId, id);
+    assert.equal(app.signIn(` {${id.toUpperCase()}} `).identity.contactId, id);
+  }
+  assert.throws(() => app.signIn('carol'), { code: 'PERSONA_CONTACT_UNAVAILABLE' });
+  const reports = snapshot.mock.calls.filter(({ arguments: [projection] }) =>
+    projection?.sections?.some((section) => section === 'personaCatalog' || section === 'presets'),
+  );
+  assert.equal(reports.length, 1);
+  snapshot.mock.restore();
+
+  const changed = app.store.snapshot();
+  changed.tables.contact.find((row) => row.contactid === 'alex').statecode = 1;
+  changed.tables.contact.find((row) => row.contactid === 'carol').statecode = 0;
+  await app.store.replaceState(changed);
+  assert.throws(() => app.signIn('alex'), { code: 'PERSONA_CONTACT_UNAVAILABLE' });
+  assert.equal(app.signIn('carol').identity.contactId, 'carol');
+});
+
 test('simulator.signIn and the shared helper give tools a session; admin operations keep the configured persona', async (t) => {
   const { app } = await simulator(t);
   const signed = app.signIn('alex');

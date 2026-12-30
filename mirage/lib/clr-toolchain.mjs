@@ -1,8 +1,6 @@
-// The toolchain that compiles and starts the local plug-in host (plugin-clr-host.cs). On Windows it is the .NET
-// Framework 4 compiler and the host executable runs on its own, as Dataverse runs plug-ins on the .NET Framework. On macOS
-// and Linux it is a supported .NET SDK (10 or later): the original .NET Framework plug-in assemblies and the
-// Microsoft.Xrm.Sdk they reference load on modern .NET, the host is compiled with the SDK's own C# compiler and the dotnet
-// command starts it.
+// Windows defaults to the .NET Framework 4 compiler and standalone host. On macOS, Linux and by explicit choice on
+// Windows, the SDK compiles the host and dotnet starts it. Both load the original plug-in and Microsoft.Xrm.Sdk.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,12 +8,18 @@ import path from 'node:path';
 export const DOTNET_MIN_MAJOR = 10;
 
 // Where installers put the dotnet command when PATH does not name it: the dotnet-install script, the macOS installer,
-// Homebrew (Apple silicon, Intel), and Linux distribution and Microsoft packages; on Windows the installer's folder.
+// Homebrew (Apple silicon, Intel), and Linux distribution and Microsoft packages. On Windows keep a machine installation
+// ahead of the two per-user locations.
+const userFolder = (root, ...parts) => (root && path.isAbsolute(root) ? [path.join(root, ...parts)] : []);
 const dotnetFolders = (env, platform) =>
   platform === 'win32'
-    ? [path.join(env.ProgramFiles ?? 'C:/Program Files', 'dotnet')]
+    ? [
+        path.join(env.ProgramFiles ?? 'C:/Program Files', 'dotnet'),
+        ...userFolder(env.USERPROFILE, '.dotnet'),
+        ...userFolder(env.LOCALAPPDATA, 'Microsoft', 'dotnet'),
+      ]
     : [
-        ...(env.HOME && path.isAbsolute(env.HOME) ? [path.join(env.HOME, '.dotnet')] : []),
+        ...userFolder(env.HOME, '.dotnet'),
         '/usr/local/share/dotnet',
         '/opt/homebrew/opt/dotnet/libexec',
         '/usr/local/opt/dotnet/libexec',
@@ -91,14 +95,16 @@ function findDotnet(env, folders, platform) {
   return null;
 }
 
-/**
- * The toolchain, or null when none is installed:
- * - Windows: `{ kind: 'netfx', runtime, compiler, compilerArguments: [], launcher: null }`, the .NET Framework compiler.
- * - elsewhere: `{ kind: 'dotnet', runtime, dotnet, root, sdkVersion, sdkDirectory, compiler, launcher }`, a .NET SDK of
- *   major version DOTNET_MIN_MAJOR or later; `compiler` and `launcher` are the dotnet command.
- */
+/** The process-wide plug-in runtime, also used to select the matching dependencies. */
+export function clrRuntime({ platform = process.platform, env = process.env } = {}) {
+  const choice = env.PAQVILO_CLR_RUNTIME || (platform === 'win32' ? 'netfx' : 'dotnet');
+  if (choice === 'dotnet' || (platform === 'win32' && choice === 'netfx')) return choice;
+  throw new Error('PAQVILO_CLR_RUNTIME must be dotnet or, on Windows, netfx.');
+}
+
+/** The selected compiler and launcher. A missing SDK never changes the selected runtime. */
 export function clrToolchain({ platform = process.platform, env = process.env, folders } = {}) {
-  if (platform === 'win32')
+  if (clrRuntime({ platform, env }) === 'netfx')
     return {
       kind: 'netfx',
       runtime: '.NET Framework',
@@ -109,10 +115,7 @@ export function clrToolchain({ platform = process.platform, env = process.env, f
   return dotnetToolchain({ platform, env, folders });
 }
 
-/**
- * A .NET SDK toolchain of major version DOTNET_MIN_MAJOR or later on any platform, Windows included (where the plug-in
- * host itself keeps the .NET Framework): `{ kind: 'dotnet', ... }` as clrToolchain returns it elsewhere, or null.
- */
+/** A .NET SDK of major version DOTNET_MIN_MAJOR or later on any platform, or null. */
 export function dotnetToolchain({ platform = process.platform, env = process.env, folders } = {}) {
   const found = findDotnet(env, folders ?? dotnetFolders(env, platform), platform);
   if (!found) return null;
@@ -138,8 +141,8 @@ export function dotnetToolchain({ platform = process.platform, env = process.env
  * early (`dotnet-diagnostic-<pid>-<number>-sock`, `dotnet-diagnostic-<pid>-`). A name cut before the dash that ends
  * the process id is the same for other processes too and is left alone.
  */
-export function removeClrHostLeftovers(launcher, pid, env = process.env) {
-  if (!launcher || !Number.isInteger(pid)) return;
+export function removeClrHostLeftovers(launcher, pid, env = process.env, platform = process.platform) {
+  if (platform === 'win32' || !launcher || !Number.isInteger(pid)) return;
   const folder = env.TMPDIR || '/tmp';
   const pipe = `clr-debug-pipe-${pid}-`,
     socket = `dotnet-diagnostic-${pid}-`;
@@ -182,14 +185,45 @@ export function buildFailure({ error, stdout, stderr }, program) {
 /** The message of a failed build for a diagnostic, with the whole path of the program that gave no result. */
 export const buildFailureNote = ({ message, cause }) => (cause?.path ? `${message} (${cause.path})` : message);
 
+// CoreCLR separates the assembly paths in its Windows dependency list with semicolons, including paths from the
+// host's own .deps.json. For this one case use the same directory's short name if the volume supplies one.
+function dotnetHostPath(executable) {
+  if (process.platform !== 'win32' || !executable.includes(';')) return executable;
+  const directory = path.dirname(executable);
+  // In a worker the environment is case-sensitive, including on Windows.
+  const root = Object.entries(process.env).find(([key]) => key.toLowerCase() === 'systemroot')?.[1];
+  const unavailable = 'The Windows .NET host needs a cache path without a semicolon on this volume.';
+  if (!root || !path.isAbsolute(root)) throw new Error(unavailable);
+  const result = spawnSync(
+    path.join(root, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '[Console]::OutputEncoding = [Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:PAQ_CLR_DIRECTORY).ShortPath',
+    ],
+    { env: { ...process.env, PAQ_CLR_DIRECTORY: directory }, windowsHide: true, encoding: 'utf8', timeout: 5000 },
+  );
+  const short = result.stdout?.trim();
+  if (result.status === 0 && short && path.isAbsolute(short) && !short.includes(';')) {
+    try {
+      if (path.relative(fs.realpathSync.native(short), directory) === '')
+        return path.join(short, path.basename(executable));
+    } catch {
+      // An unavailable path cannot be verified. Do not expose the local cache path to the caller.
+    }
+  }
+  throw new Error(unavailable);
+}
+
 /** The command and arguments that start the host `executable` with `args` under `launcher` (null: the executable itself). */
 export function clrHostCommand(launcher, executable, args) {
-  return launcher ? [launcher, [executable, ...args]] : [executable, args];
+  return launcher ? [launcher, [dotnetHostPath(executable), ...args]] : [executable, args];
 }
 
 /**
- * The environment of a host process. Under modern .NET the sandbox's UTC clock is the process time zone (TZ=UTC): .NET
- * reads it for TimeZoneInfo.Local and DateTime.Now, also after a plug-in clears the cached zone; the host checks it.
+ * The environment of a host process. On macOS and Linux modern .NET reads TZ for the sandbox's UTC clock.
+ * Windows hosts pin UTC in the process. Each host checks the clock before execution.
  * The host formats with cultures, so it never runs in .NET's invariant mode, whatever the calling environment sets.
  *
  * The .NET Framework host pins UTC itself. It gets the environment without the proxy variables: the Azure SDK reads them

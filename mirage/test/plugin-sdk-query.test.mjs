@@ -10,6 +10,7 @@ import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from '../lib/plugin-sdk-query.mjs';
+import { convertSdkQuery } from '../lib/plugin-query-conversion.mjs';
 import { sdkFault } from '../lib/plugin-sdk-messages.mjs';
 const user = '10000000-0000-0000-0000-000000000001',
   rootId = '20000000-0000-0000-0000-000000000001',
@@ -85,6 +86,17 @@ const query = () => ({
 });
 const run = (store, q, p = profile) =>
   dispatchSdkCall({ store, profile: p, message: { method: 'RetrieveMultiple', userId: user, arguments: [q] } });
+
+// @test-kind contract: the SDK converter cannot represent raw choice ordering in a QueryExpression.
+test('FetchXmlToQueryExpression accepts only the default ordering mode', () => {
+  const store = data();
+  const convert = (mode) =>
+    convertSdkQuery(store, 'FetchXmlToQueryExpression', {
+      FetchXml: `<fetch useraworderby="${mode}"><entity name="leaf"><attribute name="flag"/><order attribute="flag"/></entity></fetch>`,
+    });
+  for (const mode of ['false', '0']) assert.equal(convert(mode).Query.orders[0].attributeName, 'flag');
+  for (const mode of ['true', '1', 'invalid']) assert.throws(() => convert(mode), /useraworderby/);
+});
 
 test('the SDK uses the executed FetchXML root with XML whitespace around the attribute separator', () => {
   const query = '<fetch><entity name = "root"><attribute name="title"/></entity></fetch>';

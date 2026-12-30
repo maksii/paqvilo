@@ -582,9 +582,9 @@ function joinParts(...chunks) {
   return Buffer.concat(chunks.map((chunk) => (Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))));
 }
 
-const partOf = (boundary, mime, content) => {
+const partOf = (boundary, mime, ...content) => {
   const headers = mime.map((line) => `${line}\r\n`).join('');
-  return joinParts(`--${boundary}\r\n${headers}\r\n`, content, '\r\n');
+  return joinParts(`--${boundary}\r\n${headers}\r\n`, ...content, '\r\n');
 };
 
 // Envelope headers that a top-level answer carries but a native batch part does not: the service request ids and dop
@@ -688,7 +688,7 @@ function headerOrder(response, headers) {
   return appliedLast(headers) ? COLLECTION_HEADERS : BODY_HEADERS;
 }
 
-function httpBlock(response, request = {}) {
+function httpPart(boundary, request, response, contentId) {
   const streaming = request.streaming === true || (request.bare === true && response.status >= 400);
   const body = response.body ?? '';
   const content = Buffer.isBuffer(body) || typeof body === 'string' ? body : stringifyExactJson(body);
@@ -704,15 +704,13 @@ function httpBlock(response, request = {}) {
     }
   }
   for (const [name, value] of headers.values()) lines.push(`${name}: ${value}`);
-  return joinParts(`${lines.join('\r\n')}\r\n\r\n`, content);
+  return partOf(boundary, mimeLines(contentId), `${lines.join('\r\n')}\r\n\r\n`, content);
 }
 
 function changesetPart(boundary, responses) {
   const inner = `changesetresponse_${randomUUID()}`;
-  const parts = responses.map(({ request, response }) =>
-    partOf(inner, mimeLines(request.contentId), httpBlock(response, request)),
-  );
-  return partOf(boundary, [`Content-Type: multipart/mixed; boundary=${inner}`], joinParts(...parts, `--${inner}--`));
+  const parts = responses.map(({ request, response }) => httpPart(inner, request, response, request.contentId));
+  return partOf(boundary, [`Content-Type: multipart/mixed; boundary=${inner}`], ...parts, `--${inner}--`);
 }
 
 function result(boundary, status, blocks) {
@@ -774,8 +772,7 @@ async function runBatch(parsed, context, continueOnError) {
     if (part.kind === 'request') {
       const response = await execute(part, context, new Map());
       // Native echoes Content-ID only inside a changeset: a top-level part answers without one.
-      const block = partOf(boundary, mimeLines(), httpBlock(response, part));
-      blocks.push(block);
+      blocks.push(httpPart(boundary, part, response));
       if (response.status >= 400 && !continueOnError)
         return failed(result(boundary, response.status, blocks), response);
     } else {

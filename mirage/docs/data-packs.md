@@ -40,7 +40,7 @@ export default {
 | `id`                                              | Required; matches `/^[a-z0-9][a-z0-9._-]*$/`. Pack and preset IDs must be unique.                                                                                                                         |
 | `name`, `description`                             | Required non-empty strings.                                                                                                                                                                               |
 | `matches({ portal })`                             | Required. The pack is active for a portal only when it returns exactly `true`. Without a portal (standalone runtime) every registered pack is active and `matches` is not called.                         |
-| `presets({ portal, metadata, options })`          | Required, unless the pack declares `configurationPresets` and contributes no data presets.                                                                                                                |
+| `presets({ portal, metadata, options })`          | A pack with no data presets may omit this function if it declares `configurationPresets` or at least one scene.                                                                                           |
 | `generators`                                      | Optional object of functions. Mirage validates the shape but never calls them; `data generate` uses `dataset`.                                                                                            |
 | `personas`, `plugins`                             | Optional arrays: legacy persona list and declarative plug-in rules.                                                                                                                                       |
 | `personaCatalog`                                  | Optional data property; see [persona catalogues](persona-catalog.md).                                                                                                                                     |
@@ -364,6 +364,10 @@ profiles:
   environment. The process still runs as trusted local code.
 - A .NET build in a service starts no shared build server: Mirage sets `MSBUILDDISABLENODEREUSE=1`,
   `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`. A value in `env` or `passEnv` takes precedence.
+- For a Windows service command starting with `dotnet` or `dotnet.exe`, Mirage checks the service's `DOTNET_ROOT`
+  for a .NET 10+ SDK, then keeps a command on `PATH` even if only the runtime is installed. Otherwise it looks for an SDK
+  in `%ProgramFiles%\dotnet`, `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet`, in order.
+  An explicit executable path is used as written.
 - On Windows the case of a name in `env`, `passEnv` and the `.env` file does not matter.
 - With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
   `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
@@ -1245,6 +1249,7 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 
 | Export                                                                                                                 | Keys                                                            | Collision               |
 | ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ----------------------- |
+| `scenes` (each entry declares `{ run, name?, description? }`)                                                          | Exact scene ID                                                  | error                   |
 | `serverLogics`, `cloudFlows`                                                                                           | lower-case name                                                 | error                   |
 | `flowIdentities`                                                                                                       | flow id or name, braces stripped, lower-case                    | error                   |
 | `operationDefaults` ([default modes](operations.md#default-modes))                                                     | operation key, braces stripped, lower-case                      | error                   |
@@ -1268,6 +1273,13 @@ to `{ value, pack }`; `packProvides(packs)` lists `{ pack, export, key }`.
 | `portalSearchSummary`, `portalDataSummary`                                                                             | `provider` (one function per runtime)                           | error                   |
 | `time` ([dates that stay fresh](#dates-that-stay-fresh))                                                               | `asOf`, `exclude` and `situations` of the pack                  | every pack counts       |
 | `capabilities`                                                                                                         | capability name (array) or map key                              | error                   |
+
+[Scenes](scenes.md) run concurrent local user activity on demand. IDs are case-sensitive and match
+`/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/`. Packs serving different portals can reuse an ID if they never match the
+same portal. A standalone host activates all registered packs together, so their scene IDs must be unique.
+Each scene supplies a `run` function.
+An optional name or description must contain non-whitespace text. Names are limited to 120 characters and descriptions
+to 500. If omitted, the name defaults to the ID and the description is empty.
 
 Provider exports are validated by their owning modules
 (`registerPackExport(name, { check, key?, entries?, collide? })`), which `mirage/lib/provider-modules.mjs` loads on the

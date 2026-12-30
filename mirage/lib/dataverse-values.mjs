@@ -1286,18 +1286,15 @@ function formatDateToken(c, run, values, pad) {
 }
 
 const numberFormats = new Map();
-const formatNumber = (value, digits) => {
-  const key = String(digits);
-  if (!numberFormats.has(key))
-    numberFormats.set(
-      key,
-      new Intl.NumberFormat('en-US', {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      }),
-    );
-  return numberFormats.get(key).format(value);
-};
+export function formatNumber(value, digits) {
+  let format = numberFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    // Only the bounded set of integer precisions accepted by Intl belongs in the cache.
+    if (Number.isInteger(digits)) numberFormats.set(digits, format);
+  }
+  return format.format(value);
+}
 const optionLabel = (definition, value) => choiceLabelOf(definition, value);
 
 /** A published choice's translation or the label already selected by the metadata catalog. */

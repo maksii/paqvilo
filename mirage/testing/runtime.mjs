@@ -2,6 +2,7 @@ import { queryNames } from '../lib/admin-routes.mjs';
 import { assertKnownOptions } from '../lib/known-options.mjs';
 import { sourceBinding } from '../lib/source-state.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
+import { checkedSceneId } from '../lib/scene-id.mjs';
 import path from 'node:path';
 import { cookieJar } from './cookie-jar.mjs';
 import { VISITOR_OPTIONS, createPortalSession } from './sessions.mjs';
@@ -540,6 +541,16 @@ export async function connectRuntime({
     },
     trace,
     time,
+    // Start is not idempotent. Never replay it after a lost response.
+    scenes: Object.freeze({
+      list: () => request('/scenes'),
+      start: (id, expectedRunId) =>
+        request(`/scenes/${checkedSceneId(id)}/start`, { method: 'POST', body: { expectedRunId } }),
+      stop(id, runId) {
+        if (typeof runId !== 'string' || !runId.trim()) requiredArgument('runtime.scenes.stop(id, runId)', 'a run ID');
+        return request(`/scenes/${checkedSceneId(id)}/stop`, { method: 'POST', body: { runId } });
+      },
+    }),
     async diagnostics(filters) {
       assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
       return request(`/diagnostics${traceQuery(filters)}`);

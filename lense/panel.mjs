@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { panelUi, removePanelUi } from './panel-ui.mjs';
 import { panelPresets, applyPanelPreset, startupReceipt } from './panel-presets.mjs';
+import { panelScenes } from './panel-scenes.mjs';
 import { xrayUi } from './xray-ui.mjs';
 import { DEFAULT_PORT } from './commands/mirage.mjs';
 
@@ -1742,6 +1743,8 @@ export function enablePanel(context, session, opts = {}) {
     const insync = syncedItems(documents, shown, session.disabled, changed);
     const notApplied = notAppliedItems(documents, shown, session.disabled, changed, cfg.site.scope);
     const pathname = currentPagePath(page);
+    const info = pageInfo(pathname);
+    const inspection = mirageSummary(page);
     const requests = session.requestSummary ? session.requestSummary(page) : null;
     // Paused sources this page uses (E18): loaded, recognised in its documents or bound to the page. Sources paused
     // for other pages are only counted, so the page's counts and lists agree.
@@ -1749,7 +1752,7 @@ export function enablePanel(context, session, opts = {}) {
       ...hits.flatMap((hit) => (hit.sources ?? []).map((source) => source.rel)),
       ...matchedSources(documents).map((match) => match.rel),
       ...(requests?.items ?? []).map((item) => item.rel).filter(Boolean),
-      ...(pageInfo(pathname)?.sources ?? []).map((source) => source.rel),
+      ...(info?.sources ?? []).map((source) => source.rel),
     ]);
     const allPaused = pausedItems(session.disabled, indexSources, changed, sourceFile, session);
     const paused = allPaused.filter((item) => pageRels.has(item.rel));
@@ -1757,8 +1760,8 @@ export function enablePanel(context, session, opts = {}) {
     return {
       token,
       origin: cfg.origin,
-      mirage: cfg.mirage ? mirageSummary(page) : null,
-      inspection: mirageSummary(page),
+      mirage: cfg.mirage ? inspection : null,
+      inspection,
       sourceRevision:
         runtimeByPage.get(page)?.report?.sourceRevision ?? runtimeByPage.get(page)?.summary?.sourceRevision,
       provenanceSlot: session.provenanceSlot ?? null,
@@ -1799,7 +1802,7 @@ export function enablePanel(context, session, opts = {}) {
       ui,
       keys: Object.fromEntries(Object.entries(KEYS).map(([k, code]) => [k, keyName(code)])),
       keyCodes: KEYS,
-      page: pageInfo(pathname),
+      page: info,
       items: listed,
       insync,
       paused,
@@ -2067,6 +2070,7 @@ export function enablePanel(context, session, opts = {}) {
     schedule(page);
   });
   on(session, 'head', scheduleAll);
+  on(session, 'solution-edits', scheduleAll);
   // Files the portal serves in another version than the baseline, and what Git says about them (served-version.mjs).
   on(session, 'served', scheduleAll);
   // A local Mirage renders the working copy: there is no other version for a page to show.
@@ -2255,6 +2259,16 @@ export function enablePanel(context, session, opts = {}) {
       returnUrl: returnPath,
       contactId: opened.contactId,
     };
+  };
+  const localScenes = () => cfg.mirage === true && isLocalScenarioOrigin(new URL(cfg.origin));
+  const scenes = (command, refresh) => {
+    if (!localScenes()) return { ok: false, error: 'Scenes run in a local Mirage preview only.' };
+    // A progress poll only needs the compact list. A manual refresh or a command verifies the instance again.
+    const status = async () => {
+      if (command || refresh || !lastMirageStatus) lastMirageStatus = await readMirageStatus();
+      return lastMirageStatus;
+    };
+    return panelScenes(cfg, context.request, status, command, () => disposed);
   };
   const actions = {
     ui: (body) => {
@@ -2542,15 +2556,19 @@ export function enablePanel(context, session, opts = {}) {
       if (!cfg.mirage) return { ok: false, error: 'Tweaks change the local Mirage runtime only.' };
       // The panel's "Show all groups": without it a startup profile's personaGroups shorten the list.
       const personasRoute = body?.allPersonaGroups === true ? ALL_PERSONAS : '/personas';
-      const [status, personasResponse, session, preview] = await Promise.all([
-        readMirageStatus(),
-        mirageGet(personasRoute, MIRAGE_READ_GUARD_MS),
-        readSession(page),
-        readPreview(page),
-      ]).catch(() => []);
-      if (!status || (status.presets !== undefined && !Array.isArray(status.presets)))
+      // The Mirage tab needs current content policy and the tables from the page inspection only.
+      const runtimeOnly = body?.runtimeOnly === true;
+      const [status, personasResponse, session, preview] = await Promise.all(
+        runtimeOnly
+          ? [readMirageStatus()]
+          : [readMirageStatus(), mirageGet(personasRoute, MIRAGE_READ_GUARD_MS), readSession(page), readPreview(page)],
+      ).catch(() => []);
+      if (!status || (!runtimeOnly && status.presets !== undefined && !Array.isArray(status.presets)))
         return { ok: false, error: 'The Mirage status endpoint is unavailable.' };
       lastMirageStatus = status;
+      const tables = runtimeByPage.get(page)?.summary?.tables;
+      const details = { ok: true, tables: Array.isArray(tables) ? tables : [], status: publicStatus(status) };
+      if (runtimeOnly) return details;
       const personas = personasResponse.ok() ? await personasResponse.json() : null;
       const report = personas?.enabled
         ? { groups: personas.groups ?? [], personas: personas.personas ?? [], other: personas.other ?? [] }
@@ -2586,9 +2604,8 @@ export function enablePanel(context, session, opts = {}) {
         cfg.origin,
         new Map(publicPersonas.map((person) => [person.contactId, person.label ?? person.name])),
       );
-      const summary = runtimeByPage.get(page)?.summary;
       return {
-        ok: true,
+        ...details,
         revision: status.revision ?? null,
         // This browser's session; `identity` is the Mirage default (the sign-in page persona).
         session,
@@ -2615,6 +2632,7 @@ export function enablePanel(context, session, opts = {}) {
         permissionMode: status.permissionMode ?? personas?.permissionMode ?? null,
         permissionSource: status.permissionSource ?? personas?.permissionSource ?? null,
         ...panelPresets(status, cfg),
+        sceneCount: localScenes() && Number.isSafeInteger(status.sceneCount) ? status.sceneCount : 0,
         scenarios: [
           ...(personas?.scenarios ?? []).map(({ id, label, description, persona, startPath, context, preset }) => ({
             id: '@catalogue/' + id,
@@ -2632,8 +2650,6 @@ export function enablePanel(context, session, opts = {}) {
             : []),
         ],
         activeScenario: status.activeScenario ?? null,
-        tables: Array.isArray(summary?.tables) ? summary.tables : [],
-        status: publicStatus(status),
       };
     },
     persona: async (body) => {
@@ -2676,6 +2692,8 @@ export function enablePanel(context, session, opts = {}) {
       if (result.ok) afterTweak(`Table permissions: ${body.mode}`);
       return result.ok ? { ok: true } : result;
     },
+    scenes: (body) => scenes(null, body.refresh === true),
+    scene: (body) => scenes(body),
     preset: async (body) => {
       if (cfg.mirage !== true || !isLocalScenarioOrigin(new URL(cfg.origin)))
         return { ok: false, error: 'Presets change the local Mirage runtime only.' };
@@ -2694,6 +2712,7 @@ export function enablePanel(context, session, opts = {}) {
       // the sign-in runs once the page has taken the Mirage's reload, so the two navigations
       // never race.
       const session = scenario?.persona !== undefined ? await readSession(page) : null;
+      if (session?.error) return { ok: false, error: session.error };
       const contactId = scenario?.persona?.contactId ?? null;
       const change = Boolean(session?.supported) && (session.signedIn ? session.contactId : null) !== contactId;
       const reloaded = change ? nextLoad(page) : null;
@@ -2707,16 +2726,18 @@ export function enablePanel(context, session, opts = {}) {
       afterTweak(`Scenario applied: ${body.id}`);
       if (!change) return { ok: true };
       // The panel has accepted this scenario. The new document gets its own sign-in budget after the reload.
-      reloaded.promise
+      void reloaded.promise
         .then(() => (disposed || page.isClosed() ? null : startSessionFlow(page, contactId)))
+        .catch((error) => ({ ok: false, error: String(error?.message ?? error).split('\n')[0] }))
         .then((started) => {
-          if (started && !started.ok)
-            log({
-              type: 'switch',
-              text: `Scenario applied, but this browser's session did not change: ${started.error}`,
-            });
-        })
-        .catch(() => {});
+          if (!started || started.ok || disposed || page.isClosed()) return;
+          log({
+            type: 'signin',
+            failed: true,
+            text: `Scenario applied, but this browser's session did not change: ${started.error}`,
+          });
+          scheduleAll();
+        });
       return { ok: true, navigating: true, contactId };
     },
   };
@@ -2760,7 +2781,7 @@ export function enablePanel(context, session, opts = {}) {
     }
     await json(200, result);
     // every tab shows the new state, not only the one that asked
-    if (!['ui', 'diff', 'catalog', 'inspect', 'tweaks', 'open', 'pierce'].includes(name)) scheduleAll();
+    if (!['ui', 'diff', 'catalog', 'inspect', 'tweaks', 'scenes', 'open', 'pierce'].includes(name)) scheduleAll();
   };
 
   session.api = api;

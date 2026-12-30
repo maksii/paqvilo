@@ -44,7 +44,7 @@ function usersAreLocal(root) {
   }
 }
 
-// The .NET Framework host of Windows has no such file: a folder with one was made on another system.
+// A modern .NET folder may have come from WSL or a container, even though Windows can also create one.
 const madeElsewhere = (folder) =>
   process.platform !== 'win32' || fsSync.existsSync(path.join(folder, 'paqvilo-plugin-host.runtimeconfig.json'));
 

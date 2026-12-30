@@ -54,6 +54,40 @@ const applied = (result) =>
 const sourced = (result) =>
   result.provenance.bindings.filter((binding) => binding.sourceRefId || binding.sourceRefIds?.length);
 
+test('an unchanged document resolves its page copy once per response, including the source marks', (t) => {
+  const template = '<main><section id="area"><h1>Heading</h1></section>{{ page.copy }}</main>';
+  const { rewriter, index } = fixture(t, template, template);
+  rewriter.changedFiles = new Set();
+  rewriter.refresh();
+  // Build the route's source ranks before counting the response's Liquid references.
+  rewriter.rewrite(document(''), '/', { sourceIndex: index, isDocument: true });
+  const lookup = t.mock.method(index, 'source');
+  for (const tag of ['article', 'aside']) {
+    const html = document(template.replace('{{ page.copy }}', `<${tag}>Dynamic</${tag}>`));
+    const result = rewriter.rewrite(html, '/', { sourceIndex: index, isDocument: true });
+    assert.ok(sourced(result).some((binding) => binding.tag === tag));
+    assert.equal(lookup.mock.callCount(), 1);
+    lookup.mock.resetCalls();
+  }
+});
+
+test('a patch extracts its baseline once and reuses the file index on subsequent responses', (t) => {
+  const before = '<main><p>Original local content</p></main>';
+  const current = '<main><p>New local content</p></main>';
+  const { rewriter, index } = fixture(t, before, current);
+  const extract = t.mock.fn((text) => text);
+  rewriter.model.inlineSources[0].extract = extract;
+  rewriter.refresh();
+  const options = { sourceIndex: index, isDocument: true };
+  rewriter.rewrite(document(before), '/', options);
+  const scans = t.mock.method(index.sources, 'values');
+  const result = rewriter.rewrite(document(before), '/', options);
+  assert.match(result.html, /New local content/);
+  assert.equal(result.alignment.differences, 0);
+  assert.equal(scans.mock.callCount(), 0);
+  assert.deepEqual(extract.mock.calls.map((call) => call.arguments[0]).sort(), [current, before].sort());
+});
+
 test('only actual accepted local literal markup receives response provenance with exact field spans', (t) => {
   const current = '<section id="inserted"><button id="local">New local content</button></section>';
   const { rewriter, index } = fixture(t, '<p>Original local content</p>', current);

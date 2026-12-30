@@ -551,6 +551,7 @@ test('a table with a plug-in step on reads is read by the main thread', async (t
         [`SdkMessageProcessingSteps/${STEP}.xml`]: step,
       },
       ...(await packOf(t, {
+        scenes: '{ office: { run() {} } }',
         pluginSteps: `{ '${STEP}': () => { globalThis.contosoStepRuns = (globalThis.contosoStepRuns ?? 0) + 1; } }`,
       })),
     },

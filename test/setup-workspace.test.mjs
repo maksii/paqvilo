@@ -377,6 +377,145 @@ test('setup HTTP enforces Host, Origin, fetch metadata, CSRF, payload bounds and
   assert.equal(tooLarge.status, 413);
 });
 
+test('setup returns the saved configuration without inspecting all sources twice', async (t) => {
+  const directory = await work(t);
+  const store = new SetupStore({ directory, processEnv: {} });
+  const mirage = { port: 0, preset: 'demo' };
+  await fs.writeFile(
+    store.file,
+    YAML.stringify({ sites: { portal: { source: 'portal', mirage }, other: { source: 'other', mirage } } }),
+  );
+  const server = await startSetupServer({ store });
+  ownedFixture(t).add(() => server.close());
+  const status = await fetch(new URL('api/status', server.url)).then((response) => response.json());
+  const reads = t.mock.method(store, 'snapshot');
+  const response = await fetch(new URL('api/config', server.url), {
+    method: 'POST',
+    headers: {
+      Origin: new URL(server.url).origin,
+      'Content-Type': 'application/json',
+      'X-Paqvilo-Setup-CSRF': status.csrf,
+    },
+    body: JSON.stringify({
+      revision: status.revision,
+      layer: 'shared',
+      operations: [set(['sites', 'portal', 'mirage', 'preset'], 'full')],
+    }),
+  });
+  assert.equal(response.status, 200);
+  const saved = await response.json();
+  assert.notEqual(saved.revision, status.revision);
+  assert.equal(saved.sites[0].id, 'portal');
+  assert.deepEqual(saved.sharedChanges, ['sites.other.mirage.preset']);
+  assert.equal(saved.canEdit, true);
+  assert.equal(saved.csrf, status.csrf);
+  assert.equal(reads.mock.callCount(), 1);
+});
+
+test('overlapping Setup status and Quick setup reads share one inspection and later reads see external edits', async (t) => {
+  const directory = await work(t);
+  const store = new SetupStore({ directory, processEnv: {} });
+  await fs.writeFile(store.file, YAML.stringify(minimal));
+  const handler = await createSetupHandler({ store });
+  const both = Promise.withResolvers();
+  const snapshot = store.snapshot.bind(store);
+  const reads = t.mock.method(store, 'snapshot', async () => {
+    await both.promise;
+    return snapshot();
+  });
+  let arrivals = 0;
+  const { server, base } = await serve(t, (req, res) => {
+    const response = handler(req, res);
+    if (++arrivals === 2) both.resolve();
+    return response;
+  });
+  ownedFixture(t).add(() => server.close());
+  const get = (name) => fetch(base + '/_setup/api/' + name).then((response) => response.json());
+  const [status, quick] = await Promise.all([get('status'), get('quick')]);
+  assert.equal(status.sites[0].id, 'portal');
+  assert.equal(quick.port, null);
+  assert.equal(reads.mock.callCount(), 1);
+  await fs.writeFile(store.file, YAML.stringify({ ...minimal, sourceRoot: './other' }));
+  assert.notEqual((await get('status')).revision, status.revision);
+  assert.equal(reads.mock.callCount(), 2);
+});
+
+async function slowPreviewRead(t, method) {
+  const directory = await work(t);
+  const store = new SetupStore({ directory, processEnv: {} });
+  const server = await startSetupServer({ store });
+  ownedFixture(t).add(() => server.close());
+  const get = (route) => fetch(new URL('api/' + route, server.url)).then((response) => response.json());
+  const { csrf } = await get('status');
+  await fs.mkdir(path.join(directory, 'alternate'));
+  await fs.writeFile(store.file, YAML.stringify(minimal));
+  const before = await store.snapshot();
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.mock.method(
+    store,
+    'snapshot',
+    async () => {
+      started.resolve();
+      await release.promise;
+      return before;
+    },
+    { times: 1 },
+  );
+  const headers = {
+    Origin: new URL(server.url).origin,
+    'Content-Type': 'application/json',
+    'X-Paqvilo-Setup-CSRF': csrf,
+  };
+  const pending = fetch(
+    new URL('api/preview', server.url),
+    method === 'POST' ? { method, headers, body: JSON.stringify({ action: 'start', site: 'absent' }) } : {},
+  );
+  await started.promise;
+  let preview;
+  try {
+    const response = await fetch(new URL('api/config', server.url), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        revision: before.revision,
+        layer: 'shared',
+        operations: [set(['sourceRoot'], 'alternate')],
+      }),
+    });
+    assert.equal(response.status, 200);
+  } finally {
+    release.resolve();
+    preview = await pending;
+  }
+  assert.equal((await get('folders?path=alternate')).value, '.');
+  assert.equal(preview.status, method === 'POST' ? 409 : 200);
+}
+
+test('a slow preview read cannot restore an old folder root after a save', (t) => slowPreviewRead(t, 'GET'));
+test('a preview action superseded by a save cannot restore the old folder root', (t) => slowPreviewRead(t, 'POST'));
+
+test('standalone preview polling rechecks sources only when the project changes', async (t) => {
+  const directory = await work(t);
+  const project = path.join(directory, 'organization.json');
+  await fs.writeFile(project, JSON.stringify({ version: 2, runtime: { kind: 'dataverse-api' } }));
+  const store = new SetupStore({ directory, project, processEnv: {} });
+  const server = await startSetupServer({ store });
+  ownedFixture(t).add(() => server.close());
+  const get = (route) => fetch(new URL('api/' + route, server.url)).then((response) => response.json());
+  assert.deepEqual((await get('status')).sites, []);
+  const reads = t.mock.method(store, 'snapshot');
+  assert.deepEqual((await get('preview')).sessions, []);
+  assert.deepEqual((await get('preview')).sessions, []);
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal((await get('folders')).path, directory);
+  assert.equal(reads.mock.callCount(), 0, 'project folder browsing has no catalogue source root to resolve');
+  await fs.writeFile(project, JSON.stringify({ version: 2, portals: [{ id: 'web', path: './export' }] }));
+  assert.deepEqual((await get('preview')).sessions, []);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal((await reads.mock.calls[0].result).sites[0].id, 'web');
+});
+
 test('unsafe configuration paths remain inspectable while writes stay disabled', async (t) => {
   const directory = await work(t);
   await fs.mkdir(path.join(directory, 'paqvilo.config.yml'));

@@ -212,6 +212,18 @@ const pairsOf = (container) =>
 export const decodePairs = (container, read = decodeValue) =>
   new Map(pairsOf(container).map(([key, value]) => [key, read(value)]));
 
+/** CLR names of the decoded scalars in Web API query and metadata condition objects. */
+export const SOAP_VALUE_TYPES = Object.freeze({
+  string: 'System.String',
+  int: 'System.Int32',
+  long: 'System.Int64',
+  decimal: 'System.Decimal',
+  double: 'System.Double',
+  boolean: 'System.Boolean',
+  dateTime: 'System.DateTime',
+  guid: 'System.Guid',
+});
+
 /** Decodes one typed element. Unknown types come back as { type: 'Raw', qname, node }. */
 export function decodeValue(node) {
   if (!node || isNil(node)) return null;

@@ -973,6 +973,26 @@ test('web-only saves prepare bytes without synchronous Git and publish tracking 
   assert.equal(tracked.has(file), true);
 });
 
+// @test-kind contract: a watched web-only save invalidates inspection once and serves fresh bytes before Git tracking
+test('a deferred watched save classifies one batch and invalidates its source inspector once', async (t) => {
+  const local = createFixture();
+  t.after(() => local.cleanup());
+  const s = new OverlaySession({ origin: ORIGIN, sourceDir: local.dir, site: SITE });
+  const file = local.file('web-files/app.js');
+  s.fileBodies.read(file);
+  local.write('web-files/app.js', 'console.log("saved");');
+  const classify = t.mock.method(s, 'classifyChanges');
+  s.ownInspector = { invalidate: t.mock.fn() };
+  const sync = t.mock.method(s.baseline, 'changedFiles');
+  const asyncScan = t.mock.method(s.baseline, 'changedFilesAsync');
+  const result = await s.refreshAsync([file, local.file('notes.txt')], { deferChangeTracking: true });
+  assert.deepEqual(result, { files: [file], changeTrackingDeferred: true, baselineChanged: false });
+  assert.equal(s.fileBodies.read(file).toString(), 'console.log("saved");');
+  assert.equal(sync.mock.callCount() + asyncScan.mock.callCount(), 0);
+  assert.equal(classify.mock.callCount(), 1);
+  assert.equal(s.ownInspector.invalidate.mock.callCount(), 1);
+});
+
 // @test-kind contract: watch readiness reconciles edits made after session creation before first navigation
 test('watch readiness reconciles edits made after session creation before first navigation', async (t) => {
   const local = createFixture();

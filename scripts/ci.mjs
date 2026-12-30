@@ -511,18 +511,10 @@ function requireSdkClients() {
 
 function requireQualityDependencies() {
   requireSdkClients();
-  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --quality');
-  for (const project of ['examples/project', 'examples/company-operations']) {
-    const dependency = path.join(root, project, 'node_modules/paqvilo');
-    if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
-      throw new Error(
-        'Incomplete quality validation: fixture self-imports must link this checkout; use npm run ci:prepare -- --quality.',
-      );
-    requireExampleBrowserDependency(project);
-  }
+  requireExampleDependencies(true);
 }
 
-function requireFixtures(suite, { unit = true, browser = true, shard = null } = {}) {
+function requireFixtures(suite, { unit = true, browser = true, shard = null, examplesChecked = false } = {}) {
   if (suite !== 'lense') requireDotnet();
   if (suite === 'mirage') {
     if (unit) environment('PAQ_TEST_REQUIRE_TLS_TOOLS', '1');
@@ -531,7 +523,10 @@ function requireFixtures(suite, { unit = true, browser = true, shard = null } = 
   }
   if (needsEcosystem(suite, unit, shard)) requireEcosystemFixtures();
   if (requiresClrFixture(suite)) requireClrFixtureFile({ required: process.platform === 'win32' });
-  if (suite === 'examples') requireExampleFixtures();
+  if (suite === 'examples') {
+    if (!examplesChecked) requireExampleDependencies(false);
+    if (unitPlatformNeedsSdk()) requireSdkProjectionDriver();
+  }
   if (browser) environment('PAQVILO_BROWSER', ciBrowser());
 }
 
@@ -552,15 +547,21 @@ function requireClrFixtureFile({ required = true } = {}) {
   environment('PAQ_TEST_XRM_SDK', sdk);
 }
 
-function requireExampleFixtures() {
-  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --suite examples');
+function requireExampleDependencies(quality) {
+  requireLockedClients(
+    ['examples/implicit-grant/functions'],
+    quality ? 'npm run ci:prepare -- --quality' : 'npm run ci:prepare -- --suite examples',
+  );
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
-      throw new Error(`Incomplete CI validation: ${project} must link to this checkout; use npm run ci:prepare.`);
+      throw new Error(
+        quality
+          ? 'Incomplete quality validation: fixture self-imports must link this checkout; use npm run ci:prepare -- --quality.'
+          : `Incomplete CI validation: ${project} must link to this checkout; use npm run ci:prepare.`,
+      );
     requireExampleBrowserDependency(project);
   }
-  if (unitPlatformNeedsSdk()) requireSdkProjectionDriver();
 }
 
 function requireSdkProjectionDriver() {
@@ -576,8 +577,15 @@ export async function verificationFixturesReady(
   checks = {},
 ) {
   try {
-    if (quality && scope.quality) (checks.quality ?? requireQualityDependencies)();
-    for (const selected of suites) (checks.suite ?? requireFixtures)(selected, { unit, browser, shard });
+    const checkQuality = quality && scope.quality ? (checks.quality ?? requireQualityDependencies) : null;
+    checkQuality?.();
+    // Only the built-in quality check covered the example links and clients in this preflight.
+    for (const selected of suites) {
+      const checkSuite = checks.suite ?? requireFixtures;
+      const options = { unit, browser, shard };
+      if (checkSuite === requireFixtures && checkQuality === requireQualityDependencies) options.examplesChecked = true;
+      checkSuite(selected, options);
+    }
     if (unit && suites.includes('mirage')) {
       const requireTls =
         checks.tls ??
@@ -1321,15 +1329,16 @@ export function endOnShutdown(release) {
 }
 
 function reportStepResult(step, code, start, log, parallel, failed, timings) {
-  timings.push([step.label, seconds(start)]);
+  const elapsed = seconds(start);
+  timings.push([step.label, elapsed]);
   if (code === 0) {
-    console.log(`[ci] ✔ ${step.label} (${seconds(start)})`);
+    console.log(`[ci] ✔ ${step.label} (${elapsed})`);
     return;
   }
   failed.push(step.label);
   if (parallel) reportStepLog(log);
   const fullLog = () => (parallel ? '; full log: ' + log : '');
-  console.log(`[ci] ✖ ${step.label} failed (${code}) after ${seconds(start)}${fullLog()}`);
+  console.log(`[ci] ✖ ${step.label} failed (${code}) after ${elapsed}${fullLog()}`);
 }
 
 function reportStepLog(log) {

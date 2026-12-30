@@ -2,14 +2,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import syncFs, { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
+import http2 from 'node:http2';
 import os from 'node:os';
 import path from 'node:path';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter, getEventListeners, once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
-import { functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
+import { buildStartupHook, functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
 import { createLocalDispatcher } from '../lib/functions-dispatcher.mjs';
 import { startFunctionsHost } from '../lib/functions-host.mjs';
 import { startFunctionsWorker } from '../lib/functions-worker.mjs';
@@ -402,6 +403,25 @@ test('a worker that fails to start or ends by itself is reported with its own er
 const nodeLaunch = (cwd, env) => ({ command: process.execPath, args: [fake], cwd, env: { ...process.env, ...env } });
 const gone = (pid) => assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 
+test('a rejected worker launch releases its RPC listener and startup signal', async (t) => {
+  const directory = await project(t);
+  const servers = t.mock.method(http2, 'createServer');
+  t.after(() => {
+    for (const { result } of servers.mock.calls) if (result.listening) result.close();
+  });
+  // spawn throws for an empty name and reports a missing file asynchronously.
+  for (const command of ['', path.join(directory, 'absent.exe')]) {
+    const { signal } = new AbortController();
+    const launch = { ...nodeLaunch(directory), command };
+    await assert.rejects(
+      startFunctionsWorker({ launch, signal }),
+      command ? /could not start/ : { code: 'ERR_INVALID_ARG_VALUE' },
+    );
+    assert.equal(servers.mock.calls.at(-1).result.listening, false);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  }
+});
+
 test('a stopped worker is asked to end, and neither it nor its listener stays', async (t) => {
   const directory = await project(t);
   const asked = path.join(directory, 'asked.json');
@@ -468,6 +488,45 @@ test('a worker that is killed ends its host, which names that cause even when th
   await assert.rejects(fetch(host.origin), (error) => error.cause?.code === 'ECONNREFUSED');
   const left = (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(`paqvilo-functions-${process.pid}-`));
   assert.deepEqual(left, []);
+});
+
+test('the startup hook reads each DLL once per build and invalidates its cache on a managed content change', async (t) => {
+  // A PE32+ header whose CLR directory entry is present. The compiler below only records its input.
+  const bytes = Buffer.alloc(512);
+  bytes.writeUInt16LE(0x5a4d);
+  bytes.writeUInt32LE(64, 0x3c);
+  bytes.writeUInt16LE(0x20b, 88);
+  bytes.writeUInt32LE(1, 88 + 112 + 14 * 8);
+  const root = await project(t, {
+    'Contoso.runtimeconfig.json': '{"runtimeOptions":{}}',
+    'Reference.dll': bytes,
+    'Native.dll': 'native',
+  });
+  const app = functionsApp(root);
+  const into = path.join(root, 'out');
+  await fs.mkdir(into);
+  const source = path.join(root, 'Reference.dll');
+  const read = t.mock.method(syncFs, 'readFileSync');
+  let builds = 0;
+  const run = (_file, _args, { cwd }) => {
+    const response = readFileSync(path.join(cwd, 'hook.rsp'), 'utf8');
+    assert.ok(response.includes(source));
+    assert.ok(!response.includes('Native.dll'));
+    syncFs.writeFileSync(path.join(cwd, 'Paqvilo.Functions.Hook.dll'), String(++builds));
+    return { status: 0 };
+  };
+  const toolchain = { root, sdkDirectory: root, sdkVersion: 'invented', dotnet: 'dotnet' };
+  const build = async () => {
+    read.mock.resetCalls();
+    const hook = buildStartupHook(app, into, { toolchain, run, cacheRoot: path.join(root, 'cache') });
+    assert.equal(read.mock.calls.filter(({ arguments: [file] }) => file === source).length, 1);
+    return fs.readFile(hook.file, 'utf8');
+  };
+  assert.equal(await build(), '1');
+  assert.equal(await build(), '1');
+  bytes[511] = 1;
+  await fs.writeFile(source, bytes);
+  assert.equal(await build(), '2');
 });
 
 test('an app folder must hold a built .NET isolated worker', async (t) => {

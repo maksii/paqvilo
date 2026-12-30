@@ -543,17 +543,23 @@ export function filterItems(items, columns, filters) {
 export function sortItems(items, columns, sort) {
   const column = sort && columns.find((item) => item.sortKey === sort.key);
   if (!column) return items;
-  const value = column.sortValue ?? ((item) => item?.[column.sortKey]);
+  const rows = [...items];
+  if (rows.length < 2) return rows;
   const dir = sort.order === 'desc' ? -1 : 1;
   const collator = new Intl.Collator(undefined, { numeric: true });
-  return [...items].sort((a, b) => {
-    const x = value(a),
-      y = value(b);
+  const compare = (x, y) => {
     if (x === y) return 0;
     if (x === null || x === undefined || x === '') return 1;
     if (y === null || y === undefined || y === '') return -1;
     return (typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y))) * dir;
-  });
+  };
+  const value = column.sortValue;
+  if (!value) return rows.sort((a, b) => compare(a?.[column.sortKey], b?.[column.sortKey]));
+  // A sort key can render a whole cell. Compute it once per row, outside the comparator.
+  return rows
+    .map((item) => ({ item, key: value(item) }))
+    .sort((a, b) => compare(a.key, b.key))
+    .map(({ item }) => item);
 }
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
 function separateTags(text) {

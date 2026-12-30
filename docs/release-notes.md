@@ -2,9 +2,22 @@
 
 ## 1.0.1
 
-This patch fixes issues in 1.0.0. If you are moving from 0.9.x, read [Upgrading](#upgrading) first.
+This release adds [Scenes](../mirage/docs/scenes.md) and fixes issues in 1.0.0. If you are moving from 0.9.x,
+read [Upgrading](#upgrading) first.
 
 ### Dataverse and data packs
+
+- Run scripts from trusted data packs while you use the local site. Start and stop scenes in **Lense → Tweaks**,
+  **Data → Scenes** in `/_sim/`, the CLI (`paqvilo mirage scene`) or the API. In the demo, try **One editor**
+  with the default data or apply **Team account workspace** for **Busy office** with ten concurrent editors.
+- On Windows you can choose the [modern .NET host](../mirage/docs/dataverse-plugins.md#choosing-the-plug-in-host)
+  with `$env:PAQVILO_CLR_RUNTIME = 'dotnet'` before starting Mirage. The default remains .NET Framework.
+  An inaccessible host file or refused launch now reports 503 `LocalPluginHostUnavailable`. A content mismatch
+  still reports 409 `LocalPluginSourceChanged`.
+- Windows SDK discovery also checks `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet`. Companion services
+  that launch `dotnet` can use these installations without a PATH edit.
+- Refreshing a dataset advances the ETag of a versioned row when a patch changes it. Repeated startup slices
+  avoid rescanning unrelated tables for the highest version.
 
 - [OData filters](../mirage/docs/runtime-performance.md#filtering-many-rows) reuse relationship metadata during a
   read. Looking up several text codes with `or` now compares each value against the set of codes once. Large
@@ -31,6 +44,11 @@ This patch fixes issues in 1.0.0. If you are moving from 0.9.x, read [Upgrading]
   checks the constraints it declares. Existing indexes still load.
 
 ### Power Pages and administration
+
+- With [enhanced authorization](../mirage/docs/dataverse-parity.md#enhanced-authorization), use
+  `observed.enhancedReadGrants` to record which Read privileges a generated role actually has. A missing
+  privilege can restrict inferred access. A recorded grant alone cannot give a user access. Deep permission
+  chains remain supported, with separate settings for the OData query behavior.
 
 - Confined pages can complete the form redirect to the runtime's local sign-in provider. A web role membership
   for another website no longer triggers a missing role warning. It still grants no access on the selected site.

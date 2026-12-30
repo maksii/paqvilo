@@ -108,38 +108,41 @@ export async function startFunctionsWorker({
       };
     },
   });
-  if (signal?.aborted) {
+  let child;
+  try {
+    signal?.throwIfAborted();
+    const uri = `http://127.0.0.1:${rpc.port}`;
+    child = spawn(
+      launch.command,
+      [
+        ...launch.args,
+        // Both spellings, as the Functions host passes them: older workers read the first set.
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(rpc.port),
+        '--workerId',
+        workerId,
+        '--requestId',
+        randomUUID(),
+        '--grpcMaxMessageLength',
+        String(MAX_MESSAGE_BYTES),
+        '--functions-uri',
+        uri,
+        '--functions-worker-id',
+        workerId,
+        '--functions-request-id',
+        randomUUID(),
+        '--functions-grpc-max-message-length',
+        String(MAX_MESSAGE_BYTES),
+      ],
+      // The startup hook reads standard input: it closes when this process is gone, and the worker then ends.
+      { cwd: launch.cwd, env: { ...launch.env, ...endpoint(uri) }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+  } catch (error) {
     await rpc.close();
-    throw signal.reason;
+    throw error;
   }
-  const uri = `http://127.0.0.1:${rpc.port}`;
-  const child = spawn(
-    launch.command,
-    [
-      ...launch.args,
-      // Both spellings, as the Functions host passes them: older workers read the first set.
-      '--host',
-      '127.0.0.1',
-      '--port',
-      String(rpc.port),
-      '--workerId',
-      workerId,
-      '--requestId',
-      randomUUID(),
-      '--grpcMaxMessageLength',
-      String(MAX_MESSAGE_BYTES),
-      '--functions-uri',
-      uri,
-      '--functions-worker-id',
-      workerId,
-      '--functions-request-id',
-      randomUUID(),
-      '--functions-grpc-max-message-length',
-      String(MAX_MESSAGE_BYTES),
-    ],
-    // The startup hook reads standard input: it closes when this process is gone, and the worker then ends.
-    { cwd: launch.cwd, env: { ...launch.env, ...endpoint(uri) }, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
-  );
   child.stdin.on('error', () => {});
   const exited = new Promise((resolve) => child.once('close', resolve));
   const releases = [child.stdout, child.stderr].map((stream) => {
@@ -283,6 +286,7 @@ export async function startFunctionsWorker({
       close,
     };
   } catch (error) {
+    signal?.removeEventListener('abort', stopStart);
     const detail = crashSummary(output);
     await close();
     if (signal?.aborted) throw signal.reason;

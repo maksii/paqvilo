@@ -73,6 +73,27 @@ async function tabOn(t, session, online = {}, url = `${ORIGIN}/`) {
 const item = (summary, match) => summary.items.find((entry) => entry.url.includes(match));
 const body = (answer) => Buffer.from(answer.body, 'base64');
 
+test('passthrough requests share their local file decision with the ledger', async (t) => {
+  const session = overlay(fixture(t));
+  session.disabled.add('web-files/app.js');
+  const browser = fakeBrowser();
+  const tab = browser.openTab(ORIGIN);
+  t.after(await interceptOrigin(browser.context, ORIGIN, session.route));
+  const pause = answers(tab);
+  const explain = t.mock.method(session.resolver, 'explain');
+  await pause('data', ORIGIN + '/_api/contacts', { type: 'XHR' });
+  await pause('missing', ORIGIN + '/missing.jpg', { type: 'Image' });
+  await pause('paused', ORIGIN + '/scripts/app.js', { type: 'Script' });
+  const summary = session.requestSummary(tab.page);
+  assert.equal(item(summary, '/_api/contacts').class, 'portal-data');
+  assert.equal(item(summary, '/missing.jpg').class, 'unidentified');
+  assert.equal(item(summary, '/scripts/app.js').reason, 'paused');
+  assert.deepEqual(
+    explain.mock.calls.map((call) => call.arguments[0]),
+    ['/_api/contacts', '/missing.jpg', '/scripts/app.js'],
+  );
+});
+
 test('the ledger names every request of the document and where it came from', async (t) => {
   const fx = fixture(t);
   const session = overlay(fx);
@@ -690,6 +711,34 @@ test('the agent page state carries the request ledger and the panel rows it used
   assert.equal(item(state.requests, 'Logo.svg').rel, 'web-files/Site-Logo');
   assert.equal(JSON.stringify(state.requests).includes('SECRET'), false);
   assert.equal(JSON.stringify(state).includes(discovery.token), false);
+});
+
+test('agent page state reuses the panel ledger while preserving the smaller agent limit and redaction', async (t) => {
+  const fx = fixture(t);
+  const session = overlay(fx, { siteName: 'test', envName: 'dev', stateDir: fx.dir, agent: { enabled: true } });
+  const b = fakeBrowser();
+  const tab = b.openTab(ORIGIN + '/');
+  const ledger = new RequestLedger();
+  session.requestLedgers.set(tab.page, ledger);
+  for (let i = 0; i < 250; i++)
+    ledger.route({ method: 'GET', url: '/file-' + i + '?x=private', class: 'local', note: 'Bearer private' });
+  const summaries = t.mock.method(ledger, 'summary');
+  const panel = { stateFor: (page) => ({ requests: session.requestSummary(page) }) };
+  const server = await startAgentServer({ session, context: b.context, panel });
+  t.after(() => server.close());
+  const discovery = await readDiscovery(server.discoveryFile);
+  const response = await fetch(server.endpoint + '/v1/pages/1/state', {
+    headers: { authorization: 'Bearer ' + discovery.token },
+  });
+  const state = await response.json();
+  assert.equal(summaries.mock.callCount(), 1);
+  assert.equal(summaries.mock.calls[0].result.items.length, 250);
+  assert.equal(state.requests.total, 250);
+  assert.equal(state.requests.counts.local, 250);
+  assert.equal(state.requests.items.length, 200);
+  assert.equal(state.requests.truncated, true);
+  assert.equal(state.limits.requestsTruncated, true);
+  assert.doesNotMatch(JSON.stringify(state.requests), /private/);
 });
 
 test('a download goes on to the browser unread and is asked of the portal once', async (t) => {

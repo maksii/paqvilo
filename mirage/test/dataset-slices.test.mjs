@@ -232,6 +232,40 @@ test('the picker shows escaped group and subgroup metadata while local persona f
   assert.doesNotMatch(html, /<all>/);
 });
 
+test('a startup batch reads unrelated versions once and still advances past later imports', async () => {
+  const state = initial();
+  let reads = 0;
+  let version = 20;
+  state.tables.other = [
+    {
+      otherid: 'existing',
+      get versionnumber() {
+        reads++;
+        return version;
+      },
+    },
+  ];
+  const datasets = {
+    empty: {},
+    first: { tables: { item: [{ key: 'a' }] } },
+    second: { tables: { item: [{ key: 'b' }, { key: 'imported', versionnumber: 50 }] } },
+    third: { tables: { item: [{ key: 'c' }] } },
+    later: { tables: { item: [{ key: 'd' }] } },
+  };
+  const sources = { packs: [{ id: packId, datasets }], records: {} };
+  const slice = (id) => ({ id, profile: id, pack: packId });
+  await applyStartupDatasets(state, ['empty', 'first', 'second', 'third'].map(slice), sources);
+  assert.deepEqual(
+    state.tables.item.slice(1).map((row) => row.versionnumber),
+    [21, 51, 50, 52],
+  );
+  assert.equal(reads, 1);
+  version = 70;
+  await applyStartupDatasets(state, [slice('third'), slice('later')], sources);
+  assert.equal(state.tables.item.at(-1).versionnumber, 71);
+  assert.equal(reads, 2);
+});
+
 test('startup generates each unrecorded slice once and keeps patches on paged rows', async (t) => {
   const store = new DataStore();
   t.after(() => store.close());

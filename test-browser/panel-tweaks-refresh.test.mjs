@@ -46,6 +46,241 @@ async function holdTweaks(page) {
   return { pending, tweaksRequest };
 }
 
+test('hidden tabs defer reads and rendering until the panel is shown', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  await holdTweaks(page);
+  await page.goto(origin);
+  await page.evaluate(() => {
+    globalThis.reads = [];
+    globalThis.renders = 0;
+    globalThis.fetch = async (url) => {
+      if (!url.endsWith('/ui')) globalThis.reads.push(url.split('/').at(-1));
+      return Response.json({ ok: true, entries: [] });
+    };
+  });
+  state.ui = { open: true, hidden: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  const panel = page.locator('#paqvilo-panel');
+  await panel.evaluate((host) => host.addEventListener('paqvilo-panel-render', () => globalThis.renders++));
+  for (const version of [2, 3]) {
+    state.mirage.version = version;
+    await page.evaluate(panelUi, state);
+  }
+  const draws = () => page.evaluate(() => [globalThis.reads, globalThis.renders]);
+  assert.deepEqual(await draws(), [[], 0]);
+  await page.keyboard.press('Alt+Shift+KeyL');
+  await panel.locator('#pp-permissions-note').waitFor();
+  assert.deepEqual(await draws(), [['tweaks'], 2], 'one loading draw and one result for the latest version');
+  await panel.evaluate((host) => host.__pp.openTab('explore'));
+  await panel.locator('.body[aria-busy=false]').waitFor();
+  assert.deepEqual(await draws(), [['tweaks', 'catalog'], 4]);
+  await page.keyboard.press('Alt+Shift+KeyL');
+  state.catalogVersion++;
+  await page.evaluate(panelUi, state);
+  assert.deepEqual(await draws(), [['tweaks', 'catalog'], 4], 'an invalidated catalogue waits for a visible tab');
+  await page.keyboard.press('Alt+Shift+KeyL');
+  await panel.locator('.body[aria-busy=false]').waitFor();
+  assert.deepEqual(await draws(), [['tweaks', 'catalog', 'catalog'], 6]);
+});
+
+test('Mirage reads only runtime details until Tweaks needs the persona catalogue', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { pending, tweaksRequest } = await holdTweaks(page);
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'mirage' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 0, loading: true };
+  await page.evaluate(panelUi, state);
+  const panel = page.locator('#paqvilo-panel');
+  assert.equal(await panel.locator('button[data-hash="access"]').count(), 0, 'wait for initial runtime metadata');
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  const initial = await tweaksRequest(1);
+  assert.deepEqual(initial.request().postDataJSON(), { runtimeOnly: true });
+  await panel.locator('[role=tab][data-v=tweaks]').click();
+  await initial.fulfill({ json: { ok: true, tables: ['sample_entry'] } });
+  const full = await tweaksRequest(2);
+  assert.equal(await panel.locator('#pp-permissions-note').count(), 0, 'no partial Tweaks controls');
+  assert.deepEqual(full.request().postDataJSON(), { allPersonaGroups: false });
+  await full.fulfill({ json: { ...tweaks('enforce'), tables: ['sample_entry'] } });
+  await panel.locator('#pp-permissions-note').waitFor();
+  await panel.locator('[role=tab][data-v=mirage]').click();
+  await panel.getByText('sample_entry').waitFor();
+  assert.equal(pending.length, 2, 'the complete response also supplies Mirage');
+});
+
+test('a failed persona catalogue does not block the independent Mirage details read', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { tweaksRequest } = await holdTweaks(page);
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  for (const attempt of [1, 2, 3])
+    await (await tweaksRequest(attempt)).fulfill({ json: { ok: false, error: 'No personas' } });
+  const panel = page.locator('#paqvilo-panel');
+  const ready = panel.locator('.body[aria-busy=false]');
+  await ready.getByText('No personas').waitFor();
+  await panel.locator('[role=tab][data-v=mirage]').click();
+  const details = await tweaksRequest(4);
+  const access = panel.locator('button[data-hash="access"]');
+  assert.equal(details.request().postDataJSON().runtimeOnly, true);
+  assert.equal(await access.count(), 0, 'a late content policy row must not move a button under the pointer');
+  await details.fulfill({ json: { ok: true, tables: ['sample_entry'], status: { confinePortalPages: true } } });
+  await ready.waitFor();
+  assert.equal(await access.isVisible(), true);
+  assert.equal(await ready.locator('[data-policy=confined]').count(), 1);
+  assert.match(await ready.innerText(), /sample_entry/);
+});
+
+for (const tab of ['tweaks', 'mirage']) {
+  test(`${tab} discards previous controls and confirmations when Mirage goes offline`, async (t) => {
+    const { state, page } = await panelSession(t, browser, origin);
+    const { tweaksRequest } = await holdTweaks(page);
+    await page.goto(origin);
+    state.ui = { open: true, tab };
+    state.mirageMode = true;
+    state.mirage = { active: true, version: 1 };
+    await page.evaluate(panelUi, state);
+    const panel = page.locator('#paqvilo-panel');
+    const details = (name) => ({
+      ...tweaks('enforce'),
+      tables: [name],
+      scenarios: [{ id: 'sample', name }],
+      status: { confinePortalPages: name === 'new' },
+    });
+    await (await tweaksRequest(1)).fulfill({ json: details('old') });
+    const ask = panel.locator('[data-act=ask][data-kind=scenario]');
+    const dialog = panel.getByRole('alertdialog');
+    if (tab === 'tweaks') {
+      await ask.click();
+      await dialog.waitFor();
+    } else await panel.locator('[data-policy=open]').waitFor();
+    state.mirage = { active: false, error: 'Preview <offline>' };
+    await page.evaluate(panelUi, state);
+    await panel.getByText('Preview <offline>').waitFor();
+    const retry = page.waitForRequest('**/__paqvilo/api/inspect');
+    await panel.getByRole('button', { name: 'Read again' }).click();
+    assert.equal((await retry).postDataJSON().refresh, true);
+    state.mirage = { active: true, version: 2 };
+    await page.evaluate(panelUi, state);
+    const recovered = await tweaksRequest(2);
+    assert.equal(await dialog.count(), 0, 'the previous confirmation must not come back');
+    assert.equal(await ask.count(), 0, 'the previous scenario must not be selectable');
+    assert.equal(await panel.locator('button[data-hash="records?entity=old"]').count(), 0);
+    assert.equal(await panel.locator('[data-policy=open]').count(), 0);
+    await recovered.fulfill({ json: details('new') });
+    await panel.locator('.body[aria-busy=false]').waitFor();
+    if (tab === 'tweaks') {
+      assert.equal(await dialog.count(), 0);
+      await ask.click();
+      assert.match(await dialog.innerText(), /"new"/);
+    } else {
+      assert.equal(await panel.locator('[data-policy=confined]').count(), 1);
+      assert.equal(await panel.locator('button[data-hash="records?entity=new"]').count(), 1);
+    }
+  });
+}
+
+test('a scene write spanning a reconnect is never replayed or shown as a run of the new preview', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { tweaksRequest } = await holdTweaks(page);
+  const writing = Promise.withResolvers();
+  const writes = [];
+  const scene = (name) => ({ id: 'sample', name, version: name, run: null });
+  let reads = 0;
+  await page.route('**/__paqvilo/api/scenes', (route) =>
+    route.fulfill({ json: { ok: true, scenes: [scene(++reads === 1 ? 'First' : 'Second')] } }),
+  );
+  await page.route('**/__paqvilo/api/scene', (route) => {
+    writes.push(route.request().postDataJSON());
+    writing.resolve(route);
+  });
+  await page.goto(origin);
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  const connect = async (version) => {
+    state.mirage = { active: true, version };
+    await page.evaluate(panelUi, state);
+    await (await tweaksRequest(version)).fulfill({ json: { ...tweaks('enforce'), sceneCount: 1 } });
+    await page.locator('#paqvilo-panel .body[aria-busy=false] .pp-scene').waitFor();
+  };
+  await connect(1);
+  const panel = page.locator('#paqvilo-panel');
+  await panel.getByRole('button', { name: 'Start scene' }).click();
+  const pending = await writing.promise;
+  state.mirage = { active: false, error: 'Preview offline' };
+  await page.evaluate(panelUi, state);
+  await connect(2);
+  assert.equal(await panel.locator('[data-pick=scene]').count(), 0);
+  const run = { runId: 'first', status: 'running', completed: 1, total: 2 };
+  await pending.fulfill({ json: { ok: true, scene: { ...scene('First'), run } } });
+  await panel.getByRole('button', { name: 'Start scene', disabled: false }).waitFor();
+  assert.equal(await panel.locator('[data-pick=scene] option:checked').textContent(), 'Second (sample)');
+  assert.equal(reads, 2);
+  assert.deepEqual(writes, [{ action: 'start', id: 'sample', version: 'First' }]);
+});
+
+test('Tweaks follows a running scene through completion, refreshing only the visible card', async (t) => {
+  const { state, page } = await panelSession(t, browser, origin);
+  const { tweaksRequest } = await holdTweaks(page);
+  await page.goto(origin);
+  // Count reads as they start in the document, before a network route can race the visibility event.
+  await page.evaluate(() => {
+    globalThis.sceneReads = 0;
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (url, options) => {
+      if (url !== '/__paqvilo/api/scenes') return fetch(url, options);
+      const completed = ++globalThis.sceneReads;
+      const scenes = [{ id: 'idle', name: 'Sample', run: null }];
+      const run = { status: completed === 3 ? 'completed' : 'running', completed, total: 3 };
+      if (completed <= 3) scenes.push({ id: 'sample', name: 'Sample', run });
+      return Response.json({ ok: true, scenes });
+    };
+  });
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+  state.ui = { open: true, tab: 'tweaks' };
+  state.mirageMode = true;
+  state.mirage = { active: true, version: 1 };
+  await page.evaluate(panelUi, state);
+  await (await tweaksRequest(1)).fulfill({ json: { ...tweaks('enforce'), sceneCount: 2 } });
+  const panel = page.locator('#paqvilo-panel');
+  const progress = (n) => panel.locator(`.pp-scene progress[value="${n}"]`).waitFor();
+  await progress(1);
+  const picker = panel.locator('[data-pick="scene"]');
+  assert.equal(await picker.inputValue(), 'sample', 'opening Tweaks initially selects the active scene');
+  await panel.evaluate((host) => {
+    globalThis.panelRenders = 0;
+    host.addEventListener('paqvilo-panel-render', () => globalThis.panelRenders++);
+  });
+  await page.clock.fastForward(1000);
+  await progress(2);
+  const hidden = (value) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+  await hidden(true);
+  await page.clock.fastForward(3000);
+  assert.equal(await page.evaluate(() => globalThis.sceneReads), 2, 'background tabs do not read progress');
+  await hidden(false);
+  await panel.locator('.pp-scene').getByText('Scenes', { exact: true }).waitFor();
+  assert.equal(await picker.inputValue(), 'sample', 'completion keeps the selected result in view');
+  assert.deepEqual(await picker.locator('option').allTextContents(), ['Sample (idle)', 'Sample (sample)']);
+  assert.match(await panel.locator('.pp-scene').innerText(), /Completed · 3 \/ 3/);
+  assert.equal(await page.evaluate(() => globalThis.sceneReads), 3, 'the visible tab refreshes immediately');
+  assert.equal(await page.evaluate(() => globalThis.panelRenders), 0, 'progress does not redraw the whole panel');
+  await page.clock.fastForward(3000);
+  assert.equal(await page.evaluate(() => globalThis.sceneReads), 3, 'polling stops after completion');
+  await panel.getByRole('button', { name: 'Refresh scenes' }).press('Enter');
+  await picker.locator('option[value="sample"]').waitFor({ state: 'detached' });
+  assert.equal(await picker.inputValue(), 'idle', 'a removed scene falls back to the remaining choice');
+});
+
 test('a newer Mirage version refreshes Tweaks without removing an open confirmation or its focus', async (t) => {
   const { state, page } = await panelSession(t, browser, origin);
   const { tweaksRequest } = await holdTweaks(page);
@@ -73,9 +308,12 @@ test('a newer Mirage version refreshes Tweaks without removing an open confirmat
   );
   assert.equal(await panel('[role="alertdialog"]').count(), 1, 'the confirmation stays while Tweaks refresh');
   assert.equal(await cancelFocused(), true, 'keyboard focus stays on the safe action during the refresh');
+  const apply = panel('[data-act="confirm-yes"]');
+  assert.equal(await apply.isDisabled(), true, 'a scenario cannot be applied before its new definition arrives');
 
   await refresh.fulfill({ json: tweaks('permissive') });
   await panel('[data-act="permissions"][data-v="permissive"].on').waitFor();
+  assert.equal(await apply.isEnabled(), true, 'the unchanged scenario can be applied after the refresh');
   assert.equal(await panel('[role="alertdialog"]').count(), 1);
   assert.equal(await cancelFocused(), true, 'the refreshed render keeps focus on the same action');
   await cancel.press('Escape');

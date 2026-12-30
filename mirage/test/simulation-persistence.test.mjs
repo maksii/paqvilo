@@ -40,13 +40,15 @@ async function workspace(t, level, { io, files, seed = initial(), data } = {}) {
     await fs.writeFile(
       path.join(directory, file.file),
       JSON.stringify(
-        {
-          records: [{ itemid: id, name: 'Original', sibling: 'retained' }],
-          schema: {},
-          newTables: {},
-          unrelated: { keep: true },
-          ...data,
-        },
+        Array.isArray(data)
+          ? data
+          : {
+              records: [{ itemid: id, name: 'Original', sibling: 'retained' }],
+              schema: {},
+              newTables: {},
+              unrelated: { keep: true },
+              ...data,
+            },
         null,
         2,
       ),
@@ -75,6 +77,50 @@ async function workspace(t, level, { io, files, seed = initial(), data } = {}) {
     dataFile: path.join(directory, definition[0].file),
   };
 }
+
+test('checkpoint reads are detached without a second whole-state copy, while caller seeds stay isolated', async (t) => {
+  const { directory, pack } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  const seed = initial();
+  const load = async (level) => {
+    const adapter = await createSimulationPersistence({ settings: { level }, stateFile, packs: [pack] });
+    return adapter.load(seed);
+  };
+  const first = await load('simulation');
+  first.settings.permissionMode = 'enforce';
+  assert.equal(seed.settings.permissionMode, 'permissive');
+  assert.deepEqual(seed.tables.item, []);
+  await fs.writeFile(stateFile, JSON.stringify({ ...seed, settings: { saved: { value: 'Original' } } }));
+  const memory = await load('dry-run');
+  memory.settings.permissionMode = 'enforce';
+  assert.equal(seed.settings.permissionMode, 'permissive');
+
+  const copies = t.mock.method(globalThis, 'structuredClone');
+  const restored = await load('simulation');
+  restored.settings.saved.value = 'Changed';
+  restored.tables.item[0].name = 'Changed';
+  const next = await load('simulation');
+  assert.equal(next.settings.saved.value, 'Original');
+  assert.equal(next.tables.item[0].name, 'Original');
+  assert.equal(copies.mock.calls.filter(({ arguments: [value] }) => value?.settings?.saved).length, 0);
+});
+
+test('a root DATA array is replaced without cloning the discarded rows', async (t) => {
+  const { store, dataFile, open } = await workspace(t, 'simulation', {
+    files: [{ file: 'data.json', tables: { item: { path: [], idColumn: 'itemid' } } }],
+    data: [{ itemid: id, name: 'Original' }],
+  });
+  const copies = t.mock.method(globalThis, 'structuredClone');
+  await store.update('item', id, { name: 'Updated' });
+  const discarded = copies.mock.calls.filter(
+    ({ arguments: [value] }) => Array.isArray(value) && value[0]?.name === 'Original',
+  );
+  assert.equal(discarded.length, 0);
+  copies.mock.restore();
+  const saved = JSON.parse(await fs.readFile(dataFile, 'utf8'));
+  assert.equal(saved[0].name, 'Updated');
+  assert.deepEqual((await open()).tableRows('item'), saved);
+});
 
 test('dry run edits records in memory, refuses schema, and never reads or writes a saved runtime', async (t) => {
   const { store, open, directory, dataFile, stateFile } = await workspace(t, 'dry-run');

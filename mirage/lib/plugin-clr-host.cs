@@ -718,10 +718,33 @@ public static class PaqviloPluginHost {
 #endif
  static FieldInfo Field(Type type,string name){var field=type.GetField(name,BindingFlags.NonPublic|BindingFlags.Public|BindingFlags.Instance);if(field==null)throw new InvalidOperationException("this .NET runtime has no "+type.Name+"."+name);return field;}
 #if PAQVILO_CORECLR
- // Modern .NET reads the zone from TZ (the launcher already sets TZ=UTC): the host sets it again and clears the cached
- // zone before each invocation, since a plug-in may change either; the legacy TimeZone.CurrentTimeZone keeps its own
- // cache and is replaced as on .NET Framework.
- static void PinUtc(){if(Environment.GetEnvironmentVariable("TZ")!="UTC")Environment.SetEnvironmentVariable("TZ","UTC");if(TimeZoneInfo.Local.Id!="UTC")TimeZoneInfo.ClearCachedData();var zone=typeof(TimeZone).GetField("currentTimeZone",BindingFlags.NonPublic|BindingFlags.Static);if(zone!=null)zone.SetValue(null,new UtcZone());if(TimeZoneInfo.Local.Id!="UTC"||TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow)!=TimeSpan.Zero||(DateTime.Now-DateTime.UtcNow).Duration()>TimeSpan.FromMinutes(1)||TimeZone.CurrentTimeZone.GetUtcOffset(DateTime.Now)!=TimeSpan.Zero)throw new InvalidOperationException("The CLR host time zone is not UTC.");}
+ // Windows ignores TZ. Pin only this process's caches, again before each invocation after a possible ClearCachedData.
+ // Local must be stable across concurrent calls and distinct from Utc: reference identity decides DateTime.Kind.
+ static readonly TimeZoneInfo WindowsLocalUtc=OperatingSystem.IsWindows()
+  ?TimeZoneInfo.CreateCustomTimeZone("UTC",TimeSpan.Zero,TimeZoneInfo.Utc.DisplayName,TimeZoneInfo.Utc.StandardName):null;
+ static void PinWindowsUtc(){
+  var data=typeof(TimeZoneInfo).GetField("s_cachedData",BindingFlags.NonPublic|BindingFlags.Static)?.GetValue(null);
+  if(data==null)throw new InvalidOperationException("The CLR host cannot find the Windows time zone cache.");
+  lock(data){
+   var type=data.GetType();
+   Field(type,"_localTimeZone").SetValue(data,WindowsLocalUtc);
+   // DateTime.Now on .NET 10 reads its own yearly offset from Windows. On .NET 11 it caches the next
+   // transition of Local, so discarding that cache makes the next read use the pinned zone.
+   var year=type.GetField("_oneYearLocalFromUtc",BindingFlags.NonPublic|BindingFlags.Instance);
+   if(year!=null)year.SetValue(data,Activator.CreateInstance(year.FieldType,new object[]{DateTime.UtcNow.Year,TimeSpan.Zero,null}));
+   else Field(type,"_dateTimeNowCache").SetValue(data,null);
+  }
+ }
+ static void PinUtc(){
+  if(Environment.GetEnvironmentVariable("TZ")!="UTC")Environment.SetEnvironmentVariable("TZ","UTC");
+  if(OperatingSystem.IsWindows())PinWindowsUtc();
+  else if(TimeZoneInfo.Local.Id!="UTC")TimeZoneInfo.ClearCachedData();
+  var zone=typeof(TimeZone).GetField("currentTimeZone",BindingFlags.NonPublic|BindingFlags.Static);
+  if(zone!=null)zone.SetValue(null,new UtcZone());
+  if(TimeZoneInfo.Local.Id!="UTC"||TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow)!=TimeSpan.Zero||
+     (DateTime.Now-DateTime.UtcNow).Duration()>TimeSpan.FromMinutes(1)||DateTimeOffset.Now.Offset!=TimeSpan.Zero||
+     TimeZone.CurrentTimeZone.GetUtcOffset(DateTime.Now)!=TimeSpan.Zero)throw new InvalidOperationException("The CLR host time zone is not UTC.");
+ }
 #else
  // .NET Framework has no public setter for the local zone: TimeZoneInfo.Local, the DateTime.Now offset cache and
  // TimeZone.CurrentTimeZone are replaced by UTC, again before each invocation (a plug-in may call ClearCachedData).

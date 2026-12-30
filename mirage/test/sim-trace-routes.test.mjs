@@ -11,7 +11,12 @@ import { once } from 'node:events';
 import { Writable } from 'node:stream';
 import { finished as finishedStream } from 'node:stream/promises';
 import { createTraceStore } from '../lib/trace-store.mjs';
-import { createTraceChannel, createTraceRoutes, routes as TRACE_ROUTES } from '../lib/sim-trace-routes.mjs';
+import {
+  createTraceChannel,
+  createTraceRoutes,
+  exportedTraceIds,
+  routes as TRACE_ROUTES,
+} from '../lib/sim-trace-routes.mjs';
 
 const CSRF = 'invented-csrf';
 
@@ -316,6 +321,36 @@ function many(count) {
   }
   return traces;
 }
+
+test('an export selects matching ids once without copying root spans or paging the query', (t) => {
+  let lookups = 0;
+  const traces = createTraceStore({
+    settings: { level: 'full', traces: 500 },
+    entityNames(name) {
+      lookups++;
+      return name === 'items' ? ['item'] : [name];
+    },
+  });
+  const ids = [];
+  for (let i = 0; i < 450; i++) {
+    const entity = i % 3 === 0 ? 'other' : 'item';
+    const span = traces.start({ kind: 'dataverse', name: 'Read', entity });
+    span.end();
+    if (entity === 'item') ids.push(span.traceId);
+  }
+  const filters = new URLSearchParams('table=items&order=asc&limit=220&page=4&pageSize=1');
+  const expected = { ids: ids.slice(0, 220), total: ids.length };
+  const adapter = { query: traces.query };
+  assert.deepEqual(exportedTraceIds(adapter, filters), expected);
+  for (const source of [traces, adapter]) {
+    assert.throws(() => exportedTraceIds(source, new URLSearchParams('pageSize=201')), { code: 'InvalidTraceFilter' });
+  }
+  lookups = 0;
+  const copies = t.mock.method(globalThis, 'structuredClone');
+  assert.deepEqual(exportedTraceIds(traces, filters), expected);
+  assert.equal(lookups, 1);
+  assert.equal(copies.mock.callCount(), 0);
+});
 
 test('export streams json, ndjson and otlp, bounded by limit (default 200, at most 2000)', async (t) => {
   const { call, root, failed, traces } = await fixture(t);

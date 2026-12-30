@@ -1366,6 +1366,10 @@ class PagedRecords {
     this.session.retain(state);
     return state.id;
   }
+  // Even an equal replacement must detach a held facade and separate shared slots.
+  canKeepPayload(index) {
+    return !this.aliases && !this.rows.has(this.id(index));
+  }
   raw(index, { borrow = false } = {}) {
     const id = this.id(index);
     if (!id) return undefined;

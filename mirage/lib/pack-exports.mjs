@@ -6,6 +6,7 @@ import { requiredArgument } from './required-argument.mjs';
 import { validateEndpoints } from './extensions.mjs';
 import { choiceMessage } from './runtime-config.mjs';
 import { operationKey } from './operation-keys.mjs';
+import { SCENE_ID } from './scene-id.mjs';
 import { operationMap } from './startup-profiles.mjs';
 import { expectedKeys } from './close-matches.mjs';
 import { timeSettings } from './simulation-settings.mjs';
@@ -13,7 +14,7 @@ import { timeSettings } from './simulation-settings.mjs';
 const GUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const isMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const fail = (packId, message) => {
-  throw new Error(`Data pack ${packId}: ${message}`);
+  throw new Error(packId ? `Data pack ${packId}: ${message}` : `Data pack: ${message}`);
 };
 const exact = (key) => key;
 const lower = (key) => String(key).toLowerCase();
@@ -24,15 +25,35 @@ const canonicalGuid = (key) =>
 const bareKey = (key) => canonicalGuid(key).trim();
 const isSync = (handler) => typeof handler === 'function' && handler.constructor?.name !== 'AsyncFunction';
 
-const mapOf = (test, message) => (value, packId) => {
-  if (!isMap(value) || Object.entries(value).some(([key, entry]) => !test(key, entry))) fail(packId, message);
-};
+const mapOf =
+  (test, message) =>
+  (value, packId, source = packId) => {
+    if (!isMap(value) || Object.entries(value).some(([key, entry]) => !test(key, entry))) fail(source, message);
+  };
 const named = (key, handler) => Boolean(key.trim()) && typeof handler === 'function';
 const descriptor = (key, entry) => GUID.test(key.replace(/[{}]/g, '')) && isMap(entry);
 
-function checkOperators(value, packId) {
+const sceneTextLimits = Object.entries({ name: 120, description: 500 });
+const plainObject = (value) => isMap(value) && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+function checkScenes(value, packId) {
+  if (!plainObject(value)) fail(packId, 'scenes must map scene IDs to descriptors');
+  for (const id of Object.keys(value)) {
+    if (!SCENE_ID.test(id)) fail(packId, `scenes IDs must match ${SCENE_ID}`);
+    const scene = Object.getOwnPropertyDescriptor(value, id)?.value;
+    if (!plainObject(scene) || typeof Object.getOwnPropertyDescriptor(scene, 'run')?.value !== 'function')
+      fail(packId, `scenes.${id} must declare a run function`);
+    for (const [field, limit] of sceneTextLimits) {
+      const property = Object.getOwnPropertyDescriptor(scene, field);
+      if (property && (typeof property.value !== 'string' || !property.value.trim() || property.value.length > limit))
+        fail(packId, `scenes.${id}.${field} must be non-empty text of at most ${limit} characters`);
+    }
+  }
+}
+
+function checkOperators(value, packId, source = packId) {
   if (!isMap(value) || Object.values(value).some((entry) => typeof entry !== 'function'))
-    fail(packId, 'expressionOperators must be an object of functions');
+    fail(source, 'expressionOperators must be an object of functions');
   for (const name of Object.keys(value))
     if (!/^[A-Za-z][A-Za-z0-9]*$/.test(name))
       throw new TypeError(`Pack ${packId}: expression operator ${name} must be a named function`);
@@ -97,6 +118,7 @@ const row = (spec) => Object.freeze({ kind: 'map', key: exact, collide: 'error',
 
 /** Recognized exports. Provider modules replace their pending rows with registerPackExport(). */
 export const PACK_EXPORTS = {
+  scenes: row({ check: checkScenes }),
   serverLogics: row({ key: lower, check: mapOf(named, 'serverLogics must map exported names to functions') }),
   cloudFlows: row({ key: lower, check: mapOf(named, 'cloudFlows must map exported names to functions') }),
   portalSearchSummary: row({
@@ -290,6 +312,9 @@ const dataValue = (pack, name) => {
 };
 const entriesOf = (spec, value) => (spec.entries ? spec.entries(value) : Object.entries(value));
 
+// These handlers have always named the module path, when supplied, in a load-time shape error.
+const sourceNamed = new Set(['serverLogics', 'cloudFlows', 'pluginSteps', 'pluginRuntimes', 'expressionOperators']);
+
 /**
  * Validates every recognised export the pack declares (throws on an invalid value) and returns diagnostics:
  * PACK_EXPORT_UNKNOWN for keys no row recognises (strict: throws) and PACK_EXPORT_PENDING for exports
@@ -300,22 +325,37 @@ export function validatePackExports(
   { strict = false, ...unknownOptions } = {},
 ) {
   assertKnownOptions('validatePackExports(pack, options)', unknownOptions, ['strict']);
+  return checkPackExports(pack, { strict });
+}
+
+function unknownExportDiagnostics(pack, strict) {
   const unknown = Object.keys(pack).filter((key) => !CORE.includes(key) && !Object.hasOwn(PACK_EXPORTS, key));
   if (unknown.length && strict)
     throw new Error(
       `Data pack ${pack.id}: unknown exports ${unknown.join(', ')}${expectedKeys([...CORE, ...Object.keys(PACK_EXPORTS)])}`,
     );
-  const diagnostics = unknown.map((key) => ({
+  return unknown.map((key) => ({
     code: 'PACK_EXPORT_UNKNOWN',
     severity: 'warning',
     pack: pack.id,
     key,
     message: `Data pack ${pack.id} exports ${key}, which no recognised export reads; it is ignored.`,
   }));
+}
+
+export function checkPackExports(pack, { strict, source, original }) {
+  const diagnostics = unknownExportDiagnostics(pack, strict);
   for (const [name, spec] of Object.entries(PACK_EXPORTS)) {
     const value = dataValue(pack, name);
+    // A caller can replace a handler map after a successful load. Keep checking the current
+    // declaration as well as the frozen snapshot, without walking an unchanged map twice.
+    if (original && sourceNamed.has(name)) {
+      const current = Object.getOwnPropertyDescriptor(original, name)?.value;
+      if (current !== undefined && current !== value) spec.check(current, pack.id, source);
+    }
     if (value === undefined) continue;
-    spec.check(value, pack.id);
+    if (sourceNamed.has(name)) spec.check(value, pack.id, source);
+    else spec.check(value, pack.id);
     if (spec.pending)
       diagnostics.push({
         code: 'PACK_EXPORT_PENDING',

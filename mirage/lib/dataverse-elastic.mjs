@@ -20,13 +20,15 @@ const valueOf = (value) => (value !== null && typeof value === 'object' ? value.
 const TABLE_TYPES = ['Standard', 'Elastic'];
 export const isElastic = (mapping) => mapping?.tableType === 'Elastic';
 
-// Elastic collection, group and view continuations can need their page number to locate the next row.
-// Keep the original size on the opaque token so a different or omitted preference cannot change the offset.
+// Elastic collections, groups and views, and SQL queries on any table, resume by page number.
+// Read the original size from the opaque token so a different or omitted preference cannot change the offset.
 export const ELASTIC_PAGE_SIZE = 500;
+export function numberedPageSize(url, cap) {
+  const size = Number(/ pagesize="([1-9]\d{0,3})" \/>$/.exec(url.searchParams.get('$skiptoken'))?.[1]);
+  return size <= cap ? size : undefined;
+}
 export function elasticContinuationSize(url, mapping) {
-  if (!isElastic(mapping)) return undefined;
-  const size = Number(/ pagesize="([1-9]\d{0,2})" \/>$/.exec(url.searchParams.get('$skiptoken'))?.[1]);
-  return size <= ELASTIC_PAGE_SIZE ? size : undefined;
+  return isElastic(mapping) ? numberedPageSize(url, ELASTIC_PAGE_SIZE) : undefined;
 }
 /** The session token of a write: a read that sends it back sees at least this version. */
 export const sessionToken = (store, logical) => `mirage:${logical}:${store.state.rowVersion ?? 0}`;

@@ -821,7 +821,8 @@ directory (`clr-<hash>-`) often stays while another Node.js program runs that is
 ended or the computer restarted. When no older Mirage runs, you can delete it yourself.
 
 A running virtual machine that is older than the directory (Docker Desktop, WSL) counts as a possible user, because its
-processes are not visible. On Windows that holds only for a directory made in WSL or a container.
+processes are not visible. On Windows this check applies only to directories containing
+`paqvilo-plugin-host.runtimeconfig.json`. The modern .NET host creates that file on Windows too.
 
 In a container, in WSL and on a network share, a directory without a record is removed once it is a week old and older than
 the last start of the system.
@@ -833,9 +834,24 @@ the newest `microsoft.crmsdk.coreassemblies/<version>/lib/net462` in the NuGet p
 package: the host implements `IPluginExecutionContext4`, which older versions such as 9.0.2.42 do not have. Microsoft
 assemblies are not distributed with the toolkit.
 
-The host is a small C# program. On Windows the .NET Framework 4 compiler builds it and it runs on the .NET Framework, as
-Dataverse runs plug-ins. On macOS and Linux a [.NET SDK](https://dot.net) 10 or later builds it and it runs on .NET 10
-or any later runtime: the original .NET Framework assembly and `Microsoft.Xrm.Sdk.dll` load unchanged. The SDK is found
+### Choosing the plug-in host
+
+Windows defaults to .NET Framework, the closest match to the Dataverse sandbox. To run the same plug-in under
+modern .NET on Windows, install a [.NET SDK](https://dot.net) 10 or later and set this in PowerShell before starting
+Mirage from that terminal:
+
+```powershell
+$env:PAQVILO_CLR_RUNTIME = 'dotnet'
+```
+
+Keep `uploadedAssemblies: clr` for uploaded plug-ins. Restart Mirage after changing the setting. To return to
+the Windows default, use `$env:PAQVILO_CLR_RUNTIME = 'netfx'` or remove the variable. The choice applies to all
+CLR plug-ins and classic workflow activities in the process. If the selected SDK is missing, the step reports
+the failure without switching hosts.
+
+On macOS and Linux, and on Windows with `dotnet` selected, the SDK compiles the managed host locally and
+the installed `dotnet` command runs it. The original .NET Framework plug-in and `Microsoft.Xrm.Sdk.dll` load unchanged.
+The SDK is found
 through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
 WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
 `System.Configuration.ConfigurationManager`, `System.Runtime.Caching`, `System.Runtime.Serialization.Formatters`,
@@ -843,33 +859,39 @@ WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
 Linux .NET also needs the ICU library (`libicu`, or `icu-libs` on Alpine): the host uses culture data, so it never runs
 in .NET's invariant globalization mode. Every host runs in UTC with the sandbox's en-US culture.
 
+On Windows, features that need a .NET SDK, including the Functions startup hook, check `DOTNET_ROOT`, then `PATH`,
+then `%ProgramFiles%\dotnet`, `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet` for a usable SDK.
+The Windows hosts set UTC inside the host process before each call. A plug-in that clears the time zone cache
+can see the machine's zone for the rest of that call. The modern host checks the runtime's internal time zone
+cache and fails if it cannot establish UTC. Use a cache path without semicolons on volumes without short file names.
+
 A capability probe registered in a Dataverse environment showed that the sandbox runs plug-ins in full trust on the .NET
 Framework: `System.Web`, `BinaryFormatter`, code pages, `System.Drawing`, the file system, the registry and secondary
 `AppDomain`s all work there. On modern .NET the host supplies what modern .NET does not ship by itself, and answers as
 the sandbox does:
 
-| API                                                                                                    | On macOS and Linux                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                                  |
-| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null                  |
-| `System.Web.HttpUtility`                                                                               | Paqvilo's `System.Web`, with the .NET Framework's query strings and path encoding; .NET itself for the rest                                           |
-| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                                            |
-| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                                          |
-| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                                            |
-| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                                        |
-| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings, through Paqvilo's `System.Security`                                                        |
-| `ProtectedData` and `ProtectedMemory` (`System.Security`)                                              | Paqvilo's own: AES, with a key in a private folder of the user (`paqvilo/protecteddata` in the local application data) or, for memory, of the process |
-| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                                            |
-| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                                           |
-| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                                  |
-| `ReflectionPermission`, `SecurityPermission` and the other code access security types                  | Microsoft's `System.Security.Permissions` package; `Demand()` passes, as in the full-trust sandbox                                                    |
+| API                                                                                                    | On modern .NET                                                                                                                                   |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `System.Web.Script.Serialization` (`JavaScriptSerializer`, converters, type resolvers, `ScriptIgnore`) | Paqvilo's `System.Web.Extensions`, built from source beside the host                                                                             |
+| `HttpRuntime.Cache` (`System.Web.Caching.Cache`), `HttpContext.Current`, `HttpRuntime.AppDomainAppId`  | Paqvilo's `System.Web`: an in-memory cache with expirations, priorities, dependencies and callbacks; the context and the id are null             |
+| `System.Web.HttpUtility`                                                                               | Paqvilo's `System.Web`, with the .NET Framework's query strings and path encoding; .NET itself for the rest                                      |
+| `ConfigurationManager` (`System.Configuration`)                                                        | Microsoft's `System.Configuration.ConfigurationManager` package; `AppSettings` is empty, as in the sandbox                                       |
+| `MemoryCache` (`System.Runtime.Caching`)                                                               | Microsoft's `System.Runtime.Caching` package                                                                                                     |
+| `BinaryFormatter`                                                                                      | Microsoft's `System.Runtime.Serialization.Formatters` package, switched on                                                                       |
+| `BasicHttpBinding`, `WSHttpBinding` and the other WCF HTTP bindings of a generated service client      | Microsoft's `System.ServiceModel.Http` package                                                                                                   |
+| `SignedXml`, `EncryptedXml` and the CMS classes of `System.Security`                                   | Microsoft's packages, which the WCF client already brings, through Paqvilo's `System.Security`                                                   |
+| `ProtectedData` and `ProtectedMemory` (`System.Security`)                                              | Windows uses DPAPI for `ProtectedData`. Other platforms use a private user key in `paqvilo/protecteddata`. `ProtectedMemory` uses a process key. |
+| Windows code pages (`Encoding.GetEncoding(1252)`, `"shift_jis"`) and UTF-7                             | The code pages provider of .NET, registered by the host; UTF-7 switched on                                                                       |
+| `SqlConnection`, `SqlConnectionStringBuilder`, `SqlException` (`System.Data.SqlClient`)                | Microsoft's `System.Data.SqlClient` package                                                                                                      |
+| `CodeDomProvider` (`System.CodeDom`)                                                                   | Microsoft's `System.CodeDom` package; compiling code is not supported on modern .NET                                                             |
+| `ReflectionPermission`, `SecurityPermission` and the other code access security types                  | Microsoft's `System.Security.Permissions` package; `Demand()` passes, as in the full-trust sandbox                                               |
 
 A plug-in's own copy of an assembly the host supplies is not loaded: its .NET Framework build only forwards to the
 framework. Its other dependencies are, unless modern .NET has an assembly of that name.
 
 A classic (unpackaged) assembly referencing `Newtonsoft.Json` gets version 13.0.4 by default. On its first run Mirage
 looks in the NuGet global packages folder and uses the .NET SDK to restore that pinned package if absent. For offline
-use, or on Windows without a .NET SDK, restore it ahead of time. Windows uses the `net45` DLL and modern .NET uses
+use, or on Windows without a .NET SDK, restore it ahead of time. .NET Framework uses the `net45` DLL and modern .NET uses
 `net6.0`. A package continues to supply its own dependencies.
 
 A reference to an assembly in the package binds the file `<assembly name>.dll` beside the plug-in. The version does not
@@ -891,7 +913,7 @@ build with `csc` alone needs it in the source. Dataverse accepts `.NETFramework,
 frameworks is outside the purpose of a local development tool and not recorded. Mirage accepts them.
 
 A reference to an older version of the SDK or of this `Newtonsoft.Json` binds the version that is supplied. A reference to
-a newer version than the supplied one is refused; what Dataverse does with it is not recorded. On Windows this applies to
+a newer version than the supplied one is refused; what Dataverse does with it is not recorded. On .NET Framework this applies to
 assemblies with a strong name only: without one, .NET Framework ignores the version and binds the supplied file. An
 assembly .NET Framework has itself, such as `System.Net.Http`, comes from there and not from the package.
 
@@ -902,13 +924,13 @@ copy as an object, but its references still get the file of the package, also wh
 does the same, recorded on 2026-12-24 in two runs. Remove that file from the package when the plug-in needs its embedded
 copy.
 
-An assembly that Mirage supplies and the package does not have, such as this `Newtonsoft.Json`, is different on Windows:
-the handler is asked before an older reference with a strong name gets the supplied version. On macOS and Linux .NET binds
+An assembly that Mirage supplies and the package does not have, such as this `Newtonsoft.Json`, is different on .NET Framework:
+the handler is asked before an older reference with a strong name gets the supplied version. Modern .NET binds
 the supplied version first.
 
 `Microsoft.Xrm.Sdk`, `Microsoft.Xrm.Sdk.Workflow` and `Microsoft.Crm.Sdk.Proxy` are the exception. An older reference to
 one of them gets the supplied version on every platform, also when the plug-in brings its own copy: the host's objects
-have the types of the supplied version only. On Windows a configuration file beside the host redirects these references.
+have the types of the supplied version only. On .NET Framework a configuration file beside the host redirects these references.
 
 When the plug-in's handler throws an exception, the reference still gets the supplied version. When there is none, that
 exception is the reason why the load fails.
@@ -936,15 +958,15 @@ the requested type, and the exception types and messages. It is compared with re
 Both hosts also answer the sandbox's culture data. A probe recorded every culture's number and date formats in the
 sandbox (858 cultures); modern .NET's ICU data differs in most of them (`N` writes three decimal digits there, two in the
 sandbox) and current Windows releases in about half. The current culture (en-US) and every culture from
-`CultureInfo.GetCultureInfo` (by name or LCID) take the sandbox's values. On macOS and Linux `new CultureInfo(...)` and
-`CultureInfo.CreateSpecificCulture` also take its date and time patterns, day and month names; on Windows the .NET
+`CultureInfo.GetCultureInfo` (by name or LCID) take the sandbox's values. On modern .NET `new CultureInfo(...)` and
+`CultureInfo.CreateSpecificCulture` also take its date and time patterns, day and month names. The .NET
 Framework reads those from Windows for every new instance. A culture the local data lacks stays unknown, and a name the
 local data maps to another culture keeps the local answer.
 
 What a plug-in still sees differently on modern .NET:
 
 - **Not available:** `System.Drawing` images (GDI+ is Windows-only), secondary `AppDomain`s,
-  `NetDataContractSerializer`, the Windows registry, compiling code with `CodeDomProvider`,
+  `NetDataContractSerializer`, the Windows registry on non-Windows hosts, compiling code with `CodeDomProvider`,
   `AppDomainSetup.ConfigurationFile` and the 192 and 256-bit blocks of `RijndaelManaged` (modern .NET has AES's 128 only).
 - **Number formatting of `double` and `float`:** modern .NET writes the shortest text that reads back
   (`0.3333333333333333`, where the sandbox writes `0.333333333333333`), rounds the exact binary value (`(-0.125).ToString("N2")`
@@ -956,14 +978,14 @@ What a plug-in still sees differently on modern .NET:
 - **Text of .NET's own exceptions:** for example `"The input string 'abc' was not in a correct format."` where the
   sandbox says `"Input string was not in a correct format."`, and `(Parameter 'value')` instead of a
   `Parameter name:` line. A plug-in that shows `exception.Message` shows the modern text.
-- **Environment:** `Encoding.Default` (and `WebClient.Encoding`) is UTF-8, not Windows-1252; time zones use IANA data
+- **Environment:** `Encoding.Default` (and `WebClient.Encoding`) is UTF-8. On macOS and Linux time zones use IANA data
   (`FindSystemTimeZoneById` also accepts IANA ids, and display names differ); the Unicode tables are newer;
   `ProtectedData` output cannot be read in the sandbox or the reverse, and `ProtectedMemory` only by the process that
   protected it, whatever the scope. A truncated `ProtectedData` blob can raise another error text than DPAPI's.
 - **Cultures:** after a plug-in calls `CultureInfo.ClearCachedData()`, the rest of that execution formats with the local
   culture data; the next execution has the sandbox's again.
 
-Run such plug-ins on Windows. The Windows host targets .NET Framework 4.7.2, as the sandbox worker does: HTTPS calls use
+For these plug-ins use the default Windows host. It targets .NET Framework 4.7.2, as the sandbox worker does. HTTPS calls use
 the operating system's TLS versions (`SecurityProtocol` is `SystemDefault`).
 
 When the assembly cannot run (no SDK, neither .NET Framework nor a .NET 10 SDK, host compilation failure, a type that
@@ -971,9 +993,19 @@ cannot load or construct) the step fails with 400 `0x80040224` naming the type a
 operation rolls back, and `PLUGIN_CLR_LOAD_FAILED` records the cause. Choose mock or disabled in `/_sim/` to run without
 the CLR host.
 
-On Windows the compiled host is a new, unsigned program, which a policy or an antivirus can block. On macOS and Linux the
-`dotnet` command starts the host. When the system does not start this program, the step fails with 503. The error names
-the program, and `PLUGIN_CLR_HOST_REFUSED` records its path.
+On Windows the default host starts the locally compiled, unsigned `paqvilo-plugin-host.exe` directly.
+With [modern .NET](#choosing-the-plug-in-host), `dotnet` is the process and loads that managed assembly.
+Both modes remain subject to application control, including policies that check managed assemblies.
+If the system refuses to start the program, Mirage cannot read the prepared host, or a file in the pooled execution
+copy is missing or inaccessible, the step fails with 503 `LocalPluginHostUnavailable`. The error names the file.
+The local `PLUGIN_CLR_HOST_REFUSED` diagnostic includes its path. A file whose bytes differ from the prepared bytes
+still fails with 409 `LocalPluginSourceChanged`.
+
+On a managed Windows computer, check file permissions and ask your administrator to check application control and
+antivirus logs for that path. Policy may require an administrator-approved exception for the host. To work without
+running uploaded C# code, set [`uploadedAssemblies: placeholder`](#uploaded-assemblies-run-by-default). Pack handlers,
+web hooks and explicit step choices still take precedence. An unhandled placeholder does not run the plug-in logic,
+and a placeholder custom API main operation supplies no output values of its own.
 
 Mirage starts the C# compiler or `dotnet` when it builds the host. When the system does not start this program, the step
 fails with 400 as above. The error names the program, and `PLUGIN_CLR_LOAD_FAILED` records its path.
@@ -1258,8 +1290,8 @@ stays in the owning project.
 ## Debug original C# in VS Code
 
 Use the Microsoft **C#** extension (`ms-dotnettools.csharp`) and a Debug build with portable symbols
-(`<DebugType>portable</DebugType>`). On macOS and Linux the plug-in runs on .NET, whose debugger is `"type": "coreclr"`.
-On Windows x64 it runs on the .NET Framework; Microsoft's
+(`<DebugType>portable</DebugType>`). For modern .NET on any platform use `"type": "coreclr"`.
+For the default Windows x64 .NET Framework host, Microsoft's
 [desktop CLR debugger](https://github.com/dotnet/vscode-csharp/blob/main/docs/debugger/Desktop-.NET-Framework.md) uses
 `"type": "clr"` and requires portable PDBs. Extend the trusted descriptor for the exact exported step:
 
@@ -1280,10 +1312,10 @@ share one symbol set and host.
 1. Start Mirage with the project's `mirage dev` command. `defaultMode: 'clr'` selects original execution for that step
    on every start, dry run included; a `/_sim/` choice still wins, and **Use source default** restores the descriptor's.
 2. Set breakpoints (constructors included) and trigger the operation. The terminal prints the owned
-   `paqvilo-plugin-host.exe` PID (a `dotnet` process on macOS and Linux); the host waits for a managed debugger before
+   `paqvilo-plugin-host.exe` PID (a `dotnet` process on modern .NET). The host waits for a managed debugger before
    constructing the plug-in. Its command line ends with `--label <project folder>@<runtime port>`.
 3. Run the launch configuration `<Project>: Mirage plug-in: attach .NET Framework`, or `attach .NET (macOS, Linux)`
-   (generated by `paqvilo init`, or `paqvilo init --refresh-editor` in an existing project) and pick that PID.
+   for modern .NET including Windows (generated by `paqvilo init`, or `paqvilo init --refresh-editor` in an existing project) and pick that PID.
 4. Inspect locals, `InputParameters`, images, `SharedVariables` and outputs. SDK requests still pass through the
    organization pipeline; the request stays pending while paused.
 5. To rebuild, stop Mirage, build, start again and attach to the new PID. A changed DLL or PDB is refused by a prepared

@@ -40,6 +40,56 @@ const DEPLOYED =
 const AHEAD =
   '<section class="banner" id="banner">\n  <h2 class="banner-title" id="banner-title">Invented summer sale</h2>\n  <p class="banner-text" id="banner-text">Until the end of the month</p>\n  <a class="banner-more" href="/sale/">See the offers</a>\n</section>\n';
 
+test('history lookup scans unrelated files once and preserves the first field of the requested language', () => {
+  let reads = 0;
+  const unrelated = Array.from({ length: 100 }, (_, i) => ({
+    kind: 'web-template',
+    mode: 'markup',
+    rel: 'other' + i,
+    get file() {
+      reads++;
+      return this.rel;
+    },
+  }));
+  const field = (lcid, label) => ({
+    kind: 'metadata-markup',
+    mode: 'markup',
+    field: 'adx_title',
+    rel: 'Page.xml#' + label,
+    file: 'Page.xml',
+    lcid,
+    extract: (raw) => label + ':' + raw,
+  });
+  const english = field(1033, 'en');
+  const french = field(1036, 'fr');
+  const model = { inlineSources: [...unrelated, english, french, field(1036, 'later')] };
+  const current = new HtmlRewriter({ model, site: SITE, baseline: { changedFiles: () => new Set() } });
+  const indexed = (id, lcid) => [id, { id, file: 'PAGE.XML', fieldPath: ['title'], lcid }];
+  const index = { sources: new Map([indexed('english', 1033), indexed('french', 1036)]) };
+  reads = 0;
+  for (const version of ['first', 'second']) {
+    assert.equal(
+      current.versionText(index, 'french', () => version),
+      'fr:' + version,
+    );
+    assert.equal(
+      current.versionText(index, 'english', () => version),
+      'en:' + version,
+    );
+  }
+  assert.equal(reads, unrelated.length);
+  model.inlineSources = [field(1036, 'new')];
+  current.refresh();
+  assert.equal(
+    current.versionText(index, 'french', () => 'third'),
+    'new:third',
+  );
+  assert.equal(
+    current.versionText(index, 'english', () => 'third'),
+    null,
+  );
+});
+
 test('a page the baseline explains differs nowhere and lists the files it shows', async () => {
   banner(DEPLOYED);
   fx.commit();

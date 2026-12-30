@@ -435,6 +435,12 @@ after a change. If a switch cannot be confirmed, check the local records before 
 `deep`, applying can write project DATA files. See [preset persistence and startup](../mirage/docs/sim-administration.md#data-presets)
 for restart behavior and standalone hosts. This switch is unavailable on online sites.
 
+**Run background activity.** In a local Mirage preview with [scenes](../mirage/docs/scenes.md), choose
+**Tweaks → Scenes**. Check the pack and description, then start a scene. Progress continues while you work
+or close Tweaks. Select a running scene to stop it. Changes already made remain in the workspace. In the
+demo, choose **One editor** to try this with the default data or apply **Team account workspace** first
+to run **Busy office** with ten editors.
+
 In **Overrides**, **Local files: all | changed vs Git** chooses which local files override the site (the same choice as
 `dev --scope`; switching reloads the page). A row says **differs from deployed** or **same as deployed** when Lense
 compared it with the version **Online** shows (in front of a local Mirage: **differs from served version** or

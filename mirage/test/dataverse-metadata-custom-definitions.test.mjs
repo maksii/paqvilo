@@ -121,6 +121,44 @@ test('many-to-one relationships list the platform lookups first and the file att
   assert.equal(names.at(-1), 'FileAttachment_fx_widget_fx_manual');
 });
 
+// @test-kind contract: a keyed relationship read expands only possible tables and preserves all generated lookup names.
+test('a platform relationship name skips unrelated table definitions without changing name or ID resolution', () => {
+  const expanded = new Set();
+  const table = (logicalName, ownership) => ({
+    logicalName,
+    ownership,
+    get labels() {
+      expanded.add(logicalName);
+      return {};
+    },
+    attributes: {
+      fx_manual: { name: 'fx_manual', type: 'file' },
+      fx_image: { name: 'fx_image', type: 'image' },
+      fx_amount: { name: 'fx_amount', type: 'money' },
+    },
+  });
+  const tables = { fx_widget: table('fx_widget', 'UserOwned'), fx_utility: table('fx_utility', 'OrganizationOwned') };
+  const service = createMetadataService({
+    organizationId: '80000000-0000-4000-8000-000000000001',
+    schema: { tables, targets: {}, optionSets: {} },
+  });
+  for (const name of Object.keys(tables)) {
+    const lookups = service.manyToOne(name, { http: true });
+    assert.ok(lookups.length > 0);
+    expanded.clear();
+    for (const { SchemaName, MetadataId } of lookups)
+      assert.equal(service.relationship(`SchemaName='${SchemaName}'`)?.MetadataId, MetadataId);
+    assert.deepEqual([...expanded], [name]);
+  }
+  expanded.clear();
+  assert.equal(service.relationship('missing'), null);
+  assert.equal(expanded.size, 0);
+  const bare = service.relationship('LK_FX_WIDGET_CREATEDBY');
+  assert.equal(bare.SchemaName, 'lk_fx_widget_createdby');
+  assert.equal(service.relationship("SchemaName='LK_FX_WIDGET_CREATEDBY'"), null);
+  assert.deepEqual(service.relationship(bare.MetadataId.toUpperCase()), bare);
+});
+
 // @test-kind observation: Dataverse Web API v9.2 OneToManyRelationships of custom tables captured 2026-12-17
 test('the OneToManyRelationships segment lists the system relationships in creation order, for organization-owned tables too', () => {
   const names = read(

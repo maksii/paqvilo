@@ -232,8 +232,9 @@ function unservedEditRow(entry) {
  * declarations, Solution web resources by name. Entries by address (lower-case path), by display reference and by file.
  */
 export class SolutionResourceIndex {
-  constructor({ limit = MAX_ENTRIES } = {}) {
+  constructor({ limit = MAX_ENTRIES, changedByRoot } = {}) {
     this.limit = limit;
+    this.changedByRoot = changedByRoot;
     this.byUrl = new Map();
     this.byRef = new Map();
     this.joins = new Map();
@@ -277,15 +278,27 @@ export class SolutionResourceIndex {
 
   /**
    * Sets the edits of the img and html resources in one Solution root from the files Git reports as changed there
-   * (resolved paths); without a Git baseline (`changed` null) only saves are edits.
+   * (resolved paths); without a Git baseline (`changed` null) only saves are edits. Returns whether any warning changed.
    */
   settleUnservedEdits(root, changed) {
-    if (!changed) return;
+    if (!changed) return false;
+    let updated = false;
     for (const entry of this.unserved.values()) {
       if (entry.solutionRoot !== root) continue;
-      if (changed.has(entry.file)) this.unservedEdits.set(entry.rel, unservedEditRow(entry));
+      const row = changed.has(entry.file) ? unservedEditRow(entry) : null;
+      if (row?.reason === this.unservedEdits.get(entry.rel)?.reason) continue;
+      updated = true;
+      if (row) this.unservedEdits.set(entry.rel, row);
       else this.unservedEdits.delete(entry.rel);
     }
+    return updated;
+  }
+
+  /** Only mapped files can change the panel's edited badges. */
+  mappedEditsChanged(root, before, after) {
+    for (const { file, solutionRoot } of this.byRef.values())
+      if (solutionRoot === root && Boolean(before?.has(file)) !== Boolean(after?.has(file))) return true;
+    return false;
   }
 
   /** The entry for a portal address, or undefined. */
@@ -419,8 +432,18 @@ export class SolutionResourceIndex {
         this.unserved.delete(file);
         this.unservedEdits.delete(entry.rel);
       }
+    this.#indexUnserved(current);
+  }
+
+  #indexUnserved(current) {
     for (const [file, entry] of current) {
-      if (!this.unserved.has(file) && this.unserved.size >= this.limit) break;
+      if (!this.unserved.has(file)) {
+        if (this.unserved.size >= this.limit) break;
+        // An earlier resource request may already have scanned this Solution. Reuse that result only
+        // on first mapping: a later save may be newer than Git's last answer.
+        if (this.changedByRoot?.get(entry.solutionRoot)?.has(file))
+          this.unservedEdits.set(entry.rel, unservedEditRow(entry));
+      }
       this.unserved.set(file, entry);
       this.folders.add(entry.folder);
     }

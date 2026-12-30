@@ -43,6 +43,7 @@ export const READ_HOOKS = ['source', 'external', 'project', 'fetchedImages', 'st
 // The code of a data pack that no record read calls.
 const PACK_CODE_WITHOUT_READS = new Set([
   ...CORE,
+  'scenes',
   'serverLogics',
   'cloudFlows',
   'portalSearchSummary',

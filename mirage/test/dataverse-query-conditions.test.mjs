@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dateOperatorPredicate } from '../lib/dataverse-values.mjs';
-import { fetchXml, queryRulesApi } from './support/dataverse-query-rules.mjs';
+import { fetchXml, queryRulesApi, WIDGET } from './support/dataverse-query-rules.mjs';
 
 const names = (res) => res.json.value.map((row) => row.name);
 const error = (res) => [res.status, res.json.error.code, res.json.error.message];
@@ -33,6 +33,69 @@ test('the sql option names WHERE columns on the root table and pages by TOP alon
   const paged = await get(sql('SELECT w.name FROM widget AS w ORDER BY w.name'), prefer);
   assert.deepEqual(names(paged), ['w1', 'w2']);
   assert.equal(paged.headers.get('preference-applied'), 'odata.maxpagesize=2');
+});
+
+// @test-kind contract: a SQL next link must not skip or repeat rows when the page size preference changes.
+test('a standard SQL query resumes at the original offset even with a different or omitted page size', async (t) => {
+  const { get } = await queryRulesApi(t);
+  const first = await get(sql('SELECT name FROM widget ORDER BY name'), { prefer: 'odata.maxpagesize=2' });
+  assert.deepEqual(names(first), ['w1', 'w2']);
+  const next = new URL(first.json['@odata.nextLink']);
+  for (const headers of [{}, { prefer: 'odata.maxpagesize=1' }]) {
+    const tail = await get('widgets' + next.search, headers);
+    assert.deepEqual(names(tail), ['w3']);
+    assert.equal(tail.json['@odata.nextLink'], undefined);
+    assert.equal(tail.headers.get('preference-applied'), headers.prefer ? 'odata.maxpagesize=2' : null);
+  }
+});
+
+// @test-kind contract: a grouped OData page has no row cursor, so its next link must preserve the original offset.
+test('standard OData groups resume without gaps or repeated groups when the page preference changes', async (t) => {
+  const { get } = await queryRulesApi(t);
+  const first = await get('widgets?$apply=groupby((name))', { prefer: 'odata.maxpagesize=2' });
+  assert.deepEqual(names(first), ['w1', 'w2']);
+  const target = 'widgets' + new URL(first.json['@odata.nextLink']).search;
+  for (const headers of [{}, { prefer: 'odata.maxpagesize=1' }, { prefer: 'odata.maxpagesize=3' }]) {
+    const tail = await get(target, headers);
+    assert.deepEqual(names(tail), ['w3']);
+    assert.equal(tail.json['@odata.nextLink'], undefined);
+    assert.equal(tail.headers.get('preference-applied'), headers.prefer ? 'odata.maxpagesize=2' : null);
+  }
+});
+
+// @test-kind contract: a grouped navigation must stay on the parent and relationship that supplied the first page.
+test('a grouped navigation next link excludes the parts of other widgets', async (t) => {
+  const { get, base } = await queryRulesApi(t);
+  const path = `widgets(${WIDGET(1)})/widget_parts?$apply=groupby((name))`;
+  const first = await get(path, { prefer: 'odata.maxpagesize=1' });
+  assert.deepEqual(names(first), ['p1']);
+  const next = first.json['@odata.nextLink'];
+  assert.ok(next.startsWith(base + path + '&$skiptoken='));
+  const tail = await get(next.slice(base.length));
+  assert.deepEqual(names(tail), ['p2']);
+  assert.equal(tail.json['@odata.nextLink'], undefined);
+});
+
+// @test-kind contract: SQL continuations without a row cursor advance through every page and then stop.
+test('DISTINCT and GROUP BY SQL queries advance past the second page', async (t) => {
+  const { get } = await queryRulesApi(t);
+  for (const [query, column] of [
+    ['SELECT DISTINCT name FROM widget ORDER BY name', 'name'],
+    ['SELECT name, COUNT(*) AS n FROM widget GROUP BY name ORDER BY name', 'widget_name'],
+  ]) {
+    let target = sql(query);
+    for (const expected of ['w1', 'w2', 'w3']) {
+      const page = await get(target, { prefer: 'odata.maxpagesize=1' });
+      assert.deepEqual(
+        page.json.value.map((row) => row[column]),
+        [expected],
+        query,
+      );
+      const link = page.json['@odata.nextLink'];
+      if (expected === 'w3') assert.equal(link, undefined);
+      else target = 'widgets' + new URL(link).search;
+    }
+  }
 });
 
 // Recorded: open3 language.integer and language.function: only the row holding -1 answers an application caller.

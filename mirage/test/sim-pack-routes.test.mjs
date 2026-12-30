@@ -1,3 +1,4 @@
+// @test-kind contract: pack inventories report export counts, provenance and matching without returning handler code.
 // GET /_sim/api/packs: a pack with export counts, preset provenance, DATA ownership and relative module paths on
 // the standalone host (no portal: matched null), and portal matching on the Power Pages host.
 import test from 'node:test';
@@ -13,6 +14,7 @@ const PACK = `export default {
   matches: () => true,
   presets: () => ({ 'invented-preset': { name: 'Invented preset', description: 'Invented', load: () => ({ tables: {} }) } }),
   pluginTypes: { 'Invented.Plugins.First': () => ({}), 'Invented.Plugins.Second': () => ({}) },
+  scenes: { 'busy-office': { run() { throw new Error('scene invoked while listing'); } } },
   dataFiles: [{ file: 'data/widgets.json', tables: { x_widget: { path: ['records'], idColumn: 'x_widgetid' } } }],
   inventedUnknownExport: true,
 };`;
@@ -66,7 +68,7 @@ test('standalone /packs lists an invented pack with exports, presets provenance 
   assert.deepEqual(pack.registration, { source: 'explicit', setupLink: '/_setup/#packs' });
   assert.equal(pack.matched, null);
   assert.equal(pack.matchReason, 'no portal context');
-  assert.deepEqual(pack.exports, { pluginTypes: 2 });
+  assert.deepEqual(pack.exports, { pluginTypes: 2, scenes: 1 });
   assert.deepEqual(pack.presets, [{ id: 'invented-preset', name: 'Invented preset' }]);
   assert.deepEqual(pack.dataFiles, [
     { file: 'data/widgets.json', tables: ['x_widget'], writable: true, ownedTables: ['x_widget'] },

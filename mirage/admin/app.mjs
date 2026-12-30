@@ -26,6 +26,7 @@ import { view as servicesView } from './view-services.mjs';
 import { view as flowsView } from './view-flows.mjs';
 import { view as capabilitiesView } from './view-capabilities.mjs';
 import { view as packsView } from './view-packs.mjs';
+import { view as scenesView } from './view-scenes.mjs';
 import { view as activityView } from './view-activity.mjs';
 import { movedTimeText, view as timeView } from './view-time.mjs';
 let personaCatalogue, selectedPersonaKey;
@@ -42,7 +43,16 @@ const badge = (text, tone = '') => `<span class="badge ${tone}">${escape(text)}<
 // objects, plus the optional hooks `mounted(ctx)` (after each render) and `leave(ctx)` (when the view closes).
 // Wiring another module is one import and one entry in this array.
 const BOTH = ['power-pages', 'standalone'];
-const modules = [dashboardModule(), servicesView, flowsView, capabilitiesView, packsView, activityView, timeView];
+const modules = [
+  dashboardModule(),
+  servicesView,
+  flowsView,
+  capabilitiesView,
+  packsView,
+  scenesView,
+  activityView,
+  timeView,
+];
 // Built-in views: a view without `requires` exists on every host; otherwise its first route decides. When the
 // host publishes `status.routes` (its mounted admin routes) the list answers without a request; otherwise built-in
 // routes are probed on standalone hosts only (Power Pages hosts serve every built-in route) and module routes everywhere.
@@ -69,7 +79,7 @@ const views = [...modules.map((module) => ({ ...module, module })), ...builtInVi
 const NAV_GROUPS = [
   ['Workspace', ['home']],
   ['Monitor', ['health', 'activity']],
-  ['Data', ['records', 'packs', 'plugins', 'mappings', 'endpoints']],
+  ['Data', ['records', 'packs', 'plugins', 'scenes', 'mappings', 'endpoints']],
   ['Platform', ['services', 'flows', 'capabilities', 'operations', 'environment', 'platform', 'overrides', 'portal']],
   ['Identity', ['access', 'dataverse', 'scenarios']],
   ['Runtime', ['runtime', 'time', 'connection']],
@@ -93,7 +103,8 @@ const API_ROOT = '/__sim/api';
 const PORTAL_ONLY =
   /^\/__sim\/(?:api\/(?:personas|session|scenarios|presets|portal-[a-z-]+|page-resources|audit|experiments)|events)(?:[/?]|$)/;
 // `status.routes`: the mounted /_sim/api route prefixes ("/dashboard", "/flow-runs", …; full "/_sim/api/…" paths work too).
-const publishedRoutes = () => {
+let publishedRoutes = null;
+const readPublishedRoutes = () => {
   const routes = state?.status?.routes ?? state?.routes ?? statusExtra?.routes;
   return Array.isArray(routes)
     ? routes.map((route) => {
@@ -116,7 +127,7 @@ const declared = (url) => {
     const wanted = new URLSearchParams(url.split('?')[1] ?? '').get('channels');
     return wanted ? wanted.split(',').every((name) => channels.includes(name)) : channels.length > 0;
   }
-  const list = publishedRoutes();
+  const list = publishedRoutes;
   if (list && url.startsWith(`${API_ROOT}/`))
     return list.some((prefix) => url === prefix || url.startsWith(`${prefix}/`));
   return !powerPages() && PORTAL_ONLY.test(url) ? false : undefined;
@@ -254,6 +265,8 @@ const ctx = {
   },
   /** The /_sim/events channels this host streams, or null when it does not publish them. */
   eventChannels: () => eventChannels(),
+  /** An API path relative to /_sim/api, as passed to request(). */
+  hasRoute: (path) => hasRoute(API_ROOT + path),
 };
 // Help can live inside a scrolling table, a wrapped toolbar or a section heading. Fit the open popover to
 // the visible viewport so zoom and narrow screens cannot clip the explanation or its documentation links.
@@ -659,11 +672,15 @@ const rememberRows = (key, size) => {
     /* storage unavailable: the choice lasts this page */
   }
 };
+const defaultRows = (key) => {
+  if (key === 'activity-log') return kit.PAGE_SIZES.at(-1);
+  return key === 'records' ? 20 : kit.PAGE_SIZES[0];
+};
 const browserFor = (key) => {
   if (!browsers.has(key))
     browsers.set(key, {
       page: 1,
-      size: storedRows(key) ?? (key === 'records' ? 20 : 10),
+      size: storedRows(key) ?? defaultRows(key),
       search: '',
     });
   return browsers.get(key);
@@ -809,18 +826,22 @@ function selectEntity(name) {
   settings.page = 1;
   delete settings.sort;
 }
-async function loadRecords() {
-  stopRecordRead();
-  if (state?.data && !state.summaryMode) return;
+function recordEntities() {
   const names = entities();
   if (!names.includes(selectedEntity)) selectEntity(preferredEntity(names));
+  return names;
+}
+async function loadRecords({ loadingShown = false } = {}) {
+  stopRecordRead();
+  if (!state?.summaryMode) return;
+  recordEntities();
   if (!selectedEntity) return;
   const controller = new AbortController();
   recordRead = controller;
   const settings = browserFor('records');
   recordLoading = true;
   recordError = '';
-  render();
+  if (!loadingShown) render();
   let unsorted = false;
   try {
     const result = await request(
@@ -1092,7 +1113,8 @@ function loadView() {
       moduleLoads.set(loading, { loaded: moduleLoads.get(loading)?.loaded === true, error });
     }
     if (left()) return;
-    render();
+    // Health draws its own result, including errors and the starting state, on the first load and every poll.
+    if (view !== 'health' || moduleLoads.get(view)?.error) render();
   }
   if (view === 'home') await loadHomeFacts();
   if (view === 'operations') {
@@ -1100,7 +1122,7 @@ function loadView() {
     if (left()) return;
     if (!powerPages()) render();
   }
-  if (view === 'records') await loadRecords();
+  if (view === 'records') await loadRecords({ loadingShown: !recordResult && !recordError });
   if (['access', 'scenarios'].includes(view)) {
     const catalogue = await loadPersonaReport(request);
     if (left()) return;
@@ -1521,8 +1543,9 @@ async function readSimResponse(response) {
   });
 }
 
-async function request(path, options = {}, { download = false } = {}) {
-  const finish = beginRequest(options);
+async function request(path, options = {}, { download = false, background = false } = {}) {
+  // A periodic status read must not mark the whole workspace busy or interrupt screen readers.
+  const finish = background ? null : beginRequest(options);
   const deadline = AbortSignal.timeout(120_000);
   const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   try {
@@ -1548,7 +1571,7 @@ async function request(path, options = {}, { download = false } = {}) {
       );
     throw error;
   } finally {
-    finish();
+    finish?.();
   }
 }
 
@@ -1752,6 +1775,7 @@ async function refreshOnce() {
     else browserSession = undefined;
     if (!state.docs && !state.status?.docs && statusExtra === undefined)
       statusExtra = await request('/status').catch(() => null);
+    publishedRoutes = readPublishedRoutes();
     await probeViews();
     await showServerTime();
     if (!availableViews().some(({ id }) => id === activeView)) {
@@ -2089,7 +2113,6 @@ function recordsBodyFor(selectedEntity, rows, page, columns, mapping) {
       '<button class="button" data-action="retry-records">Retry records</button>',
     );
   if (!rows.length) {
-    if (recordLoading) return '';
     if (filter.trim()) return empty('No matching records', 'Try another search or clear the current filter.');
     return empty('This table is empty', 'Use Create record to add data to the simulator.');
   }
@@ -2106,8 +2129,7 @@ function recordsAccessNote() {
 }
 
 function records() {
-  const names = entities();
-  if (!names.includes(selectedEntity)) selectEntity(preferredEntity(names));
+  const names = recordEntities();
   const all = recordRows();
   const query = filter.trim().toLowerCase();
   const rows = state.summaryMode ? all : all.filter((item) => !query || valueContains(item, query));
@@ -2117,7 +2139,7 @@ function records() {
         total: recordResult?.total || 0,
         pages: recordResult?.pageCount || 1,
       }
-    : sliceRows('records', rows);
+    : null;
   const mapping = recordMapping();
   const { idColumn } = mapping;
   const identity = mapping.tableType === 'Elastic' ? [idColumn, 'partitionid'] : [idColumn];
@@ -2161,6 +2183,7 @@ function records() {
 /** The record list as the shared table: one sortable column per shown field, the row actions pinned right. */
 function recordsTable(rows, page, columns, mapping) {
   const settings = browserFor('records');
+  const activityAvailable = hasView('activity');
   const spec = {
     caption: `${selectedEntity} records`,
     // The record search sits in the toolbar row; a summary-mode workspace searches and pages on the runtime.
@@ -2171,8 +2194,10 @@ function recordsTable(rows, page, columns, mapping) {
         label: column,
         sortKey: column,
         sortValue: (record) => rowSortKey(record, column),
-        render: (record) =>
-          `<span title="${escape(previewValue(record[column]))}">${escape(previewValue(record[column]))}</span>`,
+        render: (record) => {
+          const value = escape(previewValue(record[column]));
+          return `<span title="${value}">${value}</span>`;
+        },
       })),
       {
         label: 'Actions',
@@ -2180,7 +2205,7 @@ function recordsTable(rows, page, columns, mapping) {
         render: (record) => {
           const id = record[mapping.idColumn] ?? record.id;
           if (!String(id ?? '').trim()) return `<span class="muted">Missing ${escape(mapping.idColumn)}</span>`;
-          const activity = hasView('activity')
+          const activity = activityAvailable
             ? `<a class="button small quiet" href="#activity?${escape(new URLSearchParams({ table: selectedEntity, recordId: String(id) }))}" aria-label="Activity of record ${escape(id)}">Activity →</a>`
             : '';
           return `${rowActions('records', id, mapping.tableType === 'Elastic' ? record.partitionid : undefined)}${activity}`;
@@ -3571,7 +3596,8 @@ function scenarios() {
   return (
     heading(
       'Name a combination of preset, persona and permission enforcement, then switch between them in one step.',
-      addButton('scenarios', 'Add scenario'),
+      addButton('scenarios', 'Add scenario') +
+        (availableViews().some(({ id }) => id === 'scenes') ? '<a class="button" href="#scenes">Run scenes</a>' : ''),
     ) +
     steps('scenarios', [
       {
@@ -5624,8 +5650,6 @@ function placeChrome() {
   for (const help of $('#content').querySelectorAll('[data-panel-help]')) attachSectionHelp(help);
   convertNotes($('#content'));
   placeTableDrawers($('#content'));
-  for (const drawer of $('#content').querySelectorAll('.ui-filter-drawer'))
-    setDrawer(drawer.id, openDrawers.has(drawer.id));
 }
 /** A table's column-filter drawer sits beside the page like the page's own, open as it was. */
 function placeTableDrawers(root) {
@@ -5634,8 +5658,8 @@ function placeTableDrawers(root) {
     const table = frame.querySelector('table');
     if (table) scrollRegions.observe(table);
   }
-  for (const drawer of root.querySelectorAll('.ui-data-table > .ui-filter-drawer')) {
-    $('#content').append(drawer);
+  for (const drawer of root.querySelectorAll('.ui-filter-drawer')) {
+    if (drawer.parentElement.classList.contains('ui-data-table')) $('#content').append(drawer);
     setDrawer(drawer.id, openDrawers.has(drawer.id));
   }
 }
@@ -5856,8 +5880,8 @@ async function readSelectedFile(input, apply) {
   if (event.target.id === 'entity-select') {
     selectEntity(event.target.value);
     recordResult = undefined;
-    render();
-    void loadRecords();
+    if (state.summaryMode) void loadRecords();
+    else render();
   }
 });
 document.addEventListener('input', (event) => {

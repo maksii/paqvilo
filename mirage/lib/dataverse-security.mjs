@@ -944,14 +944,27 @@ const grantRowsOf = (store, roleId) =>
   grantIndexes.has(store)
     ? (grantIndexes.get(store).ofRole.get(key(roleId)) ?? [])
     : rowsOf(store, 'roleprivileges').filter((g) => sameId(refId(g.roleid), roleId));
-const grantSignature = (store, roleId) =>
-  grantRowsOf(store, roleId)
+const grantSignature = (rows) =>
+  rows
     .map(
       (g) =>
         `${key(refId(g.privilegeid))}:${g.privilegedepthmask}${refId(g.recordfilterid) ? ':' + key(refId(g.recordfilterid)) : ''}`,
     )
     .sort()
     .join('|');
+
+// Outside a Solution import (e.g. a generated portal role), resolve a batch in one pass. As in rowOf,
+// keep the first matching row, and discard the lookup before the next edit of the catalogue.
+function matchingPrivileges(store, grants) {
+  const wanted = new Set(grants.map((grant) => key(grant.privilegeid)));
+  const matched = new Map();
+  for (const row of store.tableRows('privilege')) {
+    const id = key(row.privilegeid);
+    if (wanted.delete(id)) matched.set(id, row);
+    if (!wanted.size) break;
+  }
+  return matched;
+}
 
 // An uninstall restores a role or field security profile from its layer stack (dataverse-solution-messages.mjs popLayers
 // through SECURITY_LAYERS: the layer below, or the component, its grants and its user/team associations removed with the last layer).
@@ -962,8 +975,9 @@ const grantSignature = (store, roleId) =>
 export function applyRoleGrants(store, roleid, grants) {
   const index = grantIndexes.get(store);
   const role = grants.length ? lookupRow(store, 'role', roleid) : null;
+  const privileges = index?.privileges ?? (grants.length > 1 ? matchingPrivileges(store, grants) : null);
   const written = grants.map((grant) => {
-    const privilege = index?.privileges.get(key(grant.privilegeid));
+    const privilege = privileges?.get(key(grant.privilegeid));
     return {
       roleprivilegeid: uuidV5(roleid, grant.privilegeid),
       roleid: { ...role },
@@ -990,7 +1004,7 @@ export function applyRoleGrants(store, roleid, grants) {
     for (const row of written) rows.push(row);
     seedRows.delete(rows); // the seed index no longer matches the rewritten rows
   }
-  return grantSignature(store, roleid);
+  return grantSignature(written);
 }
 
 /** Removes a role row, its roleprivileges and its user/team role associations (the last managed layer was uninstalled). */
@@ -1132,7 +1146,7 @@ export const SECURITY_LAYERS = Object.freeze({
   securityrole: grantingSecurity('role', ['name', 'description', 'isinherited'], {
     apply: applyRoleGrants,
     remove: removeRoleGrants,
-    signature: grantSignature,
+    signature: (store, id) => grantSignature(grantRowsOf(store, id)),
   }),
   fieldsecurityprofile: grantingSecurity('fieldsecurityprofile', ['name', 'description'], {
     apply: applyProfilePermissions,

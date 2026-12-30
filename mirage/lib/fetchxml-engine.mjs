@@ -1929,9 +1929,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const links = children(node, 'link-entity').filter((link) => !weighedLinks.has(link));
     return parentRow?.whole && node === root ? links.filter((link) => link !== parentRow.link) : links;
   };
-  function joinTree(rows, node, remaining = Infinity) {
+  function joinTree(rows, node, remaining = Infinity, links = joinedLinks(node)) {
     const nodeAlias = node === root ? null : plan.aliasOf.get(node);
-    const links = joinedLinks(node);
     for (const link of links) {
       const type = link.attrs['link-type'] ?? 'inner';
       if (SEMI_JOIN_TYPES.has(type)) {
@@ -2071,11 +2070,13 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     return { alias: plan.aliasOf.get(link), idColumn };
   }
 
-  function sortedRows(input, specs, includePk) {
+  function sortedRows(input, specs, includePk, cursorSpecs = specs) {
+    const noOrderKeys = [];
     const keyed = input.map((row, index) => ({
       row,
       index,
-      keys: specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)),
+      specs: cursorSpecs,
+      keys: specs.length ? specs.map((spec) => sortKeyOf(readSelectedColumn(row, spec), spec.definition)) : noOrderKeys,
       pk: includePk
         ? makeSortKey(row.base[rootMapping.idColumn], { definition: { dataverseType: 'primarykey' } })
         : null,
@@ -2217,12 +2218,16 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       }));
     const keyed = sortedRows(rows, rootOrder, true);
     const collected = [];
+    const links = joinedLinks(root);
     for (const { row } of keyed) {
-      const remaining = afterJoin.length ? Infinity : limit - collected.length;
-      const joined = applyJoinedFilters(joinTree([row], root, remaining));
-      for (const match of joined) {
-        collected.push(match);
-        if (collected.length >= limit) break;
+      if (!links.length && !afterJoin.length) collected.push(row);
+      else {
+        const remaining = afterJoin.length ? Infinity : limit - collected.length;
+        const joined = applyJoinedFilters(joinTree([row], root, remaining, links));
+        for (const match of joined) {
+          collected.push(match);
+          if (collected.length >= limit) break;
+        }
       }
       if (collected.length >= limit) break;
     }
@@ -2543,21 +2548,20 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
           read: column.read ?? readColumn(aliasNode(column.alias), column.attribute),
           ...storedOrder(column.definition, aliasNode(column.alias), column.attribute),
         });
-    const keyed = sortedRows(rows, sorts, hasPagingKey).map((entry) => ({
-      ...entry,
-      keys: entry.keys.slice(0, specs.length),
-    }));
+    const keyed = sortedRows(rows, sorts, hasPagingKey, specs);
     // Distinct needs every projected value to form equality buckets. Ordinary
     // pages need only their returned values; copying every off-page payload
     // made a 50-row grid allocate an entire large table again.
     deferredProjection = !plan.distinct;
-    let projected = keyed.map((entry) => ({ entity: deferredProjection ? entry.row : project(entry.row), entry }));
     if (plan.distinct) {
+      // Extra sort columns break ties only. They do not participate in bucket equality or the cursor.
+      if (sorts.length !== specs.length) for (const entry of keyed) entry.keys.length = specs.length;
       // One row per equality bucket, at the bucket's first position in this order, with the value of the bucket's first
       // stored row (the equalityKey contract: the emitted value is the first row's original value).
       const buckets = new Map();
       const position = (item) => storageOrder.get(item.entry.row.base) ?? Infinity;
-      projected = projected.filter((item) => {
+      const candidates = keyed.map((entry) => ({ entity: project(entry.row), entry }));
+      const projected = candidates.filter((item) => {
         const signature = JSON.stringify([
           Object.keys(item.entity)
             .sort(/* NOSONAR: preserve default string coercion */)
@@ -2575,9 +2579,12 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
           Object.assign(held, { entity: item.entity, entry: { ...held.entry, row: item.entry.row } });
         return false;
       });
+      entities = projected.map((item) => item.entity);
+      keys = projected.map((item) => item.entry);
+    } else {
+      entities = keyed.map((entry) => entry.row);
+      keys = keyed;
     }
-    entities = projected.map((item) => item.entity);
-    keys = projected.map((item) => ({ ...item.entry, specs }));
     // A distinct cookie cannot identify a row when several projected rows share its root key; the Web API writes it all the
     // same (live open45 *.star.distinctCount).
     cookieSupported =

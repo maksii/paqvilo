@@ -212,10 +212,53 @@ test('status polling reuses unchanged local storage capabilities while public st
   const first = app.state({ summary: true });
   first.recordCapabilities.contact.create = false;
   first.status.recordCapabilities.contact.update = false;
+  assert.equal(first.status.recordCapabilities.contact.create, true);
+  assert.equal(first.recordCapabilities.contact.update, true);
   const next = app.state({ summary: true });
   assert.equal(next.recordCapabilities.contact.create, true);
   assert.equal(next.status.recordCapabilities.contact.update, true);
   assert.equal((await (await call('/_sim/api/status')).json()).recordCapabilities.contact.create, true);
+});
+
+test('editing a state report leaves runtime settings, observations and preset status unchanged', async (t) => {
+  const { app } = await setup(t);
+  app.store.state.simulator.activeExperiment = { id: 'invented' };
+  for (const summary of [true, false]) {
+    const view = app.state({ summary });
+    const original = view.config.observed.evidence;
+    view.config.observed.evidence = 'local edit';
+    view.status.bootstrap.observed.evidence = 'another edit';
+    view.runtime.kind = 'model-driven';
+    view.status.solutionRoots.push('local edit');
+    view.status.bootstrap.solutionRoots.push('another edit');
+    const next = app.state({ summary });
+    assert.equal(next.runtime.kind, 'power-pages');
+    assert.deepEqual(next.status.solutionRoots, []);
+    assert.deepEqual(next.status.bootstrap.solutionRoots, []);
+    assert.equal(next.config.observed.evidence, original);
+    assert.equal(next.status.bootstrap.observed.evidence, original);
+    view.config.activeExperiment.id = 'local edit';
+    assert.equal(view.status.activeConfigurationPreset.id, 'invented');
+    assert.equal(app.store.state.simulator.activeExperiment.id, 'invented');
+  }
+});
+
+test('state reports detach diagnostics containing raw JSON numbers', async (t) => {
+  const { app, call } = await setup(t);
+  app.store.onFinding({
+    code: 'INVENTED_RAW',
+    message: 'Invented amount',
+    details: { amount: JSON.rawJSON('5'), large: JSON.rawJSON('9007199254740993'), fixed: JSON.rawJSON('1.0000') },
+  });
+  const details = (state) => state.diagnostics.find((entry) => entry.code === 'INVENTED_RAW').details;
+  for (const summary of [true, false]) {
+    const copy = details(app.state({ summary }));
+    assert.equal(JSON.stringify(copy.amount), '5');
+    assert.equal(JSON.stringify(copy.large), '9007199254740993');
+    assert.equal(JSON.stringify(copy.fixed), '1.0000');
+    copy.amount = 9;
+  }
+  assert.equal(details(await (await call('/_sim/api/state?summary=1')).json()).amount, 5);
 });
 
 test('status lists saved preset descriptors without cloning or reading their record bodies', async (t) => {
@@ -240,6 +283,153 @@ test('status lists saved preset descriptors without cloning or reading their rec
   descriptor.configurationPreset.settings.enabled = false;
   assert.equal(preset.configurationPreset.settings.enabled, true);
   delete app.store.state.presets.invented;
+});
+
+test('configuration lists match full state without reading saved data bodies', async (t) => {
+  const { app, call } = await setup(t);
+  let listed = false;
+  app.store.state.presets.large = {
+    name: 'Large data',
+    get tables() {
+      if (listed) throw Error('Unexpected saved data read');
+      return {};
+    },
+  };
+  try {
+    const expected = JSON.parse(JSON.stringify(app.state().config));
+    listed = true;
+    for (const kind of ['plugins', 'mappings', 'permissions', 'endpoints', 'presets']) {
+      const response = await call(`/_sim/api/${kind}`);
+      assert.equal(response.status, 200, kind);
+      const items = await response.json();
+      assert.ok(Array.isArray(items), kind);
+      assert.deepEqual(items, expected[kind], kind);
+      if (kind === 'presets') assert.equal(items.find((item) => item.id === 'large').name, 'Large data');
+    }
+  } finally {
+    delete app.store.state.presets.large;
+  }
+});
+
+// @test-kind contract+security: a rejected membership edit checks all assignments and the selected persona before compiling grants.
+test('membership validation checks inactive contacts and unresolved roles without reading table permissions', async (t) => {
+  const { app, call } = await setup(t);
+  const { tables } = app.store.state;
+  tables.contact.push({ contactid: 'inactive', statecode: 1 });
+  let reads = 0;
+  app.portal.records.push(
+    { kind: 'webrole', id: 'reader', name: 'Reader' },
+    {
+      kind: 'tablepermission',
+      id: 'unrelated',
+      get adx_entitylogicalname() {
+        reads++;
+        return 'contact';
+      },
+    },
+  );
+  const patch = (body) => call('/_sim/api/config', 'PATCH', body);
+  const identity = (contactId) => ({ contactId, roleSource: 'memberships', roles: [] });
+  for (const body of [
+    { contactRoles: [{ contactId: 'one', roleId: 'missing' }] },
+    { contactRoles: [{ contactId: 'inactive', roleId: 'reader' }], identity: identity('one') },
+    { identity: identity('inactive') },
+    { identity: identity('missing') },
+  ]) {
+    const response = await patch(body);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, 'PersonaConfigurationInvalid');
+  }
+  assert.equal(reads, 0);
+  assert.equal(app.store.state.simulator.identity.id, 'person');
+  assert.equal(app.store.state.simulator.contactRoles, undefined);
+  tables.contact[0].parentcustomerid = { id: 'parent', logical_name: 'account' };
+  tables.adx_webrole_account = [{ accountid: 'parent', adx_webroleid: 'reader' }];
+  const accepted = await patch({ identity: identity('one'), contactRoles: [] });
+  assert.equal(accepted.status, 200, 'an unapplied account role is a warning only');
+  await accepted.arrayBuffer();
+});
+
+test('a stored role intersection remains authoritative in the summary after its final membership is removed', async (t) => {
+  const { app } = await setup(t);
+  const { simulator, tables } = app.store.state;
+  simulator.contactRoles = [{ contactId: 'one', roleId: 'no-longer-assigned' }];
+  tables.adx_webrole_contact = [];
+  const diagnostics = (summary) =>
+    app.state({ summary }).status.permissionModel.diagnostics.filter((item) => item.code.startsWith('PERSONA_'));
+  assert.deepEqual(diagnostics(true), diagnostics(false));
+  assert.deepEqual(diagnostics(true), []);
+  tables.adx_webrole_contact.push({ contactid: 'one', adx_webroleid: 'unknown-stored-role' });
+  assert.deepEqual(diagnostics(true), diagnostics(false));
+  assert.equal(diagnostics(true)[0].roleId, 'unknown-stored-role');
+});
+
+test('full and summary state report a parent account role without granting it to the contact', async (t) => {
+  const { app, call } = await setup(t);
+  app.portal.records.push(
+    { kind: 'webrole', id: 'reader', name: 'Reader' },
+    { kind: 'webrole', id: 'partner', name: 'Partner' },
+  );
+  const { simulator, tables } = app.store.state;
+  simulator.identity = { contactId: 'one', roleSource: 'memberships' };
+  tables.contact[0].parentcustomerid = { id: 'parent', logical_name: 'account' };
+  tables.adx_webrole_contact = [{ contactid: 'one', adx_webroleid: 'reader' }];
+  tables.adx_webrole_account = [{ accountid: 'parent', adx_webroleid: 'reader' }];
+  tables.powerpagecomponent_mspp_webrole_account = [{ accountid: 'parent', powerpagecomponentid: 'partner' }];
+  for (const query of ['', '?summary=1']) {
+    const response = await call('/_sim/api/state' + query);
+    assert.equal(response.status, 200);
+    const { effectiveIdentity } = (await response.json()).status;
+    assert.deepEqual(effectiveIdentity.roles, ['Reader']);
+    const warning = effectiveIdentity.diagnostics.find((entry) => entry.code === 'PERSONA_ACCOUNT_ROLES_NOT_APPLIED');
+    assert.deepEqual(warning?.roles, ['Partner']);
+  }
+});
+
+test('summary and persona requests skip unrelated mappings and saved preset bodies', async (t) => {
+  const { app, call } = await setup(t);
+  app.store.state.presets.large = {
+    name: 'Only the name',
+    get tables() {
+      throw Error('Read saved records');
+    },
+  };
+  app.store.state.mappings.unrelated = {
+    idColumn: 'unrelatedid',
+    get fields() {
+      throw Error('Read unrelated column metadata');
+    },
+  };
+  try {
+    const report = await call('/_sim/api/personas');
+    assert.equal(report.status, 200);
+    assert.equal((await report.json()).presets.find((item) => item.id === 'large').name, 'Only the name');
+    const state = app.state({ summary: true });
+    assert.equal(state.listed.mappings.count, Object.keys(app.store.state.mappings).length);
+    assert.equal(state.status.permissionModel.personas.length, app.store.state.tables.contact.length);
+  } finally {
+    delete app.store.state.presets.large;
+    delete app.store.state.mappings.unrelated;
+  }
+});
+
+test('reading local pages, records and session identity leaves unrelated scenarios untouched', async (t) => {
+  const { app, call } = await setup(t);
+  let reads = 0;
+  app.store.state.simulator.scenarios = [
+    {
+      get name() {
+        reads++;
+        return 'Unused';
+      },
+    },
+  ];
+  for (const route of ['/', '/_api/contacts?$select=fullname', '/_sim/api/session']) {
+    const response = await call(route);
+    assert.equal(response.status, 200);
+    await response.text();
+    assert.equal(reads, 0, route);
+  }
 });
 
 test('one status poll shares its detached simulator snapshot across configuration projections', async (t) => {

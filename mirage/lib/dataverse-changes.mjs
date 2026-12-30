@@ -7,7 +7,7 @@
 // ponytail: in-memory ring, so a token outlives the process only as an "expired" answer; persist the log if that matters.
 // ponytail: epochs are whole seconds, made distinct per store; a new store in the same clock second as the old log aliases its tokens.
 import { batchRecordEdits, pagedRecordsOf, rowVersionFloor } from './record-tables.mjs';
-import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
+import { untrackedMember, untrackedValues } from './state-tracking.mjs';
 import { DataError } from './data-error.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 
@@ -24,9 +24,10 @@ export function nextRowVersion(store, previous = 0) {
   return store.state.rowVersion;
 }
 
-export function maxRowVersion(state) {
+export function maxRowVersion(state, names) {
   let max = 0;
-  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
+  const tables = names ? names.map((name) => untrackedMember(state.tables, name)) : untrackedValues(state.tables ?? {});
+  for (const rows of tables) {
     const stored = pagedRecordsOf(rows);
     if (stored) {
       max = Math.max(max, stored.maximumVersion());
@@ -42,11 +43,18 @@ export function maxRowVersion(state) {
 
 // A pack bypasses the create pipeline. Stamp only the tables it supplies, leaving other rows (including rows
 // without a stored version, whose ETag follows the content) alone. Count from the highest version already present.
-export function stampSeededVersions(state, tables, { added = (_table, rows) => rows.length, retained } = {}) {
+export function stampSeededVersions(
+  state,
+  tables,
+  { added = (_table, rows) => rows.length, retained, scanSuppliedOnly = false } = {},
+) {
   const store = { state };
   const names = [...tables];
   if (!names.length) return;
-  state.rowVersion = Math.max(Number(state.rowVersion ?? 0), maxRowVersion(state));
+  state.rowVersion = Math.max(
+    Number(state.rowVersion ?? 0),
+    maxRowVersion(state, scanSuppliedOnly ? names : undefined),
+  );
   for (const table of names) {
     const rows = untrackedMember(state.tables, table);
     if (!Array.isArray(rows) || !rows.length) continue;

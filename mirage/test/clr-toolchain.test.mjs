@@ -1,7 +1,9 @@
 // @test-kind contract: the plug-in host toolchain is the .NET Framework on Windows and a .NET 10+ SDK on macOS and Linux
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -48,12 +50,16 @@ test('an ended .NET host loses exactly its own debugger pipes and diagnostics so
     'notes-712.txt',
   ];
   for (const name of [...own, ...others]) fs.writeFileSync(path.join(folder, name), '');
-  removeClrHostLeftovers(null, 712, { TMPDIR: folder });
-  removeClrHostLeftovers('/usr/bin/dotnet', undefined, { TMPDIR: folder });
+  removeClrHostLeftovers(null, 712, { TMPDIR: folder }, 'linux');
+  removeClrHostLeftovers('/usr/bin/dotnet', undefined, { TMPDIR: folder }, 'linux');
   assert.deepEqual(fs.readdirSync(folder).sort(), [...own, ...others].sort(), 'no .NET host, or none started');
-  removeClrHostLeftovers('/usr/bin/dotnet', 712, { TMPDIR: folder });
+  removeClrHostLeftovers('dotnet.exe', 712, { TMPDIR: folder }, 'win32');
+  assert.deepEqual(fs.readdirSync(folder).sort(), [...own, ...others].sort(), 'Windows uses no Unix socket files');
+  removeClrHostLeftovers('/usr/bin/dotnet', 712, { TMPDIR: folder }, 'linux');
   assert.deepEqual(fs.readdirSync(folder).sort(), [...others].sort());
-  assert.doesNotThrow(() => removeClrHostLeftovers('/usr/bin/dotnet', 712, { TMPDIR: path.join(folder, 'absent') }));
+  assert.doesNotThrow(() =>
+    removeClrHostLeftovers('/usr/bin/dotnet', 712, { TMPDIR: path.join(folder, 'absent') }, 'linux'),
+  );
 });
 
 test('Windows compiles with the .NET Framework 4 compiler and runs the host executable itself', () => {
@@ -74,6 +80,40 @@ test('Windows compiles with the .NET Framework 4 compiler and runs the host exec
     'the .NET Framework host pins UTC itself and gets no proxy',
   );
 });
+
+// @test-kind contract+security: a Windows worker must verify the short path and keep the cache location out of errors
+test(
+  'the Windows .NET host accepts only a verified short path for a semicolon directory',
+  {
+    skip: process.platform !== 'win32' && 'Windows short paths',
+  },
+  (t) => {
+    const directory = 'C:\\Private\\Test;Plan';
+    const short = 'C:\\PRIVATE\\TESTPL~1';
+    const command = () => clrHostCommand('dotnet.exe', path.join(directory, 'host.exe'), []);
+    // Windows workers get an ordinary case-sensitive environment object.
+    t.mock.property(process, 'env', { SYSTEMROOT: 'C:\\Windows' });
+    const spawn = t.mock.method(childProcess, 'spawnSync', () => ({ status: 0, stdout: short }));
+    syncBuiltinESMExports();
+    t.after(() => {
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+    });
+    const resolve = t.mock.method(fs.realpathSync, 'native', () => directory);
+    assert.deepEqual(command(), ['dotnet.exe', [path.join(short, 'host.exe')]]);
+    assert.ok(path.isAbsolute(spawn.mock.calls[0].arguments[0]));
+    resolve.mock.mockImplementation(() => 'C:\\Private\\Another');
+    assert.throws(command, /cache path without a semicolon/);
+    resolve.mock.mockImplementation(() => {
+      throw Object.assign(new Error(short), { code: 'EACCES' });
+    });
+    assert.throws(command, (error) => {
+      assert.match(error.message, /cache path without a semicolon/);
+      assert.ok(!error.message.includes(short));
+      return true;
+    });
+  },
+);
 
 /** A dotnet root with an executable dotnet and SDK folders holding the C# compiler, as the installers lay it out. */
 function dotnetRoot(t, versions) {
@@ -153,8 +193,13 @@ test('a .NET SDK is also found on Windows, beside the .NET Framework host toolch
   // An installation without dotnet.exe is not a toolchain; the installer's folder is searched by default.
   const env = { ProgramFiles: path.join(root, 'Program Files'), PATH: '' };
   assert.equal(dotnetToolchain({ platform: 'win32', env }), null);
+  const select = (value) => clrToolchain({ platform: 'win32', env: { ...env, PAQVILO_CLR_RUNTIME: value } });
+  assert.equal(select('dotnet'), null, 'a missing SDK does not fall back to .NET Framework');
+  assert.throws(() => select('invalid'), /PAQVILO_CLR_RUNTIME/);
   fs.writeFileSync(path.join(installed, 'dotnet.exe'), '', { mode: 0o755 });
   const found = dotnetToolchain({ platform: 'win32', env });
+  assert.deepEqual(select('dotnet'), found);
+  assert.equal(select('netfx').launcher, null);
   assert.equal(found.kind, 'dotnet');
   assert.equal(found.dotnet, path.join(installed, 'dotnet.exe'));
   assert.equal(found.sdkVersion, '11.0.100', 'the newest SDK of a supported major version');
@@ -168,4 +213,30 @@ test('a .NET SDK is also found on Windows, beside the .NET Framework host toolch
     'netfx',
     'the Windows plug-in host keeps the .NET Framework',
   );
+});
+
+// @test-kind contract: Windows companion services find user installations after DOTNET_ROOT, PATH and Program Files.
+test('Windows finds a user SDK outside PATH and preserves the priority of explicit and machine installs', (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paq-clr-user-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const install = (...folders) => {
+    const directory = path.join(root, ...folders);
+    const roslyn = path.join(directory, 'sdk', `${DOTNET_MIN_MAJOR}.0.100`, 'Roslyn', 'bincore');
+    fs.mkdirSync(roslyn, { recursive: true });
+    fs.writeFileSync(path.join(roslyn, 'csc.dll'), '');
+    fs.writeFileSync(path.join(directory, 'dotnet.exe'), '', { mode: 0o755 });
+    return directory;
+  };
+  const find = (env) => dotnetToolchain({ platform: 'win32', env: { ProgramFiles: root, ...env } })?.root;
+  const profile = install('.dotnet');
+  assert.equal(find({ USERPROFILE: root }), profile);
+  const local = install('Microsoft', 'dotnet');
+  assert.equal(find({ LOCALAPPDATA: root }), local);
+  const env = { USERPROFILE: root, LOCALAPPDATA: root };
+  const machine = install('dotnet');
+  assert.equal(find(env), machine);
+  const PATH = install('on-path');
+  assert.equal(find({ ...env, PATH }), PATH);
+  const explicit = install('explicit');
+  assert.equal(find({ ...env, PATH, DOTNET_ROOT: explicit }), explicit);
 });

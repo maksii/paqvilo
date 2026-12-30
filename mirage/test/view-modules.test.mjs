@@ -743,6 +743,7 @@ const activityContext = ({ responses = activityResponses(), state = activitySamp
     return pagers.get(key);
   };
   ctx.eventChannels = () => state?.status?.eventChannels ?? null;
+  ctx.hasRoute = (path) => state?.status?.routes?.includes(path) ?? ctx.capabilities().powerPages !== false;
   ctx.request = async (path) => {
     ctx.requested.push(path);
     const answer = responses[path] ?? responses[path.split('?')[0]];

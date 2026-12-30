@@ -93,8 +93,30 @@ test('admin paginates large tables, lazily inspects details and never requests t
     await page.locator('table[data-table="mappings"] tbody tr').first().innerText(),
     'entity10\tentities10\tentity10id\tEditDelete',
   );
+  const filterUpdates = await page.evaluateHandle(() => {
+    let writes = 0;
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) if (change.target.dataset.filterToggle === 'mappings-filters') writes++;
+    });
+    observer.observe(document.getElementById('content'), {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-expanded'],
+    });
+    return () => {
+      observer.disconnect();
+      return writes;
+    };
+  });
   await page.getByRole('searchbox', { name: 'Search mappings', exact: true }).fill('entity84');
+  assert.ok(await filterUpdates.evaluate((count) => count() <= 1), 'one drawer update at most per search');
   assert.equal(await page.locator('table[data-table="mappings"] tbody tr').count(), 1);
+  assert.match(await page.locator('table[data-table="mappings"] tbody').innerText(), /entity84/);
+  await page.locator('[data-filter-toggle="mappings-filters"]').click();
+  await page.locator('#mappings-filters input[name="logicalName"]').fill('entity3');
+  await page.locator('#mappings-filters button[type=submit]').click();
+  assert.equal(await page.locator('table[data-table="mappings"] tbody tr').count(), 0);
+  await page.locator('[data-table-unfilter="mappings"]').click();
   assert.match(await page.locator('table[data-table="mappings"] tbody').innerText(), /entity84/);
   workspace.status.richTextConfigurations = [
     {

@@ -297,6 +297,38 @@ test('solution-only API runtime exposes administration and organization API with
   assert.equal((await body(await org('GET', `/x_items(${row.x_itemid})`))).x_name, 'API only');
 });
 
+// @test-kind contract: returned simulator configuration is independent of the running host.
+test('standalone state reports detach nested simulator settings', async (t) => {
+  const { sim } = await fixture(t, {
+    runtime: { kind: 'dataverse-api' },
+    project: { simulation: { level: 'dry-run' } },
+    dataverse: { tls: false, tds: { enabled: false } },
+  });
+  sim.store.state.simulator.scenarios = [{ id: 'invented' }];
+  for (const summary of [true, false]) {
+    const view = sim.state({ summary });
+    view.config.scenarios[0].id = 'local edit';
+    view.config.runtime.kind = 'model-driven';
+    view.config.simulation.level = 'deep';
+    const roots = [...view.status.solutionRoots];
+    view.status.solutionRoots.push('local edit');
+    const memory = view.status.bootstrap.timings.memory;
+    const rss = memory.rss;
+    memory.rss = -1;
+    assert.equal(sim.status().bootstrap.timings.memory.rss, rss);
+    const href = view.status.docs.setup.href;
+    view.status.docs.setup.href = 'local edit';
+    assert.equal(sim.status().docs.setup.href, href);
+    view.status.project.simulation.level = 'deep';
+    assert.equal(sim.status().project.simulation.level, 'dry-run');
+    const next = sim.state({ summary });
+    assert.deepEqual(next.status.solutionRoots, roots);
+    assert.equal(next.config.scenarios[0].id, 'invented');
+    assert.equal(next.config.runtime.kind, 'dataverse-api');
+    assert.equal(next.config.simulation.level, 'dry-run');
+  }
+});
+
 test('JSON groups with a later external predecessor roll back creates, updates, versions and tracking', async (t) => {
   const { sim } = await fixture(t, {
     runtime: { kind: 'dataverse-api' },

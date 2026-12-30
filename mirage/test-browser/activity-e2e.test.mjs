@@ -168,6 +168,18 @@ test('old #trace, #audit, #logs and #evidence links land on the matching Activit
   assert.deepEqual(errors, []);
 });
 
+test('the Log stream defaults to fifty rows and keeps a smaller page after reload', async (t) => {
+  const { page, errors } = await pageOf(t);
+  await page.goto(`${run.sim.url}/_sim/#activity?tab=log`);
+  const size = page.locator('select[data-table-size="activity-log"]');
+  assert.equal(await size.inputValue(), '50');
+  await size.selectOption('10');
+  assert.equal(await size.inputValue(), '10');
+  await page.reload();
+  assert.equal(await size.inputValue(), '10');
+  assert.deepEqual(errors, []);
+});
+
 test('T7: the startup lines are two clicks away, the Log stream tab then Startup, which toggles off (T7)', async (t) => {
   const { sim } = run;
   const { page, errors } = await pageOf(t);

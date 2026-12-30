@@ -157,8 +157,10 @@ import {
   openViewJoins,
   DIRECT_PARENT_OF_READ,
   isParentOfRead,
+  LOOKUP_READ_ANCESTOR,
   PARENT_OF_READ,
   parentRight,
+  contactLookupPaths,
   opensEveryRow,
   permissionPathTables,
   repeatedPermissionJoins,
@@ -2318,25 +2320,32 @@ function permissionChainTop(store, rule) {
   return current ? { scope: current.scope ?? 'global', levels: chain.length, chain: [...chain, current] } : {};
 }
 
+const observedContactPath = (store) =>
+  store.observed?.enhancedReadGrants?.some((entry) => entry.state === 'missing') && store.enhancedAuthorization()
+    ? contactLookupPaths(store.portalPermissions ?? store.state.permissions)
+    : undefined;
+
 const isGlobal = (rule) => (rule.scope ?? 'global') === 'global';
 function permissionParentAllows(store, rule, { row, identity, memo, nextChain, operation }) {
   const relationship = rule.relationship;
   if (!relationship?.entity || !relationship.from || !relationship.to)
     throw new DataError('Parent permission requires relationship entity/from/to');
   const mapping = store.resolveMapping(relationship.entity);
-  return memo
-    .related(row, relationship, mapping.logicalName, rule.entity)
-    .some((parent) =>
-      store.allowed(
-        mapping.logicalName,
-        parentRight(operation, rule, { direct: nextChain.size === 1, signedIn: !isAnonymous(identity) }),
-        parent,
-        identity,
-        nextChain,
-        rule.parentPermissionId ?? rule.parentId,
-        memo,
-      ),
-    );
+  return memo.related(row, relationship, mapping.logicalName, rule.entity).some((parent) =>
+    store.allowed(
+      mapping.logicalName,
+      parentRight(operation, rule, {
+        direct: nextChain.size === 1,
+        signedIn: !isAnonymous(identity),
+        contactPath: memo.contactPath,
+      }),
+      parent,
+      identity,
+      nextChain,
+      rule.parentPermissionId ?? rule.parentId,
+      memo,
+    ),
+  );
 }
 
 function runMutationObservers(store, event, details) {
@@ -3007,13 +3016,8 @@ export class DataStore {
       .finally(() => external?.close());
   }
   snapshot(projection, options) {
-    if (projection === undefined) {
-      const snapshot = cloneStateData(this.state, options);
-      this.snapshotRevisions ??= new WeakMap();
-      this.snapshotRevisions.set(snapshot, this.revision);
-      return snapshot;
-    }
-    const snapshot = cloneStateData(this.projectionOf(projection), options);
+    const source = projection === undefined ? this.state : this.projectionOf(projection);
+    const snapshot = cloneStateData(source, options);
     this.snapshotRevisions ??= new WeakMap();
     this.snapshotRevisions.set(snapshot, this.revision);
     return snapshot;
@@ -3037,6 +3041,9 @@ export class DataStore {
   snapshotDigest() {
     return stateDigest(this.state);
   }
+  tableCounts() {
+    return Object.fromEntries(untrackedEntries(this.state.tables ?? {}).map(([name, rows]) => [name, rows.length]));
+  }
   summary() {
     const selected = this.snapshot({
       sections: ['version', 'settings', 'simulator', 'mappings', 'permissions', 'plugins'],
@@ -3055,9 +3062,7 @@ export class DataStore {
         },
       ]),
     );
-    selected.tableCounts = Object.fromEntries(
-      Object.entries(this.state.tables ?? {}).map(([name, rows]) => [name, rows.length]),
-    );
+    selected.tableCounts = this.tableCounts();
     return selected;
   }
   async save({ checkpoint = false, ...unknown } = {}) {
@@ -3790,6 +3795,7 @@ export class DataStore {
   /** The grants of `reads` ([table, operation]) and of every parent permission they lead to, each with its next step. */
   *portalPermissionSteps(identity, reads) {
     const seen = new Set();
+    const contactPath = observedContactPath(this);
     const pending = [...reads];
     while (pending.length) {
       const [logical, operation, permissionId, above = false] = pending.pop();
@@ -3801,7 +3807,7 @@ export class DataStore {
       );
       if (grants.some(opensEveryRow)) continue;
       for (const grant of grants) {
-        const right = parentRight(operation, grant, { direct: !above, signedIn: !isAnonymous(identity) });
+        const right = parentRight(operation, grant, { direct: !above, signedIn: !isAnonymous(identity), contactPath });
         const parent = this.portalParentPermissionSource(grant, identity, right);
         if (parent) pending.push([...parent, true]);
         yield { grant, parent, direct: !above };
@@ -4189,7 +4195,8 @@ export class DataStore {
    * runs (the job runners; a trusted handler is fenced to its invocation the same way): its rollback backup then copies
    * only the tables and mappings the transaction reaches (state-tracking.mjs) instead of the whole state. A reference to
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
-   * must not ask for it. Without it a plain transaction copies the whole state first, as it always did.
+   * must not ask for it. Use a plain transaction when different tables or mappings share mutable nested objects
+   * in memory. A plain transaction copies the whole state first.
    * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
    * keep the replaced rows. Inside another transaction it is the outer one's commit.
    * `derivedTables` (a Set, with `incremental`) names tables whose rows every start derives from the sources again: a
@@ -6093,7 +6100,8 @@ export class DataStore {
     const enhanced = isParentOfRead(operation) && this.enhancedAuthorization();
     // The chains that are not recorded without Read also need it in the mapped security role. In the recorded ones the role is
     // not asked: a generated role without Read on the parent table answered as one with it (2026-12-26, two runs).
-    if (enhanced && operation === PARENT_OF_READ) return this.rules(entity, 'read', identity);
+    const readThrough = enhanced && operation === LOOKUP_READ_ANCESTOR;
+    if (readThrough || (enhanced && operation === PARENT_OF_READ)) operation = 'read';
     // "Disable anonymous access", a tenant governance
     // control that the export can't show: observed.anonymousDataAccess "blocked" keeps
     // anonymous visitors from reading Dataverse data even when a table permission grants
@@ -6129,7 +6137,7 @@ export class DataStore {
     );
     // Enhanced authorization: a grant also needs the Dataverse privilege of its mapped security role (portal-authorization.mjs).
     const usable = this.portalAuthorization
-      ? this.portalAuthorization.filterRules(granted, entity, operation, identity)
+      ? this.portalAuthorization.filterRules(granted, entity, operation, identity, readThrough)
       : granted;
     // First which permissions decide, then what they give a visitor without a contact: one that gives nothing still closes
     // the rights that it shares with a permission directly below an inactive one.
@@ -6201,6 +6209,7 @@ export class DataStore {
     return {
       lookup,
       results,
+      contactPath: observedContactPath(this),
       customFilter: (rule, mapping) => {
         if (!customFilters.has(rule)) {
           const filter = customTablePermissionFilter(rule.permissionFetchXml, mapping.logicalName);
@@ -6400,10 +6409,18 @@ export class DataStore {
     });
   }
   /** `memo`: the permission memo of the query these rows belong to (queryContext), which may read many small subsets. */
-  rows(entity, identity = {}, subset, memo = this.permissionMemo({ portalRead: true })) {
+  rows(entity, identity = {}, subset, memo = this.permissionMemo({ portalRead: true }), { borrow = false } = {}) {
     const m = this.resolveMapping(entity);
     const rows = subset ?? this.tableRows(m.logicalName);
-    const kept = this.permittedRows(m, rows, identity, memo);
+    // A read-only admin list can slice a dense paged table without loading every row. Sparse tables must skip holes.
+    const dense =
+      borrow &&
+      identity.admin &&
+      this.rows === DataStore.prototype.rows &&
+      this.allowed === DataStore.prototype.allowed &&
+      this.permittedRows === DataStore.prototype.permittedRows &&
+      pagedRecordsOf(rows)?.present === rows.length;
+    const kept = dense ? rows : this.permittedRows(m, rows, identity, memo);
     this.traceFiltered(m.logicalName, identity, rows, kept.length, memo);
     return kept;
   }
@@ -7644,6 +7661,7 @@ export class DataStore {
         identity,
         mappings: this.state.mappings,
         rules: this.rules.bind(this),
+        contactPath: observedContactPath(this),
         bypass: this.state.settings.permissionMode === 'permissive',
         grantOrder: this.observed?.odataPermissionGrantOrder,
         sameTableParentAnchor: this.observed?.odataSameTableParentAnchor,
@@ -11887,6 +11905,7 @@ export class DataStore {
         identity,
         mappings: this.state.mappings,
         rules: this.rules.bind(this),
+        contactPath: observedContactPath(this),
       },
     );
   }
@@ -11899,6 +11918,7 @@ export class DataStore {
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
+      contactPath: observedContactPath(this),
       bypass: this.state.settings.permissionMode === 'permissive',
       grantOrder: this.observed?.tablePermissionGrantOrder,
       defaultGlobalDistinct: options.liquidTag !== true,
@@ -12027,6 +12047,7 @@ export class DataStore {
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
+      contactPath: observedContactPath(this),
       // The criterion of a button is asked without the visitor's permission (recorded 2026-12-24, two runs). Its caller
       // may tell the visitor only whether the button is offered.
       bypass: this.state.settings.permissionMode === 'permissive' || options.uncheckedRows === true,

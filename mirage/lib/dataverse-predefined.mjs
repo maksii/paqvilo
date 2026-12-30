@@ -2,7 +2,7 @@
 // `userQuery=<id>` (saved Advanced Find queries). The query hook answers with the stored FetchXML,
 // which the records layer runs.
 import { DataError } from './data-error.mjs';
-import { ELASTIC_PAGE_SIZE, elasticContinuationSize, isElastic } from './dataverse-elastic.mjs';
+import { ELASTIC_PAGE_SIZE, isElastic, numberedPageSize } from './dataverse-elastic.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
@@ -168,10 +168,11 @@ function viewPageAttributes(c, mapping, fetchXml) {
   const elastic = isElastic(mapping);
   if (top && !elastic) return [];
   const plain = top || !/<fetch\b[^>]*?\s(?:top|count|page|paging-cookie)\s*=/i.test(fetchXml);
-  const size =
-    elasticContinuationSize(c.url, mapping) ?? c.prefer?.maxPageSize ?? (elastic && plain ? ELASTIC_PAGE_SIZE : 0);
-  if (size <= 0) return [];
+  // A row cookie resumes even without another Prefer header. A numbered page needs its original size.
   const cookie = VIEW_COOKIE.exec(c.url.searchParams.get('$skiptoken') ?? '');
+  const cap = elastic ? ELASTIC_PAGE_SIZE : 5000;
+  const size = numberedPageSize(c.url, cap) ?? c.prefer?.maxPageSize ?? (cookie || (elastic && plain) ? cap : 0);
+  if (size <= 0) return [];
   if (!cookie) return [`count="${size}"`];
   let inner = cookie[2];
   try {

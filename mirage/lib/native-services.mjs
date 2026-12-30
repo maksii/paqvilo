@@ -13,7 +13,8 @@ import { csvCell } from './csv.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
-import { parseDateValue, choiceFieldOptions, fieldKind, formattedValue } from './dataverse-values.mjs';
+import { parseDateValue, choiceFieldOptions, fieldKind, formatNumber, formattedValue } from './dataverse-values.mjs';
+import { isTimeZoneName, zoneFormatter } from './portal-query-time-zone.mjs';
 import { baseCurrency } from './record-currency.mjs';
 import { normalizePortalPath, portalField } from './importer.mjs';
 import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
@@ -1993,34 +1994,17 @@ export function requestTimeZone(req, offset, now = new Date()) {
   } catch {
     // A cookie that is not valid percent-encoding names no zone.
   }
-  if (zone && validTimeZone(zone)) return zone;
+  if (zone && (zone.includes('/') || zone === 'UTC') && isTimeZoneName(zone)) return zone;
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return offset !== undefined && offset !== null && offset !== '' && Number(offset) === now.getTimezoneOffset()
     ? local
     : null;
 }
-const validTimeZone = (zone) => {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: zone });
-    return zone.includes('/') || zone === 'UTC';
-  } catch {
-    return false;
-  }
-};
 /** A Date whose UTC fields are the wall-clock time in the user's zone (or fixed offset). */
 export function userLocalDate(date, { timeZone, timezoneOffset = 0 } = {}) {
   if (!timeZone) return new Date(date.getTime() - Number(timezoneOffset || 0) * 60000);
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    })
+    zoneFormatter(timeZone)
       .formatToParts(date)
       .map((part) => [part.type, part.value]),
   );
@@ -2214,10 +2198,7 @@ function formatDecimalEntry(entry, inner, field) {
   const number = inner == null || inner === '' ? null : Number(inner);
   entry.Value = number;
   const precision = Number(field?.precision ?? 2);
-  entry.FormattedValue = entry.DisplayValue =
-    number == null
-      ? ''
-      : number.toLocaleString('en-US', { minimumFractionDigits: precision, maximumFractionDigits: precision });
+  entry.FormattedValue = entry.DisplayValue = number == null ? '' : formatNumber(number, precision);
 }
 
 function formatIntegerEntry(entry, inner) {
@@ -2289,25 +2270,17 @@ function gridAttributes(row, model, layout, context, fetch, id) {
   const fields = entityFields(context.metadata, model.entity);
   const attributes = [];
   const seen = new Set();
+  const record = { row, model, context, fetch, id };
   // The service returns only the attributes a record has a value for.
   for (const column of layout.Columns) {
-    if (column.Type === 0)
-      pushGridAttribute(attributes, seen, {
-        name: column.LogicalName,
-        value: row[column.LogicalName],
-        row,
-        model,
-        context,
-        fetch,
-        id,
-      });
+    if (column.Type === 0) pushGridAttribute(attributes, seen, record, column.LogicalName, row[column.LogicalName]);
   }
   for (const [key, value] of Object.entries(row)) {
     if (key.includes('@') || key.startsWith('__') || /^_.*_value$/.test(key)) continue;
     if (!key.includes('.') && !fields[key] && key !== model.idColumn && !/^(statecode|statuscode)$/.test(key)) continue;
-    pushGridAttribute(attributes, seen, { name: key, value, row, model, context, fetch, id });
+    pushGridAttribute(attributes, seen, record, key, value);
   }
-  pushGridAttribute(attributes, seen, { name: model.idColumn, value: id, row, model, context, fetch, id });
+  pushGridAttribute(attributes, seen, record, model.idColumn, id);
   // The columns of the listed table come first, its id and state included, then those of joined tables (recorded
   // 2026-12-23, two runs).
   const joined = ({ Name: name }) => name.includes('.');
@@ -2331,10 +2304,19 @@ function gridChoiceField(field, context) {
   return local;
 }
 
-function pushGridAttribute(attributes, seen, { name, value, row, model, context, fetch, id }) {
+function gridColumn({ context, model, fetch }, name) {
+  const cached = context.gridColumns?.get(name);
+  if (cached) return cached;
+  const column = columnMetadata(context.metadata, model.entity, fetch, name);
+  context.gridColumns?.set(name, column);
+  return column;
+}
+
+function pushGridAttribute(attributes, seen, record, name, value) {
   if (seen.has(name) || value == null || value === '') return;
   seen.add(name);
-  const { table, field } = columnMetadata(context.metadata, model.entity, fetch, name);
+  const { model, context } = record;
+  const { table, field } = gridColumn(record, name);
   attributes.push(
     attributeEntry(name, value, {
       field: gridChoiceField(field, context),
@@ -2343,10 +2325,7 @@ function pushGridAttribute(attributes, seen, { name, value, row, model, context,
       primaryName: model.primaryName,
       timezoneOffset: context.timezoneOffset,
       timeZone: context.timeZone,
-      currency: () =>
-        isBaseAmount(context, model.entity, fetch, name)
-          ? baseCurrency(context.store)
-          : recordCurrency(context, model.entity, row, id),
+      currency: () => gridCurrency(record, name),
       columnFacts: context.columnFacts,
     }),
   );
@@ -2368,10 +2347,20 @@ const UNASSESSED = {
   StatusCode: 0,
 };
 const hasItemActions = (model) => gridItemActions(model.settings).some((action) => ACTION_TYPES[action?.Type]);
+// Resolve each currency only when a visible money value needs it, for this synchronous row conversion only.
+function gridCurrency(record, name) {
+  const { context, model, row, id } = record;
+  if (isBaseAmount(record, name)) {
+    record.baseCurrency ??= baseCurrency(context.store);
+    return record.baseCurrency;
+  }
+  if (record.currency === undefined) record.currency = recordCurrency(context, model.entity, row, id);
+  return record.currency;
+}
 /** Whether a column is the `_base` companion of a money column: its amount is in the base currency (same recording). */
-function isBaseAmount(context, entity, fetch, name) {
+function isBaseAmount(record, name) {
   if (!name.endsWith('_base')) return false;
-  return fieldKind(columnMetadata(context.metadata, entity, fetch, name.slice(0, -'_base'.length)).field) === 'money';
+  return fieldKind(gridColumn(record, name.slice(0, -'_base'.length)).field) === 'money';
 }
 /** The transactioncurrency row of a record (read as the platform's formatter, not the persona). */
 function recordCurrency(context, entity, row, id) {
@@ -2560,7 +2549,8 @@ export async function gridData(model, request, context) {
   const { identity, readProvider } = context;
   model = query.model;
   const result = { more_records: query.moreRecords };
-  const rowContext = { ...context, choiceFields: new Map() };
+  // All rows on this page share the view and its aliases. Never carry these lookups into another request.
+  const rowContext = { ...context, choiceFields: new Map(), gridColumns: new Map() };
   const records = rows.map((row) => gridRecord(row, model, layout, rowContext));
   // A download writes record values only; item actions are not evaluated per record.
   const itemActions = request.download

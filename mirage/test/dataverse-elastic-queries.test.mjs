@@ -201,6 +201,7 @@ test('elastic offset pages keep the original size across next links for several 
     '$orderby=name&$select=name,partitionid&$top=5',
     '$apply=groupby((name))',
     '$apply=groupby((name))&$top=5',
+    'sql=' + encodeURIComponent('SELECT name FROM flowrun ORDER BY name'),
     `savedQuery=${view}`,
     `savedQuery=${view}&$top=5`,
   ]) {
@@ -228,6 +229,40 @@ test('elastic offset pages keep the original size across next links for several 
   }
 });
 
+test('SQL page links survive annotation filtering and keep TOP as the page size', async (t) => {
+  const { request, json } = await fixture(
+    t,
+    { flowrun },
+    {
+      flowrun: ['a', 'b', 'c'].map((name) => ({ flowrunid: randomUUID(), name })),
+    },
+  );
+  const headers = {
+    Prefer: 'odata.maxpagesize=3,odata.include-annotations="OData.Community.Display.V1.FormattedValue"',
+  };
+  const first = await json(
+    await request(
+      'GET',
+      '/flowruns?sql=' + encodeURIComponent('SELECT TOP 2 name FROM flowrun ORDER BY name'),
+      null,
+      headers,
+    ),
+    200,
+  );
+  assert.deepEqual(
+    first.value.map((row) => row.name),
+    ['a', 'b'],
+  );
+  assert.equal(first['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'], undefined);
+  assert.ok(first['@odata.nextLink']);
+  const tail = await json(await request('GET', '/flowruns' + new URL(first['@odata.nextLink']).search), 200);
+  assert.deepEqual(
+    tail.value.map((row) => row.name),
+    ['c'],
+  );
+  assert.equal(tail['@odata.nextLink'], undefined);
+});
+
 test('elastic saved and personal views link beyond the default page even without a preference', async (t) => {
   const view = randomUUID();
   const definition = {
@@ -243,6 +278,16 @@ test('elastic saved and personal views link beyond the default page even without
       userquery: [{ userqueryid: view, ...definition }],
     },
   );
+  const formatted = { Prefer: 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' };
+  const moreOnly = { Prefer: 'odata.include-annotations="Microsoft.Dynamics.CRM.morerecords"' };
+  const cookie = '@Microsoft.Dynamics.CRM.fetchxmlpagingcookie';
+  const more = '@Microsoft.Dynamics.CRM.morerecords';
+  const direct = await json(
+    await request('GET', '/flowruns?fetchXml=' + encodeURIComponent(definition.fetchxml), null, formatted),
+    200,
+  );
+  assert.equal(direct[cookie], undefined);
+  assert.equal(direct[more], undefined);
   for (const kind of ['savedQuery', 'userQuery']) {
     const limited = await json(
       await request('GET', `/flowruns?${kind}=${view}&$top=7`, null, { Prefer: 'odata.maxpagesize=900' }),
@@ -250,12 +295,22 @@ test('elastic saved and personal views link beyond the default page even without
     );
     assert.equal(limited.value.length, 7);
     assert.equal(limited['@odata.nextLink'], undefined);
-    for (const headers of [{}, { Prefer: 'odata.maxpagesize=900' }]) {
-      const first = await json(await request('GET', `/flowruns?${kind}=${view}`, null, headers), 200);
+    // Filtering public FetchXML annotations must not remove the view's internal continuation.
+    for (const { suffix = '', headers, later = {}, expectMore } of [
+      { headers: {} },
+      { headers: { Prefer: 'odata.maxpagesize=900' } },
+      { headers: formatted, suffix: '&$top=501', later: formatted },
+      { headers: moreOnly, later: moreOnly, expectMore: true },
+    ]) {
+      const first = await json(await request('GET', `/flowruns?${kind}=${view}${suffix}`, null, headers), 200);
       assert.equal(first.value.length, 500);
+      assert.equal(first[cookie], undefined);
+      assert.equal(first[more], expectMore);
+      assert.ok(first['@odata.nextLink'], kind);
       const next = new URL(first['@odata.nextLink']);
-      const tail = await json(await request('GET', '/flowruns' + next.search), 200);
+      const tail = await json(await request('GET', '/flowruns' + next.search, null, later), 200);
       assert.equal(tail.value.length, 1);
+      assert.equal(tail['@odata.nextLink'], undefined);
       assert.equal(new Set([...first.value, ...tail.value].map((row) => row.name)).size, 501);
     }
   }

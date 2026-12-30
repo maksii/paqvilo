@@ -4,7 +4,6 @@ import { fieldValue } from './fetchxml-engine.mjs';
 function buildRowIndex(rows, column) {
   const index = new Map();
   index.fallback = [];
-  index.positions = new Map(rows.map((row, position) => [row, position]));
   for (const row of rows) {
     const raw = scalar(fieldValue(row, column));
     const key = guidKey(raw);
@@ -16,6 +15,11 @@ function buildRowIndex(rows, column) {
     }
     if (!index.has(key)) index.set(key, []);
     index.get(key).push(row);
+  }
+  // GUID buckets already follow storage order. Only a mixed column needs a second index to merge the fallback.
+  if (index.fallback.length) {
+    index.positions = new Map();
+    for (let i = 0; i < rows.length; i++) index.positions.set(rows[i], i);
   }
   return index;
 }

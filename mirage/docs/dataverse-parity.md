@@ -1454,6 +1454,12 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
 
 #### OData permission queries
 
+Use `observed.odataPermissionQueryPipeline: native-classic` to reproduce a captured nested OData failure. For example,
+on both standard and enhanced sites a Contact scope followed by three lookup steps can return HTTP 501 (portal code `9004010D`).
+Web API FetchXML and Liquid can still return the permitted rows on the same chain.
+Leave the default `modeled` for ordinary reads of the permitted rows. This choice does not determine which privileges
+an enhanced security role holds. A missing Read can refuse a request before the OData query runs.
+
 Supported scalar portal OData reads can pass through a local query-to-FetchXML adapter for observation. The
 `odataPermissionQueryPipeline: "native-classic"` profile constructs the bounded captured compact FetchExpression
 contract from the authored scalar OData AST and source permissions. It preserves the observed authored boolean writer
@@ -1533,6 +1539,40 @@ Dataverse holds until that rewrite; a rewrite that replaces such a change record
 once. When mapping a visitor fails (`PORTAL_AUTHORIZATION_SYNC_FAILED`), that visitor is denied everything until a
 mapping succeeds. Any other `enhancedauthorization` value runs the standard model, with the label "Unknown (n)" and the
 warning `PORTAL_AUTHORIZATION_STATE_UNKNOWN`.
+
+### Recorded Read privileges
+
+The export describes table permissions. It does not prove which privileges and valid record filters the site generated.
+After changes have propagated, compare the mapped security role with its source web role. Keep the capture reference
+in the project and record just the checked pairs under that site's `observed` settings. Use the **web role** GUID
+and Dataverse privilege name, both case insensitive. For example:
+
+```yaml
+observed:
+  enhancedReadGrants:
+    - webRoleId: 11111111-1111-4111-8111-111111111111
+      privilege: prvReadx_detail
+      state: missing
+    - webRoleId: 11111111-1111-4111-8111-111111111111
+      privilege: prvReadx_sibling
+      state: granted
+```
+
+Use `missing` for an absent privilege and `invalid-filter` when the capture confirms there is no usable Read filter.
+Either suppresses that role's inferred privilege and its generated filter. This applies to every permission sharing
+the privilege, including shared activity privileges. Other roles and operations keep their grants. A `granted` entry
+confirms an inferred grant without adding one or changing its scope. Unlisted pairs continue to use inference.
+Check `PORTAL_AUTHORIZATION_READ_GRANT_MISMATCH` in diagnostics for differences or a missing source role.
+
+`PERMISSION_REPEATED_WEB_ROLE_LINKS` flags explicit child Read links to roles already inherited from a parent.
+Check the generated role and its linked record filters for duplicate paths. A role on the root alone can grant
+access through eight levels. Mirage applies no fixed depth cutoff. A signed-in visitor can still read a descendant
+through a Contact-rooted chain of distinct tables when the descendant has its own grant and an intermediate Parent permission
+has a recorded missing Read. The lookup must still lead to the visitor's own contact.
+
+With no other Read grant, the portal Web API returns 403 (`90040120`) and Liquid FetchXML returns no rows.
+An empty result, a query error or the number of parent links alone cannot establish a missing grant. Recheck
+observations after permission changes. Standard authorization ignores this list.
 
 A hosted site writes the roles and record filters some minutes after a table permission or web role changes. Until then a
 new permission reaches no row, and the filter of a deleted or narrowed permission still admits its former rows. Mirage

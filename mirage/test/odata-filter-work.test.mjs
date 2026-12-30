@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compileOperator } from '../lib/dataverse-conditions.mjs';
 import { valuesEqual } from '../lib/dataverse-values.mjs';
-import { compileODataPredicate, parseODataExpression } from '../lib/odata-query.mjs';
+import { compileODataPredicate, evaluateApply, parseApply, parseODataExpression } from '../lib/odata-query.mjs';
+import { exactNumeric } from '../lib/exact-numeric.mjs';
 import { queryRulesApi } from './support/dataverse-query-rules.mjs';
 
 test('a Web API filter projects relationships once per table in each phase of a read', async (t) => {
@@ -40,6 +41,50 @@ test('a Web API filter projects relationships once per table in each phase of a 
 });
 
 const definition = { dataverseType: 'nvarchar' };
+
+test('an ungrouped count needs only the filtered length and extremes compare each candidate once', () => {
+  let visits = 0,
+    comparisons = 0;
+  const rows = Array.from({ length: 500 }, (_, i) => ({ amount: (i * 179) % 500 }));
+  const input = new Proxy(rows, {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visits++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const ctx = {
+    pathValue: (row) => row.amount,
+    pathDefinition: () => ({ dataverseType: 'int' }),
+    settings: {
+      get collation() {
+        comparisons++;
+        return 'CI_AI';
+      },
+    },
+  };
+  assert.deepEqual(evaluateApply(parseApply('aggregate($count as n)'), input, ctx).rows, [{ n: 500 }]);
+  assert.equal(visits, 0);
+  const steps = parseApply('aggregate(amount with min as lo,amount with max as hi)');
+  assert.deepEqual(evaluateApply(steps, input, ctx).rows, [{ lo: 0, hi: 499 }]);
+  assert.ok(comparisons <= 2 * rows.length, `${comparisons} collation reads for two extremes`);
+});
+
+test('ungrouped extremes keep the first minimum and last maximum across ties and preserve exact values', () => {
+  const steps = parseApply('aggregate(amount with min as lo,amount with max as hi,$count as n)');
+  const run = (values, type) =>
+    evaluateApply(steps, values, {
+      pathValue: (value) => value,
+      pathDefinition: () => ({ dataverseType: type }),
+    }).rows[0];
+  assert.deepEqual(run([], 'int'), { n: 0 });
+  assert.deepEqual(run([null, '', undefined], 'int'), { n: 3 });
+  assert.deepEqual(run(['Z', 'é', 'E ', 'z '], 'nvarchar'), { lo: 'é', hi: 'z ', n: 4 });
+  const high = exactNumeric('9007199254740993', 'Int64');
+  const precise = run([high, 9007199254740992, null], 'bigint');
+  assert.deepEqual(precise, { lo: 9007199254740992, hi: high, n: 3 });
+  assert.notEqual(precise.hi, high);
+  assert.deepEqual(run([true, 'b', 1, 'a', false], 'nvarchar'), { lo: false, hi: 'b', n: 5 });
+});
 
 test('a same-column code list reads the value once and still checks each row for hidden columns', () => {
   const expression = Array.from({ length: 50 }, (_, i) => `code eq 'term ${i}'`).join(' or ');

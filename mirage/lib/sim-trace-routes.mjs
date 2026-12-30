@@ -242,6 +242,8 @@ export function exportedTraceIds(t, filters) {
   if (limitText && !(/^\d+$/.test(limitText) && Number(limitText) >= 1 && Number(limitText) <= EXPORT_MAX))
     throw failure(400, 'InvalidTraceFilter', `limit must be an integer from 1 to ${EXPORT_MAX}.`, 'limit');
   const limit = limitText ? Number(limitText) : EXPORT_LIMIT;
+  if (typeof t.exportIds === 'function') return t.exportIds(filters, limit);
+  // Trace adapters and earlier stores expose the paged query only.
   checkTraceFilters(filters); // also a page or pageSize the list would refuse, though an export has no pages
   const query = new URLSearchParams(filters);
   for (const key of ['format', 'traces', 'limit', 'page', 'pageSize']) query.delete(key);

@@ -6,7 +6,6 @@ import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { RICH_TEXT_FILE_COLUMN, RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { decodeXml, portalField } from './importer.mjs';
-import { formMetadataApplies } from './portal-field.mjs';
 import { xmlAttributes } from './xml-text.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -62,7 +61,7 @@ import { formErrorPanel, createAccessDeniedForm } from './form-error-presentatio
 import { portalDocumentAccess } from './permissions.mjs';
 import { sharePointControlMarkup } from './sharepoint-documents.mjs';
 import { deniedPageRoute } from './redirects.mjs';
-import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
+import { approximateFormSchema, approximateAdvancedFormSchema, formMetadataRows } from './form-schema-fallback.mjs';
 import { isNativeTextarea, systemFormSchemaFor } from './solution-metadata.mjs';
 import { webFileBytes } from './web-file-source.mjs';
 import { hasPlatformBundles, bootstrapVariant } from './platform-manifest.mjs';
@@ -868,17 +867,6 @@ export function nativeDateOnly(field) {
       /^(date|dateonly)$/.test(format) ||
       field.type === 'date' ||
       String(field.dataverseType).toLowerCase() === 'datetime')
-  );
-}
-
-/** Merge basic/advanced form metadata (adx_entityformmetadata / adx_webformmetadata). */
-function formMetadataRows(portal, definition, stepId) {
-  return (portal.records ?? []).filter(
-    (row) =>
-      ['basicformmetadata', 'advancedformmetadata'].includes(row.kind) &&
-      formMetadataApplies(row) &&
-      ((definition && canonicalId(fieldOf(row, 'entityform')) === canonicalId(definition.id)) ||
-        (stepId && canonicalId(fieldOf(row, 'webformstep')) === canonicalId(stepId))),
   );
 }
 

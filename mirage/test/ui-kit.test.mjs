@@ -263,6 +263,50 @@ test('sortable gives each data column a sort key by its shown text, numbers in n
   );
 });
 
+test('sorting by visible cell text renders each sort key once without reordering the source', () => {
+  const rows = Object.freeze(Array.from({ length: 1000 }, (_, i) => ({ name: 'Item ' + ((i * 137) % 1000) })));
+  let renders = 0;
+  const columns = sortable([
+    {
+      label: 'Name',
+      render: (item) => {
+        renders++;
+        return `<code>${item.name}</code>`;
+      },
+    },
+  ]);
+  const sorted = sortItems(rows, columns, { key: 'col-0', order: 'asc' });
+  assert.equal(renders, rows.length);
+  assert.deepEqual(
+    sorted.map((row) => row.name),
+    Array.from({ length: rows.length }, (_, i) => 'Item ' + i),
+  );
+});
+
+test('custom sort keys preserve ties, repeated references and the ordinary ordering of empty values', () => {
+  const repeated = { value: 'Item 2' };
+  const rows = [
+    repeated,
+    { value: undefined },
+    { value: 'Item 10' },
+    { value: null },
+    { value: 'Item 2' },
+    repeated,
+    { value: '' },
+  ];
+  for (const order of ['asc', 'desc']) {
+    const sort = { key: 'value', order };
+    const plain = sortItems(rows, [{ sortKey: 'value' }], sort);
+    const custom = sortItems(rows, [{ sortKey: 'value', sortValue: (row) => row.value }], sort);
+    assert.equal(custom.length, rows.length);
+    custom.forEach((item, index) => assert.equal(item, plain[index]));
+    const offset = order === 'asc' ? 0 : 1;
+    assert.equal(custom[offset], repeated);
+    assert.equal(custom[offset + 1], rows[4]);
+    assert.equal(custom[offset + 2], repeated);
+  }
+});
+
 // every shared table has the bottom bar (count, rows per page, Previous/Next) and, with more than one sortable
 // column, Filters with a drawer of column filters; filterItems keeps the rows whose column holds the text.
 test('dataTable: the bottom bar on one page, Filters for column filters, filterItems by column', async () => {

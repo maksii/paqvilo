@@ -3,6 +3,19 @@
 import { queryNames } from './admin-routes.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 
+/** Pack metadata can contain raw JSON numbers. When a structured copy cannot represent them,
+ * use the same exact-number representation as the admin endpoint. */
+export function copyReportData(value) {
+  try {
+    return structuredClone(value);
+  } catch (error) {
+    if (error?.name !== 'DataCloneError') throw error;
+    return JSON.parse(JSON.stringify(value), (key, item, { source }) =>
+      typeof item === 'number' && source !== JSON.stringify(item) ? JSON.rawJSON(source) : item,
+    );
+  }
+}
+
 export const handleMethods = ({ state, preflight, reload }) => ({
   state(options) {
     assertKnownOptions('simulator.state(options)', options, ['summary']);
@@ -41,7 +54,7 @@ export const traceMethods = (traces) =>
     },
     export(filters) {
       assertKnownOptions('simulator.trace.export(filters)', filters, FILTERS);
-      return traces.export(filters);
+      return traces.export(filters, { applyLimit: true });
     },
     subscribe(listener, options) {
       assertKnownOptions('simulator.trace.subscribe(listener, options)', options, [

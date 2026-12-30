@@ -18,9 +18,9 @@ DevTools and Fiddler remain useful for general browser and HTTP debugging.
 
 ## Do I need .NET or PAC to run the demo?
 
-No. The demo needs Node.js and Edge or Chrome; it ships compiled plug-ins and deployment archives. Install the .NET SDK
-only to rebuild its C# plug-ins or, on macOS and Linux, to run the compiled assembly, and PAC only to deploy or export a
-site.
+No. The demo needs Node.js and Edge or Chrome. It ships compiled plug-ins and deployment archives. Install the .NET SDK
+to rebuild the C# plug-ins or to run them on the [modern host](../mirage/docs/dataverse-plugins.md#choosing-the-plug-in-host)
+on Windows, macOS or Linux. Windows uses .NET Framework by default. You need PAC only to deploy or export a site.
 
 ## Does saving a file deploy it or change Dataverse?
 
@@ -60,5 +60,5 @@ It depends on where the assembly comes from. A Power Pages export carries regist
 run trusted project handlers, mocks or visible placeholders that report the skipped logic, unless a trusted
 `pluginRuntimes` descriptor names your build. A step whose assembly has content (read from a Solution export's `.dll`,
 or uploaded to the local organization) runs it by default when no handler or mock is registered for it. Original
-assemblies run on Windows x64 (.NET Framework) or, with the .NET 10 SDK or later, on macOS and Linux; you can debug them
+assemblies run on Windows x64 (.NET Framework by default) or with the .NET 10 SDK or later on Windows, macOS and Linux. You can debug them
 in VS Code. See [plug-in simulation](../mirage/docs/dataverse-plugins.md).

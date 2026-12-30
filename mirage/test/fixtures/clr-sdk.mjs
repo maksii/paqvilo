@@ -20,10 +20,6 @@ const PREPARED_SDK = fileURLToPath(
   new URL('../../../.paqvilo/ci/sdk-reference/reference/lib/net462/Microsoft.Xrm.Sdk.dll', import.meta.url),
 );
 
-const TOOLCHAIN = clrToolchain();
-const DOTNET = TOOLCHAIN?.kind === 'dotnet';
-/** Whether plug-ins run on .NET Framework here, whose HTTP stack differs from modern .NET. */
-export const CLR_FRAMEWORK = Boolean(TOOLCHAIN) && !DOTNET;
 const sdkPrepared = () => fs.existsSync(path.resolve(process.env.PAQ_TEST_XRM_SDK || PREPARED_SDK));
 // Parity tests whose oracle is a .NET Framework program they compile with the Windows compiler or start directly: their
 // recorded expectations are .NET Framework runs, so they stay on Windows. Each test file runs in its own process, so the
@@ -35,6 +31,14 @@ const NETFX_ORACLE_TESTS = new Set([
   'webhook-sdk-values.test.mjs',
 ]);
 const netfxOracle = NETFX_ORACLE_TESTS.has(path.basename(process.argv[1] ?? ''));
+// Compile the reference programs for Framework even when the plug-in host runs on modern .NET.
+const TOOLCHAIN =
+  netfxOracle && process.platform === 'win32'
+    ? clrToolchain({ env: { WINDIR: process.env.WINDIR, PAQVILO_CLR_RUNTIME: 'netfx' } })
+    : clrToolchain();
+const DOTNET = TOOLCHAIN?.kind === 'dotnet';
+/** Whether the fixture uses .NET Framework, whose HTTP stack differs from modern .NET. */
+export const CLR_FRAMEWORK = Boolean(TOOLCHAIN) && !DOTNET;
 export const CLR_SKIP =
   (!TOOLCHAIN && 'CLR plugin hosts need the .NET Framework compiler (Windows) or a .NET 10+ SDK') ||
   (process.platform !== 'win32' && netfxOracle && 'this parity test runs .NET Framework oracle programs, on Windows') ||

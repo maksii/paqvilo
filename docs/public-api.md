@@ -300,6 +300,7 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 | `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                                      |
 | `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                                          |
 | `status()`                                     | standalone  | The status without the state.                                                                                                                                                                |
+| `scenes`                                       | both        | [Run local scenes](../mirage/docs/scenes.md) with `list()`, `start(id)` and `stop(id, runId)`. The testing client's `scenes` methods return promises.                                        |
 | `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                                       |
 | `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                                         |
 | `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `publicOrigins`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                               |
@@ -463,8 +464,10 @@ Evidence reads return sanitized data without headers or row bodies:
   off. `subscribe` returns `unsubscribe()` with a `closed` promise. Errors: `status: 400` with `code`
   `InvalidTraceFilter` (with the refused `parameter`, such as `limit` or `traceId`) or `InvalidTraceSettings`;
   `RuntimeUnreachable`, `RuntimeTimeout` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
-  has the same reads synchronously, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`;
-  instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
+  has synchronous reads, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`.
+  Its `export()` returns all matching trace trees by default and accepts an explicit `limit` of 1–2000.
+  The HTTP client defaults to 200 traces and also supports choosing an export format.
+  Instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
   ([store contract](design/tracing.md#store-contract)). See [request tracing](../mirage/docs/tracing.md#api).
 
 ## Administration addresses and tokens

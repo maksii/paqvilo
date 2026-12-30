@@ -342,8 +342,8 @@ function updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, 
   }
   const value = state.tables?.[table] ?? [];
   validateRows(table, value, owner, state);
-  const document = documentOf(owner.entry);
-  documents.set(owner.entry, put(document, owner.path, cloneStateData(value)));
+  const rows = cloneStateData(value);
+  documents.set(owner.entry, owner.path.length ? put(documentOf(owner.entry), owner.path, rows) : rows);
 }
 
 function assertInsidePack(root, file, message) {
@@ -588,7 +588,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       };
     },
     async load(initial) {
-      let state = initial;
+      let state;
       if (!memory) {
         keepFolder(path.dirname(runtimeFile));
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
@@ -609,7 +609,8 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
           if (error.code !== 'ENOENT') throw error;
         }
       }
-      state = cloneStateData(state);
+      // readStateFile already returns detached data. A dry run or first start still owns a copy of the caller's seed.
+      state ??= cloneStateData(initial);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);
         const text = savedText(raw.toString('utf8'), entry.file);

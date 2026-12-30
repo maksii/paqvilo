@@ -208,6 +208,126 @@ test('expanded HTTP relationships use native source-kind order', async () => {
   );
 });
 
+test('expanded definitions share one relationship catalogue per read and preserve source overrides', () => {
+  let reads = 0;
+  const parent = {
+    type: 'one-to-many',
+    schemaName: 'new_parent_children',
+    referencedEntity: 'new_parent',
+    referencedAttribute: 'new_parentid',
+    referencingEntity: 'new_child',
+    referencingAttribute: 'new_parent',
+  };
+  const schema = {
+    tables: {
+      new_parent: { logicalName: 'new_parent', attributes: {} },
+      new_child: { logicalName: 'new_child', attributes: {} },
+    },
+    get relationships() {
+      reads++;
+      return { parent };
+    },
+  };
+  const service = createMetadataService({ organizationId: '80000000-0000-4000-8000-000000000001', schema });
+  const path = 'EntityDefinitions?$select=LogicalName';
+  assert.equal(read(service, path).value.length, 2);
+  assert.equal(reads, 0);
+  const expand =
+    '&$expand=OneToManyRelationships($select=SchemaName),ManyToOneRelationships($select=SchemaName),ManyToManyRelationships';
+  const [child, root] = read(service, path + expand).value;
+  assert.equal(reads, 1);
+  assert.equal(root.LogicalName, 'new_parent');
+  assert.ok(root.OneToManyRelationships.some((r) => r.SchemaName === parent.schemaName));
+  assert.ok(child.ManyToOneRelationships.some((r) => r.SchemaName === parent.schemaName));
+  assert.deepEqual(child.ManyToManyRelationships, []);
+  // An authored definition wins even when its casing differs from the generated platform relationship.
+  parent.schemaName = 'new_parent_syncerrors';
+  const filtered = read(
+    service,
+    path +
+      "&$filter=LogicalName eq 'new_parent'&$expand=OneToManyRelationships($select=SchemaName,ReferencedEntityNavigationPropertyName;$filter=ReferencingEntity eq 'new_child')",
+  ).value;
+  assert.equal(reads, 2);
+  assert.equal(filtered.length, 1);
+  assert.equal(filtered[0].LogicalName, 'new_parent');
+  assert.deepEqual(filtered[0].OneToManyRelationships, [
+    {
+      MetadataId: service.metadataId('relationship', parent.schemaName),
+      SchemaName: parent.schemaName,
+      ReferencedEntityNavigationPropertyName: null,
+    },
+  ]);
+});
+
+test('HTTP RetrieveAllEntities keeps message option sets and respects partial and invalid filters', () => {
+  let reads = 0;
+  const schema = {
+    tables: {
+      new_first: { logicalName: 'new_first', attributes: {} },
+      new_second: { logicalName: 'new_second', attributes: {} },
+      new_third: { logicalName: 'new_third', attributes: {} },
+    },
+    get relationships() {
+      reads++;
+      return {
+        pair: { type: 'many-to-many', schemaName: 'new_pair', entity1: 'new_second', entity2: 'new_third' },
+        self: { type: 'many-to-many', schemaName: 'new_self', entity1: 'new_second', entity2: 'new_second' },
+      };
+    },
+  };
+  const service = createMetadataService({ organizationId: '80000000-0000-4000-8000-000000000001', schema });
+  const http = { http: true };
+  const filters = 'Attributes,Relationships';
+  const list = service.retrieveAllEntities(filters, http);
+  assert.equal(reads, 1);
+  assert.deepEqual(
+    list.map((item) => item.LogicalName),
+    ['new_first', 'new_second', 'new_third'],
+  );
+  for (const item of list) {
+    assert.deepEqual(item.Privileges, []);
+    assert.ok(item.Attributes.find((attr) => attr.LogicalName === 'statecode').OptionSet.Options.length);
+    assert.ok(item.OneToManyRelationships.some((rel) => rel.SchemaName === item.LogicalName + '_SyncErrors'));
+    assert.deepEqual(item, service.httpEntityResponse(item.LogicalName, filters).EntityMetadata);
+  }
+  assert.equal(reads, 4);
+  for (const entities of [list, service.retrieveAllEntities(8)]) {
+    assert.deepEqual(
+      entities.map((item) => item.ManyToManyRelationships.map((row) => row.SchemaName)),
+      [[], ['new_pair', 'new_self'], ['new_pair']],
+    );
+  }
+  assert.equal(reads, 5);
+  assert.throws(() => service.retrieveAllEntities('BadFilter', http), { status: 400, code: 'UnsupportedQuery' });
+  assert.throws(() => service.httpEntityResponse('missing', 'BadFilter'), { code: 'UnsupportedQuery' });
+  assert.equal(service.retrieveEntityResponse('missing', 'BadFilter'), null);
+  assert.equal(reads, 5);
+});
+
+test('registered scalar definitions preserve order and the normal filter and empty catalogue rules', () => {
+  const organizationId = '80000000-0000-4000-8000-000000000001';
+  const mappings = { sample: { idColumn: 'sampleid', fields: {} } };
+  const service = createMetadataService({ organizationId, mappings });
+  const options = { http: true, entityDefinitions: [{ LogicalName: 'zeta' }, { LogicalName: 'alpha' }] };
+  for (const filters of [undefined, null, '', 0, 1, 'Entity']) {
+    const rows = service.retrieveAllEntities(filters, options);
+    assert.deepEqual(
+      rows.map((row) => row.LogicalName),
+      ['zeta', 'alpha'],
+    );
+    assert.deepEqual(rows[0].Privileges, []);
+  }
+  for (const filters of [2, 4, 8, 15, 'Entity,Relationships'])
+    assert.deepEqual(
+      service.retrieveAllEntities(filters, options),
+      service.retrieveAllEntities(filters, { http: true }),
+    );
+  assert.throws(() => service.retrieveAllEntities('BadFilter', options), { status: 400, code: 'UnsupportedQuery' });
+  const empty = createMetadataService({ organizationId });
+  assert.deepEqual(empty.retrieveAllEntities('BadFilter', options), []);
+  assert.deepEqual(empty.retrieveAllEntities(null, options), []);
+});
+
 test('captured relationship menu identities preserve generated text, culture and defaults', () => {
   const identity = '80000000-0000-4000-8000-000000000002';
   const menu = { labels: { 1033: 'Authored label', 1045: 'Authored second culture' } };

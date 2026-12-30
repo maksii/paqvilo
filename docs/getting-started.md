@@ -5,18 +5,18 @@ your own website and Solution exports. For a container-based installation, see [
 
 ## 1. Install
 
-| Tool                                                                        | Why                                                        |
-| --------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| [Node.js 26.13.1 or later in the 26.x line](https://nodejs.org/en/download) | Runs Paqvilo; includes npm and npx                         |
-| Edge (default) or Chrome                                                    | The dedicated development browser                          |
-| [Git](https://git-scm.com/downloads)                                        | Baselines for Lense markup patches and change comparisons  |
-| An editor such as [VS Code](https://code.visualstudio.com/download)         | Inspect opens sources in it (`code` by default)            |
-| [.NET SDK 10 or later](https://dot.net), on macOS and Linux                 | Runs plug-in assemblies, also those uploaded in a Solution |
+| Tool                                                                        | Why                                                       |
+| --------------------------------------------------------------------------- | --------------------------------------------------------- |
+| [Node.js 26.13.1 or later in the 26.x line](https://nodejs.org/en/download) | Runs Paqvilo; includes npm and npx                        |
+| Edge (default) or Chrome                                                    | The dedicated development browser                         |
+| [Git](https://git-scm.com/downloads)                                        | Baselines for Lense markup patches and change comparisons |
+| An editor such as [VS Code](https://code.visualstudio.com/download)         | Inspect opens sources in it (`code` by default)           |
+| [.NET SDK 10 or later](https://dot.net)                                     | Runs plug-in assemblies on the modern .NET host           |
 
-You need the .NET SDK only when Mirage runs C# code, such as plug-ins. Windows runs plug-ins on the .NET Framework
-instead. Linux also needs the ICU library. Without the SDK on macOS or Linux, a step of an uploaded assembly fails and
-names the cause. See
-[uploaded assemblies](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default).
+Windows runs plug-ins on .NET Framework by default. The [modern .NET host](../mirage/docs/dataverse-plugins.md#choosing-the-plug-in-host)
+is optional on Windows and required on macOS and Linux. Linux also needs the ICU library. If the modern host cannot
+find the SDK, a step of an [uploaded assembly](../mirage/docs/dataverse-plugins.md#uploaded-assemblies-run-by-default)
+fails and names the cause.
 
 In a new or existing project folder (run `npm init -y` only if there is no `package.json`):
 

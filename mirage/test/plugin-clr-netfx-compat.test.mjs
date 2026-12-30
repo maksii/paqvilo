@@ -257,6 +257,8 @@ test(
     const out = path.join(path.dirname(path.dirname(runtime.directory)), 'details.txt');
     await store.create('widget', { name: out }, { admin: true, systemUserId: id(1) });
     await mounted.backend.close();
+    // Microsoft's modern Windows package omits the trailing CRLF in DPAPI exception messages.
+    const ending = DOTNET && process.platform === 'win32' ? '' : '|';
     assert.deepEqual((await fs.readFile(out, 'utf8')).trim().split('\n'), [
       'query: System.Web.HttpValueCollection a=1&a=2&b&=c&name=Zo%u00eb+M%u00fcller&empty=',
       'query null: ArgumentNullException 80004003 Value cannot be null.|Parameter name: query',
@@ -276,11 +278,11 @@ test(
       'relative dependency: ArgumentException 80070057 Absolute path information is required.',
       "missing folder: Directory 'paqvilo-no-such-folder' does not exist. Failed to start monitoring file changes.",
       'entropy: 3',
-      'other entropy: CryptographicException 8007000d The data is invalid.|',
+      'other entropy: CryptographicException 8007000d The data is invalid.' + ending,
       'scope: 1',
       'followed: 3',
-      'empty blob: CryptographicException 80070057 The parameter is incorrect.|',
-      'invalid blob: CryptographicException 8007000d The data is invalid.|',
+      'empty blob: CryptographicException 80070057 The parameter is incorrect.' + ending,
+      'invalid blob: CryptographicException 8007000d The data is invalid.' + ending,
       'memory: True True',
       'memory length: CryptographicException 80131430 The length of the data should be a multiple of 16 bytes.',
       'signed xml: SignedXml 1',

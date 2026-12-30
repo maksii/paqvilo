@@ -1131,6 +1131,23 @@
         },
         "webApiTwoDigitYearMax": { "type": ["integer", "null"], "minimum": 99, "maximum": 9999 },
         "recordFilterDelaySeconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 86400 },
+        "enhancedReadGrants": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "properties": {
+              "webRoleId": { "type": "string", "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" },
+              "privilege": {
+                "type": "string",
+                "pattern": "^[Pp][Rr][Vv][Rr][Ee][Aa][Dd][A-Za-z_][A-Za-z0-9_]{0,127}$"
+              },
+              "state": { "enum": ["granted", "missing", "invalid-filter"] }
+            },
+            "required": ["webRoleId", "privilege", "state"],
+            "additionalProperties": false
+          },
+          "maxItems": 5000
+        },
         "webApiFetchXmlTransport": {
           "type": ["object", "null"],
           "properties": {

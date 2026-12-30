@@ -47,6 +47,7 @@ import { bulkTargetsCollection } from './plugin-single-multiple.mjs';
 import {
   ELASTIC_PAGE_SIZE,
   elasticContinuationSize,
+  numberedPageSize,
   isElastic,
   recordKey,
   samePartition,
@@ -574,8 +575,9 @@ const pageCapFor = (mapping) => (isElastic(mapping) ? ELASTIC_PAGE_SIZE : PAGE_C
 const cappedPage = (prefer, mapping) => prefer?.maxPageSize && Math.min(prefer.maxPageSize, pageCapFor(mapping));
 const continuationSize = (c, mapping) => elasticContinuationSize(c.url, mapping) ?? cappedPage(c.prefer, mapping);
 const pagePreference = (prefer, size) => (prefer.maxPageSize ? { ...prefer, maxPageSize: size } : { ...prefer });
+const withPageSize = (token, size) => token.replace(/ \/>$/, ` pagesize="${size}" />`);
 function sizedCookie(token, mapping, size) {
-  return isElastic(mapping) && size <= ELASTIC_PAGE_SIZE ? token.replace(/ \/>$/, ` pagesize="${size}" />`) : token;
+  return isElastic(mapping) && size <= ELASTIC_PAGE_SIZE ? withPageSize(token, size) : token;
 }
 // Preference-Applied for the Prefer options a request carried; preferenceApplied owns the wording.
 const writtenHeader = (prefer) => appliedHeader({ ...prefer, maxPageSize: cappedPage(prefer) }, { paged: true });
@@ -1319,6 +1321,9 @@ function refuseBulkTargets(mapping, message, targets) {
   }
 }
 
+// Views and SQL consume this cookie to build @odata.nextLink even when the caller filters annotations.
+const includePagingCookie = (c) => c.include && ((name) => name === PAGING_COOKIE || c.include(name));
+
 // The more-records annotation (when included) and the paging cookie of a FetchXML page.
 function addFetchPagingAnnotations(c, body, fetched, info) {
   const cookie = fetchPagingCookie(c, fetched, info);
@@ -1604,8 +1609,7 @@ function shapePrincipalKey(c, mapping, formatted) {
 }
 
 // The columns a list is ordered by and does not select.
-function onlyOrdered(c) {
-  const selected = parseSelect(c.url.searchParams.get('$select'));
+function onlyOrdered(c, selected) {
   const order = c.url.searchParams.get('$orderby');
   if (!selected || !order) return [];
   return order
@@ -2377,16 +2381,25 @@ export function createRecordHandlers({
   // shaping that page; the next request must observe source/metadata changes.
   let projectionFields = null;
   let projectionMasks = null;
+  let projectionSelections = null;
   const projectPage = (fn) => {
-    const previous = [projectionFields, projectionMasks];
+    const previous = [projectionFields, projectionMasks, projectionSelections];
     projectionFields ??= new Map();
     projectionMasks ??= new Map();
+    projectionSelections ??= new Map();
     try {
       return fn();
     } finally {
-      [projectionFields, projectionMasks] = previous;
+      [projectionFields, projectionMasks, projectionSelections] = previous;
     }
   };
+  // Row formatters only read these lists. Root and expanded columns may differ on the same page.
+  const projectionColumns = (text) => {
+    if (!projectionSelections || !text || text === '*') return parseSelect(text);
+    if (!projectionSelections.has(text)) projectionSelections.set(text, parseSelect(text));
+    return projectionSelections.get(text);
+  };
+  const selectedColumns = (c) => projectionColumns(c.url.searchParams.get('$select'));
   const declaredFields = (logical, includeNonOData = false) => {
     const key = `${logical}:${includeNonOData ? 'all' : 'odata'}`;
     if (projectionFields?.has(key)) return projectionFields.get(key);
@@ -2496,12 +2509,11 @@ export function createRecordHandlers({
   const isMoney = (mapping, key) => fieldKind(readDefinition(mapping, key)) === 'money';
   // No $select (or $select=*) answers every column, the currency lookup included; a $select list answers it only when named.
   const currencySelected = (c) => {
-    const select = parseSelect(c.url.searchParams.get('$select'));
+    const select = selectedColumns(c);
     return select == null || select.includes(CURRENCY);
   };
   // A single row whose $select names a money column answers the base currency lookup too (see formatRow).
-  const moneyNamed = (c, mapping) =>
-    (parseSelect(c.url.searchParams.get('$select')) ?? []).some((name) => isMoney(mapping, name));
+  const moneyNamed = (c, mapping) => (selectedColumns(c) ?? []).some((name) => isMoney(mapping, name));
   // Whether the stored row holds a base currency (transactioncurrencyid, set by currencyOnWrite). Ids of the table's holders are
   // read once per request (c.currencyHolders), so a row's lookup follows what was stored rather than what it projects.
   const keyOfId = (id) =>
@@ -3288,7 +3300,7 @@ export function createRecordHandlers({
     // A row of a standard table names its organization only where the list does.
     // One that the organization owns names it as a custom table does (live open28 plain.045, open33 item.000).
     if (standard) single &&= standard.ownershipType === 'OrganizationOwned';
-    const selected = parseSelect(c.url.searchParams.get('$select'));
+    const selected = selectedColumns(c);
     if (
       organizationId &&
       (single || selected == null || selected.includes('_organizationid_value')) &&
@@ -3342,10 +3354,7 @@ export function createRecordHandlers({
     const expandsCurrency = options?.expand?.some((spec) => spec.navigation === 'transactioncurrencyid');
     if (mapping.idColumn !== 'transactioncurrencyid' && !expandsCurrency) delete formatted.transactioncurrencyid;
     // A selected currency lookup the row does not carry projects as null; shapeMoney supplies the base currency instead.
-    if (
-      formatted[CURRENCY] === null &&
-      !(metadata?.recordFields && parseSelect(c.url.searchParams.get('$select'))?.includes(CURRENCY))
-    )
+    if (formatted[CURRENCY] === null && !(metadata?.recordFields && selectedColumns(c)?.includes(CURRENCY)))
       delete formatted[CURRENCY];
   }
   function shapeUnpublishedVersion(c, mapping, row, formatted) {
@@ -3388,7 +3397,7 @@ export function createRecordHandlers({
     projectRow(c, mapping, formatted, options?.expand, {
       single: options?.single === true,
       lead: options?.lead,
-      ordered: onlyOrdered(c),
+      ordered: onlyOrdered(c, selectedColumns(c)),
       // $select=* leaves a write-only column out (dataverse-query-reader observation of 2026-12-15).
       allColumns: options?.allColumns === true && !c.url.searchParams.has('$select'),
     });
@@ -3482,7 +3491,7 @@ export function createRecordHandlers({
       for (const row of rows) linkNavigations(row, row['@odata.id'], new Set(names));
       return;
     }
-    const chosen = parseSelect(item ? item.select : select);
+    const chosen = projectionColumns(item ? item.select : select);
     const whole = c.wholeRows || chosen == null || chosen.includes('*');
     const expanded = (expand ?? []).map((spec) => spec.navigation);
     // The lookups the first row holds come first, in every row (live q17w p.media.33).
@@ -3556,7 +3565,7 @@ export function createRecordHandlers({
 
   // The file columns of a $select that the row answers.
   function selectedFiles(mapping, select, formatted) {
-    return (parseSelect(select) ?? []).filter((name) => {
+    return (projectionColumns(select) ?? []).filter((name) => {
       const definition = readDefinition(mapping, name);
       return (
         formatted[name] !== undefined &&
@@ -3590,7 +3599,7 @@ export function createRecordHandlers({
     );
   function selectedSystemValues(c, mapping, projected, formatted) {
     if (!metadata?.recordFields) return;
-    const selected = parseSelect(c.url.searchParams.get('$select'));
+    const selected = selectedColumns(c);
     if (!selected?.some(namesSystemValue)) return;
     const definitions = readFieldsOf(mapping.logicalName);
     const source = storedRowOf(c, mapping, projected);
@@ -3629,7 +3638,7 @@ export function createRecordHandlers({
   // A read with no $select list (or $select=*) answers every column of the table, unset ones as null (lookups as _x_value).
   // Columns come from the table's metadata and system fields; a $select list is projected by the store and left alone.
   function fillColumns(c, mapping, formatted) {
-    if (parseSelect(c.url.searchParams.get('$select')) != null) return;
+    if (selectedColumns(c) != null) return;
     const { names, moneys, dateColumns } = columnNamesOf(mapping);
     if (formatted[CURRENCY] != null) fillRateColumns(c, mapping, formatted, moneys);
     stampSystemValues(mapping, formatted, dateColumns);
@@ -3965,7 +3974,7 @@ export function createRecordHandlers({
   function restoreExpansionLookups(c, mapping, formatted, item, rel, value) {
     // An expansion sharing the lookup's name replaces the stored value in the projection.
     // Restore the separate lookup property for all-column reads before applying column security.
-    if (rel?.many === false && rel.from === item.navigation && parseSelect(c.url.searchParams.get('$select')) == null) {
+    if (rel?.many === false && rel.from === item.navigation && selectedColumns(c) == null) {
       const lookup = storedRowOf(c, mapping, formatted)?.[rel.from];
       if (c.dataverseHttpReader && !c.portal)
         c.formatter.writeLookup(formatted, mapping, rel.from, lookup ?? null, `_${rel.from}_value`);
@@ -4071,7 +4080,7 @@ export function createRecordHandlers({
   // A sibling self-referencing N:N changes the 1:N expansion's inverse lookup
   // and suppresses its child continuation on keyed reads.
   function parallelLookup(c, mapping, item) {
-    if (!item.expand?.length || !parseSelect(item.select)) return;
+    if (!item.expand?.length || !projectionColumns(item.select)) return;
     const rel = readNavigation(c, mapping, item.navigation);
     if (!rel?.many || rel.intersect) return;
     const target = store.resolveMapping(rel.entity);
@@ -4220,7 +4229,7 @@ export function createRecordHandlers({
   }
   // A caller who is not an administrator reads each named administrator-only column as null, where the read names it.
   function nullAdminOnlyFields(c, mapping, formatted) {
-    const selected = parseSelect(c.url.searchParams.get('$select'));
+    const selected = selectedColumns(c);
     for (const name of adminOnlyColumns(c, mapping.logicalName)) {
       if (selected != null && !selected.includes(name)) continue;
       for (const key of Object.keys(formatted)) if (key.split('@')[0] === name) delete formatted[key];
@@ -4255,7 +4264,7 @@ export function createRecordHandlers({
   // An is<column>set flag answers whether the stored value of a hidden column holds one (Learn: IsAuthValueSet, IsSASKeySet and
   // IsSASTokenSet). It is answered when the read returns it: a read with no $select, or one that names the flag.
   function shapeValueFlags(c, mapping, row, formatted) {
-    const selected = parseSelect(c.url.searchParams.get('$select'));
+    const selected = selectedColumns(c);
     const all = declaredFields(mapping.logicalName, true) ?? {};
     for (const [name] of declaredWhere(mapping.logicalName, unreadableField)) {
       const flag = `is${name}set`;
@@ -5424,7 +5433,14 @@ export function createRecordHandlers({
   }
   // A direct $apply response: the platform's aggregate query, paged without a paging cookie. `ids` are the related rows
   // it is asked of, below a row; `lookup` says that a lookup leads to them.
-  async function nativeApplyPage(c, mapping, params, grouped, projected, { ids = null, lookup = false } = {}) {
+  async function nativeApplyPage(
+    c,
+    mapping,
+    params,
+    grouped,
+    projected,
+    { ids = null, lookup = false, nextBase } = {},
+  ) {
     const outputs = applyOutputs(c, mapping, grouped);
     // Root group columns are written in the table's property order, before the aliases.
     const groups = new Set((grouped?.properties ?? []).filter((path) => path.length === 1).map(([name]) => name));
@@ -5476,7 +5492,8 @@ export function createRecordHandlers({
     const total = rows.length;
     if (top != null) rows = rows.slice(0, Number(top));
     const cap = pageCapFor(mapping);
-    const pageSize = continuationSize(c, mapping) ?? cap;
+    // Group cookies have no row key. The page number is an offset only with the original page size.
+    const pageSize = numberedPageSize(c.url, cap) ?? cappedPage(c.prefer, mapping) ?? cap;
     const paged = top == null || (isElastic(mapping) && Number(top) > pageSize);
     const offset = paged ? pageOffset(c.url, pageSize) : 0;
     const page = paged ? rows.slice(offset, offset + pageSize) : rows;
@@ -5507,9 +5524,9 @@ export function createRecordHandlers({
       const token = `<cookie pagenumber="${offset / pageSize + 2}" pagingcookie="" istracking="False" />`;
       body['@odata.nextLink'] = linkOf(
         c,
-        collectionBase(c, mapping),
+        nextBase ?? collectionBase(c, mapping),
         '$skiptoken',
-        skipTokenQueryValue(sizedCookie(token, mapping, pageSize)),
+        skipTokenQueryValue(withPageSize(token, pageSize)),
       );
     }
     const applied = preferenceApplied(pagePreference(c.prefer, pageSize), { paged });
@@ -5562,14 +5579,27 @@ export function createRecordHandlers({
     return projectPage(() => fetchXmlProjectedPage(c, mapping, xml, { order }));
   }
 
+  // A raw empty FetchXML cookie repeats the requested page after page one. Group cookies name columns
+  // but carry no row key. Both need a page number, and SQL uses page numbers even with a row cursor.
+  function queryPageLink(c, mapping, read, cookie, { size, sql = false }) {
+    const byPage = read.grouped || cookie.includes('pagingcookie=""');
+    const token = byPage
+      ? `<cookie pagenumber="${Number(read.fetchColumns.page ?? 1) + 1}" pagingcookie="" istracking="False" />`
+      : cookie.replace(/(pagingcookie=")([^"]*)/, (_, name, text) => name + decodeURIComponent(text));
+    const next = size && (byPage || sql || isElastic(mapping)) ? withPageSize(token, size) : token;
+    return linkOf(c, collectionBase(c, mapping), '$skiptoken', skipTokenQueryValue(next));
+  }
+
   // The sql option: its SELECT runs as the FetchXML it translates to, and the request's other options are not read.
   async function sqlPage(c, mapping) {
     const { searchParams } = c.url;
     const borrowed = new Set();
+    const cap = pageCapFor(mapping);
+    const size = numberedPageSize(c.url, cap) ?? cappedPage(c.prefer, mapping);
     const fetchXml = sqlToFetchXml(searchParams.get('sql'), {
       table: mapping.logicalName,
       idColumn: mapping.idColumn,
-      page: { number: decodeSkipToken(searchParams.get('$skiptoken'))?.pageNumber, size: c.prefer?.maxPageSize },
+      page: { number: decodeSkipToken(searchParams.get('$skiptoken'))?.pageNumber, size },
       assertColumn: (name, column) => {
         const schema = nativeFetchSchema(store, readFieldsOf);
         if (schema.table(name)) assertNativeColumn(schema, name, column);
@@ -5589,12 +5619,11 @@ export function createRecordHandlers({
     const url = new URL(c.url);
     for (const name of ['$select', '$filter']) url.searchParams.delete(name);
     // TOP is the query's own size: the preferred page size neither applies nor is echoed (live open2 sql.paged.top).
-    const prefer = /^\s*select\s+(?:distinct\s+)?top\b/i.test(searchParams.get('sql'))
-      ? { ...c.prefer, maxPageSize: null }
-      : c.prefer;
+    const top = /^\s*select\s+(?:distinct\s+)?top\b/i.test(searchParams.get('sql'));
+    const prefer = top ? { ...c.prefer, maxPageSize: null } : pagePreference(c.prefer, size);
     let answer;
     try {
-      answer = await fetchXmlPage({ ...c, url, prefer }, mapping, fetchXml);
+      answer = await fetchXmlPage({ ...c, url, prefer, include: includePagingCookie(c) }, mapping, fetchXml);
     } catch (error) {
       // A condition on a linked table's column runs on the root table, so a column the root lacks fails in the query.
       const ran = error.details?.innerCode === '0x80041103' && borrowed.has(error.details.attribute);
@@ -5613,10 +5642,11 @@ export function createRecordHandlers({
         Object.entries(row).map(([key, value]) => [key.replace(/^(\w+)\.(?=\w+(?:@|$))/, '$1_x002e_'), value]),
       ),
     );
-    if (cookie) {
-      const token = cookie.replace(/(pagingcookie=")([^"]*)/, (_, name, text) => name + decodeURIComponent(text));
-      body['@odata.nextLink'] = linkOf(c, collectionBase(c, mapping), '$skiptoken', skipTokenQueryValue(token));
-    }
+    if (cookie)
+      body['@odata.nextLink'] = queryPageLink(c, mapping, answer, cookie, {
+        size: top ? undefined : (size ?? cap),
+        sql: true,
+      });
     // Its linked columns are not parsed again, so the answer names no charset (live open sql.join.*).
     const headers = { ...answer.headers };
     delete headers['Content-Type'];
@@ -6174,23 +6204,15 @@ export function createRecordHandlers({
   // A stored view paged by Prefer odata.maxpagesize: its FetchXML carries the page, and the next one is linked as a
   // collection's is (live cov-odata-query views.savedQuery.paged).
   async function viewPage(c, mapping, answer) {
-    const read = await fetchXmlPage({ ...c, prefer: { ...c.prefer, maxPageSize: null } }, mapping, answer.fetchXml, {
-      order: answer.columnOrder,
-    });
+    const context = { ...c, include: includePagingCookie(c), prefer: { ...c.prefer, maxPageSize: null } };
+    const read = await fetchXmlPage(context, mapping, answer.fetchXml, { order: answer.columnOrder });
     const { [`@${PAGING_COOKIE}`]: cookie, ...body } = read.body;
-    const size = continuationSize(c, mapping) ?? pageCapFor(mapping);
+    const cap = pageCapFor(mapping);
+    const size = numberedPageSize(c.url, cap) ?? cappedPage(c.prefer, mapping) ?? cap;
     const top = c.url.searchParams.get('$top');
     const remaining = top == null ? Infinity : Math.max(Number(top) - pageOffset(c.url, size), 0);
     if (remaining < body.value.length) body.value = body.value.slice(0, remaining);
-    if (cookie && remaining > size) {
-      const token = cookie.replace(/(pagingcookie=")([^"]*)/, (_, name, text) => name + decodeURIComponent(text));
-      body['@odata.nextLink'] = linkOf(
-        c,
-        collectionBase(c, mapping),
-        '$skiptoken',
-        skipTokenQueryValue(sizedCookie(token, mapping, size)),
-      );
-    }
+    if (cookie && remaining > size) body['@odata.nextLink'] = queryPageLink(c, mapping, read, cookie, { size });
     const applied = appliedHeader(pagePreference(c.prefer, size), { paged: top == null || Number(top) > size });
     return { ...read, headers: { ...read.headers, ...applied }, body };
   }
@@ -7550,9 +7572,11 @@ export function createRecordHandlers({
       assertBesideFetch(navigation, target);
       return fetchXmlPage(navigation, target, withRelationship({ store }, navigation, fetchXml));
     }
-    if (groupsRelated(c)) return nativeApply(navigation, target, { ids: rows.map((row) => row[target.idColumn]) });
-    const base = `${c.origin}/api/data/${c.version}/${mapping.entitySet}(${route.key})/${route.segment}`;
-    return collectionPage(navigation, target, { ids: rows.map((row) => row[target.idColumn]), nextBase: base });
+    const related = {
+      ids: rows.map((row) => row[target.idColumn]),
+      nextBase: `${c.origin}/api/data/${c.version}/${mapping.entitySet}(${route.key})/${route.segment}`,
+    };
+    return groupsRelated(c) ? nativeApply(navigation, target, related) : collectionPage(navigation, target, related);
   }
 
   // The store does not reject unknown $select columns on the by-id path, so the property name is checked here.

@@ -6,6 +6,7 @@ import type {
   IdSource,
   JsonObject,
   PowerPagesSimulator,
+  Scene,
   Scheduler,
   SessionDescription,
   TimeAnswer,
@@ -133,6 +134,12 @@ export interface RuntimeClient {
   audit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   exportAudit(filters?: AuditFilters | URLSearchParams): Promise<any>;
   readonly trace: RemoteTraceMethods;
+  /** Scene controls for the connected runtime. A stop targets a single run. */
+  readonly scenes: {
+    list(): Promise<{ scenes: Scene[] }>;
+    start(id: string, expectedRunId?: string | null): Promise<{ scene: Scene }>;
+    stop(id: string, runId: string): Promise<{ scene: Scene }>;
+  };
   /** The server time and the dates of records, over `/_sim/api/time`. */
   readonly time: TimeChanges & {
     status(): Promise<TimeStatus>;

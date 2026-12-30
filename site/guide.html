@@ -1691,7 +1691,9 @@ export default {
               </p>
               <ol>
                 <li>
-                  Use Windows x64 with .NET Framework 4.x, or macOS or Linux with the .NET 10 SDK or later. Install the
+                  Windows x64 defaults to .NET Framework 4.x. For modern .NET on Windows, macOS or Linux, install the
+                  .NET 10 SDK or later. On Windows, select it in PowerShell with
+                  <code>$env:PAQVILO_CLR_RUNTIME = 'dotnet'</code> before starting Mirage in that terminal. Install the
                   C# extension for VS Code and the <code>Microsoft.CrmSdk.CoreAssemblies</code> NuGet package. Build
                   your plug-in in Debug mode with <code>&lt;DebugType&gt;portable&lt;/DebugType&gt;</code>.
                 </li>
@@ -1709,12 +1711,13 @@ export default {
                 </li>
                 <li>
                   Start <code>mirage dev</code>, set a breakpoint and trigger the operation. The terminal prints the
-                  process id of <code>paqvilo-plugin-host.exe</code> (a <code>dotnet</code> process on macOS and Linux),
-                  which waits for a debugger.
+                  process id of the waiting host. Look for <code>paqvilo-plugin-host.exe</code> on .NET Framework or
+                  <code>dotnet</code> on modern .NET.
                 </li>
                 <li>
-                  Run the launch configuration <b>&lt;Project&gt;: Mirage plug-in: attach .NET Framework</b> (on macOS
-                  and Linux <b>attach .NET (macOS, Linux)</b>) and pick that process.
+                  For .NET Framework, run <b>&lt;Project&gt;: Mirage plug-in: attach .NET Framework</b>. For modern
+                  .NET, use <b>&lt;Project&gt;: Mirage plug-in: attach .NET (macOS, Linux)</b> even on Windows. Pick the
+                  process with the printed id.
                 </li>
               </ol>
               <p class="result">

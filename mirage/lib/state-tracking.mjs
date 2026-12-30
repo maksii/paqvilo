@@ -73,13 +73,20 @@ class Tracked {
     this.handed = new Set();
     this.parts = new Set();
   }
-  /** False when a member is not an ordinary data property: the container is then left as it is. */
+  /** False when members cannot be tracked independently: the container is then copied as a whole. */
   install() {
     const names = Object.keys(this.container);
+    const seen = new Set();
     for (const name of names) {
       const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
       if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.writable || !descriptor.configurable)
         return false;
+      // A write through one name would also change the table or mapping shared under the other name.
+      const member = descriptor.value;
+      if (member && typeof member === 'object') {
+        if (seen.has(member)) return false;
+        seen.add(member);
+      }
     }
     for (const name of names) this.accessor(name, this.container[name]);
     trackedContainers.set(this.container, this);

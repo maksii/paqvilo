@@ -452,6 +452,24 @@ test(
   },
 );
 
+test('Lense stops testing roots at the first visible path and keeps explicit routes under ignored folders', (t) => {
+  const dir = folder(t, { 'site.js': '', '.paqvilo/selected/asset.js': '' });
+  const routes = [{ dir: '.paqvilo/selected' }, { file: '.git/explicit.js' }];
+  const watch = t.mock.method(chokidar, 'watch', silentWatcher);
+  const watcher = watchSources({ cfg: { sourceDir: dir, site: { routes } } }, {}, { gitWatch: false });
+  ownedFixture(t).add(() => watcher.close());
+  const { ignored } = watch.mock.calls[0].arguments[1];
+  const relative = t.mock.method(path, 'relative');
+  assert.equal(ignored(path.join(dir, 'site.js')), false);
+  assert.equal(relative.mock.callCount(), 1);
+  relative.mock.restore();
+  assert.equal(ignored(path.join(dir, '.paqvilo/selected/asset.js')), false);
+  assert.equal(ignored(path.join(dir, '.git/explicit.js')), false);
+  assert.equal(ignored(path.join(dir, '.git/config')), true);
+  assert.equal(ignored(path.join(dir, '.paqvilo/selected/node_modules/x.js')), true);
+  assert.equal(ignored(path.join(dir, '../other/.portalconfig/x.js')), false);
+});
+
 test('Lense refreshes for a saved source whose event was lost', async (t) => {
   const fixture = createFixture();
   ownedFixture(t).remove(() => fixture.cleanup());

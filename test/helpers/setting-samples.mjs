@@ -1,4 +1,4 @@
-// Test-only: invented values for every setting, which together use every closed mapping of the JSON Schemas once with
+// @test-kind contract: invented values for every setting, which together use every closed mapping of the JSON Schemas once with
 // all of its keys. test/config-schemas.test.mjs compares the schema with the parser at each of them.
 import { BROWSER_DEFAULTS } from '../../lense/browser-settings.mjs';
 import { ANALYSIS_LIMITS } from '../../lense/analysis/limits.mjs';
@@ -73,6 +73,7 @@ const observed = {
   webApiDateParsing: 'month-first',
   webApiTwoDigitYearMax: 2049,
   recordFilterDelaySeconds: 300,
+  enhancedReadGrants: [{ webRoleId: GUID, privilege: 'prvReadAccount', state: 'granted' }],
   webApiFetchXmlTransport: {
     encoding: 'double-rfc3986',
     maxHeaderXmlBytes: 1000,

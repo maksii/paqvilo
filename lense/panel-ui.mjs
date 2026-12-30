@@ -61,6 +61,9 @@ function panelBrowserImpl(data) {
       .pp-persona-picker [data-panel-persona-count].dim { margin: 0; }
       .pp-skip { color: var(--link); padding: 4px 0; text-decoration: underline; }
       .pp-choice-note { overflow-wrap: anywhere; }
+      .pp-scene progress { width: 100%; accent-color: var(--primary); }
+      .pp-scene [role=alert] { color: var(--danger); }
+      .pp-scene button[aria-disabled=true] { opacity: .45; cursor: default; filter: none; }
       .acts span.ib[data-act] { cursor: pointer; }
       .pp-persona-picker .group { margin: 8px 0 0; }
       .pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: var(--radius);
@@ -313,6 +316,7 @@ function panelBrowserImpl(data) {
       inspectRequest: 0,
       completedInspectionLoadingId: 0,
       tweaks: null,
+      /** @type {null | { version: number }} */
       tweaksLoading: null,
       tweaksAgain: false,
       presetQuery: '',
@@ -480,6 +484,7 @@ function panelBrowserImpl(data) {
           'signout',
           'permissions',
           'preset',
+          'scene',
           'scenario',
           'toggle',
           'scope',
@@ -610,6 +615,7 @@ function panelBrowserImpl(data) {
       signin: 'Signing in…',
       signout: 'Signing out…',
       permissions: 'Updating permissions…',
+      'scene-change': 'Starting scene…',
       'confirm-yes': 'Applying local setup…',
       open: 'Opening the source editor…',
       toggle: 'Updating override…',
@@ -625,6 +631,7 @@ function panelBrowserImpl(data) {
       'signin',
       'signout',
       'permissions',
+      'scene-change',
       'confirm-yes',
       'toggle',
       'scope',
@@ -640,6 +647,8 @@ function panelBrowserImpl(data) {
       if (working.innerHTML !== html) working.innerHTML = html;
       const mutating = jobs.some((job) => mutationActions.has(job.name));
       for (const button of el.panel.querySelectorAll('[data-act]')) {
+        // A control disabled by its own state (e.g. a stopping scene) stays disabled after the request.
+        if (button.getAttribute('aria-disabled') === 'true' && !button.hasAttribute('aria-busy')) continue;
         const busy = S.pendingActions.has(button.dataset.act) || (mutating && mutationActions.has(button.dataset.act));
         // act() blocks concurrent dispatch. Native disabling would drop focus and
         // leave keyboard users on the host page while waiting for the response.
@@ -2794,20 +2803,33 @@ function panelBrowserImpl(data) {
       return personaOrderCache.ordered;
     };
     const matchesFacet = (entry, name, keys) => personaFacetValues(entry, name).some((key) => keys.has(key));
-    const personaMatches = (query = S.personaFilters ?? {}) => {
+    // A persona matching every filter contributes to all choices. One missing a single filter
+    // contributes only to that filter, so users can see the alternatives to their selection.
+    const addPersonaChoices = (available, entry, missed) => {
+      if (!available || missed.length > 1) return;
+      for (const [name, values] of available) {
+        if (missed.length && missed[0].name !== name) continue;
+        for (const value of personaFacetValues(entry, name)) values.add(value);
+      }
+    };
+    const personaMatches = (query, showFacets) => {
       const terms = personaFold(query.q).trim().split(/\s+/).filter(Boolean);
-      const selected = PERSONA_FACETS.filter((name) => query[name]?.length).map((name) => [
+      const selected = PERSONA_FACETS.filter((name) => query[name]?.length).map((name) => ({
         name,
-        new Set(query[name].map(personaFold)),
-      ]);
-      return orderedPersonas().filter(
-        (entry) =>
-          entry.persona &&
-          entry.persona.active !== false &&
-          terms.every((term) => entry.text.includes(term)) &&
-          selected.every(([name, keys]) => matchesFacet(entry, name, keys)) &&
-          (query.any ?? []).every((facet) => personaFacetValues(entry, facet, true).length > 0),
-      );
+        keys: new Set(query[name].map(personaFold)),
+      }));
+      const matching = [];
+      const available = showFacets ? new Map(PERSONA_FACETS.map((name) => [name, new Set()])) : null;
+      for (const entry of orderedPersonas()) {
+        if (entry.persona.active === false || !terms.every((term) => entry.text.includes(term))) continue;
+        if (query.any?.some((facet) => !personaFacetValues(entry, facet, true).length)) continue;
+        const missed = selected.length
+          ? selected.filter(({ name, keys }) => !matchesFacet(entry, name, keys))
+          : selected;
+        if (!missed.length) matching.push(entry);
+        addPersonaChoices(available, entry, missed);
+      }
+      return { matching, available };
     };
     const PERSONA_FACETS = ['roles', 'tags', 'accounts', 'groups', 'subgroups'];
     const personaFilterCount = (query = S.personaFilters ?? {}) =>
@@ -2823,9 +2845,8 @@ function panelBrowserImpl(data) {
     const expandedPersonaFacets = new Set();
     // The persona list: pinned, recent and default personas first (each listed once), then the catalogue groups as the
     // panel's group headers, 50 rows a page. A row signs this browser in (or sets the runtime persona) in one click.
-    const personaRowsHtml = () => {
-      const matching = personaMatches(),
-        preferences = personaPreferences(),
+    const personaRowsHtml = (matching) => {
+      const preferences = personaPreferences(),
         session = S.tweaks?.session?.supported ? S.tweaks.session : null,
         filtering = filteringPersonas(),
         paged = matching.length > 50;
@@ -2930,7 +2951,7 @@ function panelBrowserImpl(data) {
       const paging = paged ? `<div class="tw">${count}${previous}${following}</div>` : count;
       return `${paging}${offset ? '' : shortcuts}${groups.map(groupHtml).join('')}${matching.length ? '' : '<p class="dim">No personas match. Clear a filter or use fewer terms.</p>'}`;
     };
-    const personaFacetsHtml = (query) => {
+    const personaFacetsHtml = (query, available) => {
       const people = S.tweaks?.personas ?? [],
         activeGroups = new Set(people.filter((person) => person.active !== false).map((person) => person.group)),
         groups = [
@@ -2963,12 +2984,10 @@ function panelBrowserImpl(data) {
       ];
       // A filter offers only values that still match something (and keeps the ones selected).
       for (const facet of facets) {
-        const [name] = facet,
-          available = new Set();
-        for (const entry of personaMatches({ ...query, [name]: [] })) {
-          for (const value of personaFacetValues(entry, name)) available.add(value);
-        }
-        facet[2] = facet[2].filter((item) => available.has(personaFold(item.id)) || query[name]?.includes(item.id));
+        const [name] = facet;
+        facet[2] = facet[2].filter(
+          (item) => available.get(name).has(personaFold(item.id)) || query[name]?.includes(item.id),
+        );
       }
       const chip = (name, item) => {
         const on = Boolean(query[name]?.includes(item.id));
@@ -3024,17 +3043,18 @@ function panelBrowserImpl(data) {
       const query = S.personaFilters ?? { q: '', roles: [], tags: [], groups: [], subgroups: [] },
         active = personaFilterCount(query),
         open = S.personaFilterDisclosureOpen ?? active > 0,
+        { matching, available } = personaMatches(query, open),
         skip =
           S.tweaks.personas.length > 6
             ? '<button class="pp-skip" data-act="persona-skip">Skip to local settings</button>'
             : '',
-        facetArea = skip + personaGroupSwitchHtml() + (open ? personaFacetsHtml(query) : '');
+        facetArea = skip + personaGroupSwitchHtml() + (open ? personaFacetsHtml(query, available) : '');
       const activeNote = active ? ` · ${active} active` : '';
       const clear =
         active || query.q
           ? `<button class="ib" data-act="persona-clear" title="Clear the search and filters">${icon('close')}</button>`
           : '';
-      return `<div class="pp-persona-picker"><div class="pp-find"><label class="search">${icon('search')}<input type="search" data-panel-persona-query value="${esc(query.q)}" aria-label="Find a persona" placeholder="Find a persona: name, account, role, tag"><kbd>/</kbd></label><button class="ib${active ? ' on' : ''}" data-act="persona-filters" aria-expanded="${open}" aria-label="Filters${activeNote}" title="Filter by web role, tag, account or group${activeNote}">${icon('filter')}</button>${clear}<button class="ib" data-act="sim" data-hash="identity" title="Open the persona picker in Mirage admin: details, editing and isolated setups">${icon('sim')}</button></div>${facetArea}<div data-panel-persona-results>${personaRowsHtml()}</div></div>`;
+      return `<div class="pp-persona-picker"><div class="pp-find"><label class="search">${icon('search')}<input type="search" data-panel-persona-query value="${esc(query.q)}" aria-label="Find a persona" placeholder="Find a persona: name, account, role, tag"><kbd>/</kbd></label><button class="ib${active ? ' on' : ''}" data-act="persona-filters" aria-expanded="${open}" aria-label="Filters${activeNote}" title="Filter by web role, tag, account or group${activeNote}">${icon('filter')}</button>${clear}<button class="ib" data-act="sim" data-hash="identity" title="Open the persona picker in Mirage admin: details, editing and isolated setups">${icon('sim')}</button></div>${facetArea}<div data-panel-persona-results>${personaRowsHtml(matching)}</div></div>`;
     };
     /* NOSONAR: single-pass routine, splitting it would change shared state */ const refreshPersonaRows = () => {
       filteredPersonaFolds.clear();
@@ -3172,6 +3192,127 @@ function panelBrowserImpl(data) {
       const busy = S.tweaksLoading !== null;
       return `<div class="card"><div class="tw"><div class="path grow">Data presets</div><button class="btn sec" data-act="preset-refresh" aria-label="Refresh presets" aria-disabled="${busy}" aria-busy="${busy}">${busy ? 'Refreshing…' : 'Refresh'}</button></div>${history}${picker}</div>`;
     };
+    // The scene keeps running in Mirage when the panel closes. Refresh just its progress, independently of Tweaks.
+    const scenes = { visible: false, items: [], error: '', timer: 0, request: 0, refreshing: false, writing: false };
+    const running = (scene) => ['running', 'stopping'].includes(scene.run?.status);
+    const selectedScene = () =>
+      scenes.items.find((scene) => scene.id === S.pick.scene) ?? scenes.items.find(running) ?? scenes.items[0];
+    const renderScene = () => {
+      if (!scenes.visible) return;
+      const card = el.content.querySelector('.pp-scene');
+      if (card && set('scene', card, sceneContents())) {
+        delete S.html.body;
+        pendingFeedback();
+      }
+    };
+    const refreshScenes = async (manual = false) => {
+      if (scenes.writing || document.hidden) return;
+      clearTimeout(scenes.timer);
+      const request = ++scenes.request;
+      scenes.refreshing = manual;
+      const result = await api('scenes', { refresh: manual && scenes.items.length > 0 });
+      if (lifetime.signal.aborted || request !== scenes.request) return;
+      scenes.refreshing = false;
+      scenes.error = result.ok ? '' : result.error || 'Could not read scenes. Refresh to try again.';
+      if (result.ok) {
+        scenes.items = result.scenes;
+        // Keep an automatically selected running scene in view when it finishes.
+        S.pick.scene = selectedScene()?.id;
+      }
+      renderScene();
+      scheduleScenes();
+    };
+    const syncScenes = () => {
+      const { open, hidden, tab } = S.ui;
+      const visible = Boolean(open && !hidden && tab === 'tweaks' && S.d.mirage?.active && S.tweaks?.sceneCount > 0);
+      if (scenes.visible === visible) return;
+      scenes.visible = visible;
+      if (visible) void refreshScenes(true);
+      else clearTimeout(scenes.timer);
+    };
+    document.addEventListener(
+      'visibilitychange',
+      () => {
+        if (!scenes.visible) return;
+        if (document.hidden) clearTimeout(scenes.timer);
+        else void refreshScenes();
+      },
+      { signal: lifetime.signal },
+    );
+    const scheduleScenes = () => {
+      if (!scenes.visible || document.hidden || scenes.error || !scenes.items.some(running)) return;
+      const request = scenes.request;
+      scenes.timer = setTimeout(() => {
+        if (scenes.visible && request === scenes.request) void refreshScenes();
+      }, 1000);
+    };
+    const changeScene = async (action) => {
+      const item = selectedScene();
+      if (!item || !scenes.visible || scenes.error || scenes.refreshing || item.run?.status === 'stopping') return;
+      if (action !== (running(item) ? 'stop' : 'start')) return;
+      clearTimeout(scenes.timer);
+      const request = ++scenes.request;
+      scenes.writing = true;
+      S.pick.scene = item.id;
+      const result = await api('scene', {
+        action,
+        id: item.id,
+        version: item.version,
+        ...(action === 'stop' ? { runId: item.run.runId } : {}),
+      });
+      if (lifetime.signal.aborted) return;
+      scenes.writing = false;
+      if (request !== scenes.request) {
+        // The preview reconnected during the write. Read its state without replaying the action.
+        if (scenes.visible) void refreshScenes(true);
+        return;
+      }
+      if (result.ok) {
+        scenes.items = scenes.items.map((entry) => (entry.id === item.id ? result.scene : entry));
+      } else scenes.error = result.error || 'Could not confirm the result. Refresh scenes before trying again.';
+      renderScene();
+      scheduleScenes();
+    };
+    const scenePicker = (scene) => {
+      const options = scenes.items
+        .map((entry) => {
+          const title = entry.name === entry.id ? entry.name : `${entry.name} (${entry.id})`;
+          const suffix = running(entry) ? ' · ' + entry.run.status : '';
+          return `<option value="${esc(entry.id)}"${entry === scene ? ' selected' : ''}>${esc(title + suffix)}</option>`;
+        })
+        .join('');
+      const stop = running(scene);
+      const stopping = scene.run?.status === 'stopping';
+      const disabled = scenes.refreshing || scenes.error || stopping;
+      const action = stop ? 'stop' : 'start';
+      const label = stop ? 'Stop scene' : 'Start scene';
+      return `<div class="tw"><select data-pick="scene" aria-label="Scene" aria-describedby="pp-scene-note">${options}</select><button class="btn${stop ? ' sec' : ''}" data-act="scene-change" value="${action}"${disabled ? ' aria-disabled="true"' : ''}>${stopping ? 'Stopping…' : label}</button></div>`;
+    };
+    const sceneProgress = (scene) => {
+      const { run } = scene;
+      if (!run) return '';
+      const failed = run.status === 'failed';
+      const status = run.status[0].toUpperCase() + run.status.slice(1);
+      const count = run.total ? ' · ' + run.completed + ' / ' + run.total : '';
+      const message = failed ? 'Check the scene in the local pack.' : run.message;
+      const text = `<div role="${failed ? 'alert' : 'status'}"><b>${status}</b>${count}${message ? ' · ' + esc(message) : ''}</div>`;
+      if (!running(scene)) return text;
+      const value = run.total ? ` value="${run.completed}" max="${run.total}"` : '';
+      return text + `<progress aria-label="Scene progress"${value}></progress>`;
+    };
+    const sceneContents = () => {
+      const scene = selectedScene();
+      const active = scenes.items.filter(running).length;
+      const heading = active ? 'Scenes · ' + active + ' active' : 'Scenes';
+      const refresh = `<button class="btn sec" data-act="scene-refresh" aria-label="Refresh scenes" aria-busy="${scenes.refreshing}" aria-disabled="${scenes.refreshing}">${scenes.refreshing ? 'Refreshing…' : 'Refresh'}</button>`;
+      let html = `<div class="tw"><div class="path grow">${heading}</div>${refresh}</div>`;
+      if (scenes.error) html += `<div role="alert">${esc(scenes.error)}</div>`;
+      if (!scene) return html + (scenes.error || scenes.refreshing ? '' : 'No scenes reported by this preview.');
+      html += scenePicker(scene);
+      const note = [scene.packId, scene.description].filter(Boolean).join(' · ');
+      html += `<div id="pp-scene-note">${esc(note)}<div class="dim">Runs in the background and can change local records. Stopping keeps changes already made.</div></div>`;
+      return html + sceneProgress(scene);
+    };
     const presetLink = (item) => {
       if (!item.configurationPreset) return '';
       const unavailable = item.configurationUnavailable;
@@ -3198,31 +3339,38 @@ function panelBrowserImpl(data) {
     };
     const confirmation = (pending) => {
       const preset = pending.kind === 'preset';
-      const stale = preset && !currentChoice(pending);
+      const stale = !currentChoice(pending);
       const text = stale ? 'This choice changed. Review the current options and try again.' : pending.text;
       const link = preset && !stale && S.tweaksLoading === null ? presetLink(pending.item) : '';
-      const disabled = preset && S.tweaksLoading !== null ? ' disabled' : '';
+      const disabled = S.tweaksLoading !== null ? ' disabled' : '';
       return `<div class="banner${preset ? ' pp-preset-confirm' : ''}" role="alertdialog" aria-label="Confirm local setup" aria-describedby="pp-confirm-text"><div class="grow"><span id="pp-confirm-text">${esc(text)}</span>${link}</div><button class="btn" data-act="confirm-yes"${disabled}>${stale ? 'Review changes' : esc(pending.label)}</button><button class="btn sec" data-act="confirm-no">Cancel</button></div>`;
     };
     // The failed response remains visible while the next automatic read is in flight.
     const tweaksRetry = (style) =>
       `<button class="${style}" data-act="tweaks-retry"${S.tweaksLoading === null ? '' : ' disabled aria-busy="true"'}>Retry</button>`;
-    /* NOSONAR: single-pass routine, splitting it would change shared state */ const tweaksHtml = () => {
-      const runtime = S.d.mirage;
-      if (S.d.mirageMode && !runtime) return loadingState('Connecting to Mirage…', '');
-      // A failed read stays shown until a navigation or this control reads the runtime again.
+    const inactiveMirage = (runtime, hint = '') => {
       if (runtime?.active === false && runtime.error)
         return (
           emptyState('Mirage is not active', esc(runtime.error)) +
           '<button class="btn" data-act="inspect-refresh">Read again</button>'
         );
-      if (!runtime?.active) return emptyState('Mirage is not active', 'Tweaks change the local Mirage runtime.');
+      return emptyState('Mirage is not active', hint);
+    };
+    /* NOSONAR: single-pass routine, splitting it would change shared state */ const tweaksHtml = () => {
+      const runtime = S.d.mirage;
+      if (S.d.mirageMode && !runtime) return loadingState('Connecting to Mirage…', '');
+      if (!runtime?.active) return inactiveMirage(runtime, 'Tweaks change the local Mirage runtime.');
       const t = S.tweaks;
       // A refresh keeps the current Tweaks (the body is aria-busy meanwhile), so an open
       // confirmation and its keyboard focus survive a newer runtime version.
-      if (!t) return loadingState('Loading local setup…', 'Reading personas, permissions and scenarios.');
+      if (!t || t.runtimeOnly)
+        return loadingState('Loading local setup…', 'Reading personas, permissions and scenarios.');
       if (!t.ok) return emptyState('Tweaks unavailable', esc(t.error ?? '')) + tweaksRetry('btn');
       let out = (S.confirm ? confirmation(S.confirm) : '') + presetCard(t);
+      if (scenes.visible) {
+        S.html.scene = sceneContents();
+        out += `<div class="card pp-scene pp-choice-note">${S.html.scene}</div>`;
+      }
       const choiceLabel = (item) => {
         const name = item.name ?? item.id;
         if (!item.catalogue) return name;
@@ -3371,16 +3519,12 @@ function panelBrowserImpl(data) {
     const mirageHtml = () => {
       const runtime = S.d.mirage;
       if (!runtime) return loadingState('Connecting to Mirage…', '');
-      if (runtime.active === false && runtime.error)
-        return (
-          emptyState('Mirage is not active', esc(runtime.error)) +
-          '<button class="btn" data-act="inspect-refresh">Read again</button>'
-        );
-      if (!runtime.active) return emptyState('Mirage is not active', '');
+      if (!runtime.active) return inactiveMirage(runtime);
       // The runtime's Tweaks read adds rows (content policy, records) above others: until it answered, the tab waits, so
       // a row is never replaced under the pointer between pressing and releasing a button.
-      if (!S.tweaks && S.tweaksLoading !== null) return loadingState('Reading the Mirage runtime…', '');
       const t = S.tweaks?.ok ? S.tweaks : null;
+      if (!t && (S.tweaksLoading !== null || (runtime.loading && !runtime.version)))
+        return loadingState('Reading the Mirage runtime…', '');
       // The pushed runtime status is the current one; the Tweaks read adds what it alone reports (content policy).
       const s = {
         ...t?.status,
@@ -3747,6 +3891,7 @@ function panelBrowserImpl(data) {
       loaders = null;
       const ui = S.ui;
       if (!ui.open || ui.hidden || ui.tab !== 'tweaks' || !d.mirage?.active) cancelPreset();
+      syncScenes();
       if (S.searchTab !== ui.tab) {
         if (S.searchTab) S.queries.set(S.searchTab, el.input.value);
         S.searchTab = ui.tab;
@@ -3770,7 +3915,7 @@ function panelBrowserImpl(data) {
       else if (d.mirage?.error) runtimeState = 'failed';
       else if (d.mirage) runtimeState = 'inactive';
       host.dataset.runtime = runtimeState;
-      if (ui.open) place();
+      if (ui.open && !ui.hidden) place();
       let dotState = ' paused';
       if (d.online) dotState = ' off';
       else if (d.mirageMode || d.live) dotState = '';
@@ -3867,6 +4012,7 @@ function panelBrowserImpl(data) {
         S.pendingTarget = null;
         resetTarget();
       }
+      if (ui.hidden) return;
       if (!ui.open) {
         place();
         return;
@@ -4021,6 +4167,7 @@ function panelBrowserImpl(data) {
       el.clearSearch.hidden = el.input.value === '';
       if (ui.tab === 'runtime') ensureInspect();
       if (MIRAGE_TABS.has(ui.tab)) ensureTweaks();
+      if (ui.tab === 'explore' && !S.catalog && !S.catalogError) void loadCatalog();
       let body;
       S.subtools = '';
       if (S.diff) body = diffHtml();
@@ -4110,7 +4257,7 @@ function panelBrowserImpl(data) {
       if (open && !S.ui.open) previousFocus = root.activeElement ?? document.activeElement;
       S.ui.open = open;
       if (open) S.ui.hidden = false;
-      if (open && S.ui.tab === 'explore' && !S.catalog) void loadCatalog();
+      if (open && S.ui.tab === 'explore') S.catalogError = null;
       saveUi();
       render();
       if (open) el.tabs.querySelector('[aria-selected=true]')?.focus();
@@ -4212,27 +4359,44 @@ function panelBrowserImpl(data) {
     };
     // A failed read is requested again by the next draws, up to this many reads per runtime version.
     const TWEAKS_ATTEMPTS = 3;
+    // Neither the choices nor an open confirmation belong to a replacement preview.
+    const forgetTweaks = () => {
+      S.tweaks = null;
+      S.tweaksLoading = null;
+      S.confirm = null;
+      S.tweaksAgain = false;
+      S.pick = {};
+      scenes.request++;
+      scenes.items = [];
+      scenes.error = '';
+      scenes.refreshing = false;
+    };
     const ensureTweaks = (force = false) => {
       const c = S.d?.mirage;
-      if (!c?.active || !c.version || S.tweaksLoading === c.version) return;
-      const current = S.tweaks;
+      if (!c?.active || !c.version || S.tweaksLoading?.version === c.version) return;
+      // Full Tweaks data also supplies Mirage. The smaller Mirage response cannot supply Tweaks.
+      const runtimeOnly = S.ui.tab === 'mirage';
+      const current = S.tweaks?.runtimeOnly === runtimeOnly || (runtimeOnly && S.tweaks?.ok) ? S.tweaks : null;
       const retry = current?.version === c.version && !current.ok && current.failures < TWEAKS_ATTEMPTS;
-      if (!force && current && current.version >= c.version && !retry) return;
+      if (!force && (runtimeOnly || !S.tweaksAgain) && current && current.version >= c.version && !retry) return;
       const version = c.version;
       const failures = current?.version === version && !current.ok ? current.failures : 0;
-      S.tweaksLoading = version;
+      const request = { version };
+      S.tweaksLoading = request;
       S.tweaksAgain = false;
       // Apply and its opt-in stop being usable on refresh. Keep focus in the review if it was there.
       root.activeElement
-        ?.closest('.pp-preset-confirm')
+        ?.closest('[role=alertdialog]')
         ?.querySelector('[data-act=confirm-no]')
         ?.focus({ preventScroll: true });
-      void api('tweaks', { allPersonaGroups: showsAllPersonaGroups() }).then((r) => {
-        if (lifetime.signal.aborted || S.tweaksLoading !== version) return;
+      const options = runtimeOnly ? { runtimeOnly } : { allPersonaGroups: showsAllPersonaGroups() };
+      void api('tweaks', options).then((r) => {
+        if (lifetime.signal.aborted || S.tweaksLoading !== request) return;
         S.tweaksLoading = null;
         S.tweaks = {
           ...r,
           version,
+          runtimeOnly,
           failures: r.ok ? 0 : failures + 1,
           personas: r.personas ?? [],
           scenarios: r.scenarios ?? [],
@@ -4240,9 +4404,8 @@ function panelBrowserImpl(data) {
         };
         // Index with this response's transliterations, including on the first read.
         S.tweaks.presets = presetChoices(r.presets);
-        if (!r.ok) cancelPreset();
-        if (!r.ok || !selectedTweak('preset')) S.pick.preset = undefined;
-        if (S.tweaksAgain) ensureTweaks(true);
+        if (!r.ok) S.confirm = null;
+        if (!r.ok || (!runtimeOnly && !selectedTweak('preset'))) S.pick.preset = undefined;
         render();
       });
     };
@@ -4254,13 +4417,10 @@ function panelBrowserImpl(data) {
       const r = await api('catalog');
       if (lifetime.signal.aborted || S.catalogLoading !== version) return;
       S.catalogLoading = null;
-      if (S.d.catalogVersion !== version) {
-        if (S.ui.open && S.ui.tab === 'explore') void loadCatalog();
-        return;
-      }
+      if (S.d.catalogVersion !== version) return;
       S.catalogOffset = 0;
-      S.catalog = r.ok ? r.entries : null;
-      S.catalogError = r.ok ? null : (r.error ?? 'No source catalogue was returned.');
+      S.catalog = r.ok && Array.isArray(r.entries) ? r.entries : null;
+      S.catalogError = S.catalog ? null : r.error || 'No source catalogue was returned.';
       render();
     };
     const stopPicking = () => {
@@ -4464,6 +4624,14 @@ function panelBrowserImpl(data) {
           void loadCatalog();
           render();
           break;
+        case 'scene-refresh':
+          if (scenes.refreshing || scenes.writing) break;
+          void refreshScenes(true);
+          renderScene();
+          break;
+        case 'scene-change':
+          await changeScene(t.value);
+          break;
         case 'preset-refresh':
           if (S.tweaksLoading !== null) break;
           cancelPreset();
@@ -4553,7 +4721,7 @@ function panelBrowserImpl(data) {
           stopPicking();
           S.ui.tab = t.dataset.v;
           S.diff = null;
-          if (S.ui.tab === 'explore' && !S.catalog) void loadCatalog();
+          if (S.ui.tab === 'explore') S.catalogError = null;
           saveUi();
           fresh();
           break;
@@ -4694,7 +4862,8 @@ function panelBrowserImpl(data) {
           if (
             !chosen ||
             !currentChoice(pending) ||
-            (pending.kind === 'preset' && (chosen.unavailable || S.tweaksLoading !== null))
+            S.tweaksLoading !== null ||
+            (pending.kind === 'preset' && chosen.unavailable)
           ) {
             toast('This choice changed. Review the current options and try again.', true);
             break;
@@ -4864,8 +5033,8 @@ function panelBrowserImpl(data) {
       }
     };
     const act = async (name, target) => {
-      if (target.disabled) return;
-      const label = actionLabels[name];
+      if (target.disabled || (target.dataset.act === name && target.ariaDisabled === 'true')) return;
+      const label = name === 'scene-change' && target.value === 'stop' ? 'Stopping scene…' : actionLabels[name];
       if (!label) return performAction(name, target);
       if (
         S.pendingActions.has(name) ||
@@ -5153,10 +5322,8 @@ function panelBrowserImpl(data) {
           if (detail.action === 'selected' && detail.oneShot) {
             S.ui.tab = 'runtime';
             setOpen(true);
-          }
-          render();
-          if (detail.action === 'selected' && detail.oneShot)
             selectionHost.querySelector('[data-focus-key="selected-summary"]')?.focus({ preventScroll: true });
+          } else render();
         } else if (detail.action === 'toggled') {
           el.head.querySelector('[data-act=xray]')?.setAttribute('aria-pressed', String(Boolean(detail.enabled)));
           delete S.html.head;
@@ -5220,7 +5387,6 @@ function panelBrowserImpl(data) {
         if (availableTab(tab, S.d)) {
           S.ui.tab = tab;
           setOpen(true);
-          render();
         }
       },
       collapse() {
@@ -5248,6 +5414,7 @@ function panelBrowserImpl(data) {
         clearTimeout(saveTimer);
         clearTimeout(placeTimer);
         clearTimeout(reloadTimer);
+        clearTimeout(scenes.timer);
         host.remove();
         if (globalThis.__paqviloPanelUi === host.__pp) globalThis.__paqviloPanelUi = null;
       },
@@ -5260,6 +5427,7 @@ function panelBrowserImpl(data) {
           S.inspectRequest++;
           S.inspectLoading = null;
         }
+        if (S.d?.mirage?.active && !d.mirage?.active) forgetTweaks();
         S.d = d;
         S.targets = (Array.isArray(d.targets) ? d.targets : []).flatMap((target) => {
           try {
@@ -5297,7 +5465,7 @@ function panelBrowserImpl(data) {
         });
         if (catalogChanged) {
           S.catalog = null;
-          if (S.ui.open && S.ui.tab === 'explore') void loadCatalog();
+          S.catalogError = null;
         }
         if (S.first) {
           // where it was left, in whatever tab or page that was
@@ -5308,7 +5476,6 @@ function panelBrowserImpl(data) {
             pos: { ...S.ui.pos, ...saved.pos },
             collapsed: { ...S.ui.collapsed, ...saved.collapsed },
           };
-          if (S.ui.open && S.ui.tab === 'explore') void loadCatalog();
         }
         // Validate after restoring preferences. A saved tab may belong to another runtime.
         if (!availableTab(S.ui.tab, d)) S.ui.tab = 'overrides';

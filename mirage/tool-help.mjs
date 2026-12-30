@@ -9,6 +9,11 @@ const catalogueHelp = {
   repo: 'Portal checkout for relative catalogue sources (instead of PAQVILO_REPO).',
   'source-profile': 'Named local source profile of the site, or default to bypass profiles.',
 };
+const runtimeHelp = {
+  ...catalogueHelp,
+  origin: 'Loopback address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
+  project: 'Project file whose running runtime is used (instead of a site).',
+};
 const referenceHelp = {
   local: 'Address of the running local runtime, such as http://127.0.0.1:8787.',
   origin: 'Origin of the reference portal.',
@@ -351,9 +356,7 @@ export const TOOL_HELP = {
     purpose: 'List the backend operations of a running local runtime with their effective modes, or change modes.',
     syntax: 'list|set [KEY --mode MODE] [--uploaded-assemblies clr|placeholder|default] [options]',
     options: {
-      ...catalogueHelp,
-      origin: 'Address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
-      project: 'Project file whose running runtime is used (instead of a site).',
+      ...runtimeHelp,
       kind: 'list: only operations of this kind; set: refuse an operation of another kind.',
       mode: 'set KEY: placeholder, mock, exported, handler, disabled or clr; default removes the choice.',
       'uploaded-assemblies':
@@ -362,14 +365,22 @@ export const TOOL_HELP = {
     },
     exit: '0 success; 1 failure.',
   },
+  scene: {
+    purpose: 'List the scenes of a running local Mirage, start one, check progress or stop a run.',
+    syntax: 'list|start ID|status [ID]|stop ID [--run-id RUN_ID] [options]',
+    options: {
+      ...runtimeHelp,
+      'run-id': 'Stop only this run. Without it, stop looks up the current run first.',
+      json: 'Print { schemaVersion, ok, command, origin } with scene for one ID or scenes for all.',
+    },
+    exit: '0 success; 1 failure.',
+  },
   time: {
     purpose: 'Show or change the server time of a running local runtime, and move the dates of its records.',
     syntax:
       '[show|set WHEN|shift +DURATION|freeze|resume|advance DURATION|records shift|newest|at|spread|undo|apply SITUATION|reset] [options]',
     options: {
-      ...catalogueHelp,
-      origin: 'Address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
-      project: 'Project file whose running runtime is used (instead of a site).',
+      ...runtimeHelp,
       freeze: 'set: the time stands still there.',
       'max-runs': 'advance: runs of one recurrence before the rest of its missed runs is skipped (default: 100).',
       part: 'reset: only the server time or only the moves of records.',

@@ -360,6 +360,16 @@ const HELP = {
     doc: `${TIME}#undo`,
   },
 
+  scenes: {
+    intro:
+      'Scenes run a sequence of actions supplied by a registered data pack. Each scene shows its latest run in this runtime.',
+    steps: [
+      'Start a scene to change local data. You can leave this page while it runs.',
+      'Stop asks the scene to finish early. Changes it has already made remain in the workspace.',
+      'Restart runs the scene from the beginning against the current data.',
+    ],
+    doc: 'mirage/docs/scenes.md',
+  },
   packs: {
     intro:
       'Data packs are trusted JavaScript modules of your project (pack/<id>.mjs) that add presets, test people, handlers, providers and DATA files. A registered pack is in use only when it matches this portal; one that matches nothing contributes nothing.',

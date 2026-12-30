@@ -287,8 +287,9 @@ export async function startAgentServer({
   // is attached, the bound origin still classifies the owned tab's requests and navigations.
   let inspector = options.deferred ? null : { origin: cfg.origin };
   const inOrigin = (url) => sameOrigin(url, cfg.origin);
-  const active = (page) =>
-    Boolean(inspector) && ownsPage(page) && !page.isClosed() && sameOrigin(page.url(), inspector.origin);
+  const inspectable = (page, address) =>
+    Boolean(inspector) && ownsPage(page) && sameOrigin(address ?? page.url(), inspector.origin);
+  const active = (page) => !page.isClosed() && inspectable(page);
   const documentUrl = (url) => {
     try {
       const value = new URL(url);
@@ -303,21 +304,32 @@ export async function startAgentServer({
     documentRevisions.set(page, revision);
     return `${pageIds.get(page)}:${revision}`;
   };
-  const reloadAllowed = (page) =>
+  const reloadAllowed = (page, address) =>
     documents.get(page)?.method === 'GET' &&
     !pendingNavigations.has(page) &&
-    documents.get(page).url === documentUrl(page.url());
-  const pageList = () =>
-    [...pages]
-      .filter(([, page]) => active(page))
-      .map(([pageId, page]) => ({
-        id: pageId,
-        documentId: currentDocuments.get(page)?.id,
-        url: redactUrl(page.url()),
-        viewport: page.viewportSize?.() ?? null,
-        reloadAllowed: reloadAllowed(page),
-        documentMethod: documents.get(page)?.method ?? null,
-      }));
+    documents.get(page).url === documentUrl(address ?? page.url());
+  // Use the same observed URL for the origin check, redaction, reload eligibility and tab counts.
+  const tabSnapshot = () => {
+    const listed = [];
+    let externalTabCount = 0,
+      blankTabCount = 0;
+    for (const [pageId, page] of pages) {
+      if (page.isClosed()) continue;
+      const address = page.url();
+      if (address === 'about:blank') blankTabCount++;
+      else if (!inspectable(page, address)) externalTabCount++;
+      else
+        listed.push({
+          id: pageId,
+          documentId: currentDocuments.get(page)?.id,
+          url: redactUrl(address),
+          viewport: page.viewportSize?.() ?? null,
+          reloadAllowed: reloadAllowed(page, address),
+          documentMethod: documents.get(page)?.method ?? null,
+        });
+    }
+    return { access: { portalPageCount: listed.length, externalTabCount, blankTabCount }, pages: listed };
+  };
   const recordRequest = (request, page) => {
     if (requests.has(request)) return;
     let pending;
@@ -584,22 +596,14 @@ export async function startAgentServer({
     // debugger's presence cannot be reported truthfully: report only the port.
     debugger: { port: runtime.debugPort ?? null },
   });
-  const tabAccess = () => ({
-    portalPageCount: pageList().length,
-    externalTabCount: [...pages.values()].filter(
-      (page) => !page.isClosed() && !active(page) && page.url() !== 'about:blank',
-    ).length,
-    blankTabCount: [...pages.values()].filter((page) => !page.isClosed() && page.url() === 'about:blank').length,
-  });
   const suspendedState = () => ({
     ...header(),
     inspection: { suspended: true, reason: 'non-target-origin' },
-    access: tabAccess(),
-    pages: pageList(),
+    ...tabSnapshot(),
   });
   const attachedState = () => {
     const state = inspector.sessionState();
-    return { ...header(), ...state, inspection: { ...state.inspection, suspended: false }, pages: pageList() };
+    return { ...header(), ...state, inspection: { ...state.inspection, suspended: false }, pages: tabSnapshot().pages };
   };
   const servedVersion = () => {
     // `suppressed`: in front of the site's own local Mirage, which renders the working copy (set by the panel).
@@ -640,7 +644,6 @@ export async function startAgentServer({
         ({ siteName, envName, origin }) => ({ site: siteName, environment: envName, origin }),
       ),
     },
-    access: tabAccess(),
     // The Mirage that served this target when the session started (mirage-identity.mjs), or null.
     mirage: cfg.mirageIdentity ? identitySummary(cfg.mirageIdentity) : null,
     baseline: {
@@ -683,7 +686,7 @@ export async function startAgentServer({
       needsDeploy: session.rewriter.unsupported.length > MAX_ITEMS,
       warnings: (session.model.warnings?.length ?? 0) > MAX_ITEMS,
     },
-    pages: pageList(),
+    ...tabSnapshot(),
   });
   const sessionState = () => {
     if (!inspector) return suspendedState();
@@ -725,7 +728,9 @@ export async function startAgentServer({
       ? [...(state.items ?? []), ...(state.insync ?? []), ...(state.notApplied ?? []), ...(state.paused ?? [])]
       : hits.flatMap((hit) => hit.sources ?? []);
     const hitsTrimmed = session.pageHitsTrimmed?.get(page) ?? 0;
-    const ledger = session.requestSummary?.(page, { limit: MAX_ITEMS }) ?? null;
+    // The panel already summarized this document. Its row limit is higher than the agent's.
+    const ledger = state?.requests ?? session.requestSummary?.(page, { limit: MAX_ITEMS }) ?? null;
+    const requestsTruncated = Boolean(ledger && (ledger.truncated || ledger.items.length > MAX_ITEMS));
     const runtimeEvents = events.filter(
       (event) =>
         event.pageId === pageId &&
@@ -760,9 +765,9 @@ export async function startAgentServer({
       // Every request of the current document and where it came from (request-classes.mjs).
       requests: ledger && {
         total: ledger.total,
-        truncated: ledger.truncated,
+        truncated: requestsTruncated,
         counts: ledger.counts,
-        items: ledger.items.map((item) => ({
+        items: ledger.items.slice(0, MAX_ITEMS).map((item) => ({
           ...item,
           url: item.class === 'external' ? item.url : location(item.url),
           ...(item.note ? { note: redactText(item.note) } : {}),
@@ -789,7 +794,7 @@ export async function startAgentServer({
         // Hits of this document dropped by the session's 500-hit bound: their rows are missing above.
         hitsTrimmed,
         pageFilesTruncated: (state?.page?.sources?.length ?? 0) > MAX_ITEMS,
-        requestsTruncated: Boolean(ledger?.truncated),
+        requestsTruncated,
         problemsTruncated: (state?.problems?.length ?? 0) > MAX_ITEMS,
         notesTruncated: (state?.notes?.length ?? 0) > MAX_ITEMS,
         needsDeployTruncated: (state?.needsDeploy ?? session.rewriter.unsupported).length > MAX_ITEMS,
@@ -844,7 +849,7 @@ export async function startAgentServer({
       if (url.origin !== discovery.endpoint) throw fault(400, 'invalid_url', 'Expected a relative API path');
       if (request.method === 'GET') {
         if (url.pathname === '/v1/session') return json(response, 200, sessionState());
-        if (url.pathname === '/v1/pages') return json(response, 200, { pages: pageList() });
+        if (url.pathname === '/v1/pages') return json(response, 200, { pages: tabSnapshot().pages });
         if (url.pathname === '/v1/events') {
           const after = integer(url.searchParams.get('after'), 0, Number.MAX_SAFE_INTEGER, 0);
           const limit = integer(url.searchParams.get('limit'), 100, MAX_EVENTS);
