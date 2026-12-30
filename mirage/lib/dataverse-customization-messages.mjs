@@ -14,7 +14,7 @@ import { DataError } from './data-error.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextUrl, decodeEscapes, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName } from './dataverse-security.mjs';
-import { zipOf } from './dataverse-solutions.mjs';
+import { zipOf } from './zip-writer.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
 

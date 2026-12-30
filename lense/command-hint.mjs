@@ -6,6 +6,7 @@ import { readPackageManifest } from './local-file.mjs';
 import { encodedCommands, shellWord } from './shell-words.mjs';
 
 const TOOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const TOOLKIT_CLI = path.join(TOOL_ROOT, 'bin', 'paqvilo.mjs');
 const realpath = (file) => {
   try {
     return fs.realpathSync.native(file);
@@ -59,7 +60,7 @@ export function paqviloCommand(
   });
   const encoded = shown.lastIndexOf(null) + 1;
   if (encoded) {
-    const start = encodedCommands([[path.join(TOOL_ROOT, 'bin', 'paqvilo.mjs'), ...values.slice(0, encoded)]], {
+    const start = encodedCommands([[TOOLKIT_CLI, ...values.slice(0, encoded)]], {
       rest: true,
     });
     return [start, ...(encoded < shown.length ? ['--', ...shown.slice(encoded)] : [])].join(' ');

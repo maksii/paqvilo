@@ -6,11 +6,11 @@ import {
 } from './native-postback.mjs';
 import { nativeFormSubmissionContext, submitPortalForm, validateFormCaptcha } from './form-service.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
-import { formRichTextField, nativeControlKind, schemaFromFormXml } from './platform.mjs';
+import { formRichTextField, nativeControlKind, schemaFromFormXml } from './native-form-fields.mjs';
 import { parseNumericLiteral } from './exact-numeric.mjs';
 import { formWriteError } from './form-error-presentation.mjs';
 import { pcfHiddenValue } from './pcf-field-host.mjs';
-import { DataError } from './data.mjs';
+import { DataError } from './data-error.mjs';
 import { siteSetting } from './redirects.mjs';
 
 function nativeSubmissionContext(item) {

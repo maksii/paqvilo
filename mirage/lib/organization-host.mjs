@@ -40,40 +40,9 @@ import {
   isBuiltInFunction,
 } from './dataverse-api.mjs';
 import { createManagedIdentityEndpoints } from './dataverse-managed-identity.mjs';
-import { azureQueueConnectors } from './connector-azure-queues.mjs';
-import { azureTableConnectors } from './connector-azure-tables.mjs';
-import { azureBlobConnectors } from './connector-azure-blob.mjs';
-import { connectorOf, createConnectorRuntime, DATAVERSE_CONNECTOR } from './connector-runtime.mjs';
+import { connectorOf, DATAVERSE_CONNECTOR } from './connector-runtime.mjs';
 import { createHostFlowRuns } from './flow-runs.mjs';
-import {
-  assertProvider,
-  createStorageRouter,
-  guardProvider,
-  preflightProvider,
-  storageSettings,
-} from './storage-provider.mjs';
-import { createLocalDiskStorage } from './storage-local-disk.mjs';
-import { createMemoryStorage } from './storage-memory.mjs';
-import {
-  createLocalMessageBus,
-  createServiceBusEmulatorBus,
-  mappedEntities,
-  messagingSettings,
-  QUEUE_MESSAGE_TABLE,
-  DEAD_LETTER_SUFFIX,
-} from './message-bus.mjs';
-import { messagingTopology } from './messaging-topology.mjs';
-import { createAzuriteStorage } from './storage-azurite.mjs';
-import { azureEndpointSettings } from './azure-endpoint-settings.mjs';
-import { clearBlobs } from './azure-blob-store.mjs';
-import { createAzureEndpoints } from './azure-endpoints.mjs';
-import { createServiceBusBroker } from './service-bus-broker.mjs';
-import { createOutbox, OUTBOX_TABLE } from './outbox.mjs';
-import { createSecretResolver } from './secret-resolver.mjs';
-import { createServiceFixtureRegistry } from './service-fixtures.mjs';
-import { createPowerFxEvaluator } from './canvas-power-fx.mjs';
-import { localServiceSettings, describeLocalServices, preflightLocalServices } from './local-services.mjs';
-import { collectPackExport } from './pack-exports.mjs';
+import { preflightLocalServices } from './local-services.mjs';
 import { runWithPackRegistries } from './extensions.mjs';
 import { runWithQueryResolvers } from './dataverse-conditions.mjs';
 import { createCapabilityRegistry, describeExtension, packCapabilityRecords } from './capability-registry.mjs';
@@ -81,10 +50,9 @@ import { buildPreflightReport } from './capability-report.mjs';
 import { attachmentBody as storedAttachmentBody } from './dataverse-storage-routing.mjs';
 import { ATTACHMENT_COLUMNS, blobKeyOf } from './dataverse-files.mjs';
 import { guidKey } from './dataverse-values.mjs';
-import { organizationSetting } from './platform-settings.mjs';
 import { clockFunction, isComputerClock, realNow, systemClock, systemIds } from './runtime-clock.mjs';
 import { movedTimeFindings } from './server-clock.mjs';
-import { packDirectory, presetLibrary } from './preset-registry.mjs';
+import { presetLibrary } from './preset-registry.mjs';
 import { presetChoices, presetRegistrations } from './presets.mjs';
 import { DataError } from './data-error.mjs';
 import {
@@ -111,18 +79,20 @@ import {
 import { createTraceStore } from './trace-store.mjs';
 import { buildSourceGraph, canvasRequirementRows } from './source-graph.mjs';
 import { describeCanvasRuntime } from './canvas-runtime.mjs';
-import { hostnameOf, isWebhookUrl } from './dataverse-webhooks.mjs';
-const originOf = (text) => {
-  try {
-    return text ? new URL(String(text)).origin : null;
-  } catch {
-    return null;
-  }
-};
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { dataverseError, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { currentRequest } from './request-context.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
+import { persistentLevel, stateDirectoryOf } from './simulation-settings.mjs';
+import {
+  composeProviders,
+  providerDescriptors,
+  closeProviders,
+  providerRecords,
+  providerRequirements,
+  settleProviders,
+} from './organization-providers.mjs';
+import { createTopologyReader } from './organization-topology.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -145,552 +115,6 @@ function withFlowGrants(c, store) {
   });
 }
 
-/**
- * Whether a simulation level keeps durable local files (state, blobs, caches, certificates). Only `dry-run` is memory-only;
- * `simulation`, `deep` and the legacy configuration without a level (null) persist. Both hosts decide through this helper.
- */
-export const persistentLevel = (level) => level !== 'dry-run';
-/** The private state directory of a runtime: the state file's folder at a persistent level, else null (memory only). */
-export const stateDirectoryOf = ({ stateFile = null, simulation = null } = {}) =>
-  stateFile && persistentLevel(simulation?.level ?? null) ? path.dirname(path.resolve(stateFile)) : null;
-
-// Instantiated pack providers per providers object: closed in reverse creation order by closeProviders, settled by settleProviders.
-const lifecycles = new WeakMap();
-const PACK_KIND = /^pack:([^/]+)\/(.+)$/;
-const factoryFailure = (pack, kind, error) =>
-  Object.assign(new Error(`Pack ${pack} ${kind} factory failed: ${error.message}`), {
-    code: 'PROVIDER_FACTORY_FAILED',
-    pack,
-    cause: error,
-  });
-
-/**
- * Ownership of what a pack factory creates is registered before anything validates it, so a composition failure closes it
- * through closeCreated: adopt() registers the returned value (a promise is registered as its eventual value, settled and closed
- * once it resolves), and the factory's `own(resource)` registers a resource ({ settle?(), close?() }) it opened itself, so a
- * factory that throws after opening one still has it closed.
- */
-function adopt(created, name, value) {
-  if (value && typeof value.then === 'function') {
-    const pending = Promise.resolve(value);
-    pending.catch(() => {});
-    created.push({
-      name,
-      item: {
-        settle: async () => (await pending.catch(() => null))?.settle?.(),
-        close: async () => (await pending.catch(() => null))?.close?.(),
-      },
-    });
-  } else if (
-    value &&
-    (typeof value === 'object' || typeof value === 'function') &&
-    !created.some((entry) => entry.item === value)
-  )
-    created.push({ name, item: value });
-  return value;
-}
-// A resource is registered once: a factory that passes its returned instance through own() is closed once.
-const owner = (created, name) => (resource) => {
-  if (resource && !created.some((entry) => entry.item === resource))
-    created.push({ name: `${name}/owned`, item: resource });
-  return resource;
-};
-
-/**
- * The pack factory for a provider entry: `pack:<packId>/<name>` reads that pack's export entry `name`; any other kind reads
- * the export entry named after the kind in any pack (azurite storage never gets here: core instantiates it). null when none.
- */
-function packFactory(packs, exportName, kind) {
-  const match = PACK_KIND.exec(kind);
-  const pack = match ? packs.find((item) => item?.id === match[1]) : null;
-  let found;
-  if (!match) found = collectPackExport(packs, exportName).get(kind);
-  else found = pack ? collectPackExport([pack], exportName).get(match[2]) : null;
-  return found ? { factory: found.value, pack: found.pack } : null;
-}
-
-/**
- * Builds the providers object once from validated config and packs. Every key is present; a provider that is not
- * configured is null. config: { connections, secrets, providers, localServices }. stateDirectory anchors local storage; when it
- * is not given it is derived from { stateFile, simulation } (stateDirectoryOf). organizationUri() names the organization in bus
- * messages (the Dataverse origin, else the host's local origin).
- *
- * Pack factories (pack `storageProviders`, `messageProviders`, `outboxHandlers`) are called once here, synchronously:
- * - storage `pack:<packId>/<name>` (`azurite` is the core Blob REST transport, storage-azurite.mjs, reading its connection
- *   string from `env`):
- *   factory({ id, kind, settings, stateDirectory, clock, ids }) → a storage provider whose descriptor.id equals id;
- * - messaging `pack:<packId>/<name>` (`servicebus-emulator` is the core AMQP bus, message-bus.mjs createServiceBusEmulatorBus,
- *   unless a pack exports a `servicebus-emulator` factory):
- *   factory({ id, kind, settings, store, clock, ids, organizationUri }) → a bus with send() and an optional preflight()
- *   → { ready, reason? } (providerRequirements); it joins `messaging.buses[id]`;
- * - outbox `kind: 'pack:<packId>'`: each entry of that pack's `outboxHandlers` is factory({ name, clock, ids }) → an observer
- *   (a function, or { observe(entry), settle?(), close?() }) that sees every committed capture after it is captured.
- * Every factory input also carries `own(resource)`, which registers a resource the factory opened ({ settle?(), close?() }).
- * A factory that throws (or returns an invalid provider) fails composition with PROVIDER_FACTORY_FAILED naming the pack; the
- * instances created before it, the rejected instance itself and every resource it registered with own() are settled and
- * closed (closeCreated, reverse creation order) before the failure propagates; a rejected instance is never returned.
- * messageBusTimeoutMs, when given, is the core servicebus-emulator bus's per-wait bound (null: no wall-clock bound);
- * otherwise the bus keeps its own default.
- */
-export async function composeProviders(options) {
-  const created = [];
-  try {
-    return buildProviders(options, created);
-  } catch (error) {
-    await closeCreated(created).catch((error_) =>
-      options.diagnostic?.({
-        code: error_.code,
-        severity: 'error',
-        providers: error_.providers,
-        message: error_.message,
-      }),
-    );
-    throw error;
-  }
-}
-
-function buildProviders(
-  {
-    store,
-    packs = [],
-    config = {},
-    stateDirectory,
-    stateFile = null,
-    simulation = null,
-    clock = systemClock,
-    ids = systemIds,
-    diagnostic = () => {},
-    organizationUri = () => null,
-    env = process.env,
-    messageBusTimeoutMs,
-  },
-  created,
-) {
-  if (stateDirectory === undefined) stateDirectory = stateDirectoryOf({ stateFile, simulation });
-  const now = clockFunction(clock);
-  const instantiate = (exportName, id, entry, input, check) => {
-    const found = packFactory(packs, exportName, entry.kind);
-    if (!found) return null;
-    let instance;
-    try {
-      instance = adopt(
-        created,
-        `${exportName}/${id}`,
-        found.factory({ ...input, own: owner(created, `${exportName}/${id}`) }),
-      );
-      if (instance && typeof instance.then === 'function') {
-        // ponytail: factories are synchronous; a provider opens connections lazily on first use.
-        throw new TypeError('the factory returned a promise; return the provider and open connections on first use');
-      }
-      check(instance);
-    } catch (error) {
-      const failure = factoryFailure(found.pack, exportName, error);
-      diagnostic({
-        code: 'PROVIDER_FACTORY_FAILED',
-        severity: 'error',
-        pack: found.pack,
-        provider: id,
-        message: failure.message,
-      });
-      throw failure;
-    }
-    return instance;
-  };
-  const storageConfig = storageSettings(config.providers ?? {}, 'providers', {
-    stateDirectory: stateDirectory ?? undefined,
-  });
-  // Local-disk providers live under the state directory (<stateDir>/blobs); a runtime without one (dry-run, in-memory) gets
-  // the in-memory provider (storage-memory.mjs) under the same id, so its routes are ready and bytes are lost on restart.
-  const instances = buildStorageInstances({
-    storageConfig,
-    stateDirectory,
-    ids,
-    env,
-    clock,
-    now,
-    store,
-    instantiate,
-    created,
-    diagnostic,
-  });
-  const storage = createStorageRouter({
-    config: storageConfig,
-    providers: instances,
-    counters: () => store?.counters ?? null,
-  });
-  let annotations;
-  try {
-    annotations = storage.forRoute('annotations');
-  } catch {
-    annotations = null;
-  }
-  const powerFxAdapter = collectPackExport(packs, 'powerFx').get('adapter')?.value;
-  const localServices = config.localServices ? localServiceSettings(config.localServices) : null;
-  // providers.messaging: the local bus with the validated settings (endpoint mappings, retry), the other declared buses by id
-  // (local-queue ids share the local table; pack and emulator kinds come from pack factories) and the organization URI that
-  // service endpoint messages carry (dataverse-webhooks.mjs messagingOf, serviceEndpointTarget).
-  const messagingConfig = messagingSettings(config.providers?.messaging);
-  const buses = buildMessageBuses({
-    messagingConfig,
-    messageBusTimeoutMs,
-    store,
-    now,
-    ids,
-    instantiate,
-    organizationUri,
-    created,
-    diagnostic,
-  });
-  const bus = buses.local;
-  // The in-process broker over the local bus: named entities, consumers and the Service Bus endpoint.
-  const broker = createServiceBusBroker({
-    bus,
-    entities: Object.entries(messagingConfig).flatMap(([id, entry]) =>
-      entry.kind === 'local-queue' ? mappedEntities(messagingConfig, id) : [],
-    ),
-    onError: (error, entity) =>
-      diagnostic({
-        code: 'MESSAGE_RECEIVE_FAILED',
-        severity: 'error',
-        entity,
-        message: `Receiving from '${entity}' failed: ${error?.code ?? error?.name ?? 'unknown error'}.`,
-      }),
-  });
-  created.push({ name: 'messaging/broker', item: broker });
-  const endpointConfig = azureEndpointSettings(config.providers?.azureEndpoints);
-  const azureEndpoints =
-    endpointConfig &&
-    createAzureEndpoints({
-      settings: endpointConfig,
-      connections: config.connections,
-      store,
-      providerOf: storageProviderOf(instances, () => store?.counters ?? null),
-      broker,
-      now,
-      stateDirectory,
-      diagnostic,
-    });
-  if (azureEndpoints) created.push({ name: 'azure-endpoints', item: azureEndpoints });
-  const messaging = Object.freeze({
-    bus,
-    broker,
-    buses: Object.freeze(buses),
-    settings: messagingConfig,
-    get organizationUri() {
-      return organizationUri();
-    },
-  });
-  const outbox = composeOutbox({ store, packs, config, now, ids, storage: annotations, diagnostic, created });
-  const connectors = createConnectorRuntime({
-    store,
-    connections: config.connections ?? {},
-    packs,
-    diagnostic,
-    clock: { now },
-    messaging: () => bus,
-    providers: [
-      ...azureBlobConnectors(config.connections, instances, () => store?.counters ?? null),
-      ...azureQueueConnectors(config.connections, store),
-      ...azureTableConnectors(config.connections, store),
-    ],
-    stateDirectory,
-    trustedScripts: config.connectorScripts ?? [],
-    outbox,
-  });
-  created.push({ name: 'connectors', item: connectors });
-  const providers = Object.freeze({
-    storage,
-    messaging,
-    azureEndpoints,
-    /** Removes the blobs of these accounts in a data reset. An earlier start may have stored them with the endpoints on. */
-    async resetBlobs(accounts) {
-      if (endpointConfig?.storage) return azureEndpoints.reset(accounts);
-      const providerOf = storageProviderOf(instances, () => store?.counters ?? null);
-      const local = Object.entries(storageConfig.storage).filter(([, { kind }]) => kind === 'local-disk');
-      await clearBlobs(
-        local.map(([id]) => providerOf(id)),
-        accounts,
-      );
-    },
-    outbox,
-    connectors,
-    // The secret spans go to the host's trace store (store.traces is set once the host composes, so read per call).
-    secrets: config.secrets
-      ? createSecretResolver({ secrets: config.secrets, clock: now, diagnostic, traces: () => store.traces })
-      : null,
-    serviceFixtures: createServiceFixtureRegistry({ packs, diagnostic }),
-    powerFx: createPowerFxEvaluator(powerFxAdapter === undefined ? {} : { adapter: powerFxAdapter }),
-    localServices:
-      localServices && Object.freeze({ settings: localServices, describe: () => describeLocalServices(localServices) }),
-  });
-  lifecycles.set(providers, { created, storage: storageConfig });
-  return providers;
-}
-
-// Guarded providers by id, one wrapper each.
-function storageProviderOf(instances, counters) {
-  const guarded = new Map();
-  return (id) => {
-    if (!Object.hasOwn(instances, id))
-      throw new Error(`providers.azureEndpoints.storage.provider names unknown storage id '${id}'`);
-    if (!guarded.has(id)) guarded.set(id, guardProvider(instances[id], { counters }));
-    return guarded.get(id);
-  };
-}
-
-/* NOSONAR: single-pass routine, splitting it would change shared state */ function buildStorageInstances({
-  storageConfig,
-  stateDirectory,
-  ids,
-  env,
-  clock,
-  now,
-  store,
-  instantiate,
-  created,
-  diagnostic,
-}) {
-  const instances = {};
-  for (const [id, entry] of Object.entries(storageConfig.storage)) {
-    if (entry.kind === 'local-disk') {
-      let root = entry.root ?? null;
-      if (root == null && stateDirectory) root = path.join(stateDirectory, 'blobs', ...(id === 'local' ? [] : [id]));
-      instances[id] = root
-        ? createLocalDiskStorage({ root, id, clock: now, ids: () => ids.uuid() })
-        : createMemoryStorage({ id, clock: now, ids });
-      created.push({ name: `storage/${id}`, item: instances[id] });
-      continue;
-    }
-    // Core Blob REST transport (storage-azurite.mjs); its connection string is read from env here, never stored.
-    if (entry.kind === 'azurite') {
-      // Blob requests are http-out spans of the host trace store (set once the host composes, so read per request).
-      instances[id] = createAzuriteStorage({ id, settings: entry, env, clock, traces: () => store?.traces });
-      created.push({ name: `storage/${id}`, item: instances[id] });
-      continue;
-    }
-    const provider = buildPackStorageProvider({ id, entry, stateDirectory, now, ids, instantiate, diagnostic });
-    if (provider) instances[id] = provider;
-  }
-  return instances;
-}
-
-function buildPackStorageProvider({ id, entry, stateDirectory, now, ids, instantiate, diagnostic }) {
-  const provider = instantiate(
-    'storageProviders',
-    id,
-    entry,
-    { id, kind: entry.kind, settings: structuredClone(entry), stateDirectory, clock: now, ids },
-    (value) => {
-      assertProvider(value);
-      if (value.descriptor.id !== id)
-        throw new TypeError(`the provider declares id '${value.descriptor.id}', expected '${id}'`);
-    },
-  );
-  if (provider) return provider;
-  diagnostic({
-    code: 'PROVIDER_NOT_REGISTERED',
-    severity: 'warning',
-    provider: id,
-    kind: entry.kind,
-    message: `Storage provider '${id}' (${entry.kind}) has no pack storageProviders factory; its routes answer PROVIDER_NOT_READY.`,
-  });
-  return null;
-}
-
-function buildMessageBuses({
-  messagingConfig,
-  messageBusTimeoutMs,
-  store,
-  now,
-  ids,
-  instantiate,
-  organizationUri,
-  created,
-  diagnostic,
-}) {
-  const topology = messagingTopology(messagingConfig);
-  const localBus = (id, entry) =>
-    createLocalMessageBus({
-      store,
-      topology,
-      clock: { now },
-      ids,
-      retry: entry.retry,
-      id,
-      ...(entry.lockDurationMs ? { lockDurationMs: entry.lockDurationMs } : {}),
-    });
-  const bus = localBus('local', messagingConfig.local);
-  const buses = { local: bus };
-  for (const [id, entry] of Object.entries(messagingConfig)) {
-    if (id === 'local' || id === 'endpoints') continue;
-    if (entry.kind === 'local-queue') {
-      buses[id] = localBus(id, entry);
-      continue;
-    }
-    const instance = buildMessageProvider({
-      id,
-      entry,
-      messagingConfig,
-      messageBusTimeoutMs,
-      store,
-      now,
-      ids,
-      organizationUri,
-      instantiate,
-      created,
-      diagnostic,
-    });
-    if (instance) buses[id] = instance;
-  }
-  return buses;
-}
-
-function buildMessageProvider({
-  id,
-  entry,
-  messagingConfig,
-  messageBusTimeoutMs,
-  store,
-  now,
-  ids,
-  organizationUri,
-  instantiate,
-  created,
-  diagnostic,
-}) {
-  let instance = instantiate(
-    'messageProviders',
-    id,
-    entry,
-    { id, kind: entry.kind, settings: structuredClone(entry), store, clock: { now }, ids, organizationUri },
-    (value) => {
-      if (!value || typeof value.send !== 'function')
-        throw new TypeError('the bus has no send(entity, message) function');
-      if (value.preflight !== undefined && typeof value.preflight !== 'function')
-        throw new TypeError('the bus preflight must be a function when present');
-    },
-  );
-  // servicebus-emulator without a pack factory: the core AMQP transport, linked to the entities the endpoints map to it.
-  if (!instance && entry.kind === 'servicebus-emulator') {
-    instance = createServiceBusEmulatorBus({
-      id,
-      settings: entry,
-      entities: mappedEntities(messagingConfig, id),
-      ...(messageBusTimeoutMs === undefined ? {} : { timeoutMs: messageBusTimeoutMs }),
-    });
-    created.push({ name: `messageProviders/${id}`, item: instance });
-  }
-  if (instance) return instance;
-  diagnostic({
-    code: 'PROVIDER_NOT_REGISTERED',
-    severity: 'warning',
-    provider: id,
-    kind: entry.kind,
-    message: `Messaging provider '${id}' (${entry.kind}) has no pack messageProviders factory; endpoints mapped to it are not delivered.`,
-  });
-  return null;
-}
-
-/**
- * The outbox: capture-only (outbox.mjs). `providers.outbox.kind: 'pack:<packId>'` adds that pack's `outboxHandlers` as
- * post-capture observers: each sees every captured entry once the capture's transaction has committed (a capture rolled back
- * with its caller is never observed). An observer cannot replace or veto capture; its failure is OUTBOX_HANDLER_FAILED.
- */
-function composeOutbox({ store, packs, config, now, ids, storage, diagnostic, created }) {
-  const settings = config.providers?.outbox ?? {};
-  const base = createOutbox({
-    store,
-    clock: { now },
-    ids,
-    storage,
-    ...(settings.retention ? { retention: settings.retention } : {}),
-  });
-  const kind = settings.kind ?? 'local';
-  if (kind === 'local') return base;
-  const packId = kind.slice('pack:'.length),
-    pack = packs.find((item) => item?.id === packId);
-  const handlers = pack ? [...collectPackExport([pack], 'outboxHandlers')] : [];
-  if (!handlers.length) {
-    const failure = Object.assign(new Error(`providers.outbox.kind ${kind} names no pack with outboxHandlers.`), {
-      code: 'PROVIDER_NOT_REGISTERED',
-      pack: packId,
-    });
-    diagnostic({
-      code: 'PROVIDER_NOT_REGISTERED',
-      severity: 'error',
-      pack: packId,
-      provider: 'outbox',
-      message: failure.message,
-    });
-    throw failure;
-  }
-  const observers = handlers.map(([name, { value: factory }]) => {
-    let observer;
-    try {
-      observer = adopt(
-        created,
-        `outboxHandlers/${name}`,
-        factory({ name, clock: { now }, ids, own: owner(created, `outboxHandlers/${name}`) }),
-      );
-      if (typeof observer === 'function') observer = { observe: observer };
-      if (!observer || typeof observer.observe !== 'function')
-        throw new TypeError('the handler returned neither a function nor { observe }');
-    } catch (error) {
-      const failure = factoryFailure(packId, 'outboxHandlers', error);
-      diagnostic({
-        code: 'PROVIDER_FACTORY_FAILED',
-        severity: 'error',
-        pack: packId,
-        provider: 'outbox',
-        message: failure.message,
-      });
-      throw failure;
-    }
-    return { name, observer };
-  });
-  const pending = new Set();
-  // After the capture's transaction settles (store.queue: its outermost transaction, nested or not), observe the entry if
-  // its row was committed. ponytail: an entry that retention drops before the queue settles is not observed.
-  const observe = (entry) => {
-    const task = store.queue
-      .then(async () => {
-        const committed = base.get(entry.id);
-        if (!committed) return;
-        for (const { name, observer } of observers) {
-          try {
-            await observer.observe(structuredClone(committed));
-          } catch (error) {
-            diagnostic({
-              code: 'OUTBOX_HANDLER_FAILED',
-              severity: 'warning',
-              pack: packId,
-              handler: name,
-              entry: entry.id,
-              message: error.message,
-            });
-          }
-        }
-      })
-      .finally(() => pending.delete(task));
-    pending.add(task);
-  };
-  const outbox = Object.create(base);
-  outbox.descriptor = Object.freeze({
-    ...base.descriptor,
-    observers: Object.freeze(observers.map(({ name }) => `${packId}/${name}`)),
-  });
-  outbox.capture = async (...args) => {
-    const entry = await base.capture(...args);
-    observe(entry);
-    return entry;
-  };
-  outbox.settle = async () => {
-    while (pending.size) await Promise.all(pending);
-  };
-  created.push({ name: 'outbox', item: { settle: outbox.settle } });
-  return outbox;
-}
-
 // The operation modes by content: they are part of the state, and a commit can copy them as they are.
 const modesTexts = new WeakMap();
 function modesText(modes) {
@@ -698,148 +122,6 @@ function modesText(modes) {
   if (!modesTexts.has(modes)) modesTexts.set(modes, JSON.stringify(modes));
   return modesTexts.get(modes);
 }
-
-// An instantiated provider is satisfied only when its preflight() answers ready; without preflight() it is declared: status
-// placeholder (resolution by 'declared'), never satisfied.
-const instantiatedRow = (id, label, probe) => {
-  if (!probe)
-    return {
-      id,
-      reachable: false,
-      status: 'placeholder',
-      resolution: { by: 'declared' },
-      message: `${label} is instantiated but declares no preflight(); its reachability is not probed.`,
-    };
-  if (probe.ready) return { id, reachable: true, message: null };
-  // A caller's timeout that expired is an unknown answer, not a refused connection.
-  if (probe.timedOut)
-    return {
-      id,
-      reachable: false,
-      status: 'unknown',
-      reason: 'PROVIDER_PREFLIGHT_TIMEOUT',
-      message: `${label} did not answer its readiness probe: ${probe.reason}`,
-    };
-  return { id, reachable: false, message: `${label} is not ready: ${probe.reason}` };
-};
-
-/** A readiness probe bounded by the caller's optional timeoutMs; timedOut tells an expired timeout from a refused connection. */
-async function probeWithin(probe, timeoutMs) {
-  let timedOut = false;
-  const answer = await probe({
-    timeoutMs,
-    onTimeout: () => {
-      timedOut = true;
-    },
-  });
-  return answer ? { ...answer, timedOut } : null;
-}
-
-/**
- * Preflight provider rows ({ id, reachable, message, status? }) of a providers object: an instantiated storage or messaging
- * provider is reachable when its optional preflight() answers { ready: true } (within the caller's timeoutMs, when it gives one;
- * an expired timeout is status unknown, PROVIDER_PREFLIGHT_TIMEOUT), and declared (status placeholder,
- * never satisfied) when it has no preflight() (Azurite storage is always instantiated by core and probes with an authorized
- * List Containers; the Service Bus emulator bus is instantiated by core and probes with a SASL connection and a link per mapped
- * entity, reading its variable from `env`; variables are named, never their values); any other declared provider that is not
- * instantiated is missing. Both the running host's preflight and composeHostDescription use it.
- */
-export async function providerRequirements({ providers, env = process.env, timeoutMs }) {
-  const rows = [];
-  for (const entry of providers?.storage?.describe?.().providers ?? []) {
-    const id = `provider:storage/${entry.id}`;
-    if (entry.ready) {
-      const probe = await probeWithin((options) => providers.storage.preflight?.(entry.id, options), timeoutMs);
-      rows.push(instantiatedRow(id, `Storage provider '${entry.id}'`, probe));
-      continue;
-    }
-    rows.push({ id, reachable: false, message: `Storage provider '${entry.id}' is declared but not available.` });
-  }
-  for (const [providerId, entry] of Object.entries(providers?.messaging?.settings ?? {})) {
-    if (providerId === 'local' || providerId === 'endpoints' || entry.kind === 'local-queue') continue;
-    const id = `provider:messaging/${providerId}`;
-    const bus = providers.messaging.buses?.[providerId];
-    // preflight({ env }): the core emulator bus reads its connection string variable from this environment for the probe.
-    if (bus) {
-      rows.push(
-        instantiatedRow(
-          id,
-          `Messaging provider '${providerId}'`,
-          await probeWithin(
-            (options) =>
-              preflightProvider(
-                typeof bus.preflight === 'function'
-                  ? { preflight: (context) => bus.preflight({ env, ...context }) }
-                  : bus,
-                options,
-              ),
-            timeoutMs,
-          ),
-        ),
-      );
-      continue;
-    }
-    rows.push({ id, reachable: false, message: `Messaging provider '${providerId}' is declared but not available.` });
-  }
-  return rows;
-}
-
-const failureDetail = (failures) =>
-  failures.map(({ name, step, error }) => `${name} ${step}: ${error.message}`).join('; ');
-const closeFailure = (failures, verb) =>
-  Object.assign(
-    new AggregateError(
-      failures.map(({ error }) => error),
-      `Provider ${verb} failed: ${failureDetail(failures)}`,
-    ),
-    {
-      code: verb === 'close' ? 'PROVIDER_CLOSE_FAILED' : 'PROVIDER_SETTLE_FAILED',
-      providers: [...new Set(failures.map(({ name }) => name))],
-    },
-  );
-
-/**
- * Settles then closes created instances ({ name, item }) in reverse creation order, settle and close attempted separately per
- * instance. Instances whose close failed stay in `created` for a retry; failures aggregate into one PROVIDER_CLOSE_FAILED.
- */
-async function closeCreated(created) {
-  const failures = [],
-    kept = [];
-  for (const entry of created.splice(0).reverse()) {
-    // A provider kept after a failed close was already settled; a retry only closes it.
-    for (const step of entry.settled ? ['close'] : ['settle', 'close']) {
-      try {
-        await entry.item?.[step]?.();
-        entry.settled = true;
-      } catch (error) {
-        failures.push({ name: entry.name, step, error });
-        if (step === 'close') kept.unshift(entry);
-      }
-    }
-  }
-  created.push(...kept);
-  if (failures.length) throw closeFailure(failures, 'close');
-}
-
-/** Settles every instantiated pack provider (pending outbox observations, provider settle()); failures aggregate. */
-export async function settleProviders(providers) {
-  const failures = [];
-  for (const { name, item } of lifecycles.get(providers)?.created ?? []) {
-    try {
-      await item?.settle?.();
-    } catch (error) {
-      failures.push({ name, step: 'settle', error });
-    }
-  }
-  if (failures.length) throw closeFailure(failures, 'settle');
-}
-
-/** Closes every instantiated provider in reverse creation order (closeCreated); a failed close is retried by the next call. */
-export async function closeProviders(providers) {
-  const created = lifecycles.get(providers)?.created;
-  if (created) await closeCreated(created);
-}
-
 // Shown in a debugger's process picker: which project and runtime port a plug-in host belongs to.
 const clrHostLabel = (root, origin) =>
   `${path.basename(root ?? process.cwd())}@${origin ? new URL(origin).port : '0'}`
@@ -907,35 +189,6 @@ function dataverseLogDetail(detail) {
   return detail.message == null ? fields : { ...fields, reason: String(detail.message) };
 }
 
-/** Descriptors of a providers object for status payloads: what is configured and its level, never a value or secret. */
-export function providerDescriptors(providers) {
-  if (!providers) return {};
-  const safe = (fn) => {
-    try {
-      return fn();
-    } catch (error) {
-      return { error: error.code ?? 'ProviderDescribeFailed' };
-    }
-  };
-  return {
-    storage: providers.storage ? safe(() => providers.storage.describe()) : null,
-    messaging: providers.messaging
-      ? {
-          ...(providers.messaging.bus?.descriptor ?? { id: 'local' }),
-          endpoints: Object.keys(providers.messaging.settings?.endpoints ?? {}).length,
-          buses: Object.keys(providers.messaging.buses ?? {}),
-        }
-      : null,
-    azureEndpoints: providers.azureEndpoints ? safe(() => providers.azureEndpoints.describe()) : null,
-    outbox: providers.outbox?.descriptor ?? null,
-    connectors: providers.connectors ? safe(() => providers.connectors.providers()) : null,
-    secrets: providers.secrets ? { keys: providers.secrets.keys().length } : null,
-    serviceFixtures: providers.serviceFixtures ? safe(() => providers.serviceFixtures.describe()) : null,
-    powerFx: providers.powerFx ? safe(() => providers.powerFx.describe()) : null,
-    localServices: providers.localServices ? safe(() => providers.localServices.describe()) : null,
-  };
-}
-
 /** Counts of Solution inventory records per component and level (sources.inventory). */
 export function inventorySummary(records = []) {
   const components = {};
@@ -988,15 +241,16 @@ export function graphBindings({ environmentVariables = {}, profile = null, conne
   const deployed = new Set(connectionReferences.map((row) => row.logicalName.toLowerCase()));
   for (const { logicalName, connectorId } of references) {
     if (deployed.has(logicalName.toLowerCase()) || connectorOf(connectorId) !== DATAVERSE_CONNECTOR) continue;
-    const binding = attempt(
-      () =>
-        connectors.resolve({
-          connectorId: DATAVERSE_CONNECTOR,
-          connectionName: logicalName,
-          connectionReferences: { [logicalName]: { connectionReferenceLogicalName: logicalName } },
-        }),
-      null,
-    );
+    let binding;
+    try {
+      binding = connectors.resolve({
+        connectorId: DATAVERSE_CONNECTOR,
+        connectionName: logicalName,
+        connectionReferences: { [logicalName]: { connectionReferenceLogicalName: logicalName } },
+      });
+    } catch {
+      continue;
+    }
     if (binding?.bound) connectionReferences.push({ logicalName, connectionId: binding.connectionId, connectorId });
   }
   return {
@@ -1287,6 +541,7 @@ export function codeAppConnectors(connectors, connections = {}) {
 export async function composeOrganizationHost(options) {
   const c = await hostContext(options);
   try {
+    configureHostServices(c, options.inventory);
     return assembleOrganizationHost(c, options);
   } catch (error) {
     await closeProviders(c.providers).catch((error_) =>
@@ -1294,13 +549,6 @@ export async function composeOrganizationHost(options) {
     );
     throw error;
   }
-}
-
-// The dashboard's word for a clock.
-function clockKind(clock) {
-  if (!isComputerClock(clock)) return 'fixed';
-  if (clock.frozen) return 'frozen';
-  return clock.moved ? 'moved' : 'system';
 }
 
 /**
@@ -1381,10 +629,8 @@ function assembleOrganizationHost(c, options) {
      * Runs fn with this runtime's pack registries (expression operators, shell conventions) and query resolvers in scope:
      * hierarchy operators of portal FetchXML, Liquid and Web API queries resolve through this store's hierarchy module.
      */
-    run: (fn) =>
-      runWithQueryResolvers(c.queryResolvers, () =>
-        c.packs.registries ? runWithPackRegistries(c.packs.registries, fn) : fn(),
-      ),
+    run: (fn, registries = c.packs.registries) =>
+      runWithQueryResolvers(c.queryResolvers, () => (registries ? runWithPackRegistries(registries, fn) : fn())),
     /** Project canvas state: { enabled, records, diagnostics }. */
     canvas: c.canvas,
     /** Canvas apps for /_apps/canvas/: Solution inventory and project canvas.sources records. */
@@ -1398,7 +644,7 @@ function assembleOrganizationHost(c, options) {
       c.exposedRegistries.add(current);
       return current;
     },
-    ...hostLifecycle(c),
+    ...hostLifecycle(c, options.releaseStore),
     ...hostReports(c),
   };
   for (const name of ['organization', 'backend', 'dataverse', 'managedIdentity'])
@@ -1433,7 +679,6 @@ async function hostContext({
   prepareRuntime = sharedClrRuntimePreparer(),
   runtime,
   surfaces = () => ({}),
-  inventory = () => [],
   localOrigin = () => null,
   codeApps = () => [],
   projectRoot = null,
@@ -1480,7 +725,6 @@ async function hostContext({
     epoch: 0,
     closing: null,
     installed: [],
-    topologyMemo: null,
     extensions: null,
     // Project canvas configuration (canvas-source.mjs canvasSettings): enabled (default true) and the records of canvas.sources,
     // read once by loadCanvas(); a missing path is CANVAS_SOURCE_MISSING and a missing preflight requirement.
@@ -1504,17 +748,11 @@ async function hostContext({
   });
   // The host's own origin once it listens (the Send Invitation email links to it).
   c.localOrigin = localOrigin;
-  // The composed providers are closed when the rest of the context fails to build, so a failed host leaks none.
-  try {
-    return hostContextRest(c, { store, clock, ids, scheduler, diagnostic, inventory });
-  } catch (error) {
-    await closeProviders(c.providers).catch((error_) =>
-      diagnostic({ code: error_.code, severity: 'error', providers: error_.providers, message: error_.message }),
-    );
-    throw error;
-  }
+  return c;
 }
-function hostContextRest(c, { store, clock, ids, scheduler, diagnostic, inventory }) {
+
+function configureHostServices(c, inventory = () => []) {
+  const { store, clock, ids, scheduler, diagnostic } = c;
   // A configured Canvas source replaces the Solution's packed app of the same unique name: the folder is the editable source.
   c.allInventory = () => {
     const solution = inventory() ?? [];
@@ -1564,7 +802,6 @@ function hostContextRest(c, { store, clock, ids, scheduler, diagnostic, inventor
       return resolve ? (table, attribute, id, mode) => resolve(table, id, mode) : null;
     },
   };
-  return c;
 }
 
 /**
@@ -1909,12 +1146,13 @@ async function sweepClrFolders(c, signal) {
 }
 
 /** Step 4: the lifecycle methods: backend, extensions, canvas sources, source refresh, organization, API, overrides, close. */
-function hostLifecycle(c) {
+function hostLifecycle(c, releaseStore) {
   const { store, handlers, providers, diagnostic, runtimes } = c;
   // Committed jobs start only when the steps, the runners and the flow run store all exist, whichever a host creates first.
   // A job that ran earlier would find its CLR step without a handler, or its flow without a run store, and be lost.
   let runsAttached = false;
   const ready = () => runsAttached && Boolean(c.backend);
+  const drainWrites = closingWriteDrain(c);
   const lifecycle = {
     async createBackend() {
       // Beside the start, which does not wait for it; close() abandons it.
@@ -2122,7 +1360,7 @@ function hostLifecycle(c) {
     }),
     /**
      * One close order: backend (drains committed work, closes CLR hosts), the host's own CLR runtimes, flow run wait timers,
-     * organization, API, managed identity, the writes that nobody awaits, open trace captures (the trace store's close, only
+     * pending writes, organization, API, managed identity, any last writes, open trace captures (the trace store's close, only
      * when the host created the store; a store it was given stays open for its owner), then providers.
      */
     // A close that failed is not memoised: the next close() runs only the steps that failed, never a step that succeeded.
@@ -2134,12 +1372,15 @@ function hostLifecycle(c) {
           () => c.backend?.close(),
           () => releaseHostRuntimes(c),
           () => c.flowRuns.close(),
+          drainWrites, // Accepted writes still need the organization's audit and role listeners.
           () => c.organization?.close(),
           () => c.dataverse?.close(),
           () => c.managedIdentity?.close(),
-          () => finishWrites(c),
+          drainWrites, // Scheduler shutdown and refused requests can themselves enqueue writes.
           () => (c.ownsTraces ? c.traces?.close() : undefined),
           () => closeProviders(providers),
+          // Only a listener-free description owns the store. Running hosts release theirs after other users finish.
+          ...(releaseStore ? [releaseStore] : []),
         ];
         await runCloseSteps(c);
       })().catch((error) => {
@@ -2150,15 +1391,19 @@ function hostLifecycle(c) {
   return lifecycle;
 }
 
-// The last writes of a closing host: the log row of a refused write, and what a request whose client is gone still does.
-async function finishWrites({ store, diagnostic }) {
-  if (await store.finishWrites()) return;
-  diagnostic({
-    code: 'STATE_WRITES_UNFINISHED',
-    severity: 'warning',
-    message:
-      'The runtime stopped while a write of its state still waited for something else. That write and those behind it are not saved.',
-  });
+// A timed-out drain ends saves on the store. Don't wait for the same stalled transaction or report it twice.
+function closingWriteDrain({ store, diagnostic }) {
+  let ended = false;
+  return async () => {
+    if (ended || !store.transactionPending() || (await store.finishWrites())) return;
+    ended = true;
+    diagnostic({
+      code: 'STATE_WRITES_UNFINISHED',
+      severity: 'warning',
+      message:
+        'The runtime stopped while a write of its state still waited for something else. That write and those behind it are not saved.',
+    });
+  };
 }
 
 /**
@@ -2272,48 +1517,27 @@ function hostReports(c) {
      * counters tick and a 5-second time bucket, except activity.trace, which is read per call; never reads a secret value,
      * connection settings or a service endpoint URL beyond its hostname.
      */
-    topology: () => {
-      // A 5-second time bucket refreshes counts that change with time alone (message locks and schedules, overdue waits).
-      const key = [
-        store.revision,
-        store.clock?.version ?? 0,
-        store.counters?.tick ?? 0,
-        c.organization,
-        c.dataverse,
-        c.epoch,
-        Math.floor((store.clock ?? systemClock).now() / 5000),
-      ];
-      if (store.isolatedCount || !c.topologyMemo || key.some((part, index) => part !== c.topologyMemo.key[index]))
-        c.topologyMemo = {
-          key,
-          value: organizationTopology({
-            store,
-            runtime: c.runtime,
-            registry: c.registry(),
-            providers,
-            config: c.config,
-            organization: c.organization,
-            dataverse: c.dataverse,
-            managedIdentity: c.managedIdentity,
-            pluginSteps: c.pluginSteps(),
-            operations: c.operations(),
-            inventory: c.allInventory(),
-            canvasEnabled: canvas.enabled,
-            codeApps: c.codeApps() ?? [],
-            packs: c.packs,
-            layers: c.sources.layers?.() ?? [],
-            projectRoot: c.projectRoot,
-          }),
-        };
-      const value = structuredClone(c.topologyMemo.value);
-      // Every traced request moves the trace counters without a store write or counter tick, so they are read per call.
-      const trace = store.traces ? attempt(() => store.traces.status(), null) : null;
-      if (trace) {
-        const { retained, spans, running, dropped, droppedSpans, latestSequence } = trace;
-        value.activity.trace = { retained, spans, running, dropped, droppedSpans, latestSequence };
-      }
-      return value;
-    },
+    topology: createTopologyReader({
+      store,
+      version: () => [c.organization, c.dataverse, c.epoch],
+      read: () => ({
+        runtime: c.runtime,
+        registry: c.registry(),
+        providers,
+        config: c.config,
+        organization: c.organization,
+        dataverse: c.dataverse,
+        managedIdentity: c.managedIdentity,
+        pluginSteps: c.pluginSteps(),
+        operations: c.operations(),
+        inventory: c.allInventory(),
+        canvasEnabled: canvas.enabled,
+        codeApps: c.codeApps() ?? [],
+        packs: c.packs,
+        layers: c.sources.layers?.() ?? [],
+        projectRoot: c.projectRoot,
+      }),
+    }),
     /** Status payload fields: the legacy boolean summary and the registry report. */
     capabilityStatus: ({ reuse = false } = {}) =>
       (c.sources.readMetadata ?? ((fn) => fn()))(() => {
@@ -2562,31 +1786,34 @@ export async function composeHostDescription({
   const registrations = startupRegistrations({ preset, presets, packs, portal, sources });
   const state = preset && sources.solutionData ? bootState() : emptyState();
   Object.assign(state.tables, registrations.tables);
-  const store = await new DataStore({ state }).init();
-  const operationModes = operationLayers({ packs, setting: config.operations, profile: config.profileOperations });
-  const modes = operationModes.effective({});
-  const composed = await composeOrganizationHost({
-    store,
-    packs,
-    overrides: () => modes,
-    overrideSource: operationModes.source,
-    runtime: settings,
-    config,
-    stateDirectory: null,
-    projectRoot,
-    diagnostic,
-    env,
-    surfaces: () => surfaces,
-    inventory: () => sources.inventory ?? [],
-    portalOperations: () => operationPortal,
-    sources: {
-      plugins: () => sources.metadata?.plugins,
-      workflows: () => sources.workflows ?? new Map(),
-      layers: () => sources.solutionData?.layers ?? [],
-    },
-  });
-  let organization;
+  const store = new DataStore({ state });
+  const releaseStore = () => store.closeRecordStorage();
+  let composed;
   try {
+    await store.init();
+    const operationModes = operationLayers({ packs, setting: config.operations, profile: config.profileOperations });
+    const modes = operationModes.effective({});
+    composed = await composeOrganizationHost({
+      store,
+      releaseStore,
+      packs,
+      overrides: () => modes,
+      overrideSource: operationModes.source,
+      runtime: settings,
+      config,
+      stateDirectory: null,
+      projectRoot,
+      diagnostic,
+      env,
+      surfaces: () => surfaces,
+      inventory: () => sources.inventory ?? [],
+      portalOperations: () => operationPortal,
+      sources: {
+        plugins: () => sources.metadata?.plugins,
+        workflows: () => sources.workflows ?? new Map(),
+        layers: () => sources.solutionData?.layers ?? [],
+      },
+    });
     await composed.loadExtensions();
     await composed.loadCanvas();
     // The organization modules install over the in-memory store as on a running host (no backend, no listener), so each
@@ -2595,7 +1822,7 @@ export async function composeHostDescription({
       config.dataverse && typeof config.dataverse === 'object' && !Array.isArray(config.dataverse)
         ? config.dataverse
         : {};
-    organization = await composed.createOrganization({
+    const organization = await composed.createOrganization({
       settings: dataverseSettings({ ...input, enabled: surfaces.dataverseApi }),
       change: (fn) => fn(),
       schema: () => sources.schema,
@@ -2607,1049 +1834,56 @@ export async function composeHostDescription({
       error: (message, status) => new DataError(message, status, 'InvalidOperationConfiguration'),
       diagnostic,
     });
+    const bindings = graphBindings({
+      environmentVariables: config.environmentVariables,
+      profile: deploymentProfile,
+      connectors: composed.connectors,
+      references: sources.solutionData?.connectionReferences,
+    });
+    // The boot mappings a running host starts its store with (standalone-runtime.mjs), so dashboard rows see the catalogue's tables.
+    let graph;
+    const sourceGraph = () => {
+      if (graph === undefined) {
+        const mappings = sources.solutionData ? { ...bootState().mappings, ...config.initial?.mappings } : null;
+        graph = sources.scan ? buildSourceGraph({ ...sources, portal, bindings, mappings }) : null;
+      }
+      return graph;
+    };
+    return {
+      runtime: settings,
+      host,
+      surfaces,
+      bindings,
+      // Built for the callers that read it: a step verdict needs none.
+      get graph() {
+        return sourceGraph();
+      },
+      canvas: composed.canvas,
+      registry: composed.capabilities(),
+      operations: composed.operations(),
+      sourceFindings: composed.sourceFindings,
+      providers: providerDescriptors(composed.providers),
+      // The state of this description is empty, so the caller passes the `dataverse` section of the saved state.
+      unsetSecrets: (dataverse) => unsetApplicationSecrets(organization.settings, dataverse),
+      preflight: ({ scenario = null, strict = false, env = process.env, diagnostics = [] } = {}) =>
+        composed.preflight({
+          simulation,
+          graph: sourceGraph(),
+          portal,
+          scenario,
+          strict,
+          env,
+          diagnostics: [...(deploymentProfile?.diagnostics ?? []), ...registrations.diagnostics, ...diagnostics],
+        }),
+      close: () => composed.close(),
+    };
   } catch (error) {
-    await composed.close().catch(() => {});
+    try {
+      if (composed) await composed.close();
+      else releaseStore();
+    } catch {
+      // Preserve the original composition or description failure.
+    }
     throw error;
   }
-  const bindings = graphBindings({
-    environmentVariables: config.environmentVariables,
-    profile: deploymentProfile,
-    connectors: composed.connectors,
-    references: sources.solutionData?.connectionReferences,
-  });
-  // The boot mappings a running host starts its store with (standalone-runtime.mjs), so dashboard rows see the catalogue's tables.
-  let graph;
-  const sourceGraph = () => {
-    if (graph === undefined) {
-      const mappings = sources.solutionData ? { ...bootState().mappings, ...config.initial?.mappings } : null;
-      graph = sources.scan ? buildSourceGraph({ ...sources, portal, bindings, mappings }) : null;
-    }
-    return graph;
-  };
-  return {
-    runtime: settings,
-    host,
-    surfaces,
-    bindings,
-    // Built for the callers that read it: a step verdict needs none.
-    get graph() {
-      return sourceGraph();
-    },
-    canvas: composed.canvas,
-    registry: composed.capabilities(),
-    operations: composed.operations(),
-    sourceFindings: composed.sourceFindings,
-    providers: providerDescriptors(composed.providers),
-    // The state of this description is empty, so the caller passes the `dataverse` section of the saved state.
-    unsetSecrets: (dataverse) => unsetApplicationSecrets(organization.settings, dataverse),
-    preflight: ({ scenario = null, strict = false, env = process.env, diagnostics = [] } = {}) =>
-      composed.preflight({
-        simulation,
-        graph: sourceGraph(),
-        portal,
-        scenario,
-        strict,
-        env,
-        diagnostics: [...(deploymentProfile?.diagnostics ?? []), ...registrations.diagnostics, ...diagnostics],
-      }),
-    close: () => composed.close(),
-  };
-}
-
-/** Capability records of the configured storage, messaging, outbox, Power Fx and local-service providers. */
-function providerRecords(providers) {
-  const records = [];
-  addStorageRecords(records, providers);
-  addMessagingRecords(records, providers);
-  addOtherProviderRecords(records, providers);
-  return records;
-}
-
-function addStorageRecords(records, providers) {
-  for (const entry of providers.storage?.describe?.().providers ?? [])
-    records.push({
-      name: `provider:storage/${entry.id}`,
-      kind: 'provider',
-      providerKind: entry.kind,
-      level: entry.ready ? entry.level : 'inventory',
-      operations: entry.ready ? entry.operations : [],
-      requires: entry.requires ?? [],
-      ...(entry.stateOwner ? { stateOwner: entry.stateOwner } : {}),
-      ...(entry.ready ? {} : { reason: 'Declared but not available in this runtime.' }),
-    });
-}
-
-function addMessagingRecords(records, providers) {
-  if (providers.messaging?.bus?.descriptor) records.push({ ...providers.messaging.bus.descriptor, kind: 'provider' });
-  // Every other declared messaging provider: its instantiated bus descriptor, else the declared kind at inventory.
-  for (const [id, entry] of Object.entries(providers.messaging?.settings ?? {})) {
-    if (id === 'local' || id === 'endpoints') continue;
-    const instance = providers.messaging.buses?.[id],
-      descriptor = instance?.descriptor;
-    records.push(
-      instance
-        ? {
-            level: 'behaviour',
-            operations: [],
-            requires: [],
-            ...descriptor,
-            name: `provider:messaging/${id}`,
-            kind: 'provider',
-            providerKind: entry.kind,
-          }
-        : {
-            name: `provider:messaging/${id}`,
-            kind: 'provider',
-            providerKind: entry.kind,
-            level: 'inventory',
-            operations: [],
-            requires: [],
-            reason: 'Declared but not available in this runtime.',
-          },
-    );
-  }
-}
-
-function addOtherProviderRecords(records, providers) {
-  if (providers.outbox?.descriptor) records.push({ ...providers.outbox.descriptor, kind: 'provider' });
-  if (providers.azureEndpoints) records.push(providers.azureEndpoints.descriptor);
-  if (providers.powerFx?.describe) records.push(providers.powerFx.describe());
-  if (providers.localServices?.describe) records.push(...providers.localServices.describe());
-}
-
-const ASYNC_STATES = ['ready', 'suspended', 'locked', 'completed'];
-const tally = (items, keyOf) => {
-  const result = {};
-  for (const item of items) {
-    const key = keyOf(item);
-    result[key] = (result[key] ?? 0) + 1;
-  }
-  return result;
-};
-const portOf = (text) => {
-  try {
-    return text ? Number(new URL(text).port) || null : null;
-  } catch {
-    return null;
-  }
-};
-const attempt = (fn, fallback) => {
-  try {
-    return fn();
-  } catch {
-    return fallback;
-  }
-};
-
-/**
- * The shared dashboard topology: Dataverse listener, organization core and modules, providers, connections,
- * web hook targets, local services, fixtures and apps, plus activity from cheap counters and single passes over the bus,
- * outbox, flow run and asyncoperation tables. Safe facts only: counts, names, levels, ports and hostnames. Each builder
- * below adds its nodes and edges to the shared graph and returns the facts `activity` needs.
- */
-function organizationTopology(input) {
-  const { store, runtime } = input;
-  const nodes = [],
-    edges = [],
-    ids = new Set();
-  const counters = store.counters?.snapshot() ?? {};
-  const context = {
-    ...input,
-    nodes,
-    clock: store.clock ?? systemClock,
-    counters,
-    node: (id, kind, label, status, detail = {}, extra = {}) => {
-      if (ids.has(id)) return;
-      ids.add(id);
-      nodes.push({ id, kind, label, status, ...extra, detail });
-    },
-    edge: (from, to, kind, status, label = '') => edges.push({ from, to, kind, status, label }),
-    rows: (name) => store.state?.tables?.[name] ?? [],
-    count: (name) => counters[name] ?? 0,
-  };
-  hostNodes(context);
-  const org = orgNodes(context),
-    providers = providerNodes(context);
-  externalNodes(context);
-  moduleEdges(context);
-  return {
-    runtime: {
-      kind: runtime?.kind ?? null,
-      clock: clockKind(context.clock),
-      storeRevision: store.revision,
-    },
-    nodes,
-    edges,
-    configuration: topologyConfiguration(context),
-    activity: topologyActivity(context, { ...org, ...providers }),
-  };
-}
-
-/** Dataverse Web API listener, TDS (it listens even when logins are refused) and managed identity (reveal-free). */
-function hostNodes({ node, edge, organization, dataverse, managedIdentity }) {
-  const tdsSetting = organization?.settings?.tds?.enabled;
-  const tdsLogins = typeof tdsSetting === 'function' ? Boolean(tdsSetting()) : tdsSetting !== false;
-  if (!dataverse) {
-    node(
-      'host:dataverse-api',
-      'host',
-      'Dataverse Web API',
-      'disabled',
-      { reason: 'The Dataverse HTTP API is not enabled for this runtime.' },
-      { link: '#dataverse' },
-    );
-    return;
-  }
-  node(
-    'client:api',
-    'client',
-    'Web API clients',
-    'ready',
-    { note: 'Applications that call the Web API through the local authority.' },
-    { link: '#dataverse' },
-  );
-  node(
-    'host:dataverse-api',
-    'host',
-    'Dataverse Web API',
-    'listening',
-    {
-      origin: dataverse.origin,
-      tlsOrigin: dataverse.tlsOrigin ?? null,
-      managedIdentity: { enabled: Boolean(managedIdentity) },
-    },
-    { link: '#dataverse' },
-  );
-  const tdsState = dataverse.tdsPort == null || !tdsLogins ? 'disabled' : 'listening';
-  node(
-    'host:tds',
-    'host',
-    'TDS endpoint',
-    tdsState,
-    { port: dataverse.tdsPort ?? null, loginsAccepted: dataverse.tdsPort != null && tdsLogins },
-    { link: '#dataverse' },
-  );
-  edge('client:api', 'host:dataverse-api', 'http', 'listening', 'Web API');
-  if (dataverse.tdsPort != null) edge('client:api', 'host:tds', 'http', tdsLogins ? 'listening' : 'disabled', 'TDS');
-  if (dataverse.tdsPort != null)
-    edge('host:tds', 'org:store', 'process', tdsLogins ? 'ready' : 'disabled', 'records as the caller');
-  edge('host:dataverse-api', 'org:store', 'process', 'ready', 'records');
-}
-
-// Parts with no connection at runtime, and why (the map shows them unconnected on purpose).
-const STARTUP_ONLY = Object.freeze({
-  'dataverse-addon-handlers': 'Wires pack message handlers in at startup; nothing calls it while the runtime runs.',
-  'dataverse-plugin-registration-solution':
-    'Seeds plug-in registrations from the Solutions at startup and refresh; nothing calls it while the runtime runs.',
-});
-const UNCALLED_FIXTURES = Object.freeze({
-  aiBuilder: 'Registered, but nothing calls it: AI Builder messages are answered by pack handlers.',
-  copilot: 'Registered, but nothing calls it: Copilot Studio messages are answered by pack handlers.',
-  powerBi: 'Called only by the powerbi Liquid tag of a Power Pages site.',
-});
-
-/** Organization core: the store, the fixed pipeline nodes and every installed organization module. */
-function orgNodes({
-  node,
-  edge,
-  nodes,
-  rows,
-  count,
-  store,
-  clock,
-  organization,
-  registry,
-  pluginSteps,
-  operations,
-  dataverse: _dataverse,
-}) {
-  addOrganizationStorePluginNodes({ node, count, store, clock, organization, pluginSteps });
-  const activity = addOrganizationOperationNodes({ node, rows, store, organization, operations });
-  const { flows, runs, overdueWaits, jobs, asyncRows } = activity;
-  addOrganizationEdgesAndModules({ edge, node, registry }, flows);
-  addOrganizationSecurityNodes({ node, edge, nodes, rows, store, organization });
-  return { runs, overdueWaits, jobs, asyncRows };
-}
-
-function addOrganizationStorePluginNodes({ node, count, store, clock, organization, pluginSteps }) {
-  node(
-    'org:store',
-    'org',
-    'Organization store',
-    organization ? 'ready' : 'declared',
-    {
-      revision: store.revision,
-      tables: Object.keys(store.state?.tables ?? {}).length,
-      clock: clockKind(clock),
-    },
-    { link: '#capabilities' },
-  );
-  const steps = pluginSteps.filter((item) => item.kind === 'plugin-step');
-  const executable = steps.filter((item) => !['placeholder', 'disabled'].includes(item.mode) && !item.unsupported);
-  let pluginsState = 'placeholder';
-  if (!steps.length) pluginsState = 'disabled';
-  else if (executable.length) pluginsState = 'ready';
-  node(
-    'org:plugins',
-    'org',
-    'Plug-in steps',
-    pluginsState,
-    {
-      steps: steps.length,
-      byMode: tally(steps, (item) => item.mode),
-      executions: count('plugins.executions'),
-      failures: count('plugins.failures'),
-    },
-    { link: '#operations' },
-  );
-}
-
-function addOrganizationOperationNodes({ node, rows, store, organization, operations }) {
-  const classic = rows('workflow').filter((row) => Number(row.category) === 0 && Number(row.type ?? 1) === 1);
-  node(
-    'org:workflows',
-    'org',
-    'Classic workflows',
-    classic.length ? 'ready' : 'disabled',
-    { definitions: classic.length, activated: classic.filter((row) => Number(row.statecode) === 1).length },
-    { link: '#operations' },
-  );
-  const flows = operations.filter((item) => item.kind === 'cloud-flow');
-  const runs = tally(rows('flowrun'), (row) => row.status ?? 'Unknown');
-  const overdueWaits = attempt(() => organization?.api?.flowRuns?.waits({ state: 'overdue' }).length ?? 0, 0);
-  let flowsState = 'placeholder';
-  if (!flows.length) flowsState = 'disabled';
-  else if (flows.some((item) => item.mode !== 'placeholder')) flowsState = 'ready';
-  node(
-    'org:flows',
-    'org',
-    'Cloud flows',
-    flowsState,
-    { flows: flows.length, byMode: tally(flows, (item) => item.mode), runs },
-    { link: '#flows' },
-  );
-  const scheduler = attempt(() => store.scheduler?.status?.() ?? null, null);
-  const asyncRows = rows('asyncoperation');
-  const poisoned = asyncRows.filter((row) => Number(row.statecode) === 3 && Number(row.statuscode) === 31).length;
-  const jobs = {
-    pending: attempt(() => store.committedJobs?.pending?.() ?? 0, 0),
-    scheduled: scheduler?.scheduled ?? 0,
-    running: scheduler?.running ?? 0,
-    failures: store.committedJobErrors?.length ?? 0,
-    poisoned,
-  };
-  node(
-    'org:jobs',
-    'org',
-    'Background jobs',
-    store.committedJobs || scheduler ? 'ready' : 'declared',
-    {
-      ...jobs,
-      scheduler: scheduler && {
-        manual: scheduler.manual,
-        closed: scheduler.closed,
-        executed: scheduler.executed,
-        faults: scheduler.faults,
-        failures: scheduler.failures,
-      },
-      recentErrors: (store.committedJobErrors ?? []).slice(-5).map(({ kind, code }) => ({ kind, code })),
-    },
-    { link: '#flows' },
-  );
-  // The trace store of this host (docs/design/tracing.md): its level and persistence, linking to the trace view. What it
-  // retains changes with every traced request, so those counters are activity.trace (topology()), not node detail.
-  const trace = store.traces ? attempt(() => store.traces.status(), null) : null;
-  if (trace)
-    node(
-      'org:trace',
-      'org',
-      'Tracing',
-      trace.enabled ? 'ready' : 'disabled',
-      {
-        level: trace.level,
-        persist: trace.persist?.enabled ?? false,
-        persistError: trace.persist?.lastError ?? null,
-      },
-      { link: '#activity' },
-    );
-  return { runs, overdueWaits, jobs, asyncRows, flows };
-}
-
-function addOrganizationEdgesAndModules({ edge, node, registry }, flows) {
-  edge('org:store', 'org:plugins', 'process', 'ready', 'pipeline');
-  edge('org:plugins', 'org:store', 'process', 'ready', 'SDK calls');
-  edge('org:plugins', 'org:jobs', 'process', 'ready', 'async steps');
-  edge('org:jobs', 'org:flows', 'process', flows.length ? 'ready' : 'disabled', 'row triggers');
-  // Classic workflows (dataverse-workflows.mjs): real-time ones run in the save hook, background ones as committed jobs.
-  edge('org:store', 'org:workflows', 'process', 'ready', 'runs on save');
-  edge('org:workflows', 'org:jobs', 'process', 'ready', 'background');
-  for (const record of registry.list({ kind: 'organization-module' }))
-    node(
-      `org:${record.name}`,
-      'org-module',
-      record.name,
-      record.level === 'inventory' ? 'placeholder' : 'ready',
-      {
-        stateOwner: record.stateOwner ?? null,
-        operations: record.operations?.length ?? 0,
-        ...(STARTUP_ONLY[record.name] ? { note: STARTUP_ONLY[record.name] } : {}),
-      },
-      { level: record.level, link: '#capabilities' },
-    );
-}
-
-function addOrganizationSecurityNodes({ node, edge, nodes, rows, store, organization }) {
-  // Security: every record read and write checks the caller's roles and row access (dataverse-security.mjs principals) and
-  // column security (dataverse-fls.mjs); audited tables write audit rows while the organization has auditing turned on.
-  const has = (id) => nodes.some((item) => item.id === id),
-    audited = organizationSetting(store, 'IsAuditEnabled');
-  const auditing = (audited && typeof audited === 'object' ? audited.Value : audited) === true;
-  node(
-    'org:security',
-    'org',
-    'Security roles',
-    organization ? 'ready' : 'declared',
-    { roles: rows('role').length, users: rows('systemuser').length, teams: rows('team').length },
-    { link: '#dataverse' },
-  );
-  edge('org:store', 'org:security', 'process', 'ready', 'access checks');
-  if (has('org:dataverse-fls')) edge('org:store', 'org:dataverse-fls', 'process', 'ready', 'column security');
-  if (has('org:dataverse-audit'))
-    edge(
-      'org:store',
-      'org:dataverse-audit',
-      'process',
-      auditing ? 'ready' : 'disabled',
-      auditing ? 'audit rows' : 'auditing off',
-    );
-}
-
-/** Storage routes, the message bus (one pass over its table) and the outbox. Storage counts are writes since start. */
-function providerNodes({ node, edge, rows, count, clock, providers, store, config = {} }) {
-  const storage = attempt(() => providers.storage?.describe?.() ?? null, null);
-  const storageActivity = (storage?.providers ?? []).map((entry) => ({
-    id: entry.id,
-    writes: count(`storage.${entry.id}.writes`),
-    deletes: count(`storage.${entry.id}.deletes`),
-    bytesWritten: count(`storage.${entry.id}.bytesWritten`),
-  }));
-  addStorageTopology(storage, storageActivity, node, edge);
-  const messages = messageTopology(rows, clock, providers, config, node, edge);
-  const outboxStates = tally(rows(OUTBOX_TABLE), (row) => row.state ?? 'unknown');
-  const outbox = {
-    queued: outboxStates.queued ?? 0,
-    delivered: outboxStates.delivered ?? 0,
-    failed: outboxStates.failed ?? 0,
-    pendingDeletes: store.state?.simulator?.outboxPendingDeletes?.length ?? 0,
-  };
-  if (providers.outbox) {
-    node('provider:outbox', 'provider', 'Outbox', 'ready', outbox, {
-      level: providers.outbox.descriptor?.level,
-      link: '#services',
-    });
-  }
-  return { storageActivity, messages, outbox };
-}
-
-function addStorageTopology(storage, storageActivity, node, edge) {
-  if (!storage) return;
-  node(
-    'provider:storage',
-    'provider',
-    'Storage',
-    storage.providers.some((entry) => entry.ready) ? 'ready' : 'declared',
-    {
-      providers: storage.providers.map(({ id, kind, level, ready, routes }) => ({
-        id,
-        kind,
-        level: level ?? null,
-        ready,
-        routes,
-        ...storageActivity.find((item) => item.id === id),
-      })),
-    },
-    { link: '#services' },
-  );
-  for (const [route, target] of Object.entries(storage.routes ?? {})) {
-    const entry = storage.providers.find((item) => item.id === target);
-    const ready =
-      target === 'export' ||
-      (entry?.ready && (entry.kind !== 'azurite' || (entry.level === 'behaviour' && entry.health?.ready !== false)));
-    let routeState = 'missing';
-    if (ready) routeState = 'ready';
-    else if (entry) routeState = 'declared';
-    node(
-      `provider:storage-route:${route}`,
-      'provider',
-      route,
-      routeState,
-      { provider: target, kind: target === 'export' ? 'export' : (entry?.kind ?? null) },
-      { link: '#services' },
-    );
-    edge('provider:storage', `provider:storage-route:${route}`, 'storage', ready ? 'ready' : 'declared', target);
-  }
-  addAzuriteTopology(storage, node, edge);
-}
-
-function addAzuriteTopology(storage, node, edge) {
-  // Core Blob REST transport (storage-azurite.mjs): level behaviour with a usable connection string, contract (declared only) without.
-  // Status from each provider's health() (last request or preflight): ready, error (endpoint failed or refused the key),
-  // missing (no usable connection string) or declared (not contacted yet); the reasons go in the detail.
-  const azurite = storage.providers.filter((entry) => entry.kind === 'azurite');
-  if (!azurite.length) return;
-  const states = azurite.map((entry) => ({
-    id: entry.id,
-    ready: entry.health?.ready ?? null,
-    reason: entry.health?.reason ?? null,
-  }));
-  let status = 'declared';
-  if (states.some((state) => state.ready === false)) {
-    status = azurite.some((entry) => entry.level !== 'behaviour') ? 'missing' : 'error';
-  } else if (states.every((state) => state.ready === true)) status = 'ready';
-  node(
-    'external:azurite',
-    'external',
-    'Azurite',
-    status,
-    { providers: states.map((state) => state.id), health: states },
-    { link: '#services' },
-  );
-  const used = Object.entries(storage.routes ?? {}).filter(([, target]) => azurite.some((item) => item.id === target));
-  for (const [route, target] of used) {
-    const entry = azurite.find((item) => item.id === target);
-    edge(
-      `provider:storage-route:${route}`,
-      'external:azurite',
-      'storage',
-      entry.level === 'behaviour' ? status : 'missing',
-      entry.level === 'behaviour' ? 'Blob REST' : 'no connection string',
-    );
-  }
-  if (!used.length) edge('provider:storage', 'external:azurite', 'storage', 'declared', 'configured, no route uses it');
-}
-
-function entityStats(messageStats, entity) {
-  if (!messageStats.has(entity)) messageStats.set(entity, { active: 0, locked: 0, scheduled: 0, deadLettered: 0 });
-  return messageStats.get(entity);
-}
-
-function messageTopology(rows, clock, providers, config, node, edge) {
-  // The local bus finds a declared entity whatever the case of the name that leads to it.
-  const nameOf = providers.messaging?.bus?.nameOf ?? String;
-  const at = clock.now(),
-    // A Map: an entity can carry any name, `__proto__` included.
-    messageStats = new Map(),
-    messages = { active: 0, locked: 0, scheduled: 0, deadLettered: 0, entities: 0 };
-  for (const row of rows(QUEUE_MESSAGE_TABLE)) {
-    const entity = String(row.entity ?? ''),
-      dead = entity.endsWith(DEAD_LETTER_SUFFIX);
-    let state = 'active';
-    if (dead) state = 'deadLettered';
-    else if (row.locktoken != null && row.lockeduntil > at) state = 'locked';
-    else if (row.deferred) state = 'deferred';
-    else if (row.visibleat > at) state = 'scheduled';
-    const stats = entityStats(messageStats, nameOf(dead ? entity.slice(0, -DEAD_LETTER_SUFFIX.length) : entity));
-    stats[state] = (stats[state] ?? 0) + 1;
-    messages[state] = (messages[state] ?? 0) + 1;
-  }
-  addMessagingTopology(providers, config, { messageStats, nameOf }, node, edge);
-  messages.entities = messageStats.size;
-  return messages;
-}
-
-function addMessagingTopology(providers, config, { messageStats, nameOf }, node, edge) {
-  if (!providers.messaging) return;
-  const descriptor = providers.messaging.bus?.descriptor ?? { id: 'local' };
-  const endpoints = providers.messaging.settings?.endpoints ?? {};
-  node(
-    'provider:messaging',
-    'provider',
-    'Message bus',
-    'ready',
-    { id: descriptor.id ?? null, kind: descriptor.kind ?? null, endpoints: Object.keys(endpoints).length },
-    { level: descriptor.level, link: '#services' },
-  );
-  for (const target of new Set(Object.values(endpoints).map(String))) {
-    const entity = target.slice(target.indexOf('/') + 1);
-    node(
-      `provider:messaging-endpoint:${entity}`,
-      'provider',
-      entity,
-      'ready',
-      { provider: target.slice(0, target.indexOf('/')), ...entityStats(messageStats, nameOf(entity)) },
-      { link: '#services' },
-    );
-    edge('provider:messaging', `provider:messaging-endpoint:${entity}`, 'bus', 'ready', entity);
-  }
-  if (Object.keys(endpoints).length) edge('org:plugins', 'provider:messaging', 'bus', 'ready', 'service endpoints');
-  if (
-    descriptor.kind === 'servicebus-emulator' ||
-    Object.values(providers.messaging.settings?.providers ?? config.providers?.messaging ?? {}).some(
-      (entry) => entry?.kind === 'servicebus-emulator',
-    )
-  ) {
-    node('external:servicebus-emulator', 'external', 'Service Bus emulator', 'declared', {}, { link: '#services' });
-    edge('provider:messaging', 'external:servicebus-emulator', 'bus', 'declared', 'AMQP');
-  }
-}
-
-/**
- * Web hook targets (one node per hostname; listening only when the delivery rule isWebhookUrl contacts it), connectors and
- * connections (id, provider, principal kind; never settings), secrets (count only), local services, fixtures, Power Fx and apps.
- */
-function externalNodes({
-  node,
-  edge,
-  nodes,
-  rows,
-  config,
-  providers,
-  inventory,
-  codeApps,
-  operations,
-  dataverse,
-  canvasEnabled = true,
-}) {
-  const context = { node, edge, nodes, rows, config, providers, operations };
-  addWebhookNodes(context);
-  addConnectorNodes(context);
-  addConnectionNodes(context);
-  addSecretNodes(providers, node, edge);
-  addLocalServiceNodes(providers, config, nodes, node, edge);
-  addFixtureNodes(providers, node);
-  const powerFx = attempt(() => providers.powerFx?.describe?.() ?? null, null);
-  if (powerFx) addPowerFxNode(powerFx, node);
-  addAppNodes({ inventory, codeApps, canvasEnabled, config, dataverse, powerFx, node, edge });
-}
-
-function addSecretNodes(providers, node, edge) {
-  node(
-    'provider:secrets',
-    'provider',
-    'Secret references',
-    providers.secrets ? 'ready' : 'disabled',
-    { keys: providers.secrets ? attempt(() => providers.secrets.keys().length, 0) : 0 },
-    { link: '#environment' },
-  );
-  edge('org:flows', 'provider:secrets', 'reads', 'ready', 'secret parameters');
-  if (providers.secrets) {
-    node(
-      'external:keyvault',
-      'external',
-      'Key Vault',
-      'placeholder',
-      { note: 'References resolve locally; no vault is contacted.' },
-      { link: '#environment' },
-    );
-    edge('provider:secrets', 'external:keyvault', 'reads', 'placeholder', 'not contacted');
-  }
-}
-
-function addLocalServiceNodes(providers, config, nodes, node, edge) {
-  for (const record of attempt(() => providers.localServices?.describe?.() ?? [], [])) {
-    const id = record.name.slice('local-service:'.length);
-    node(
-      `provider:local-service:${id}`,
-      'provider',
-      id,
-      'declared',
-      { service: record.service ?? null, required: record.required ?? false },
-      { level: record.level, link: '#services' },
-    );
-    edge('host:admin', `provider:local-service:${id}`, 'http', 'declared', 'preflight probe');
-    const external = localServiceTarget(record, id, config, nodes);
-    if (!external) continue;
-    if (external[1]) node(external[0], 'external', external[1], 'declared', {}, { link: '#services' });
-    edge(
-      `provider:local-service:${id}`,
-      external[0],
-      record.service === 'service-bus' ? 'bus' : 'http',
-      'declared',
-      'health probe',
-    );
-  }
-}
-
-function localServiceTarget(record, id, config, nodes) {
-  if (record.service === 'service-bus') return ['external:servicebus-emulator', 'Service Bus emulator'];
-  if (record.service === 'azure-storage') return ['external:azurite', 'Azurite'];
-  if (nodes.some((item) => item.id === `external:webhook:${hostnameOf(config.localServices?.[id]?.baseUrl)}`))
-    return [`external:webhook:${hostnameOf(config.localServices[id].baseUrl)}`];
-  return null;
-}
-
-function addFixtureNodes(providers, node) {
-  for (const record of attempt(() => providers.serviceFixtures?.describe?.() ?? [], [])) {
-    const service = record.name.replace(/^service:/, ''),
-      levels = tally(record.operations ?? [], (item) => item.level);
-    node(
-      `provider:service-fixture:${service}`,
-      'provider',
-      service,
-      levels.behaviour || levels.fixture ? 'ready' : 'disabled',
-      { operations: levels, ...(UNCALLED_FIXTURES[service] ? { note: UNCALLED_FIXTURES[service] } : {}) },
-      { link: '#services' },
-    );
-  }
-}
-
-function addPowerFxNode(powerFx, node) {
-  node(
-    'provider:powerfx',
-    'provider',
-    'Power Fx',
-    'ready',
-    { name: powerFx.name ?? null },
-    { level: powerFx.level, link: '#services' },
-  );
-}
-
-function addAppNodes({ inventory, codeApps, canvasEnabled, config, dataverse, powerFx, node, edge }) {
-  const canvas = inventory.filter((record) => record.component === 'canvasapp');
-  node(
-    'app:canvas',
-    'app',
-    'Canvas apps',
-    canvas.length && canvasEnabled ? 'ready' : 'disabled',
-    { apps: canvas.length, enabled: canvasEnabled },
-    { level: 'inventory', link: '#capabilities' },
-  );
-  node(
-    'app:code',
-    'app',
-    'Code apps',
-    codeApps.length ? 'ready' : 'disabled',
-    { apps: codeApps.length },
-    { level: 'contract', link: '#capabilities' },
-  );
-  addCanvasAppEdges(canvas, canvasEnabled, config, powerFx, edge);
-  addCodeAppEdges(codeApps, config, dataverse, edge);
-}
-
-function addCanvasAppEdges(canvas, canvasEnabled, config, powerFx, edge) {
-  const bound = (names) => [...new Set(names)].filter((name) => Object.hasOwn(config.connections ?? {}, name));
-  const on = canvas.length && canvasEnabled ? 'ready' : 'disabled',
-    needs = (component) =>
-      !canvas.length ||
-      canvas.some((record) => (record.dependencies ?? []).some((item) => item.component === component));
-  edge('client:staff', 'app:canvas', 'http', on, 'staff session');
-  if (needs('table')) edge('app:canvas', 'org:store', 'process', on, 'records as the user');
-  if (powerFx) edge('app:canvas', 'provider:powerfx', 'process', on, 'formulas');
-  if (needs('connector')) edge('app:canvas', 'provider:connectors', 'process', on, 'connector calls');
-  for (const id of bound(canvas.flatMap((record) => (record.canvas?.dataSources ?? []).map((item) => item.name))))
-    edge('app:canvas', `connection:${id}`, 'reads', on, 'data source');
-}
-
-function addCodeAppEdges(codeApps, config, dataverse, edge) {
-  const bound = (names) => [...new Set(names)].filter((name) => Object.hasOwn(config.connections ?? {}, name));
-  const references = codeApps.flatMap((app) => app.connectionReferences ?? []),
-    code = codeApps.length ? 'ready' : 'disabled';
-  edge('client:staff', 'app:code', 'http', code, 'staff session');
-  edge('app:code', 'org:store', 'process', code, 'records as the user');
-  edge(
-    'app:code',
-    'host:dataverse-api',
-    'http',
-    codeApps.length && dataverse ? 'ready' : 'disabled',
-    dataverse ? 'tokens' : 'tokens need the Web API',
-  );
-  if (references.length || !codeApps.length)
-    edge('app:code', 'provider:connectors', 'process', code, 'connector calls');
-  for (const key of bound(references.map((item) => item.key)))
-    edge('app:code', `connection:${key}`, 'reads', code, 'connection reference');
-}
-
-function addWebhookNodes({ rows, nodes, node, edge, config }) {
-  const webhooks = rows('serviceendpoint')
-    .filter((row) => Number(row.contract) === 8)
-    .map((row) => ({ name: row.name ?? null, host: hostnameOf(row.url), loopback: isWebhookUrl(config, row.url) }));
-  if (webhooks.length) Object.assign(nodes.find((item) => item.id === 'org:plugins').detail, { webhooks });
-  for (const host of new Set(webhooks.map((item) => item.host).filter(Boolean))) {
-    const targets = webhooks.filter((item) => item.host === host),
-      loopback = targets.some((item) => item.loopback);
-    node(
-      `external:webhook:${host}`,
-      'external',
-      host,
-      loopback ? 'listening' : 'declared',
-      { endpoints: targets.length, loopback },
-      { link: '#flows' },
-    );
-    edge(
-      'org:plugins',
-      `external:webhook:${host}`,
-      'webhook',
-      loopback ? 'listening' : 'declared',
-      loopback ? 'web hook' : 'not contacted',
-    );
-  }
-}
-
-function addConnectorNodes({ providers, operations, node, edge }) {
-  const connectorProviders = attempt(() => providers.connectors?.providers?.() ?? [], []);
-  node(
-    'provider:connectors',
-    'provider',
-    'Connectors',
-    connectorProviders.length ? 'ready' : 'disabled',
-    {
-      providers: connectorProviders.map((item) => ({
-        id: item.id,
-        level: item.level ?? null,
-        operations: Array.isArray(item.operations) ? item.operations.length : (item.operations ?? 0),
-      })),
-    },
-    { link: '#services' },
-  );
-  edge(
-    'org:flows',
-    'provider:connectors',
-    'process',
-    operations.some((item) => item.kind === 'cloud-flow') ? 'ready' : 'disabled',
-    'actions',
-  );
-  edge('provider:connectors', 'org:store', 'process', 'ready', 'Dataverse connector');
-  if (providers.messaging) edge('provider:connectors', 'provider:messaging', 'bus', 'ready', 'Service Bus connector');
-}
-
-function addConnectionNodes({ config, node, edge }) {
-  for (const [id, connection] of Object.entries(config.connections ?? {})) {
-    let principal = 'inline';
-    if (connection?.principal == null) principal = 'none';
-    else if (typeof connection.principal === 'string') principal = 'named';
-    node(
-      `connection:${id}`,
-      'connection',
-      id,
-      'declared',
-      { provider: connection?.provider ?? null, connector: connection?.connector ?? null, principal },
-      { link: '#services' },
-    );
-    edge('provider:connectors', `connection:${id}`, 'reads', 'declared', connection?.provider ?? '');
-    const targets = new Set(
-      Object.values(connection?.settings?.rewrites ?? {})
-        .map(originOf)
-        .filter(Boolean),
-    );
-    for (const [service, settings] of Object.entries(config.localServices ?? {}))
-      if (targets.has(originOf(settings?.baseUrl ?? settings?.blob)))
-        edge(`connection:${id}`, `provider:local-service:${service}`, 'http', 'declared', 'rewritten URL');
-  }
-}
-
-// What each organization module is reached from and what it calls, traced to its module: `store` hooks run inside the
-// records layer on save or query (recordHooks), `api` messages and routes are dispatched by the Web API host itself
-// (dataverse-api.mjs operationCall and addRoute, not records.handle), and `jobs` is api.systemJob or the store scheduler.
-// [from, to, label]; short names: store, api, jobs, admin, powerfx, secrets, outbox, flows, plugins, messaging, route:<name>;
-// anything else is a module name (org:<name>). An edge is drawn only when both ends exist.
-const MODULE_EDGES = Object.freeze([
-  ['store', 'dataverse-standard', 'defaults on create'],
-  ['store', 'dataverse-predefined', 'saved and user views'],
-  ['api', 'dataverse-predefined', 'Web API message'],
-  ['api', 'dataverse-activitypointer', 'activity view'],
-  ['api', 'activity-messages', 'Web API message'],
-  ['activity-messages', 'outbox', 'SendEmail'],
-  ['api', 'record-messages', 'Web API message'],
-  ['record-messages', 'dataverse-rollup', 'CalculateRollupField'],
-  ['record-messages', 'dataverse-state-transitions', 'IsValidStateTransition'],
-  ['api', 'dataverse-files', 'file upload'],
-  ['store', 'dataverse-files', 'runs on save'],
-  ['store', 'dataverse-storage-routing', 'files and notes'],
-  ['dataverse-storage-routing', 'route:dataverseFiles', 'file columns'],
-  ['dataverse-storage-routing', 'route:annotations', 'note bodies'],
-  ['sharepoint-documents', 'route:sharepointDocuments', 'documents'],
-  ['store', 'dataverse-elastic', 'table rules'],
-  ['api', 'dataverse-elastic', 'Web API message'],
-  ['api', 'dataverse-search', 'search'],
-  ['store', 'dataverse-virtual-providers', 'virtual rows'],
-  ['store', 'dataverse-data-messages', 'recycle bin'],
-  ['api', 'dataverse-data-messages', 'Web API message'],
-  ['dataverse-data-messages', 'jobs', 'imports'],
-  ['api', 'dataverse-misc-messages', 'Web API message'],
-  ['store', 'dataverse-misc-messages', 'virtual entity events'],
-  ['store', 'dataverse-currency', 'runs on save'],
-  ['store', 'dataverse-hierarchy', 'hierarchy queries'],
-  ['api', 'dataverse-fls', 'Web API message'],
-  ['api', 'dataverse-audit', 'change history'],
-  ['store', 'dataverse-security-messages', 'runs on save'],
-  ['api', 'dataverse-security-messages', 'sharing messages'],
-  ['api', 'dataverse-security-messages2', 'team messages'],
-  ['dataverse-security-messages2', 'jobs', 'background'],
-  ['api', 'dataverse-customapi', 'custom API'],
-  ['store', 'dataverse-customapi', 'low-code plug-ins'],
-  ['dataverse-customapi', 'powerfx', 'Power Fx functions'],
-  ['dataverse-customapi', 'plugins', 'plug-in type'],
-  ['store', 'dataverse-business-rules', 'runs on save'],
-  ['store', 'dataverse-calculated', 'runs on save'],
-  ['store', 'dataverse-formula', 'runs on save'],
-  ['dataverse-formula', 'powerfx', 'formula columns'],
-  ['store', 'dataverse-rollup', 'runs on save'],
-  ['dataverse-rollup', 'jobs', 'hourly recalculation'],
-  ['store', 'dataverse-cascade', 'cascades'],
-  ['store', 'dataverse-bpf', 'process instances'],
-  ['store', 'dataverse-state-transitions', 'runs on save'],
-  ['store', 'dataverse-duplicates', 'runs on save'],
-  ['api', 'dataverse-duplicates', 'Web API message'],
-  ['dataverse-duplicates', 'jobs', 'bulk detection'],
-  ['store', 'dataverse-plugin-registration', 'checks registrations'],
-  ['api', 'dataverse-plugin-registration', 'Web API message'],
-  ['dataverse-plugin-registration', 'messaging', 'endpoint check'],
-  ['api', 'dataverse-workflows', 'ExecuteWorkflow'],
-  ['dataverse-workflows', 'flows', 'run flow'],
-  ['api', 'dataverse-addon-ai', 'Web API message'],
-  ['api', 'dataverse-addon-pva', 'Web API message'],
-  ['api', 'dataverse-addon-d365', 'Web API message'],
-  ['dataverse-addon-d365', 'jobs', 'bulk mail'],
-  ['dataverse-addon-d365', 'activity-messages', 'SendEmail per recipient'],
-  ['api', 'dataverse-addon-flows', 'Web API message'],
-  ['dataverse-addon-flows', 'flow-runs', 'cancel runs'],
-  ['store', 'flow-triggers', 'row changes'],
-  ['flow-triggers', 'jobs', 'queued triggers'],
-  ['flow-triggers', 'connectors', 'connector triggers'],
-  ['flow-triggers', 'flows', 'starts'],
-  ['admin', 'flow-triggers', 'HTTP trigger'],
-  ['flows', 'flow-runs', 'run history'],
-  ['flow-runs', 'jobs', 'wait timers'],
-  ['admin', 'flow-runs', 'runs and waits'],
-  ['api', 'dataverse-async', 'Web API message'],
-  ['store', 'dataverse-async', 'job rules'],
-  ['dataverse-async', 'jobs', 'system jobs'],
-  ['api', 'dataverse-addon-workqueues', 'Web API message'],
-  ['api', 'dataverse-calendar-messages', 'Web API message'],
-  ['api', 'dataverse-solutions', 'Web API message'],
-  ['dataverse-solutions', 'jobs', 'import'],
-  ['api', 'dataverse-metadata-tables', 'metadata changes'],
-  ['dataverse-metadata-tables', 'jobs', 'key index'],
-  ['api', 'dataverse-metadata-relationships', 'metadata changes'],
-  ['api', 'dataverse-metadata-messages', 'Web API message'],
-  ['dataverse-metadata-messages', 'jobs', 'background'],
-  ['api', 'dataverse-customization-messages', 'Web API message'],
-  ['api', 'dataverse-org-messages', 'Web API message'],
-  ['dataverse-org-messages', 'secrets', 'secret environment variables'],
-  ['dataverse-org-messages', 'powerfx', 'ExecuteFxExpression'],
-  ['api', 'dataverse-app-messages', 'Web API message'],
-  ['api', 'dataverse-addon-git', 'Web API message'],
-  ['dataverse-addon-git', 'jobs', 'background'],
-  ['api', 'dataverse-addon-featurecontrol', 'Web API message'],
-  ['api', 'usersettings', 'user settings'],
-  // Administration (runtime-admin.mjs, sim-messaging-routes.mjs) and setup (lense/setup/server.mjs relays its status views).
-  ['admin', 'store', 'records and state'],
-  ['admin', 'outbox', 'outbox'],
-  ['admin', 'messaging', 'queue messages'],
-  ['setup', 'admin', 'reads status'],
-  ['admin', 'connectors', 'connection sign-in and approvals'],
-  ['admin', 'webapi-listener', 'request log'],
-  ['outbox', 'route:annotations', 'email attachments'],
-]);
-const SHORT = Object.freeze({
-  store: 'org:store',
-  api: 'host:dataverse-api',
-  'webapi-listener': 'host:dataverse-api',
-  connectors: 'provider:connectors',
-  jobs: 'org:jobs',
-  admin: 'host:admin',
-  setup: 'host:setup',
-  powerfx: 'provider:powerfx',
-  secrets: 'provider:secrets',
-  outbox: 'provider:outbox',
-  flows: 'org:flows',
-  plugins: 'org:plugins',
-  messaging: 'provider:messaging',
-});
-const moduleId = (name) =>
-  SHORT[name] ?? (name.startsWith('route:') ? `provider:storage-route:${name.slice(6)}` : `org:${name}`);
-function moduleEdges({ edge, nodes, dataverse }) {
-  const ids = new Set(nodes.map((item) => item.id));
-  // Web API messages run in every Web API handler (dataverse-model-driven.mjs builds one over the same registry): from the
-  // listener when it runs, else from the model-driven apps' in-app Web API.
-  const messages = dataverse ? 'host:dataverse-api' : 'host:model-driven';
-  for (const [from, to, label] of MODULE_EDGES) {
-    const a = from === 'api' ? messages : moduleId(from),
-      b = moduleId(to);
-    // Host nodes (administration, setup) are added by the host; the dashboard route drops edges whose ends are absent.
-    if ((ids.has(a) || a.startsWith('host:')) && (ids.has(b) || b.startsWith('host:')))
-      edge(a, b, 'process', 'ready', label);
-  }
-  // TriggerServiceEndpointCheck posts to loopback web hooks (dataverse-plugin-registration.mjs).
-  for (const hook of nodes)
-    if (
-      hook.id.startsWith('external:webhook:') &&
-      hook.status === 'listening' &&
-      ids.has('org:dataverse-plugin-registration')
-    )
-      edge('org:dataverse-plugin-registration', hook.id, 'webhook', 'listening', 'endpoint check');
-}
-
-/**
- * Configuration summary: pack ids with their module directory relative to the project root, Solution layers and the
- * Dataverse listener ports. The host adds settingsKeys (names only) and its own ports.
- */
-function topologyConfiguration({ packs, layers, projectRoot, dataverse }) {
-  return {
-    packs: packs.map((pack) => {
-      const directory = packDirectory(pack);
-      return {
-        id: pack.id,
-        module:
-          directory && projectRoot ? path.relative(projectRoot, directory).split(path.sep).join('/') || '.' : null,
-      };
-    }),
-    solutionLayers: layers.map((layer) => ({
-      solution:
-        typeof layer.solution === 'string' ? layer.solution : (layer.name ?? layer.solution?.uniqueName ?? null),
-      version: layer.version ?? layer.solution?.version ?? null,
-      type: layer.type ?? null,
-    })),
-    ports: {
-      dataverseApi: portOf(dataverse?.origin),
-      dataverseTls: portOf(dataverse?.tlsOrigin),
-      tds: dataverse?.tdsPort ?? null,
-    },
-  };
-}
-
-/** Activity: counters since start plus the table passes the builders made. dataverseRequests counts data-plane requests only. */
-function topologyActivity(
-  { count, counters, dataverse },
-  { runs, overdueWaits, jobs, asyncRows, storageActivity, messages, outbox },
-) {
-  return {
-    dataverseRequests: {
-      total: count('dataverseRequests'),
-      failed: count('dataverseRequests.failed'),
-      other: count('dataverseRequests.other'),
-      recent: dataverse
-        ? dataverse
-            .requests()
-            .slice(-20)
-            .map(({ at, method, path: route, status, ms }) => ({
-              at: typeof at === 'number' ? new Date(at).toISOString() : (at ?? null),
-              method,
-              path: route,
-              status,
-              ms,
-            }))
-        : [],
-    },
-    plugins: { executions: count('plugins.executions'), failures: count('plugins.failures') },
-    flows: {
-      running: runs.Running ?? 0,
-      succeeded: runs.Succeeded ?? 0,
-      failed: (runs.Failed ?? 0) + (runs.TimedOut ?? 0),
-      cancelled: runs.Cancelled ?? 0,
-      waiting: runs.Waiting ?? 0,
-      overdueWaits,
-    },
-    jobs,
-    asyncOperations: { byState: tally(asyncRows, (row) => ASYNC_STATES[Number(row.statecode)] ?? 'unknown') },
-    messages,
-    outbox,
-    webhooks: {
-      delivered: count('webhooks.delivered'),
-      failed: count('webhooks.failed'),
-      notContacted: count('webhooks.notContacted'),
-    },
-    storage: { byProvider: storageActivity },
-    counters,
-  };
 }

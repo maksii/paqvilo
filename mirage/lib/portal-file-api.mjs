@@ -36,7 +36,7 @@ import { pipeline } from 'node:stream/promises';
 import { DataError } from './data-error.mjs';
 import { mimeOfName } from './dataverse-files.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
-import { portalRecordWrites } from './form-service.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { grantsOfEvery, parentGrant } from './permissions.mjs';

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createSimulator } from '../api.mjs';
 import { builtinPresets } from '../lib/presets.mjs';
-import { savedStateFindings } from '../lib/pack-state.mjs';
+import { readPackState, savedStateFindings } from '../lib/pack-state.mjs';
 import { defineLazyPreset } from '../lib/preset-registry.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { mappings, packStateFixture, rule } from './fixtures/pack-state.mjs';
@@ -182,7 +182,13 @@ test('a runtime without a portal compares the version too, and preflight reads i
     const switched = { preset: 'other', presetMode: 'always' };
     const library = Object.create(null);
     for (const [id, body] of Object.entries(pack.presets())) defineLazyPreset(library, id, body, { pack: 'contoso' });
-    const offline = await savedStateFindings({ stateFile, ...switched, mergesPresets: true, library });
+    const offline = await savedStateFindings({
+      stateFile,
+      saved: await readPackState(stateFile),
+      ...switched,
+      mergesPresets: true,
+      library,
+    });
     const running = await start(pack, switched);
     for (const list of [offline, (await status(running)).drift ?? []])
       assert.deepEqual(
@@ -194,10 +200,14 @@ test('a runtime without a portal compares the version too, and preflight reads i
   }
   const library = Object.create(null);
   defineLazyPreset(library, 'base', seed('2').presets().base, { pack: 'contoso' });
-  const saved = { stateFile, preset: 'base', library: { ...builtinPresets, ...library } };
-  const kept = await savedStateFindings({ ...saved, presetMode: 'bootstrap' });
+  const options = { stateFile, preset: 'base', library: { ...builtinPresets, ...library } };
+  const kept = await savedStateFindings({ ...options, saved: await readPackState(stateFile), presetMode: 'bootstrap' });
   assert.equal(kept.filter(({ code }) => code === 'PRESET_DRIFT').length, 1);
-  const replaced = await savedStateFindings({ ...saved, presetMode: 'always' });
+  const replaced = await savedStateFindings({
+    ...options,
+    saved: await readPackState(stateFile),
+    presetMode: 'always',
+  });
   assert.deepEqual(replaced, []);
   await (await start(seed('2', 2), { presetMode: 'always' })).close();
   assert.equal((await status(await start(seed('2', 2)))).drift, undefined);

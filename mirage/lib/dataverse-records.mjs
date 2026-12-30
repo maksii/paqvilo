@@ -7,6 +7,7 @@ import { untrackedMember } from './state-tracking.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { pluginExecutionLifetime, pluginInvocationDepth } from './plugin-execution-lifetime.mjs';
 import { globalMetadataVersion } from './metadata-version.mjs';
+import { bindStoreHook } from './store-hooks.mjs';
 import { parseDataverseTop } from './dataverse-top.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { stampPersonName } from './dataverse-person-name.mjs';
@@ -23,6 +24,7 @@ import {
 // properties, navigation, $ref and collection-bound actions. The Dataverse layer
 // authorizes each call here before the store runs under the bypass identity.
 import { DataError } from './data-error.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { assertAttachmentObject, platformValues } from './platform-settings.mjs';
 import {
   callerParties,
@@ -54,21 +56,14 @@ import {
   sessionToken,
 } from './dataverse-elastic.mjs';
 import { elasticBulkSteps } from './elastic-bulk.mjs';
-import {
-  cursorText,
-  notInTarget,
-  parseEntityReference,
-  parseFetchXml,
-  reportBindSet,
-  uncheckedLookup,
-  withUpsertClassificationIndex,
-  xmlCharacterProblem,
-} from './data.mjs';
+import { cursorText, notInTarget, reportBindSet, uncheckedLookup, withUpsertClassificationIndex } from './data.mjs';
+import { xmlCharacterProblem } from './record-value-coercion.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import {
   AMOUNTS,
   DATAVERSE_SYSTEM_COLUMNS,
   isValueless,
+  parseFetchXml,
   parseXmlDocument,
   webApiPagingCookie,
 } from './fetchxml-engine.mjs';
@@ -80,6 +75,7 @@ import {
   queryFunctionColumns,
   queryFunctions,
   parseApply,
+  createExpandParser,
   parseExpand as parseODataExpand,
   parseODataExpression,
   parseOrderBy,
@@ -136,7 +132,14 @@ import {
 import { assertCountableColumn } from './dataverse-aggregates.mjs';
 import { sqlToFetchXml } from './dataverse-sql-query.mjs';
 import { assertNativeFilter, nativeEdmOfColumn } from './dataverse-filter-checks.mjs';
-import { FORMATTED, LOOKUP_LOGICAL, NAVIGATION, createWebApiFormatter, statedMoneyText } from './webapi-format.mjs';
+import {
+  FORMATTED,
+  LOOKUP_LOGICAL,
+  NAVIGATION,
+  createWebApiFormatter,
+  shapeOwnerAnnotations,
+  statedMoneyText,
+} from './webapi-format.mjs';
 import { orderODataProperties } from './odata-property-order.mjs';
 import {
   baseCurrencyRow,
@@ -153,6 +156,7 @@ import {
   dateTimeBehavior,
   fieldKind,
   formattedValue,
+  rawText,
   guidKey,
   imageOfPart,
   linkedColumnName,
@@ -214,13 +218,14 @@ import {
   selectedWith,
   deleteNotFoundName,
   partyListMasks,
-  ownerNavigation,
   relationshipsOf,
   standardTableDef,
 } from './dataverse-standard.mjs';
 import {
   decodeEscapes,
   annotationMatcher,
+  linkOf,
+  nextLinkOf,
   skipTokenQueryValue,
   contextUrl,
   decodeQuerySkipToken,
@@ -254,8 +259,6 @@ const writeOnlyField = (field) =>
 const PAGE_CAP = 5000;
 // Control annotations a write may carry; other @ annotations are dropped by payload().
 const CONTROL = new Set(['@odata.type', '@odata.context', '@odata.id', '@odata.etag']);
-// owningteam is left out: assumed always null.
-const OWNER_FIELDS = ['ownerid', 'owningbusinessunit'];
 // System lookups every table carries (audit always, owner columns on user-owned tables), with their targets.
 const SYSTEM_AUDIT = {
   createdby: ['systemuser'],
@@ -285,7 +288,6 @@ const UNDECLARED_STAMPS = new Set([
   'statecode',
   'statuscode',
 ]);
-const parseExpand = (text) => parseODataExpand(text, 0, 'dataverse');
 const ALLOWED_QUERY = new Set([
   '$select',
   '$filter',
@@ -529,21 +531,6 @@ const KEY_CONVERTER_FRAMES = [
   '   at Microsoft.Crm.BusinessEntities.PropertyConverterBase.InternalConvertFrom[T](Guid orgId, AttributeMetadata attributeMetadata, Object value, Func`1 converterFunction)',
 ].join('\r\n');
 const SYSTEM_TYPES = { ...MOMENTS, exchangerate: 'Decimal' };
-// A raw value is the text .NET writes for it: a moment in the invariant culture, a boolean capitalized, a decimal at its scale.
-export function rawText(value, type) {
-  if (type === 'Boolean' || typeof value === 'boolean') return value ? 'True' : 'False';
-  if (type === 'DateTimeOffset') return invariantMoment(value);
-  if (isExactNumeric(value)) return type === 'Double' ? String(Number(value.value)) : (value.lexeme ?? value.value);
-  return String(value);
-}
-/** The invariant text of a UTC moment: `12/17/2026 6:17:41 AM +00:00`. */
-function invariantMoment(text) {
-  const at = new Date(text);
-  const two = (number) => String(number).padStart(2, '0');
-  const hours = at.getUTCHours();
-  const clock = `${hours % 12 || 12}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${hours < 12 ? 'AM' : 'PM'}`;
-  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${clock} +00:00`;
-}
 const noResource = (c) =>
   new DataError(`No HTTP resource was found that matches the request URI '${c.url.href}'.`, 404, 'UnknownResource', {
     innerCode: '',
@@ -801,8 +788,8 @@ function pageOffset(url, pageSize, native = false) {
 }
 
 // The primary id always travels with $select so paging and etags have it; the context URL keeps the caller's list.
-function withIdSelect(select, idColumn) {
-  if (select == null || select === '*' || (parseSelect(select) ?? []).includes(idColumn)) return select;
+function withIdSelect(select, idColumn, columns) {
+  if (select == null || select === '*' || (columns ?? parseSelect(select))?.includes(idColumn)) return select;
   return `${select},${idColumn}`;
 }
 
@@ -843,42 +830,6 @@ function refOf(value, { urlKey = false } = {}) {
   return ref;
 }
 
-// The caller's query without paging tokens, followed by one token parameter.
-// A nextLink preserves the list separators in $select and $orderby. A deltaLink keeps the caller's $select raw.
-const applyLinkText = (text, native) => {
-  const kept = text.replaceAll('%2C', ',').replaceAll('%2F', '/');
-  return native ? kept.replaceAll('%3A', ':') : kept;
-};
-function linkOf(c, base, name, token, { raw = false } = {}) {
-  const query = new URLSearchParams((c.written ?? c.url).searchParams);
-  // The first delta link of a table does not repeat its expansions (live open21 option.*).
-  if (name === '$deltatoken' && c.trackingStarts) query.delete('$expand');
-  query.delete('$skiptoken');
-  query.delete('$deltatoken');
-  const native = c.dataverseHttpReader && !c.portal;
-  const text = [...query]
-    .filter(([key, value]) => !(native && key === '$select' && value === ''))
-    .map(([key, value]) => {
-      // The SELECT is repeated as it was sent.
-      if (key === 'sql') {
-        const [, sent] = /[?&](sql=[^&]*)/.exec(c.url.search) ?? [];
-        if (sent) return sent.replaceAll('%27', "'");
-      }
-      const text = (raw ? value : encodeURIComponent(value)).replaceAll('%24', '$');
-      if (key.startsWith('@') && c.dataverseHttpReader && !c.portal) return `${key}=${text.replaceAll('%2C', ',')}`;
-      // A direct read's $apply keeps its colons as well (live cov13-odata-query apply.same.page1).
-      if (key === '$apply') return `${key}=${applyLinkText(text, native)}`;
-      if (key === '$expand' && native)
-        return `${key}=${text.replaceAll('%2C', ',').replaceAll('%3D', '=').replaceAll('%3B', ';')}`;
-      if (key === '$orderby' && native) return `${key}=${text.replaceAll('%2C', ',').replaceAll('%2F', '/')}`;
-      return `${key}=${key === '$select' || key === '$orderby' ? text.replaceAll('%2C', ',') : text}`;
-    })
-    .join('&');
-  return base + '?' + (text ? text + '&' : '') + name + '=' + token;
-}
-// The token is passed to skipTokenQueryValue after one decode: its inner pagingcookie stays percent-encoded.
-export const nextLinkOf = (c, base, token) =>
-  linkOf(c, base, '$skiptoken', skipTokenQueryValue(decodeURIComponent(token)));
 const deltaLinkOf = (c, base, token) => linkOf(c, base, '$deltatoken', encodeDeltaToken(token), { raw: true });
 
 // An alternate-key duplicate from the store answers the Web API's 412 Entity Key wording. fn may answer a promise (a store write on
@@ -1031,18 +982,6 @@ const WEB_API_OPERATION = {
   navigationRef: { DELETE: 'disassociate' },
   boundAction: { POST: 'action' },
 };
-
-// Formats one row, adds the owner navigation annotation the formatter leaves out and shapes money columns.
-// The Dataverse connector rows (connector-runtime.mjs dataverseConnectorRow) shape their owner lookups with it too.
-export function shapeOwnerAnnotations(formatted, logical) {
-  for (const field of OWNER_FIELDS) {
-    const key = `_${field}_value`;
-    if (formatted[key] != null && formatted[`${key}${NAVIGATION}`] === undefined)
-      formatted[`${key}${NAVIGATION}`] = field === 'ownerid' ? ownerNavigation(logical) : field;
-  }
-  delete formatted[`_owninguser_value${FORMATTED}`];
-  delete formatted[`_owninguser_value${NAVIGATION}`];
-}
 
 // Every column name a read of the table answers (system columns, lookups as _x_value, money companions, file parts), with money and date columns that imply a time-zone rule stamp.
 function addColumnNames(name, definition, sourceDate, names, moneys, dateColumns) {
@@ -2445,7 +2384,7 @@ export function createRecordHandlers({
     return store.fieldDefinition(mapping.logicalName, name, fieldsOf) ?? mapping.platformFields?.[column];
   };
   const queryOptions = (extra = {}) => ({ dialect: 'dataverse', metadata: readFieldsOf, includeKeys: true, ...extra });
-  // dataverseWebApi: the Dataverse Web API's stricter value rules (lib/data.mjs coerceValue); the portal /_api never sets it.
+  // dataverseWebApi: the Dataverse Web API's stricter value rules (record-value-coercion.mjs coerceValue); the portal /_api never sets it.
   // The exported fields may omit these platform integers. Resolve them once per table in a write,
   // leaving other generated read companions out of payload coercion.
   const writeOptions = (extra = {}) => {
@@ -2483,7 +2422,7 @@ export function createRecordHandlers({
     const text = c.url.searchParams.get('$select');
     const parts = [
       ...(text?.trim() === '*' ? ['*'] : (parseSelect(text) ?? [])),
-      ...parseExpand(c.url.searchParams.get('$expand')).map(navContext),
+      ...c.parseExpand(c.url.searchParams.get('$expand')).map(navContext),
     ];
     const unique = [...new Set(parts)];
     const suffix = unique.length ? '(' + unique.join(',') + ')' : '';
@@ -2650,9 +2589,9 @@ export function createRecordHandlers({
   // PostOperation BusinessEntity.RelatedEntities (native relationsReads): one FetchExpression per navigation keyed by the
   // relationship as Referenced, naming the nested $select columns; the collection holds the related rows with those
   // columns and their key. ponytail: N:N and many-to-one expansions are uncaptured and pass no query.
-  function expandRelatedEntities(mapping, params) {
+  function expandRelatedEntities(mapping, items) {
     const entries = [];
-    for (const item of parseExpand(params.get('$expand'))) {
+    for (const item of items) {
       const rel = navigationOf(mapping, item.navigation);
       if (!rel || rel.many === false || rel.intersect || !rel.to) continue;
       const child = store.resolveMapping(rel.entity),
@@ -2699,7 +2638,7 @@ export function createRecordHandlers({
         },
       });
     }
-    return entries;
+    return { preserveProperties: items.map((item) => item.navigation), sdkRelatedEntities: entries };
   }
   const isMember = (mapping, name) =>
     name === mapping.idColumn ||
@@ -2860,7 +2799,7 @@ export function createRecordHandlers({
       });
     else return;
     // The reader has checked each Decimal and Money spelling against IEEE754Compatible and converted it; the store must
-    // not check the converted values again (data.mjs coerceHttpDecimalInput).
+    // not check the converted values again (record-value-coercion.mjs coerceHttpDecimalInput).
     c.dataverseHttpReader.decimalsRead = true;
   }
 
@@ -3083,7 +3022,7 @@ export function createRecordHandlers({
       else if (named && !select.columns.length) c.rowColumns = 'unversioned';
       assertReferences(options);
       assertExpand(
-        parseExpand(c.url.searchParams.get('$expand')),
+        c.parseExpand(c.url.searchParams.get('$expand')),
         mapping,
         (source, name) => relationshipOf(c, source, name),
         c.route?.kind === 'entity',
@@ -3160,7 +3099,7 @@ export function createRecordHandlers({
       });
       assertReferences(options);
       assertExpand(
-        parseExpand(c.url.searchParams.get('$expand')),
+        c.parseExpand(c.url.searchParams.get('$expand')),
         mapping,
         (source, name) => relationshipOf(c, source, name),
         false,
@@ -3180,7 +3119,7 @@ export function createRecordHandlers({
     whileReading(() => assertExpandSize(c.bound, c.starCollections, c.dataverseExpandLimit, maxJoins));
     if (apply?.grouped && order.length)
       throw invalid('An alias is required for an order clause for an aggregate Query.', '0x80041134');
-    if (!apply?.grouped) assertOrderLinks(c, mapping, c.url.searchParams.get('$orderby'));
+    if (!apply?.grouped && order.length) assertOrderLinks(c, mapping, c.url.searchParams.get('$orderby'));
     if (apply) apply.run();
     else filter?.();
     for (const run of checks) run?.();
@@ -3201,6 +3140,7 @@ export function createRecordHandlers({
     for (const [name, value] of Object.entries(options)) url.searchParams.set(name, String(value));
     const c = {
       url,
+      parseExpand: createExpandParser('dataverse'),
       user: systemUser(),
       dataverseHttpReader: {},
       route: { kind: 'collection' },
@@ -3217,13 +3157,14 @@ export function createRecordHandlers({
   function assertOptionsReadable(c, mapping) {
     const { searchParams } = c.url;
     const aliases = aliasesOf(searchParams);
-    const expand = parseExpand(searchParams.get('$expand'));
+    const expand = c.parseExpand(searchParams.get('$expand'));
     assertExpandReadable(c, mapping, expand, aliases);
     const orderby = searchParams.has('$apply') ? null : searchParams.get('$orderby');
     assertOrderMembers(c, mapping, orderby);
     if (security()) assertQueryOperands(c, mapping, { filter: searchParams.get('$filter'), orderby, expand }, aliases);
   }
   function assertOrderMembers(c, mapping, orderby) {
+    if (!orderby) return;
     const aliases = aliasesOf(c.url.searchParams);
     for (const spec of parseOrderBy(orderby, { nativeSyntax: Boolean(c.dataverseHttpReader), aliases })) {
       const head = spec.path[0];
@@ -3245,7 +3186,7 @@ export function createRecordHandlers({
   function assertOrderLinks(c, mapping, orderby) {
     if (!c.dataverseHttpReader || c.portal) return;
     const { searchParams } = c.url;
-    const expanded = new Set(parseExpand(searchParams.get('$expand')).map((item) => item.navigation));
+    const expanded = new Set(c.parseExpand(searchParams.get('$expand')).map((item) => item.navigation));
     const linked = new Set(
       [...expanded]
         .map((name) => readNavigation(c, mapping, name))
@@ -3272,7 +3213,7 @@ export function createRecordHandlers({
     const filter = params.get('$filter');
     const readExpand = () => {
       if (c.route?.kind === 'entity') assertExpandText(params.get('$expand'));
-      const parsed = parseExpand(params.get('$expand'));
+      const parsed = c.parseExpand(params.get('$expand'));
       assertExpandReadable(c, mapping, parsed, aliases);
       return parsed;
     };
@@ -4325,21 +4266,13 @@ export function createRecordHandlers({
 
   // The page size bounds one page. The store also applies $top across the entire result, including continuations.
   function collectionParams(c, mapping) {
-    const native = readsNatively(c);
-    if (native && !c.context) readCollectionOptions(c, mapping);
+    if (readsNatively(c) && !c.context) readCollectionOptions(c, mapping);
     const params = new URLSearchParams(c.url.searchParams);
     params.delete('tag');
     params.delete('');
     params.delete('$skiptoken');
     params.delete('$deltatoken');
-    if (!native) {
-      assertSelect(c, mapping, params.get('$select'));
-      assertQueryMembers(c, mapping, params);
-    }
-    const select = withIdSelect(columnSelect(c, mapping, params.get('$select')), mapping.idColumn);
-    if (select != null) params.set('$select', select);
-    else params.delete('$select');
-    return params;
+    return projectionParams(c, mapping, params);
   }
 
   // Dataverse answers 400 0x80060888 for an unknown $select column; the store would project an empty row instead.
@@ -4373,37 +4306,44 @@ export function createRecordHandlers({
     }
     assertProperty(mapping, name, c);
   }
+  function projectionParams(c, mapping, params) {
+    const text = params.get('$select');
+    let select;
+    if (readsNatively(c)) select = columnSelect(c, mapping, text);
+    else {
+      assertSelect(c, mapping, text);
+      assertQueryMembers(c, mapping, params);
+      select = withIdSelect(text, mapping.idColumn);
+    }
+    if (select != null) params.set('$select', select);
+    else params.delete('$select');
+    return params;
+  }
+
   // The columns of a $select list, without the navigations it names, and the columns they bring along. Every column of an
   // elastic table brings the row's version (recorded 2026-12-22, two runs, a filtered list).
   function columnSelect(c, mapping, text) {
-    if (text == null || !c.dataverseHttpReader || c.portal) return text;
-    const names = parseSelect(text) ?? [];
-    if (!names.length) return null;
+    const names = parseSelect(text);
+    if (!names?.length) return null;
     const columns = names.filter((name) => !readNavigation(c, mapping, name));
+    if (!columns.length) return mapping.idColumn;
     const brought = [
-      ...(isElastic(mapping) && columns.length ? ['versionnumber'] : []),
+      ...(isElastic(mapping) ? ['versionnumber'] : []),
       ...columns.flatMap((name) => selectedWith(mapping.logicalName, name)),
     ].filter((name) => !columns.includes(name));
-    if (brought.length) return [...columns, ...brought].join(',');
-    return columns.length === names.length ? text : columns.join(',') || mapping.idColumn;
+    const selected = brought.length ? [...columns, ...brought] : columns;
+    const list = !brought.length && columns.length === names.length ? text : selected.join(',');
+    return withIdSelect(list, mapping.idColumn, selected);
   }
 
   // Single rows only project $select and $expand (and aliases); filters never apply to a key read.
   function entityParams(c, mapping) {
-    const native = readsNatively(c);
-    if (native) readRowOptions(c, mapping);
+    if (readsNatively(c)) readRowOptions(c, mapping);
     const params = new URLSearchParams();
     for (const [name, value] of c.url.searchParams) {
       if (name === '$expand' || name === '$select' || name.startsWith('@')) params.append(name, value);
     }
-    if (!native) {
-      assertSelect(c, mapping, params.get('$select'));
-      assertQueryMembers(c, mapping, params);
-    }
-    const select = withIdSelect(columnSelect(c, mapping, params.get('$select')), mapping.idColumn);
-    if (select != null) params.set('$select', select);
-    else params.delete('$select');
-    return params;
+    return projectionParams(c, mapping, params);
   }
 
   // allColumns: a read with no $select answers every column, and so does a write representation (unset ones as null); a $select list is projected as given.
@@ -4475,8 +4415,7 @@ export function createRecordHandlers({
                 },
               }
             : {}),
-          preserveProperties: parseExpand(params.get('$expand')).map((item) => item.navigation),
-          sdkRelatedEntities: expandRelatedEntities(mapping, params),
+          ...expandRelatedEntities(mapping, c.parseExpand(params.get('$expand'))),
           project: (_row, key, columns) => {
             const selected = new URLSearchParams(params);
             if (columns?.allColumns) selected.delete('$select');
@@ -4494,7 +4433,7 @@ export function createRecordHandlers({
     if (!projected) throw notFoundRecord(mapping.logicalName, id);
     const formatted = formatRow(c, mapping, projected, {
       etag: true,
-      expand: parseExpand(params.get('$expand')),
+      expand: c.parseExpand(params.get('$expand')),
       allColumns,
       single: true,
     });
@@ -4937,7 +4876,11 @@ export function createRecordHandlers({
       assertQueryOperands(
         context,
         mapping,
-        { filter: p.get('$filter'), orderby: p.get('$orderby'), expand: parseExpand(p.get('$expand')) },
+        {
+          filter: p.get('$filter'),
+          orderby: p.get('$orderby'),
+          expand: parseODataExpand(p.get('$expand'), 0, 'dataverse'),
+        },
         aliasesOf(p),
       );
       if (p.has('$apply')) assertApply(context, mapping, p);
@@ -5150,7 +5093,7 @@ export function createRecordHandlers({
     if (result.paging?.moreRecords) {
       const idColumn = mapping.idColumn;
       // The joined query of a nested collection expansion states the page's row count, its keys in lower case.
-      const joined = direct && joinsCollection(c, mapping, parseExpand(c.url.searchParams.get('$expand')));
+      const joined = direct && joinsCollection(c, mapping, c.parseExpand(c.url.searchParams.get('$expand')));
       const cookie = encodeSkipToken({
         pageNumber: offset / pageSize + 2,
         lastId: rows.at(-1)[idColumn],
@@ -5209,7 +5152,7 @@ export function createRecordHandlers({
     // Only this function's own cookies name the last row of the page in this order; an expansion's nested cookie
     // (pageExpansions, which carries countOfRecords) keeps the offset.
     const cookie = (offset > 0 || read) && !mark ? decodeSkipToken(url.searchParams.get('$skiptoken')) : null;
-    const expand = parseExpand(url.searchParams.get('$expand'));
+    const expand = c.parseExpand(url.searchParams.get('$expand'));
     const joined = direct && joinsCollection(c, mapping, expand);
     if (joined && cookie?.countOfRecords !== undefined && url.searchParams.get('$orderby')?.trim())
       throw invalid('Paging Cookie And Query Do Not Match. The counts are not equal.', '0x80041129');
@@ -5804,7 +5747,7 @@ export function createRecordHandlers({
     if (!text) return [];
     let items;
     try {
-      items = parseODataExpand(text, 0, 'dataverse');
+      items = c.parseExpand(text);
     } catch {
       return [];
     }
@@ -9789,7 +9732,7 @@ export function createRecordHandlers({
   }
 
   // The options of a direct request whose route reads no rows of its own (dataverse-route-options.mjs).
-  function assertRouteOptions(c, mapping) {
+  function assertRouteOptions(c, mapping, parseExpand) {
     const { method, route, url } = c;
     const params = url.searchParams;
     const reading = method === 'GET';
@@ -9800,7 +9743,8 @@ export function createRecordHandlers({
       case 'entity':
         // A write reads the options of the row it answers.
         if (method === 'PATCH') {
-          if (c.prefer.representation) readRowOptions({ ...c, mapping, readLookup: lookupReader(c) }, mapping);
+          if (c.prefer.representation)
+            readRowOptions({ ...c, mapping, readLookup: lookupReader(c), parseExpand }, mapping);
           else assertSelectExpandText(params);
         }
         return;
@@ -9884,10 +9828,12 @@ export function createRecordHandlers({
     const native = readsNatively(ctx);
     if (!native) checkQuery(ctx.url, { nativeSyntax: Boolean(ctx.dataverseHttpReader) });
     const mapping = mappingForSet(ctx.route.set);
-    if (native) assertRouteOptions(ctx, mapping);
+    const parseExpand = createExpandParser('dataverse');
+    if (native) assertRouteOptions(ctx, mapping, parseExpand);
     const c = {
       ...ctx,
       mapping,
+      parseExpand,
       identity: ctx.portal ? ctx.identity : { ...ctx.identity, dataverseWebApi: true },
       // Binding a filter asks about every path, including every occurrence of the same column.
       // Keep the declared navigations for this read only. Inferred ones still check the caller each time.
@@ -9978,14 +9924,14 @@ export function createRecordHandlers({
       };
       return typeof store.withRequestRows === 'function' ? store.withRequestRows(run) : run();
     },
-    // Unsubscribes the change log from the store; the API calls it when it closes.
+    // Restore the previous live pipeline when this API closes.
     close: () => {
+      unbindPipeline();
       changes.close();
-      if (store.recordPipeline === handlers) delete store.recordPipeline;
     },
   };
   // The organization's internal write and read entries, for callers that hold only the store (the SDK bridge of a CLR
-  // plug-in, the flow Dataverse connector, the portal /_api and forms). One organization owns a store.
-  store.recordPipeline = handlers;
+  // plug-in, the flow Dataverse connector, the portal /_api and forms).
+  const unbindPipeline = bindStoreHook(store, 'recordPipeline', handlers);
   return handlers;
 }

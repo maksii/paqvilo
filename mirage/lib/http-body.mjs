@@ -51,3 +51,36 @@ export async function readRawBody(request, { maximum, tooLarge }) {
   }
   return Buffer.concat(chunks, size);
 }
+
+// Shutdown guard for a request whose body stopped arriving: the request is destroyed after idleMs without bytes on its
+// socket. Bytes re-arm the timer, so a client that keeps sending is drained. The listener is on the socket, not the
+// request, so reading the request body (for await) is never changed. Returns the function that removes the guard.
+function guardStalledBody(req, idleMs) {
+  const socket = req.socket;
+  let timer = null;
+  const expire = () => {
+    if (!req.complete) req.destroy();
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    timer = req.complete ? null : setTimeout(expire, idleMs);
+  };
+  const stop = () => {
+    clearTimeout(timer);
+    socket.off('data', arm);
+    req.off('close', stop);
+  };
+  socket.on('data', arm);
+  req.once('close', stop);
+  arm();
+  return stop;
+}
+
+/** Arm an idle timer only for requests still receiving a body when shutdown begins. */
+export function guardStalledBodies(activeRequests, idleMs = 30_000) {
+  for (const [invocation, req] of activeRequests)
+    if (!req.complete) {
+      const stop = guardStalledBody(req, idleMs);
+      invocation.then(stop, stop);
+    }
+}

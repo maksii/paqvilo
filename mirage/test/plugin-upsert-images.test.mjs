@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registeredSteps } from './support/registered-steps.mjs';
 import { entityValue, execute, pair, str } from './support/soap-requests.mjs';
-import { importSolutionPlugins, parsePluginDocument } from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 
 const ORDER = '61000000-0000-4000-8000-000000000001',
   NEW = '61000000-0000-4000-8000-000000000002';

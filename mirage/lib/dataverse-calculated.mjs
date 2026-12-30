@@ -29,7 +29,7 @@ import { validateDerivedColumns, derivedColumnsOf, dropDerivedColumns } from './
 // api's pack calculatedColumns cover every calculated column of the store.
 // Arithmetic and comparison of numbers are exact decimals (exact-numeric.mjs), as Dataverse decimal and money columns are.
 import { compareNumeric, isExactNumeric, roundNumeric } from './exact-numeric.mjs';
-import { FxError, decimalArithmetic } from './power-fx.mjs';
+import { FxError, decimalArithmetic } from './power-fx-values.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';

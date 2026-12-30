@@ -1,9 +1,11 @@
+// @test-kind contract: the Liquid bridge and fixtures preserve typed values and aliases on invented records.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { DataStore, formatMockRecord, normalizeMockLiquidRecord, normalizeMockLiquidFetchXml } from '../lib/data.mjs';
+import { DataStore } from '../lib/data.mjs';
+import { formatMockRecord, normalizeMockLiquidRecord, normalizeMockLiquidFetchXml } from '../lib/mock-records.mjs';
 import { createSimulator } from '../server.mjs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
 import { normalizeLiveRecord } from '../lib/live.mjs';

@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { classifySolutionPath } from '../lib/solution-documents.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
   tableFields,
-  fieldDefinition,
-  classifySolutionPath,
   parseSchemaDocument,
   SCHEMA_PARSER_ID,
 } from '../lib/solution-schema.mjs';
+import { fieldDefinition } from '../lib/solution-fields.mjs';
 import { importSolutionData, applySolutionData, solutionSeedRows, sourceRecordId } from '../lib/solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from '../lib/solution-standard.mjs';
 import { createMetadataService } from '../lib/dataverse-metadata.mjs';
@@ -1398,6 +1398,33 @@ test('document management infers both SharePoint relationships with the recorded
   }
   assert.equal(schema.documentLocationRelationships, 1);
   assert.equal(schema.documentRelationships, 1);
+});
+
+test('a shared form parse keeps its table context separate from standalone XML', async (t) => {
+  settleFileTimes(t);
+  const relative = 'Entities/sample_item/FormXml/main/item.xml';
+  const root = await tree(t, {
+    [relative]:
+      '<forms><systemform><formid>{a4200000-0000-4000-8000-000000000102}</formid><form /></systemform></forms>',
+  });
+  const file = path.join(root, relative);
+  const entities = async (source, cache) => {
+    const scan = await scanSolutionSources([source], { cache });
+    return scan.layers[0].documents[0].facts.appComponents.forms.map((form) => form.entity);
+  };
+  const first = new SolutionFileCache();
+  const second = new SolutionFileCache();
+  const share = shareSolutionParses();
+  try {
+    assert.deepEqual(await entities(root, first), ['sample_item']);
+    assert.deepEqual(await entities(file, second), []);
+    assert.deepEqual(await entities(file, first), []);
+    assert.deepEqual(await entities(root, second), ['sample_item']);
+    assert.equal(first.processHits, 1);
+    assert.equal(second.processHits, 1);
+  } finally {
+    share.close();
+  }
 });
 
 test('while a share is open several caches of one process parse a Solution root once', async (t) => {

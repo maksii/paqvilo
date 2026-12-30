@@ -1,5 +1,5 @@
 // Selection, filters and settings can be checked before runtime discovery.
-import { runtimeOrigin } from './testing/runtime.mjs';
+import { runtimeOrigin } from './testing/runtime-origin.mjs';
 import { TRACE_EXPORT_MAX, checkTraceFilters, isTraceIdPrefix } from './lib/trace-store.mjs';
 import { mergeTraceSettings } from './lib/trace-settings.mjs';
 

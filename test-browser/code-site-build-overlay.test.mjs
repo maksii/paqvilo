@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createSimulator } from '../mirage/server.mjs';
 import { proxiedOverlay } from './helpers/proxied-overlay.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/code-site/.powerpages-site/', import.meta.url));
 const CONFIG = JSON.stringify({

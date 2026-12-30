@@ -701,10 +701,18 @@ test('mirage init writes a validated project file from the catalogue site and re
       unavailableMessage.includes(`Create it with: ${paqviloPrefix().join(' ')} mirage init`),
       unavailableMessage,
     );
+    // Init matches packs with provider validation. The settings-only shape check would accept this object.
+    const pack = path.join(solutions, 'actions.mjs');
+    fs.writeFileSync(
+      pack,
+      "export default { id: 'actions', name: 'Actions', description: 'Test', matches: () => true, presets: () => ({}), flowActions: { SampleAction: {} } };",
+    );
+    fs.appendFileSync(config, `      dataPacks: [${JSON.stringify(pack)}]\n`);
     const catalogued = await run('mirage', 'init', '--config', config, '--repo', fx.dir, '--json');
     assert.equal(catalogued.status, 0, catalogued.stdout + catalogued.stderr);
     assert.equal(JSON.parse(catalogued.stdout).file, missing, 'without --out the catalogued project path is written');
     assert.equal(JSON.parse(catalogued.stdout).catalogued, true);
+    assert.match(JSON.parse(catalogued.stdout).packs.reason, /flowActions\.SampleAction must be a function/);
     assert.equal((await loadProjectConfig(missing)).portals[0].id, 'test');
   } finally {
     fs.rmSync(solutions, { recursive: true, force: true });

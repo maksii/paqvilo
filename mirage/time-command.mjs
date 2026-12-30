@@ -1,7 +1,7 @@
 // The command behind mirage/time.mjs: finds the running runtime, reads its server time and sends one change.
 import { reportResult } from '../lense/cli-contract.mjs';
 import { printable } from '../lense/printable.mjs';
-import { connect, runtimeCommand } from './operations-command.mjs';
+import { connect, runtimeCommand } from './runtime-command.mjs';
 import { timeRequest } from './time-options.mjs';
 import { movesTenant, selectedTenant, tenantTime } from './time-tenant.mjs';
 import { assertToolPaths } from './tool-options.mjs';

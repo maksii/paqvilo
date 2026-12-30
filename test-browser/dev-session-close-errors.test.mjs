@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import chokidar from 'chokidar';
 import { createFixture } from '../test/fixture.mjs';
-import { loadDevTargets } from '../lense/config.mjs';
+import { loadDevTargets } from '../lense/dev-targets.mjs';
 import { startDevSessions } from '../lense/dev-sessions.mjs';
 import { readDiscovery } from '../lense/commands/agent.mjs';
 import { OverlaySession } from '../lense/session.mjs';

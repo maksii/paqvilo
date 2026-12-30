@@ -140,6 +140,30 @@ test('a ZIP layer listing never inflates entries outside the requested folders a
   );
 });
 
+test('catalogs and assignments contribute the same content identity in folders and archives', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'fingerprint-catalog-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const folder = { type: 'directory', dir: root };
+  const archive = { type: 'zip', dir: path.join(root, 'test.zip') };
+  const entries = [];
+  const add = async (name, text) => {
+    const data = Buffer.from(text);
+    entries.push({ name, data });
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), data);
+    await fs.writeFile(archive.dir, writeSolutionAssetEntries(entries));
+    const fingerprint = solutionContentFingerprint([folder]);
+    assert.equal(solutionContentFingerprint([archive]), fingerprint);
+    return fingerprint;
+  };
+  const before = solutionContentFingerprint([folder]);
+  const catalog = await add('Catalogs/x_events/catalog.xml', '<catalog uniquename="x_events"/>');
+  assert.notEqual(catalog, before);
+  const assignments = await add('Assets/catalogassignments.xml', '<catalogassignments/>');
+  assert.notEqual(assignments, catalog);
+  assert.equal(await add('Assets/unrelated.xml', '<data/>'), assignments);
+});
+
 test('side-file hashes persist across restarts and changed, added or removed side files change the fingerprint', async (t) => {
   const settled = settleFileTimes(t);
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'fingerprint-side-'));
@@ -178,7 +202,7 @@ test('side-file hashes persist across restarts and changed, added or removed sid
   assert.notEqual(tampered.value, first.value);
   assert.equal(tampered.uncached, first.value);
   const listing = await restart((cache) => {
-    cache.entries.get(archive).results['side-files@1'] = [['workflows/x_flow.json', 'invented stored hash']];
+    cache.entries.get(archive).results['side-files@2'] = [['workflows/x_flow.json', 'invented stored hash']];
   });
   assert.notEqual(listing.value, first.value, 'An unchanged archive reuses its stored side-file listing');
   // The tampered entries were saved: restore real hashes by changing the files' stamps.

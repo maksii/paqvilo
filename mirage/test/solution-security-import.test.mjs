@@ -11,9 +11,10 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { ensureSecurityModel, createPrincipals } from '../lib/dataverse-security.mjs';
-import { scanSolutionSources, buildSolutionSchema, readSolutionZip } from '../lib/solution-schema.mjs';
+import { readSolutionZip } from '../lib/solution-documents.mjs';
+import { scanSolutionSources, buildSolutionSchema } from '../lib/solution-schema.mjs';
 import { securityDefinitions, inventoryEntry } from '../lib/solution-inventory.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 // ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions

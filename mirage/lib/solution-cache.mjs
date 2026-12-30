@@ -280,16 +280,22 @@ export function shareSolutionParses(stored = null) {
   };
 }
 
+const withResult = (current, stamp, hash, id, value) => ({
+  stamp,
+  hash,
+  results: { ...(current?.hash === hash ? current.results : {}), [id]: value },
+});
+
 function shareEntry(file, entry, parserId) {
-  if (!processEntries) return;
-  const current = processEntries.get(file);
+  if (!processEntries || !entry) return;
+  const shared = processEntries.get(file);
+  // The owner may have edited its copy. A stamp refresh needs only the original shared result.
+  if (shared?.hash === entry.hash && Object.hasOwn(shared.results, parserId)) {
+    processEntries.set(file, { ...shared, stamp: entry.stamp });
+    return;
+  }
   const value = structuredClone(entry.results[parserId]);
-  processEntries.set(
-    file,
-    current?.stamp === entry.stamp && current.hash === entry.hash
-      ? { ...current, results: { ...current.results, [parserId]: value } }
-      : { stamp: entry.stamp, hash: entry.hash, results: { [parserId]: value } },
-  );
+  processEntries.set(file, withResult(shared, entry.stamp, entry.hash, parserId, value));
 }
 
 /**
@@ -371,53 +377,51 @@ export class SolutionFileCache {
     const { stamp, size } = known?.stamp ? known : await fileStamp(file);
     this.used.add(file);
     const entry = this.entries.get(file);
-    if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
-      this.stats.hits++;
-      const shared = processEntries?.get(file);
-      if (processEntries && (shared?.stamp !== stamp || !Object.hasOwn(shared.results, parserId)))
-        shareEntry(file, entry, parserId);
-      return { value: entry.results[parserId], hash: entry.hash, cached: true };
-    }
     const shared = processEntries?.get(file);
     const isShared = shared !== undefined && Object.hasOwn(shared.results, parserId);
-    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared);
-    const { bytes, hash } = await readHashed(file, size);
-    const matchesContent = entry?.hash === hash;
-    if (matchesContent && Object.hasOwn(entry.results, parserId)) {
-      const current = { ...entry, stamp };
-      this.entries.set(file, current);
-      shareEntry(file, current, parserId);
-      this.dirty = true;
+    if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
       this.stats.hits++;
-      return { value: current.results[parserId], hash, cached: true };
+      if (!isShared || shared.stamp !== stamp) shareEntry(file, entry, parserId);
+      return { value: entry.results[parserId], hash: entry.hash, cached: true };
+    }
+    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared, entry);
+    const { bytes, hash } = await readHashed(file, size);
+    if (entry?.hash === hash && Object.hasOwn(entry.results, parserId)) {
+      const value = entry.results[parserId];
+      const current = this.#store(file, entry, stamp, hash, parserId, value);
+      shareEntry(file, current, parserId);
+      this.stats.hits++;
+      return { value, hash, cached: true };
     }
     // A stored result carries the stamp of its own time: the same bytes written again, or read just after they were written.
-    if (isShared && shared.hash === hash) {
-      const taken = this.#takeShared(file, parserId, stamp, shared);
-      shareEntry(file, this.entries.get(file), parserId);
-      return taken;
-    }
+    if (isShared && shared.hash === hash) return this.#takeShared(file, parserId, stamp, shared, entry);
     this.stats.misses++;
     const value = await parser(binary ? bytes : bytes.toString('utf8'), file);
-    const next = { stamp, hash, results: { ...(matchesContent ? entry.results : {}), [parserId]: value } };
-    this.entries.set(file, next);
-    coalesceSourceText(next.results);
-    shareEntry(file, next, parserId);
-    this.dirty = true;
+    const next = this.#store(file, entry, stamp, hash, parserId, value);
+    if (next) {
+      coalesceSourceText(next.results);
+      shareEntry(file, next, parserId);
+    }
     return { value, hash, cached: false };
   }
+  // Reads, parsers and computations can finish in either order. Keep concurrent results for the same
+  // bytes, and never replace a different version another operation stored while this one was pending.
+  #store(file, initial, stamp, hash, id, value) {
+    const current = this.entries.get(file);
+    if (current !== initial && current?.hash && current.hash !== hash) return;
+    const next = withResult(current, stamp, hash, id, value);
+    this.entries.set(file, next);
+    this.dirty = true;
+    return next;
+  }
   /** Takes over a copy of the result another cache of this process shares for the same content. */
-  #takeShared(file, parserId, stamp, { hash, results }) {
-    const entry = this.entries.get(file),
-      value = structuredClone(results[parserId]);
+  #takeShared(file, parserId, stamp, shared, entry) {
+    const { hash, results } = shared;
+    const value = structuredClone(results[parserId]);
     this.stats.hits++;
     this.processHits++;
-    this.entries.set(file, {
-      stamp,
-      hash,
-      results: { ...(entry?.hash === hash ? entry.results : {}), [parserId]: value },
-    });
-    this.dirty = true;
+    const next = this.#store(file, entry, stamp, hash, parserId, value);
+    if (shared.stamp !== stamp) shareEntry(file, next, parserId);
     return { value, hash, cached: true };
   }
   /**
@@ -440,10 +444,7 @@ export class SolutionFileCache {
     }
     if (cached && cached.key === key) {
       this.stats.hits++;
-      if (entry.stamp !== stamp) {
-        this.entries.set(file, { ...entry, stamp });
-        this.dirty = true;
-      }
+      if (entry.stamp !== stamp) this.#store(file, entry, stamp, hash, resultId, cached);
       return cached.value;
     }
     this.stats.misses++;
@@ -453,10 +454,7 @@ export class SolutionFileCache {
       .update(await fs.readFile(file))
       .digest('hex');
     const value = await compute();
-    const results = entry && entry.hash === hash ? { ...entry.results } : {};
-    results[resultId] = { key, value };
-    this.entries.set(file, { stamp, hash, results });
-    this.dirty = true;
+    this.#store(file, entry, stamp, hash, resultId, { key, value });
     return value;
   }
   /**

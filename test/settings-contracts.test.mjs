@@ -310,6 +310,28 @@ test('the settings corpus walk skips node_modules, dot folders and links', async
   assert.deepEqual((await markdownUnder(root, 'docs')).sort(), ['docs/a.md', 'docs/guide/b.md']);
 });
 
+// @test-kind tooling: schema generation reads the same setting definitions without starting provider runtimes
+test('the configuration schemas are generated without loading a provider runtime', async (t) => {
+  const script = path.join(ROOT, 'scripts', 'config-schemas.mjs');
+  const result = await recorded(t, await workspace(t), script, ['--check']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(result.modules.includes('mirage/lib/config-keys'));
+  assert.deepEqual(
+    result.modules.filter((name) => RUNTIME_MODULES.includes(name)),
+    [],
+  );
+});
+
+test('Setup can read project settings without starting the runtime or importing portals', async (t) => {
+  const script = path.join(ROOT, 'lense', 'setup', 'server.mjs');
+  const result = await recorded(t, await workspace(t), script, []);
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(!result.modules.includes('lense/commands/mirage'));
+  const runtime = ['project-config', 'provider-modules', 'solution-runtime-source', 'code-components', 'importer'];
+  for (const name of runtime) assert.ok(!result.modules.includes(`mirage/lib/${name}`), name);
+  assert.ok(result.modules.includes('mirage/lib/settings-contracts'));
+});
+
 test('the settings contracts resolve every settings sample as the provider runtimes do, without loading them', async (t) => {
   const directory = await workspace(t);
   const { cases, sources } = await buildCorpus();
@@ -371,6 +393,21 @@ test('the settings contracts resolve every settings sample as the provider runti
   );
 });
 
+// @test-kind tooling: invalid CLI options are refused before loading the catalogue or Mirage lifecycle.
+test('Mirage refuses invalid arguments without loading settings or lifecycle commands', async (t) => {
+  const directory = await workspace(t);
+  for (const [args, message] of [
+    [['stop', '--timeout', '0'], '--timeout must be an integer from 1 to 3600 seconds.'],
+    [['inspect', '--source', 'portal', '--project', 'project.yml'], 'Use either --project or --source, not both.'],
+  ]) {
+    const result = await recorded(t, directory, CLI, ['mirage', ...args, '--json']);
+    assert.equal(result.code, 1, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).error, { code: 'invalid_argument', message });
+    for (const name of ['lense/config', 'lense/commands/mirage', 'mirage/lib/settings-contracts'])
+      assert.ok(!result.modules.includes(name), name);
+  }
+});
+
 test('mirage status and stop read a catalogue whose site sets contract settings without loading a provider runtime', async (t) => {
   const directory = await workspace(t);
   const config = path.join(directory, 'paqvilo.config.yml');
@@ -411,6 +448,14 @@ test('mirage status and stop read a catalogue whose site sets contract settings 
   const runtimes = (modules) =>
     modules.filter((name) => RUNTIME_MODULES.includes(name) && name !== 'mirage/lib/code-apps-config');
   assert.deepEqual(runtimes(status.modules), []);
+
+  const project = path.join(directory, 'organization.yml');
+  await fs.writeFile(project, YAML.stringify({ version: 2, runtime: { kind: 'dataverse-api' }, solutions: [] }));
+  const selected = await recorded(t, directory, CLI, ['mirage', 'status', '--project', project, '--json'], { env });
+  assert.equal(selected.code, 0, selected.stderr);
+  assert.deepEqual(JSON.parse(selected.stdout).sessions, []);
+  assert.ok(selected.modules.includes('mirage/lib/project-settings'));
+  assert.deepEqual(runtimes(selected.modules), []);
 
   // mirage stop refuses a catalogue it cannot read: an invalid contract setting is refused by its contract, with the
   // contract's message, still without a provider runtime.

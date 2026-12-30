@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataError } from '../lib/data-error.mjs';
-import { parseExpand } from '../lib/odata-query.mjs';
+import { createExpandParser, parseExpand } from '../lib/odata-query.mjs';
 import { decodeSkipToken, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { assertExpand, assertExpandText, childLinks } from '../lib/dataverse-expand.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -22,6 +22,22 @@ const EURO_ROW = '77777777-7777-4777-8777-777777777702';
 const NONE_ROW = '77777777-7777-4777-8777-777777777703';
 const PAGING =
   'Only $select and $filter clause can be provided while doing $expand on many-to-one relationship or nested one-to-many relationship.';
+
+test('a request reuses only the syntax of the same $expand text in its own dialect', () => {
+  const read = createExpandParser('dataverse');
+  const text = 'widget_gadgets($orderby=name;$select=name;$expand=part($select=code))';
+  const items = read(text);
+  assert.strictEqual(read(text), items);
+  assert.deepEqual(items[0].optionOrder, ['orderby', 'select', 'expand']);
+  assert.equal(Object.keys(items[0]).includes('optionOrder'), false);
+  assert.notStrictEqual(createExpandParser('dataverse')(text), items);
+  assert.throws(() => read('widget_gadgets('));
+  assert.strictEqual(read(text), items);
+  assert.deepEqual(read(null), []);
+  assert.equal(read('widget_gadgets($select=rank)')[0].select, 'rank');
+  assert.equal(read('widget_gadgets/$ref')[0].ref, '$ref');
+  assert.throws(() => createExpandParser()('widget_gadgets/$ref'));
+});
 
 // Schema: widget has gadgets (one-to-many), tags (N:N) and a lookup to gadget.
 const gadget = { logicalName: 'gadget', entitySet: 'gadgets', relationships: {} };

@@ -6,24 +6,14 @@
 // Also: the OrganizationServiceFault an SDK caller receives for an organization failure (sdkFault).
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { DataError } from './data-error.mjs';
+import { dataverseError, missingRowDetails } from './dataverse-odata.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { encodeValue, envelope } from './dataverse-soap-xml.mjs';
+import { metadataRequests } from './dataverse-soap-metadata.mjs';
+import { notifyServiceEndpoint } from './dataverse-webhooks.mjs';
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { sdkRootOperationParent } from './plugin-sdk-parent.mjs';
 import { systemIds } from './runtime-clock.mjs';
-
-// The organization modules load after this one: a static import would close a module cycle through plugin-clr.mjs
-// (exported-plugins.mjs and the settings registry load it while they initialize). SDK calls run long after startup.
-let dataverseError, missingRowDetails, metadataRequests, notifyServiceEndpoint;
-void Promise.all([
-  import('./dataverse-odata.mjs'),
-  import('./dataverse-soap-metadata.mjs'),
-  import('./dataverse-webhooks.mjs'),
-]).then(([odata, metadata, webhooks]) => /* NOSONAR: module-level promise chain must not block evaluation */ {
-  ({ dataverseError, missingRowDetails } = odata);
-  ({ metadataRequests } = metadata);
-  ({ notifyServiceEndpoint } = webhooks);
-});
 
 const fail = (message, code = 'LocalPluginSdkUnsupported', status = 501, details) => {
   throw new DataError(message, status, code, details);

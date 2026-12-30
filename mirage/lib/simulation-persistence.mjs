@@ -9,17 +9,20 @@ import { isElastic } from './dataverse-elastic.mjs';
 import { completeElasticMappings } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
-import { packDirectory } from './preset-registry.mjs';
-import { validatePackDataFiles } from './pack-data-files.mjs';
+import { packDirectory, validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
-import { readStateFile } from './state-storage.mjs';
-import { INTERNAL_TABLES } from './dataverse-organization.mjs';
-import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
+import { readStateFile, StateStorage } from './state-storage.mjs';
+import { INTERNAL_TABLES } from './organization-tables.mjs';
 import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
-import { INVITE_REDEMPTION, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import {
+  INVITE_REDEMPTION,
+  SITE_MEMBERSHIPS,
+  WEBAPI_UNSUPPORTED_TABLES,
+  POWER_PAGES_TABLES,
+} from './platform-tables.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
@@ -417,6 +420,23 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
     : [];
 }
 
+// Read the state and its compare-and-swap digest together. A later edit must never supply the digest for older data.
+async function loadCheckpoint(file, io) {
+  const storage = new StateStorage(file);
+  let state;
+  try {
+    state = await storage.loadDetached();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { state: undefined, digest: null };
+  }
+  if (!storage.recoveredTail) return { state, digest: storage.digest };
+  // A recovered journal's digest covers only committed bytes. Pack publication compares the whole file.
+  const digest = bytesHash(await io.readFile(file));
+  await storage.assertUnchanged();
+  return { state, digest };
+}
+
 /** Explicit storage adapter used by DataStore before any surface is composed.
  * Its schema policy becomes active once source and platform bootstrap finishes.
  * Direct pack writes and the ignored runtime checkpoint share one transaction. */
@@ -602,14 +622,9 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
             if (error.code === 'StateVersion') throw error;
           });
         await recoverTransactionalFiles({ journalFile, files: allFiles, io, onReclaim: diagnostic });
-        try {
-          state = await readStateFile(runtimeFile);
-          runtimeDigest = bytesHash(await io.readFile(runtimeFile));
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
+        ({ state, digest: runtimeDigest } = await loadCheckpoint(runtimeFile, io));
       }
-      // readStateFile already returns detached data. A dry run or first start still owns a copy of the caller's seed.
+      // Loaded records are already detached. A dry run or first start still owns a copy of the caller's seed.
       state ??= cloneStateData(initial);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);

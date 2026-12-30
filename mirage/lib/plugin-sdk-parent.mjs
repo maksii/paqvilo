@@ -1,5 +1,5 @@
 import { cloneStateData } from './state-clone.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 /** A CLR invocation envelope separates scalar context from its parameter and
  * image collections. Reassemble a detached per-step SDK parent snapshot. */

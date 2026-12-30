@@ -1423,15 +1423,16 @@ test('no dotnet restore or build of the CI commands and SDK gates leaves a share
   const root = fileURLToPath(new URL('../', import.meta.url));
   const gates = fs
     .globSync('mirage/test-sdk/*/gate.test.mjs', { cwd: root })
-    .filter((file) => /'dotnet'/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+    .filter((file) => /'dotnet'|buildDotnetProject/.test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.ok(gates.length > 0);
-  for (const file of ['scripts/ci.mjs', 'scripts/sdk-preparation.mjs', ...gates]) {
+  for (const file of ['scripts/ci.mjs', 'scripts/sdk-preparation.mjs', 'mirage/test-sdk/dotnet-gate.mjs', ...gates]) {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     const calls = [...source.matchAll(/'dotnet',\s*\[(?!'--(?:version|list-runtimes)')[^\]]*\]/g)].map(
       ([call]) => call,
     );
     const builds = calls.filter((call) => !/'list'/.test(call));
-    assert.ok(builds.length > 0, file);
+    if (gates.includes(file)) assert.match(source, /\bbuildDotnetProject\(/, file);
+    else assert.ok(builds.length > 0, file);
     for (const call of builds) assert.match(call, /'--disable-build-servers'/, file);
   }
 });

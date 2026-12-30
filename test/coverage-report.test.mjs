@@ -246,10 +246,20 @@ test('browser coverage reports only same-origin scripts matching shipped UI sour
   const file = new URL('../lense/setup/quick.mjs', import.meta.url);
   const source = await fs.readFile(file, 'utf8');
   const entry = { url: `${origin}/_setup/quick.mjs`, scriptId: '1', source, functions: [] };
+  const admin = new URL('../mirage/admin/app.mjs', import.meta.url);
+  const adminEntry = {
+    url: `${origin}/_sim/app.mjs`,
+    scriptId: '2',
+    source: await fs.readFile(admin, 'utf8'),
+    functions: [],
+  };
   const coverage = {
     startJSCoverage: t.mock.fn(),
     stopJSCoverage: async () => [
       entry,
+      adminEntry,
+      { ...adminEntry, source: 'modified admin payload' },
+      { ...adminEntry, url: `${origin}/__sim/missing-module.mjs` },
       { ...entry, url: 'http://127.0.0.1:23456/_setup/quick.mjs' },
       { ...entry, url: `${origin}/outside/quick.mjs` },
       { ...entry, source: `${source}\n// modified browser payload` },
@@ -264,6 +274,9 @@ test('browser coverage reports only same-origin scripts matching shipped UI sour
   const reports = await fs.readdir(directory);
   assert.equal(reports.length, 1);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, reports[0]), 'utf8')), {
-    result: [{ url: file.href, scriptId: '1', functions: [] }],
+    result: [
+      { url: file.href, scriptId: '1', functions: [] },
+      { url: admin.href, scriptId: '2', functions: [] },
+    ],
   });
 });

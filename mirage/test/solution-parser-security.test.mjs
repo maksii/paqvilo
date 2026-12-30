@@ -4,14 +4,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createCipheriv, createHash } from 'node:crypto';
 import { descendants, parseSolutionXml, serializeXml } from '../lib/solution-xml.mjs';
-import { classifySolutionPath, readSolutionZip } from '../lib/solution-schema.mjs';
+import { classifySolutionPath, readSolutionZip } from '../lib/solution-documents.mjs';
 import {
   readSolutionAssetEntries,
   SolutionArchiveError,
   writeSolutionAssetEntries,
 } from '../lib/dataverse-solution-assets.mjs';
 import { createSolutionMetadataOverlay } from '../lib/dataverse-solution-metadata.mjs';
-import { decodeXml } from '../lib/importer.mjs';
+import { decodeXml } from '../lib/xml-text.mjs';
 
 // Deterministic incompressible bytes: an AES-256-CTR keystream with a fixed key, so every run builds the same archive.
 function noise(length) {
@@ -114,14 +114,14 @@ const RUNAWAY_LIMIT_MS = 60000;
 // @test-kind security+contract: long malformed XML and repeated solution path segments finish within a bounded worker
 test('long malformed XML and repeated solution path segments finish within a bounded worker', () => {
   const xml = new URL('../lib/solution-xml.mjs', import.meta.url).href;
-  const importer = new URL('../lib/importer.mjs', import.meta.url).href;
-  const schema = new URL('../lib/solution-schema.mjs', import.meta.url).href;
+  const xmlText = new URL('../lib/xml-text.mjs', import.meta.url).href;
+  const documents = new URL('../lib/solution-documents.mjs', import.meta.url).href;
   const metadata = new URL('../lib/dataverse-solution-metadata.mjs', import.meta.url).href;
   const script = `
     import assert from 'node:assert/strict';
     import {parseSolutionXml} from ${JSON.stringify(xml)};
-    import {decodeXml} from ${JSON.stringify(importer)};
-    import {classifySolutionPath} from ${JSON.stringify(schema)};
+    import {decodeXml} from ${JSON.stringify(xmlText)};
+    import {classifySolutionPath} from ${JSON.stringify(documents)};
     import {createSolutionMetadataOverlay} from ${JSON.stringify(metadata)};
     const started = process.cpuUsage();
     for (const opener of ['<!--', '<![CDATA[', '<?'])

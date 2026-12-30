@@ -119,8 +119,10 @@ export async function stopSelectedPreview(
   { pid, env, profile, port, since },
   { file, site, limit = delay(STOP_LIMIT_MS, undefined, { ref: false }), lifecycle },
 ) {
-  const { miragePaths, ownedSessions, stopOwnedSessions } = lifecycle ?? (await import('../commands/mirage.mjs'));
-  const { ownerScope } = await import('../commands/mirage.mjs');
+  const { miragePaths } = lifecycle ?? (await import('../../mirage/lib/source-state.mjs'));
+  const { ownedSessions } = lifecycle ?? (await import('../mirage-ownership.mjs'));
+  const { stopOwnedSessions } = lifecycle ?? (await import('../mirage-stop.mjs'));
+  const { ownerScope } = await import('../mirage-status.mjs');
   const paths = miragePaths(null, { config: file });
   const chosen = since
     ? (owner) => Date.parse(owner.startedAt) >= Date.parse(since)

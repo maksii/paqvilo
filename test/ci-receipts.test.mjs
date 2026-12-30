@@ -772,6 +772,15 @@ test('default parallel logs belong to separate invocations and retain earlier ev
 
 test('SDK preparation command installs every npm client and invokes fixture preparation', async (t) => {
   const { directory, write, env } = ciFixture(t);
+  const shared = path.dirname(write('shared/keep', 'shared dependencies'));
+  const linked = (project) => {
+    const modules = path.join(directory, project, 'node_modules');
+    fs.mkdirSync(path.dirname(modules), { recursive: true });
+    fs.symlinkSync(shared, modules, process.platform === 'win32' ? 'junction' : 'dir');
+    return modules;
+  };
+  linked('mirage/test-sdk/tds');
+  const untouched = linked('examples/implicit-grant/functions');
   write('global.json', JSON.stringify({ sdk: { version: '10.0.114' } }));
   const preload = write(
     'pinned-dotnet.mjs',
@@ -785,6 +794,8 @@ test('SDK preparation command installs every npm client and invokes fixture prep
   env.npm_execpath = write(
     'fake-npm.mjs',
     `import fs from 'node:fs';
+    if (process.argv.includes('mirage/test-sdk/tds') && fs.existsSync('mirage/test-sdk/tds/node_modules'))
+      throw new Error('SDK preparation must unlink a shared node_modules before npm ci');
     fs.appendFileSync('prepared-npm.jsonl', JSON.stringify(process.argv.slice(2)) + '\\n');`,
   );
   write(
@@ -802,6 +813,8 @@ test('SDK preparation command installs every npm client and invokes fixture prep
     { cwd: directory, env },
   );
   assert.equal(result.status, 0, result.error?.message ?? result.stderr);
+  assert.equal(fs.realpathSync(untouched), fs.realpathSync(shared));
+  assert.equal(fs.readFileSync(path.join(untouched, 'keep'), 'utf8'), 'shared dependencies');
   const calls = fs
     .readFileSync(path.join(directory, 'prepared-npm.jsonl'), 'utf8')
     .trim()

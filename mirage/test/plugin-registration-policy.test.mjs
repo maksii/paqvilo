@@ -4,7 +4,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { overlayRegisteredSteps, solutionPluginExtension } from '../lib/dataverse-plugin-registration.mjs';
-import { importSolutionPlugins, parsePluginDocument, pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
+import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 

@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { miragePaths, stopOwnedSessions } from '../lense/commands/mirage.mjs';
 import { workspace, alive, stopped } from './helpers/mirage-in-process.mjs';
 
 async function started(t) {
@@ -56,6 +57,58 @@ test('a stop with --timeout returns for a runtime that does not answer and leave
     [session.pid],
   );
   await stopped(session);
+});
+
+test('a timeout during the ownership check after a refused shutdown prevents SIGTERM', async (t) => {
+  const fixture = await started(t);
+  const { work, runtime } = fixture;
+  let refused = false;
+  runtime.respond = (request, _response, send) => {
+    if (request.method !== 'POST') return false;
+    refused = true;
+    send(503);
+    return true;
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const read = work.host.identityOf;
+  let checking;
+  work.host.identityOf = async (pid, options) => {
+    if (refused) {
+      refused = false;
+      checking = options.signal;
+      t.mock.timers.tick(1000);
+    }
+    return read(pid, options);
+  };
+  const result = await work.run(['mirage', 'stop', '--timeout', '1', '--json']);
+  t.mock.timers.reset();
+  await timedOut(fixture, result);
+  assert.equal(checking.aborted, true);
+});
+
+test('cancelling during the final ownership check prevents SIGKILL', async (t) => {
+  const { work, session, runtime } = await started(t);
+  const cancel = new AbortController();
+  runtime.refuseShutdown();
+  runtime.ignore('SIGTERM');
+  const report = await stopOwnedSessions({
+    paths: miragePaths({ stateDir: path.join(work.cwd, '.paqvilo') }),
+    pids: [session.pid],
+    deadline: 0,
+    signal: cancel.signal,
+    alive: work.host.alive,
+    kill: work.host.kill,
+    identityOf: async (pid) => {
+      if (work.host.kills.length) cancel.abort();
+      return work.host.identityOf(pid);
+    },
+  });
+  assert.deepEqual(work.host.kills, [[session.pid, 'SIGTERM']]);
+  assert.deepEqual(
+    report.remaining.map((item) => item.pid),
+    [session.pid],
+  );
+  await alive(session);
 });
 
 test('a stop with --timeout returns for a runtime that accepted its shutdown and does not exit', async (t) => {

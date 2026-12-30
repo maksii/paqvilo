@@ -8,7 +8,11 @@ import { onShutdownSignals, shutdownSignalCounter } from '../../lense/signal-for
  */
 export function stopOnSignals({ starting, stopping, source = process, exit = (code) => source.exit(code) }) {
   const write = (line) => source.stderr.write(line + '\n');
+  let requested = false;
   const stop = () => {
+    // A companion can lose stdin during signal handling. Only one stop owns cleanup and exit.
+    if (requested) return;
+    requested = true;
     stopping.abort(new Error('The local Functions host was stopped.'));
     let code = 0;
     starting

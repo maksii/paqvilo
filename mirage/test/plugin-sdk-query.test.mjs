@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { DataStore } from '../lib/data.mjs';
-import { dispatchSdkCall, recordToSdkEntity, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { dispatchSdkCall, recordToSdkEntity, prepareClrRuntime, sdkQueryParameters } from '../lib/plugin-clr.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -86,6 +86,40 @@ const query = () => ({
 });
 const run = (store, q, p = profile) =>
   dispatchSdkCall({ store, profile: p, message: { method: 'RetrieveMultiple', userId: user, arguments: [q] } });
+
+// @test-kind contract: SDK projection retains query validation order and SDK wire value faults.
+test('SDK projection reads each order once and preserves query and value fault codes', () => {
+  for (const $type of ['QueryExpression', 'QueryByAttribute']) {
+    let reads = 0;
+    const order = {
+      get attributeName() {
+        reads++;
+        return 'title';
+      },
+      descending: true,
+    };
+    const query = { $type, orders: [order] };
+    assert.deepEqual(sdkQueryParameters(query), { $orderby: 'title desc', $filter: '' });
+    assert.equal(reads, 1);
+    assert.throws(
+      () => sdkQueryParameters({ $type, orders: [{ attributeName: 'bad-column' }], attributes: ['value'] }),
+      { status: 501, code: 'LocalPluginSdkUnsupported', message: 'Unsupported SDK query column.' },
+    );
+  }
+  assert.throws(
+    () =>
+      sdkQueryParameters({
+        $type: 'QueryByAttribute',
+        attributes: ['value'],
+        values: [{ $type: 'Double', value: 'invalid' }],
+      }),
+    {
+      status: 501,
+      code: 'LocalOrganizationServiceUnsupported',
+      message: 'SDK Double requires a finite numeric value.',
+    },
+  );
+});
 
 // @test-kind contract: the SDK converter cannot represent raw choice ordering in a QueryExpression.
 test('FetchXmlToQueryExpression accepts only the default ordering mode', () => {

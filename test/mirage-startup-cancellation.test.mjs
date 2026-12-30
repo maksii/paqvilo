@@ -520,6 +520,57 @@ test('a runtime that published its record without an announcement is accepted wh
   assert.deepEqual(fake.kills, []);
 });
 
+// @test-kind contract: a cancelled or overtaken start can remove only its own unpublished discovery.
+for (const replaced of [false, true])
+  test(`before registration a failed start ${replaced ? 'keeps a new owner' : 'removes its discovery'}`, async (t) => {
+    const { root, paths } = await fixture(t);
+    const fake = fakeStartup(paths);
+    const discovery = path.join(paths.discoveryRoot, `session-${STARTUP_PID}.json`);
+    const url = await readyRuntime(t, () => {});
+    const replacement = { pid: STARTUP_PID, url, discovery, processIdentity: 'new owner' };
+    const bytes = JSON.stringify({ pid: STARTUP_PID, url });
+    fake.options.identityOf = async () => {
+      await fs.writeFile(discovery, bytes);
+      if (!replaced) return null;
+      await updateOwnedSessions(paths, () => [replacement]);
+      fake.channel.announce({ phase: 'ready', elapsedMs: 1 });
+      return 'original owner';
+    };
+    await assert.rejects(
+      start(modelDrivenConfig(root), { port: '0' }, fake.options),
+      replaced ? /ownership changed/ : /Could not verify/,
+    );
+    if (replaced) {
+      assert.deepEqual(JSON.parse(await fs.readFile(paths.ownershipFile, 'utf8')).sessions, [replacement]);
+      assert.equal(await fs.readFile(discovery, 'utf8'), bytes);
+    } else await assert.rejects(fs.stat(discovery), { code: 'ENOENT' });
+  });
+
+// @test-kind contract: start can retire or promote only its own placeholder, even if another launch inherits the PID.
+for (const event of ['exit', 'ready'])
+  test(`a late ${event} during startup preserves the replacement owner's record and discovery`, async (t) => {
+    const { root, paths } = await fixture(t);
+    const fake = fakeStartup(paths);
+    const url = await readyRuntime(t, () => {});
+    let identity = 'original owner';
+    fake.options.identityOf = async () => identity;
+    const started = start(modelDrivenConfig(root), { port: '0', startup: fake.startup }, fake.options);
+    await fake.gate.nextPoll();
+    const discovery = path.join(paths.discoveryRoot, `session-${STARTUP_PID}.json`);
+    const replacement = { pid: STARTUP_PID, url, discovery, processIdentity: 'new owner' };
+    fake.child.exitCode = 1;
+    identity = replacement.processIdentity;
+    await updateOwnedSessions(paths, () => [replacement]);
+    const bytes = JSON.stringify({ pid: STARTUP_PID, url });
+    await fs.writeFile(discovery, bytes);
+    if (event === 'exit') fake.child.emit('exit', 1, null);
+    else fake.channel.announce({ phase: 'ready', elapsedMs: 1 });
+    await assert.rejects(started, event === 'exit' ? /exited before it became ready/ : /ownership changed/);
+    assert.deepEqual(fake.kills, []);
+    assert.deepEqual(JSON.parse(await fs.readFile(paths.ownershipFile, 'utf8')).sessions, [replacement]);
+    assert.equal(await fs.readFile(discovery, 'utf8'), bytes);
+  });
+
 // @test-kind contract: the exit of the runtime's process ends the start at once, as an event of that process
 test('a runtime whose process exits before it is ready ends the start with its log, without waiting for the bound', async (t) => {
   const { root, paths } = await fixture(t);

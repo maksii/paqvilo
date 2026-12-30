@@ -7,19 +7,19 @@ import { readLocalFileSync } from './local-file.mjs';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { panelUi, removePanelUi } from './panel-ui.mjs';
+import { inspectionUiSource } from './inspection-evidence-ui.mjs';
+import { panelUiSource, removePanelUi } from './panel-ui.mjs';
 import { panelPresets, applyPanelPreset, startupReceipt } from './panel-presets.mjs';
 import { panelScenes } from './panel-scenes.mjs';
-import { xrayUi } from './xray-ui.mjs';
-import { DEFAULT_PORT } from './commands/mirage.mjs';
-
+import { xrayUiSource } from './xray-ui.mjs';
+import { DEFAULT_PORT } from '../mirage/lib/runtime-port.mjs';
 import { indexPersonaCatalog, PERSONA_TRANSLITERATIONS } from '../mirage/lib/persona-search.mjs';
 import { personaStartPath } from '../mirage/lib/persona-catalog.mjs';
 import { diffLines } from './line-diff.mjs';
-import { pageKey, INLINE_PREFIX } from './html-rewriter.mjs';
+import { INLINE_PREFIX } from './html-rewriter.mjs';
 import { redactSnapshotElement, redactText, redactUrl } from './agent-server.mjs';
 import { piercedElementAt } from './dom-pierce.mjs';
-import { isPageSource, urlKey, sourceText } from './portal-model.mjs';
+import { isPageSource, pageKey, urlKey, sourceText } from './portal-model.mjs';
 import { portalResourceUrl, withoutSourceMapComments } from './online.mjs';
 import { filesForPage } from './browser.mjs';
 import { browserProfileInfo } from './browser-profile.mjs';
@@ -39,9 +39,11 @@ const PLATFORM_RULES = REQUEST_RULES.map((rule) => ({
   cdn: Boolean(rule.cdn),
 }));
 
-// Compose the two self-contained browser functions on the Node side. A redraw remains one
-// bounded browser evaluation, including when the tab is paused at a debugger breakpoint.
-const drawPanelUi = new Function('data', `(${xrayUi.toString()})(data); (${panelUi.toString()})(data);`); // NOSONAR: intentional local script execution or generated handler
+// Share the kit and evidence renderer in one evaluation, also when the tab is paused at a breakpoint.
+/* NOSONAR: intentional local script execution or generated handler */ const drawPanelUi = new Function(
+  'data',
+  `${inspectionUiSource}${xrayUiSource}${panelUiSource}drawXray(data);drawPanel(data);`,
+);
 
 /** Alt+Shift+<key>, by key position so they work on any keyboard layout. */
 const KEYS = { hide: 'KeyL', panel: 'KeyP', mode: 'KeyO' };
@@ -466,10 +468,26 @@ function storeMissingMirageStatus(page, runtimeByPage, runtimeFilesByPage) {
   });
   runtimeFilesByPage.delete(page);
 }
-function storeMiragePageSummary(page, pathname, session, summaryResponse, answer, context) {
+// Playwright keeps response bodies until disposal. Each parallel read owns its response, even when a sibling
+// fails or the user navigates away before the whole group settles.
+async function mirageReply(pending, { write = false } = {}) {
+  const response = await pending;
+  try {
+    const ok = response.ok();
+    let data = null;
+    if (write) data = await response.json().catch(() => null);
+    else if (ok) data = await response.json();
+    return { ok, status: response.status(), data };
+  } finally {
+    await response.dispose?.().catch(() => {});
+  }
+}
+
+function storeMiragePageSummary(page, pathname, session, summaryResponse, context) {
+  const answer = summaryResponse.data;
   const { validInspectionReport, trustedRoots, annotateRuntime, summarize, runtimeByPage, runtimeFilesByPage } =
     context;
-  if (summaryResponse.ok() && !validInspectionReport(answer))
+  if (summaryResponse.ok && !validInspectionReport(answer))
     throw new Error('Page inspection returned an invalid report.');
   // Mirages without summaries answer with the whole report.
   const report = answer && answer.view !== 'summary' ? answer : null;
@@ -487,7 +505,7 @@ function storeMiragePageSummary(page, pathname, session, summaryResponse, answer
     origin: context.origin,
     path: pathname,
     version: context.nextVersion(),
-    error: answer ? null : `Page inspection returned HTTP ${summaryResponse.status()}.`,
+    error: answer ? null : `Page inspection returned HTTP ${summaryResponse.status}.`,
   });
   runtimeFilesByPage.set(page, files);
 }
@@ -1139,18 +1157,9 @@ export function enablePanel(context, session, opts = {}) {
   const mirageUrl = (route) => new URL(route, cfg.origin).href;
   /** GET a Mirage admin route, preferring the documented /_sim alias over /__sim. */
   const mirageGet = async (route, timeout, request = context.request) => {
-    let response = await request.get(mirageUrl(`/_sim/api${route}`), {
-      timeout,
-      failOnStatusCode: false,
-      maxRedirects: 0,
-    });
-    if (response.status() === 404)
-      response = await request.get(mirageUrl(`/__sim/api${route}`), {
-        timeout,
-        failOnStatusCode: false,
-        maxRedirects: 0,
-      });
-    return response;
+    const options = { timeout, failOnStatusCode: false, maxRedirects: 0 };
+    const response = await mirageReply(request.get(mirageUrl(`/_sim/api${route}`), options));
+    return response.status === 404 ? mirageReply(request.get(mirageUrl(`/__sim/api${route}`), options)) : response;
   };
   /**
    * This browser's Mirage sign-in session. The request goes through the page's own browser
@@ -1160,16 +1169,18 @@ export function enablePanel(context, session, opts = {}) {
     const response =
       origin === cfg.origin
         ? await mirageGet('/session', MIRAGE_READ_GUARD_MS, page.context().request)
-        : await page.context().request.get(origin + '/_sim/api/session', { timeout: MIRAGE_READ_GUARD_MS });
-    if (response.status() === 404) return { supported: false };
-    if (!response.ok())
+        : await mirageReply(
+            page.context().request.get(origin + '/_sim/api/session', { timeout: MIRAGE_READ_GUARD_MS }),
+          );
+    if (response.status === 404) return { supported: false };
+    if (!response.ok)
       return {
         supported: true,
         signedIn: false,
         roles: [],
-        error: `The session endpoint answered HTTP ${response.status()}.`,
+        error: `The session endpoint answered HTTP ${response.status}.`,
       };
-    const data = await response.json();
+    const data = response.data;
     return {
       supported: true,
       signedIn: Boolean(data?.signedIn),
@@ -1189,8 +1200,7 @@ export function enablePanel(context, session, opts = {}) {
     const response = await mirageGet('/session/preview', MIRAGE_READ_GUARD_MS, page.context().request).catch(
       () => null,
     );
-    if (!response?.ok()) return null;
-    const data = await response.json().catch(() => null);
+    const data = response?.data;
     return data && typeof data === 'object'
       ? { eligible: data.eligible === true, enabled: data.enabled === true }
       : null;
@@ -1225,9 +1235,9 @@ export function enablePanel(context, session, opts = {}) {
   /** The current status shape, or the summary state of Mirages without /status. */
   const readMirageStatus = async () => {
     let response = await mirageGet('/status', MIRAGE_READ_GUARD_MS);
-    if (response.status() === 404) response = await mirageGet('/state?summary=1', MIRAGE_READ_GUARD_MS);
-    if (!response.ok()) return null;
-    const data = await response.json();
+    if (response.status === 404) response = await mirageGet('/state?summary=1', MIRAGE_READ_GUARD_MS);
+    if (!response.ok) return null;
+    const data = response.data;
     if (!data?.status) return data && typeof data === 'object' ? data : null;
     return {
       csrf: data.csrf,
@@ -1309,11 +1319,10 @@ export function enablePanel(context, session, opts = {}) {
     });
     runtimeFilesByPage.set(page, annotateRuntime(result.report, roots));
   };
-  // Stores the summary of one Mirage page. The status becomes the latest Mirage status before the summary is read.
-  const storeMirageSummary = async (page, pathname, status, summaryResponse, session) => {
+  // Stores the summary and status read for one Mirage page.
+  const storeMirageSummary = (page, pathname, status, summaryResponse, session) => {
     lastMirageStatus = status;
-    const answer = summaryResponse.ok() ? await summaryResponse.json() : null;
-    storeMiragePageSummary(page, pathname, session, summaryResponse, answer, {
+    storeMiragePageSummary(page, pathname, session, summaryResponse, {
       status,
       origin: new URL(pathname, cfg.origin).origin,
       validInspectionReport,
@@ -1358,7 +1367,7 @@ export function enablePanel(context, session, opts = {}) {
         if (mayReadAgain()) return 'retry';
         storeMissingMirageStatus(page, runtimeByPage, runtimeFilesByPage);
       } else {
-        await storeMirageSummary(page, pathname, status, summaryResponse, session);
+        storeMirageSummary(page, pathname, status, summaryResponse, session);
       }
     } catch (error) {
       if (mayReadAgain()) return 'retry';
@@ -1489,16 +1498,10 @@ export function enablePanel(context, session, opts = {}) {
       },
     };
   };
-  const mirageWriteResult = async (response, deadline) => {
-    let result;
-    try {
-      result = await response.json();
-    } catch {
-      result = null;
-    }
+  const mirageWriteResult = ({ data: result, ok, status }, deadline) => {
     if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
-    if (response.ok()) return { ok: true, result };
-    const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${response.status()}`;
+    if (ok) return { ok: true, result };
+    const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${status}`;
     return { ok: false, error: String(message) };
   };
   /** Write through the Mirage admin API with its CSRF token; a restarted runtime gets one retry. */
@@ -1510,15 +1513,16 @@ export function enablePanel(context, session, opts = {}) {
       if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
       const csrf = lastMirageStatus?.csrf;
       if (!csrf) return { ok: false, error: 'The Mirage did not provide an administration token.' };
-      const response = await request.fetch(mirageUrl(`/_sim/api${route}`), {
+      const response = request.fetch(mirageUrl(`/_sim/api${route}`), {
         method,
         headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },
         data,
         failOnStatusCode: false,
         timeout: 120_000,
       });
-      const result = await mirageWriteResult(response, deadline);
-      if (response.status() === 403 && /CSRF/i.test(result.error) && !attempt) continue;
+      const reply = await mirageReply(response, { write: true });
+      const result = mirageWriteResult(reply, deadline);
+      if (reply.status === 403 && /CSRF/i.test(result.error) && !attempt) continue;
       return result;
     }
     return { ok: false, error: 'The Mirage rejected the administration token.' };
@@ -1578,9 +1582,11 @@ export function enablePanel(context, session, opts = {}) {
       const response =
         origin === cfg.origin
           ? await mirageGet('/personas', MIRAGE_READ_GUARD_MS)
-          : await page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS });
-      if (!response.ok()) return null;
-      const report = await response.json();
+          : await mirageReply(
+              page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS }),
+            );
+      if (!response.ok) return null;
+      const report = response.data;
       const person = [...(report.personas ?? []), ...(report.other ?? report.contacts ?? [])].find(
         (person) => person.contactId === contactId,
       );
@@ -2222,8 +2228,7 @@ export function enablePanel(context, session, opts = {}) {
     }
   };
   const launchCatalogueScenario = async (id, page, deadline) => {
-    const response = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS),
-      report = response.ok() ? await response.json() : null;
+    const { data: report } = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS);
     const selected = report?.scenarios?.find((item) => item.id === id);
     if (!selected) return { ok: false, error: 'Catalogue scenario not found.' };
     const result = await mirageWrite('/personas/launch', 'POST', { scenario: selected.id }, { deadline });
@@ -2464,8 +2469,8 @@ export function enablePanel(context, session, opts = {}) {
               30_000,
               page.context().request,
             );
-            if (!response.ok()) throw new Error(`Page inspection returned HTTP ${response.status()}.`);
-            const report = await response.json();
+            if (!response.ok) throw new Error(`Page inspection returned HTTP ${response.status}.`);
+            const report = response.data;
             if (!validInspectionReport(report) || report.view === 'summary')
               throw new Error('Page inspection returned an invalid full report.');
             const files = annotateRuntime(report, runtime.roots);
@@ -2569,7 +2574,7 @@ export function enablePanel(context, session, opts = {}) {
       const tables = runtimeByPage.get(page)?.summary?.tables;
       const details = { ok: true, tables: Array.isArray(tables) ? tables : [], status: publicStatus(status) };
       if (runtimeOnly) return details;
-      const personas = personasResponse.ok() ? await personasResponse.json() : null;
+      const personas = personasResponse.data;
       const report = personas?.enabled
         ? { groups: personas.groups ?? [], personas: personas.personas ?? [], other: personas.other ?? [] }
         : { groups: [], personas: [], other: personas?.other ?? personas?.contacts ?? personas?.personas ?? [] };

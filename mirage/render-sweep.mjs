@@ -50,10 +50,9 @@ import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from './server.mjs';
 import { catalogueStateFile, selectedPluginSettings } from './lib/source-state.mjs';
 import { copyLiveState } from './lib/state-copy.mjs';
-import { portalField } from './lib/importer.mjs';
+import { portalField } from './lib/portal-field.mjs';
 import { isHtmlDocument } from './lib/source-dependencies.mjs';
 import { retainedResponseBody } from './lib/render-sweep-body.mjs';
 import {
@@ -463,6 +462,7 @@ function personaSession(simulator, persona) {
 
 /** Run `sweep` against a simulator over a private copy of the state, then remove the copy. */
 async function withSimulator(target, sweep) {
+  const { createSimulator } = await import('./server.mjs');
   const isolated = await isolatedState(target.stateFile);
   let simulator;
   try {

@@ -15,7 +15,7 @@ import {
   serviceBusEmulatorDescriptor,
   serviceBusEmulatorPreflight,
 } from '../lib/message-bus.mjs';
-import { providerRequirements } from '../lib/organization-host.mjs';
+import { providerRequirements } from '../lib/organization-providers.mjs';
 import { startFakeBroker } from '../testing/amqp-fake-broker.mjs';
 import { decodeMessage } from '../lib/amqp-client.mjs';
 

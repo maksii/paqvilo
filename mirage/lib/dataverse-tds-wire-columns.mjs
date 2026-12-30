@@ -2,7 +2,7 @@
 // and time as datetime2(7), a datetimeoffset as text, a time as its ticks, every exact number as decimal(38,17), every text
 // as nvarchar(max), a version number as text, and every column nullable. The evaluator keeps SQL Server's own types,
 // which the recorded SQL Server cases check.
-import { fail } from './dataverse-tds-sql-sources.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
 import { decimalParts } from './exact-numeric.mjs';
 
 const PRECISION = 38;

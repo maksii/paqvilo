@@ -1,6 +1,4 @@
 import { assertKnownOptions } from './known-options.mjs';
-import { floatParameterError } from './dataverse-condition-checks.mjs';
-import { parseDataverseDecimalString } from './dataverse-decimal-input.mjs';
 import { remainingPageTop } from './dataverse-top.mjs';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname, join, resolve, basename } from 'node:path';
@@ -9,6 +7,9 @@ import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
+import { field, scalar, ownMember, formattedAnnotation, lookupAnnotation } from './record-values.mjs';
+import { coerceValue, holdsSeveral } from './record-value-coercion.mjs';
+import { assertRelatedRecords } from './dataverse-payload-reader.mjs';
 import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +27,7 @@ import { currentRequest } from './request-context.mjs';
 import {
   nativeFormPartyRows,
   nativeFormPartyTarget,
+  savedLinkUpdate,
   takeNativeFormContactAssociation,
 } from './native-form-association.mjs';
 import { identityOf } from './object-identity.mjs';
@@ -44,8 +46,8 @@ import {
   identifyPresetRows,
   presetChoices,
 } from './presets.mjs';
-// These functions live in presets.mjs and entity-reference.mjs; the re-exports keep existing imports working.
-export { resolvePreset, compactBuiltinPresets, parseEntityReference, parseKeySegment };
+import { emptyState, reconcilePermissionDiagnostics } from './state-import.mjs';
+export { emptyState };
 import { expressionOperator } from './extensions.mjs';
 
 import { DataError } from './data-error.mjs';
@@ -118,15 +120,10 @@ import {
 } from './platform-settings.mjs';
 import { platformConfig, applyPlatformConfig } from './platform-config.mjs';
 import { validateExperimentPresets } from './experiment-presets.mjs';
-import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
-import { attachDataverseReaderDetails } from './dataverse-reader-details.mjs';
-import { displayDouble } from './dataverse-json-reader.mjs';
 import {
   isExactNumeric,
-  exactNumeric,
   decimalParts,
   compareNumeric,
-  roundNumeric,
   sumNumeric,
   multiplyNumeric,
   parseNumericLiteral,
@@ -243,7 +240,7 @@ import {
   assertLinkBudget,
   executeFetch,
   gridParentOf,
-  parseXmlDocument,
+  parseFetchXml,
   planFetch,
   structuralIntersects,
   xmlEscapeAttribute,
@@ -270,11 +267,8 @@ import {
   formatDotNetDate,
   primaryNameColumn,
   primaryNameValue,
-  isDateOnlyField,
   GUID_PATTERN,
   isoUtc,
-  parseDateValue,
-  dateTimeRangeError,
   choiceOptions,
   valuesEqual,
   looksLikeDate,
@@ -284,7 +278,6 @@ import {
   makeSortKey,
   compareSortKeys,
   statusReasonError,
-  optionMetadataLabel,
 } from './dataverse-values.mjs';
 
 // The {RANDSTRING:n} segment of an autonumber value: n characters, upper-case letters and digits in turn (live cov8-operations
@@ -299,7 +292,6 @@ function randomSegment(seed, length) {
     return index % 2 === 0 ? letters[byte % letters.length] : String(byte % 10);
   }).join('');
 }
-// The store's query error type lives in data-error.mjs; this re-export keeps imports working.
 export { DataError };
 
 // Lookups whose target the platform does not check on write (data.mjs bind coercion and validateBindings, the Web API bind
@@ -796,7 +788,6 @@ function withoutPlatformLookups(input, options, identity) {
   for (const name of options.platformLookups) delete rest[name];
   return rest;
 }
-const ownMember = (value, key) => (value != null && own(value, key) ? value[key] : undefined);
 // Row columns a write's Target never shows: the row version, and empty on-behalf/team ownership lookups
 // (native Create Targets carry an empty modifiedonbehalfby, never an empty createdonbehalfby or owningteam).
 export const notInTarget = (name, value) =>
@@ -828,9 +819,6 @@ const ACTIVITY_VIEW = 'activitypointer';
 // A table derived from activitypointer, whose rows are activities.
 const platformActivity = (mapping) =>
   mapping.logicalName !== ACTIVITY_VIEW && standardTableDef(mapping.logicalName)?.isActivity === true;
-const formattedAnnotation = '@OData.Community.Display.V1.FormattedValue';
-const lookupAnnotation = '@Microsoft.Dynamics.CRM.lookuplogicalname';
-
 // A note written with a body is a document (recorded portal run demo-a, notes-read-documentbody); a body the storage
 // routing moved to its provider leaves the key in its place. A note created without one has size 0 (live cov5-writes
 // writes.r5-annotation-download-no-document.setup.read).
@@ -914,225 +902,6 @@ const queuedFrame = (frame, before, asyncSourceParent) => ({
   asyncSourceParent,
 });
 
-const metadataField = (mapping, key) => {
-  const fields = mapping?.fields ?? mapping?.fieldMetadata ?? {};
-  return (
-    ownMember(fields, key) ??
-    ownMember(
-      fields,
-      Object.keys(fields).find((name) => name.toLowerCase() === key.toLowerCase()),
-    )
-  );
-};
-const choiceDefinition = (definition) => {
-  const type = String(definition?.dataverseType ?? definition?.type ?? '').toLowerCase();
-  return (
-    ['picklist', 'state', 'status', 'choice', 'optionset'].includes(type) ||
-    (Array.isArray(definition?.options) &&
-      !['bit', 'boolean', 'int', 'integer', 'bigint', 'decimal', 'double', 'float', 'money'].includes(type))
-  );
-};
-function boundChoiceLabel(name, value, lcid, globalChoices) {
-  if (!name || !globalChoices) return undefined;
-  const option = globalChoices(name)?.Options?.find((item) => item.Value === Number(value));
-  return optionMetadataLabel(option, lcid);
-}
-
-function choiceLabel(definition, value, lcid, globalChoices) {
-  const bound = boundChoiceLabel(definition?.globalOptionSet, value, lcid, globalChoices);
-  if (bound != null) return bound;
-  if (lcid != null) {
-    const set = definition?.columnMetadata?.optionSet;
-    for (const options of [set?.options, set?.states, set?.statuses]) {
-      const match = options?.find((option) => Number(option.value) === Number(value));
-      const label = ownMember(match?.labels, String(lcid));
-      if (label != null) return label;
-    }
-  }
-  return Array.isArray(definition?.options)
-    ? definition.options.find((option) => Number(option.value) === Number(value))?.label
-    : undefined;
-}
-
-/** Native Liquid entity.id is metadata, not an additional Dataverse JSON column. */
-export function withLiquidEntityId(record, mapping = {}, { aggregate = false } = {}) {
-  const primary = mapping?.idColumn && record?.[mapping.idColumn];
-  if (!aggregate && primary != null && !own(record, 'id'))
-    Object.defineProperty(record, 'id', {
-      value: scalar(primary),
-      enumerable: false,
-      configurable: true,
-    });
-  return record;
-}
-
-/** Format permission-filtered local reads for Liquid; never change persisted/API scalars. */
-export function normalizeMockLiquidRecord(record, mapping = {}, options = {}) {
-  if (record == null || typeof record !== 'object') return record;
-  if (Array.isArray(record)) return record.map((row) => normalizeMockLiquidRecord(row, mapping, options));
-  const out = clone(record);
-  for (const [key, value] of Object.entries(record))
-    normalizeLiquidRecordField(record, out, key, value, mapping, options);
-  return withLiquidEntityId(out, mapping, { aggregate: options.aggregate });
-}
-
-function normalizeLiquidRecordField(
-  record,
-  out,
-  key,
-  value,
-  mapping,
-  { aggregate, mappings = {}, aliasFields = {}, lcid, globalChoices },
-) {
-  if (key.includes('@')) return;
-  const definition = ownMember(aliasFields, key) ?? metadataField(mapping, key);
-  if (!aggregate && typeof value === 'number' && choiceDefinition(definition)) {
-    out[key] = {
-      value,
-      label: choiceLabel(definition, value, lcid, globalChoices) ?? record[key + formattedAnnotation] ?? '',
-    };
-    return;
-  }
-  if (value && typeof value === 'object' && !Array.isArray(value) && own(value, 'value')) {
-    // Preserve explicit typed fixture values. A label omitted by a caller may
-    // be supplied from metadata without mutating that caller's record.
-    if (!aggregate && choiceDefinition(definition) && !own(value, 'label'))
-      out[key].label = choiceLabel(definition, value.value, lcid, globalChoices) ?? '';
-    return;
-  }
-  if (value && typeof value === 'object' && mapping.relationships?.[key] && !own(value, 'id')) {
-    const target = mapping.relationships[key].entity;
-    const targetMapping = typeof mappings === 'function' ? mappings(target) : ownMember(mappings, target);
-    out[key] = normalizeMockLiquidRecord(value, targetMapping ?? {}, { aggregate, mappings, lcid, globalChoices });
-  }
-}
-
-/** Resolve attribute aliases from the authored FetchXML, retaining aggregates as numbers. */
-export function normalizeMockLiquidFetchXml(result, xml, mappingResolver, { lcid, globalChoices } = {}) {
-  const fetch = parseFetchXml(xml),
-    root = fetch.children.find((node) => node.name === 'entity');
-  if (!root) throw new DataError('FetchXML requires a root entity');
-  const resolve = (name) =>
-    typeof mappingResolver === 'function' ? mappingResolver(name) : (ownMember(mappingResolver, name) ?? {});
-  const mapping = resolve(root.attrs.name),
-    aliasFields = {};
-  let serial = 0;
-  const collect = (node, alias = null) => {
-    const current = resolve(node.attrs.name);
-    if (alias)
-      for (const [key, definition] of Object.entries(current.fields ?? current.fieldMetadata ?? {}))
-        aliasFields[alias + '.' + key] = definition;
-    for (const attribute of node.children.filter((child) => child.name === 'attribute')) {
-      const key = attribute.attrs.alias ?? (alias ? alias + '.' : '') + attribute.attrs.name;
-      aliasFields[key] = metadataField(current, attribute.attrs.name);
-    }
-    for (const link of node.children.filter((child) => child.name === 'link-entity'))
-      collect(link, link.attrs.alias ?? `${link.attrs.name}${++serial}`);
-  };
-  collect(root);
-  // Evaluator results describe their output columns exactly (generated
-  // aliases count every link-entity in document order, including filters).
-  if (result.columns) {
-    for (const [alias, logical] of Object.entries(result.columns.aliases ?? {})) {
-      const current = resolve(logical);
-      for (const [key, definition] of Object.entries(current.fields ?? current.fieldMetadata ?? {}))
-        aliasFields[alias + '.' + key] ??= definition;
-    }
-    for (const column of result.columns.columns ?? [])
-      aliasFields[column.key] = metadataField(resolve(column.entity), column.attribute);
-  }
-  return {
-    ...result,
-    entities: (result.entities ?? []).map((row) =>
-      normalizeMockLiquidRecord(row, mapping, {
-        aggregate: fetch.attrs.aggregate === 'true',
-        aliasFields,
-        mappings: resolve,
-        lcid,
-        globalChoices,
-      }),
-    ),
-  };
-}
-
-/** API serialization only. Liquid and the persisted workspace retain their typed values. */
-export function formatMockRecord(record, mapping = {}, mappings = {}, tables = {}) {
-  if (!record || typeof record !== 'object') return record;
-  if (Array.isArray(record)) return record.map((row) => formatMockRecord(row, mapping, mappings, tables));
-  const out = {};
-  for (const [key, value] of Object.entries(record)) formatMockRecordField(out, key, value, mapping, mappings, tables);
-  return out;
-}
-
-function formatMockRecordField(out, key, value, mapping, mappings, tables) {
-  if (/^__simArtifact(?:$|[/.])/i.test(key)) return;
-  if (key.includes('@')) {
-    out[key] = value;
-    return;
-  }
-  const relationship = mapping.relationships?.[key];
-  if (isNamedLookupValue(value)) return formatNamedLookup(out, key, value, mappings, tables);
-  if (isLabeledChoice(value)) {
-    out[key] = value.value;
-    out[key + formattedAnnotation] = value.label;
-    return;
-  }
-  if (value && typeof value === 'object' && relationship) {
-    out[key] = formatMockRecord(value, ownMember(mappings, relationship.entity) ?? {}, mappings, tables);
-    return;
-  }
-  out[key] = value;
-  addFormattedScalarValue(out, key, value, metadataField(mapping, key));
-  addFormattedLookupValue(out, key, value, mapping, mappings, tables);
-}
-
-function isNamedLookupValue(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) && own(value, 'id') && own(value, 'logical_name');
-}
-
-function isLabeledChoice(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) && own(value, 'value') && own(value, 'label');
-}
-
-function formatNamedLookup(out, key, value, mappings, tables) {
-  const name = key.includes('.') || /^_.*_value$/.test(key) ? key : `_${key}_value`;
-  out[name] = value.id;
-  const targetMapping = ownMember(mappings, value.logical_name) ?? {};
-  const target = (ownMember(tables, value.logical_name) ?? []).find(
-    (row) =>
-      String(row[targetMapping.idColumn ?? `${value.logical_name}id`]).toLowerCase() === String(value.id).toLowerCase(),
-  );
-  out[name + formattedAnnotation] = value.name ?? primaryNameValue(targetMapping, target, value.logical_name) ?? '';
-  out[name + lookupAnnotation] = value.logical_name;
-}
-
-function addFormattedScalarValue(out, key, value, definition) {
-  if (typeof value === 'number' && choiceDefinition(definition)) {
-    const label = choiceLabel(definition, value);
-    if (label != null) out[key + formattedAnnotation] = label;
-  } else if (
-    typeof value === 'number' &&
-    ['int', 'integer', 'bigint'].includes(String(definition?.dataverseType ?? definition?.type ?? '').toLowerCase())
-  )
-    out[key + formattedAnnotation] = value.toLocaleString('en-US');
-}
-
-function addFormattedLookupValue(out, key, value, mapping, mappings, tables) {
-  const physical = key.startsWith('_') && key.endsWith('_value') ? key.slice(1, -6) : key;
-  const relationship = Object.values(mapping.relationships ?? {}).find(
-    (item) => item.many === false && item.from === physical,
-  );
-  if (!relationship || value == null || typeof value === 'object') return;
-  const targetMapping = ownMember(mappings, relationship.entity) ?? {};
-  const target = (ownMember(tables, relationship.entity) ?? []).find(
-    (row) => String(row[targetMapping.idColumn ?? relationship.to]).toLowerCase() === String(value).toLowerCase(),
-  );
-  const name = key.includes('.') || /^_.*_value$/.test(key) ? key : `_${key}_value`;
-  out[name] = value;
-  out[name + lookupAnnotation] = relationship.entity;
-  if (target) out[name + formattedAnnotation] = primaryNameValue(targetMapping, target, relationship.entity) ?? '';
-}
-
 /** `invalidName` marks the error for a caller that shows it in another place (previewQuery in liquid.mjs). */
 const invalidName = (name, ...details) =>
   Object.assign(new DataError(`Invalid entity or field name: ${name}`, 400, 'InvalidRequest', ...details), {
@@ -1142,7 +911,6 @@ const safeName = (name) => {
   if (!/^[\w.-]+$/.test(name) || ['__proto__', 'constructor', 'prototype'].includes(name)) throw invalidName(name);
   return name;
 };
-const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value ?? value) : value);
 const comparable = (value) => {
   const v = scalar(value);
   return String(typeof v === 'boolean' ? Number(v) : v)
@@ -1184,11 +952,6 @@ function pluginRelatedTargets(targets, parentCount) {
   // Preserve multiplicity when the very same row object occurs at several target positions.
   return (linked) => targets.filter((row) => linked.has(row));
 }
-const field = (row, name) => {
-  if (own(row, name)) return row[name];
-  if (name.startsWith('_') && name.endsWith('_value')) return scalar(row[name.slice(1, -6)]);
-  return name.split('/').reduce((v, k) => v?.[k], row);
-};
 // A polymorphic reference must match its table as well as its ID. Untyped lookups keep the ID-only rule.
 function lookupMatchesTable(row, column, logical) {
   const reference = field(row, column);
@@ -1714,10 +1477,6 @@ function cursorLookup(text, name, mapping, lookupName) {
   const reference = targets.length === 1 && targets[0].entity ? { id: text, logical_name: targets[0].entity } : null;
   return reference && (!lookupName || lookupName(reference) != null) ? reference : undefined;
 }
-/** Small non-resolving XML parser: external entities and doctypes are rejected. */
-export function parseFetchXml(source) {
-  return parseXmlDocument(source, { root: 'fetch' });
-}
 const splitTop = (text, separator = ',') => {
   const out = [];
   let start = 0,
@@ -1778,44 +1537,6 @@ export function compileFilter(source, now = Date.now()) {
 // The tables of Power Pages and of Microsoft solutions: a site, an app or a definition can be read from their rows.
 const SOURCE_TABLE = /^(?:adx|mspp|msdyn\w*|mserp|mscrm|powerpage\w*)_/;
 
-export function emptyState() {
-  return {
-    version: 1,
-    mappings: {},
-    tables: {},
-    permissions: [],
-    plugins: [],
-    presets: {},
-    settings: { permissionMode: 'enforce' },
-  };
-}
-export function reconcilePermissionDiagnostics(state) {
-  if (!state.simulator) return state;
-  const byId = new Map((state.permissions ?? []).map((p) => [p.id, p]));
-  const codes = new Set(['PERMISSION_MAPPING_REQUIRED', 'PERMISSION_ENTITY_UNRESOLVED']);
-  const existing = (state.simulator.importDiagnostics ?? [])
-    .filter((d) => !codes.has(d.code) || (byId.get(d.id)?.enabled === false && !byId.get(d.id).switchedOff))
-    .map((d) =>
-      codes.has(d.code) && byId.get(d.id)?.disabledReason
-        ? {
-            ...d,
-            entity: byId.get(d.id).entity,
-            message: byId.get(d.id).disabledReason,
-          }
-        : d,
-    );
-  const seen = new Set(existing.filter((d) => codes.has(d.code)).map((d) => d.id));
-  for (const p of state.permissions ?? [])
-    if (p.imported && p.enabled === false && !p.switchedOff && p.disabledReason && !seen.has(p.id))
-      existing.push({
-        code: 'PERMISSION_MAPPING_REQUIRED',
-        id: p.id,
-        entity: p.entity,
-        message: p.disabledReason,
-      });
-  state.simulator.importDiagnostics = existing;
-  return state;
-}
 // A loaded state with the findings of this start (state-delta.mjs durableSection: the file keeps none).
 function withFindings(state, importDiagnostics) {
   if (!state?.simulator || typeof state.simulator !== 'object') return state;
@@ -2444,20 +2165,6 @@ function namesODataPipeline(error) {
   return error;
 }
 
-/** The Update inside the Associate of a row that a form has just created; the form tells a step that refuses it (savedLinkRefusal). */
-function* savedLinkUpdate(update) {
-  try {
-    yield* update;
-  } catch (error) {
-    if (error?.traceError?.step && (error.status ?? 400) < 500) savedLinkRefusals.add(error);
-    throw error;
-  }
-}
-const savedLinkRefusals = new WeakSet();
-/** The step that refused the Update inside the Associate of a new row: { step, message }; null for any other error. */
-export const savedLinkRefusal = (error) =>
-  savedLinkRefusals.has(error) ? { step: error.traceError.step, message: error.message } : null;
-
 const dataverseFields = (options) => (options.dataverseWebApi ? options.metadata : null);
 
 // The rows of a collection expansion as projectRow writes them.
@@ -2499,6 +2206,8 @@ function unmappedTable(store, entity) {
 const ROW_VERSION_KEY = getEnvironmentData('paqvilo.rowVersionKey') ?? randomBytes(32);
 setEnvironmentData('paqvilo.rowVersionKey', ROW_VERSION_KEY);
 
+const hostEnded = () => new DataError('The host of this state has ended: the change is not saved.', 503, 'HostEnded');
+
 export class DataStore {
   static {
     for (const name of storeOperationFields)
@@ -2534,10 +2243,11 @@ export class DataStore {
   #inPlace = null;
   // Commits that may have changed more than the part of the services.
   #recordCommits = 0;
-  // Transactions that ended, and whether finishWrites() gave one up: nothing is saved from then on.
+  // The owning simulator ends saves before releasing its file, or sooner if finishWrites() gives up.
   #transactionsEnded = 0;
   #transactionsStarted = 0;
   #savesEnded = false;
+  #pendingSaves = new Set();
   // Those who keep a copy of the committed state (followCommits).
   #followers = new Set();
   // What the journal holds until the host's start completes (startup-baseline.mjs), and whether a stage left its save
@@ -2565,8 +2275,7 @@ export class DataStore {
     unpublished = false,
     deferFirstCheckpoint = false,
     ownedState = false,
-    // Receives a WRITER_LOCK_RECLAIMED diagnostic whenever the state file's lock, left by a writer that has ended, is
-    // reclaimed; each is also kept in lockRecoveries.
+    // Reports a lock left after a successful save or reclaimed from an ended writer. Reclaims are kept in lockRecoveries.
     onLockRecovery = null,
     // Receives a STATE_COMPACTION_FAILED diagnostic when an idle rewrite of the state file fails, once until one succeeds.
     onCompactionFailure = null,
@@ -2807,6 +2516,15 @@ export class DataStore {
       }
     }
     return this.recordSession;
+  }
+  /** Only the simulator that owns this store ends its writes. A shared host and an embedded store may outlive a drain. */
+  async closeHostStorage() {
+    if (!this.#savesEnded && this.transactionPending()) await this.finishWrites();
+    this.#savesEnded = true;
+    // A manual compact or save can still be publishing outside the transaction queues.
+    if (this.#commitHold) await this.#commitHold.promise;
+    if (this.#pendingSaves.size) await Promise.allSettled(this.#pendingSaves);
+    this.closeRecordStorage();
   }
   closeRecordStorage() {
     this.#endCompaction();
@@ -3068,13 +2786,16 @@ export class DataStore {
   async save({ checkpoint = false, ...unknown } = {}) {
     assertKnownOptions('store.save(options)', unknown, ['checkpoint']);
     assertPluginExecutionActive(this);
-    if (this.#deferFirstCheckpoint) return;
-    const frame = transactionFrameOf(this);
-    if (frame?.store === this && frame.initializing && !frame.closed && (!frame.committing || frame.deferSave)) return;
+    let pending;
     try {
-      if (this.#savesEnded)
-        throw new DataError('The host of this state has ended: the change is not saved.', 503, 'HostEnded');
-      return await this.#saveState(this.state, { checkpoint });
+      if (this.#savesEnded) throw hostEnded();
+      if (this.#deferFirstCheckpoint) return;
+      const frame = transactionFrameOf(this);
+      if (frame?.store === this && frame.initializing && !frame.closed && (!frame.committing || frame.deferSave))
+        return;
+      pending = this.#saveState(this.state, { checkpoint });
+      this.#pendingSaves.add(pending);
+      return await pending;
     } catch (error) {
       // A failed publication is never a business rejection. In particular it
       // must not retry and retain elastic/independent writes in the catch path.
@@ -3083,6 +2804,8 @@ export class DataStore {
         throw error;
       }
       throw Object.assign(new Error(error?.message ?? String(error), { cause: error }), { persistenceFailure: true });
+    } finally {
+      this.#pendingSaves.delete(pending);
     }
   }
   /** A plain view of `state` as the file keeps it: without launch-only values and findings made again at every start. */
@@ -3280,7 +3003,14 @@ export class DataStore {
       });
     }
     if (writeFailed) throw writeFailure;
-    if (cleanupFailure) throw cleanupFailure;
+    // The write is durable. Rolling memory back here would make the next update start from an older state.
+    if (cleanupFailure)
+      this.#reportLockWarning({
+        code: 'WRITER_LOCK_RELEASE_FAILED',
+        severity: 'warning',
+        lock: this.file + '.lock',
+        message: `Saved ${this.file}, but could not release ${this.file}.lock (${cleanupFailure.code ?? 'I/O error'}). The next write or restart will try to reclaim it.`,
+      });
     // An isolated transaction saves its working copy, which replaces the committed state only after the save.
     this.#openStartupBaseline(live);
     this.#scheduleCompaction();
@@ -3378,6 +3108,9 @@ export class DataStore {
   }
   reportLockRecovery(entry) {
     this.lockRecoveries.push(entry);
+    this.#reportLockWarning(entry);
+  }
+  #reportLockWarning(entry) {
     try {
       this.onLockRecovery?.(entry);
     } catch {
@@ -3969,7 +3702,12 @@ export class DataStore {
       const idle = new Promise((resolve) => (timer = setTimeout(resolve, idleMs)));
       await Promise.race([Promise.all([this.queue, this.#serviceQueue]), idle]);
       clearTimeout(timer);
-      if (this.transactionPending() && ended === this.#transactionsEnded && !this.#commitHold) {
+      if (
+        this.transactionPending() &&
+        ended === this.#transactionsEnded &&
+        !this.#commitHold &&
+        !this.#pendingSaves.size
+      ) {
         this.#savesEnded = true;
         return false;
       }
@@ -4230,6 +3968,7 @@ export class DataStore {
     // A frame that has finished (closed) no longer joins: its async continuations run later.
     // Inside an open isolated changeset a plain transact joins it too: every write made while
     // the changeset runs belongs to that changeset (Dataverse changesets are atomic).
+    if (this.#savesEnded) return Promise.reject(hostEnded());
     assertPluginExecutionActive(this);
     assertTransactionAllowed(this);
     const active = transactionFrameOf(this);
@@ -4391,6 +4130,9 @@ export class DataStore {
             const staged = this.stageOnCommit(this.committedEventCandidates);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.
             frame.tracker?.release();
+            // A result that cannot be detached must fail before any durable save or event publication.
+            // Reads can opt out to keep nonenumerable SDK, paging and column metadata on their own projection.
+            if (cloneResult) result = clone(result);
             // A read that changed nothing leaves the committed state as it is, also when something committed beside it.
             let publish = isolated && !lazyReadSnapshot;
             let followed = null;
@@ -4432,9 +4174,7 @@ export class DataStore {
               } catch {
                 /* a note never changes the outcome */
               }
-            // Read query results own their projection and may carry nonenumerable
-            // SDK/paging/column metadata required by the transport adapter.
-            return cloneResult ? clone(result) : result;
+            return result;
           } catch (error) {
             if (!rowTransaction?.promoted) rowTransaction?.rollback();
             frame.tracker?.release();
@@ -4631,12 +4371,14 @@ export class DataStore {
   /** Rewrite a streamed checkpoint without copying the in-memory state. Queued
    * with writes; call during an idle period to bound append-journal disk usage. */
   compact() {
+    if (this.#savesEnded) return Promise.reject(hostEnded());
     this.contendReadLeases();
     const run = this.queue.then(() => this.#holding(() => this.#compactRecords()));
     this.queue = run.catch(() => {});
     return run;
   }
   async #compactRecords() {
+    if (this.#savesEnded) throw hostEnded();
     const oldSession = this.recordSession ?? this.storage?.recordSession;
     if (!oldSession) return this.save({ checkpoint: true });
     const compacted = await compactRecordGraph(untracked(this.state), oldSession.directory, oldSession.ownerKey);
@@ -5926,8 +5668,11 @@ export class DataStore {
       const scope = requestRowSources.getStore();
       if (scope?.store === this && scope.tables.has(logical)) return scope.tables.get(logical);
     }
-    const computed = this.computedTables?.get(logical);
-    if (computed) return computed();
+    if (this.computedTables?.has(logical)) {
+      const computed = this.computedTables.get(logical);
+      if (typeof computed !== 'function') throw new TypeError('Computed table provider must be a function.');
+      return computed();
+    }
     const local = own(this.state.tables, logical) ? memberOf(this.state.tables, logical, readOnly) : undefined;
     const rows = this.virtualTable(logical)?.rows ?? local ?? [];
     // Elastic tables only: rows past their time to live are hidden from every reader (dataverse-elastic.mjs installs expiryFilter).
@@ -12004,7 +11749,7 @@ export class DataStore {
       // encounters backend budgets after PreOperation instead.
       let authored;
       try {
-        authored = planFetch(parseFetchXml(xml), {
+        authored = planFetch(authoredFetch, {
           profile: 'webapi',
           limits: this.querySettings().fetchLimits,
           linkBudgetError: this.observed?.fetchLinkBudgetError,
@@ -12069,7 +11814,7 @@ export class DataStore {
     for (const entry of permissionQuery.diagnostics)
       if (['PERMISSION_ANY_LINK_UNCHECKED', 'PERMISSION_VIEW_JOIN_UNCHECKED'].includes(entry.code))
         options.reportUncheckedRead?.(entry);
-    const result = yield* this.limitedPermissionFetch(xml, identity, options, permissionQuery);
+    const result = yield* this.#limitedPermissionFetch(authoredFetch, identity, options, permissionQuery);
     return options.portalRequest === true && options.profile !== 'webapi'
       ? Object.assign(result, {
           permission_granted: permissionQuery.permissionGranted,
@@ -12078,15 +11823,18 @@ export class DataStore {
         })
       : result;
   }
-  /** Runs the query of a read; a portal read that a limit refuses reports the finding of its error (reportReadLimit). */
   *limitedPermissionFetch(xml, identity, options, permissionQuery) {
+    return yield* this.#limitedPermissionFetch(parseFetchXml(xml), identity, options, permissionQuery);
+  }
+  /** Runs the query of a read; a portal read that a limit refuses reports the finding of its error (reportReadLimit). */
+  *#limitedPermissionFetch(fetch, identity, options, permissionQuery) {
     try {
-      return yield* awaitPluginIo(this.executePermissionFetchXml(xml, identity, options, permissionQuery));
+      return yield* awaitPluginIo(this.#executePermissionFetch(fetch, identity, options, permissionQuery));
     } catch (error) {
       if (!options.portalRequest) throw error;
       if (!permissionQuery.permissionLinkCount || !passesLinkLimit(error))
         throw reportReadLimit(error, options.diagnostic);
-      const table = parseFetchXml(xml).children.find((node) => node.name === 'entity')?.attrs.name;
+      const table = fetch.children.find((node) => node.name === 'entity')?.attrs.name;
       // The query of an OData read does not hold the paths of its permissions.
       const grantPaths =
         permissionQuery.grantPaths ?? this.recordCheckQuery(this.resolveMapping(table), '', identity).grantPaths;
@@ -12095,7 +11843,10 @@ export class DataStore {
     }
   }
   executePermissionFetchXml(xml, identity, options, permissionQuery) {
-    const fetch = parseFetchXml(xml);
+    return this.#executePermissionFetch(parseFetchXml(xml), identity, options, permissionQuery);
+  }
+  // Only the authored tree is shared. Compiled or rewritten XML must be validated independently.
+  #executePermissionFetch(fetch, identity, options, permissionQuery) {
     const entity = fetch.children.find((node) => node.name === 'entity')?.attrs.name;
     const nativeAdmission =
       options.portalRequest === true &&
@@ -12834,436 +12585,4 @@ export function withUpsertClassificationIndex(store, mapping, targets, texts, cl
     upsertLookupScopes.delete(store);
     if (previous) upsertLookupScopes.set(store, previous);
   }
-}
-
-function numericTypeName(kind) {
-  if (kind === 'money') return 'Microsoft.Xrm.Sdk.Money';
-  return kind === 'double' ? 'System.Double' : 'System.Decimal';
-}
-/** The column's imported MinValue/MaxValue bound a numeric write (Dataverse validation). */
-// A refused number as the service prints it. A whole decimal written as a fraction or with an exponent keeps one decimal.
-function boundText(value, kind, lexeme) {
-  if (kind === 'double') return displayDouble(Number(isExactNumeric(value) ? value.value : value));
-  const text = String(isExactNumeric(value) ? value.value : value);
-  return kind !== 'integer' && /[.e]/i.test(lexeme ?? '') && /^-?\d+$/.test(text) ? `${text}.0` : text;
-}
-/** A limit as the platform prints it: 1E-12 (recorded for the exchange rate of a currency). */
-const limitText = (limit) => String(limit ?? '').replace('e', 'E');
-function assertBounds(value, definition, code, innerCode, { entity, attribute, kind, options }) {
-  const min = Number(definition.minValue),
-    max = Number(definition.maxValue);
-  if (
-    (definition.minValue != null && Number.isFinite(min) && compareNumeric(value, definition.minValue) < 0) ||
-    (definition.maxValue != null && Number.isFinite(max) && compareNumeric(value, definition.maxValue) > 0)
-  ) {
-    const text = boundText(value, kind, options?.dataverseHttpReader?.numberLexemeFor?.(attribute, value));
-    const message =
-      kind === 'integer'
-        ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${definition.minValue ?? ''}, Maximum value: ${definition.maxValue ?? ''}`
-        : `A validation error occurred for ${entity}.${attribute}. The value ${text} of type ${numericTypeName(kind)} is outside the valid range(${limitText(definition.minValue)} to ${limitText(definition.maxValue)}).`;
-    throw new DataError(message, 400, code, {
-      innerCode,
-      minValue: definition.minValue ?? null,
-      maxValue: definition.maxValue ?? null,
-    });
-  }
-}
-/** A choice write must be one of the column's exported options (PicklistValueOutOfRange). */
-function assertOption(value, definition, { entity, attribute }) {
-  const options = Array.isArray(definition.options) ? definition.options : [];
-  if (
-    definition.optionSetOpen !== true &&
-    options.length &&
-    !options.some((option) => Number(option?.value) === value)
-  ) {
-    if (['state', 'status'].includes(String(definition.dataverseType ?? definition.type ?? '').toLowerCase()))
-      throw new DataError(
-        'State code is invalid or state code is valid but status code is invalid for a specified state code.',
-        400,
-        'InvalidStateCodeStatusCode',
-        { innerCode: '0x80048408' },
-      );
-    throw new DataError(
-      `A validation error occurred. The value ${value} of '${attribute}' on record of type '${entity}' is outside the valid range. Accepted Values: ${options.map((option) => option.value).join(',')}`,
-      400,
-      'PicklistValueOutOfRange',
-      { innerCode: '0x8004431a', value },
-    );
-  }
-}
-/** Validate and normalise one Web API column value from its Dataverse type. */
-function coerceValue(entity, attribute, value, definition, options = {}) {
-  const kind = fieldKind(definition);
-  if (
-    isExactNumeric(value) &&
-    !['integer', 'decimal', 'money', 'double'].includes(kind) &&
-    !options.dataverseHttpReader
-  )
-    throw new DataError(
-      'An exact numeric value cannot be stored in nonnumeric column ' + entity + '.' + attribute,
-      400,
-      'InvalidValue',
-      { innerCode: '0x80048d19' },
-    );
-  // An exact numeric echoes the literal the client sent (its digits), never the internal marker object.
-  let literal;
-  if (isExactNumeric(value)) literal = value.value;
-  else if (typeof value === 'object') literal = JSON.stringify(value);
-  else literal = String(value);
-  const originalValue = value;
-  const conversion = (type) =>
-    attachDataverseReaderDetails(
-      attachODataReaderDetails(
-        new DataError(`Cannot convert the literal '${literal}' to the expected type '${type}'.`, 400, 'InvalidValue', {
-          innerCode: '0x80048d19',
-        }),
-        options.odataErrorDetails ? odataConversionDetails(originalValue, type, attribute, options) : null,
-      ),
-      originalValue,
-      attribute,
-      options.dataverseHttpReader,
-      type,
-    );
-  validateHttpExactNumeric(entity, attribute, value, kind, definition, options, conversion);
-  value = coerceHttpDecimalInput(value, kind, options, conversion);
-  return coerceByKind(kind, entity, attribute, value, definition, options, conversion);
-}
-
-function validateHttpExactNumeric(entity, attribute, value, kind, definition, options, conversion) {
-  if (
-    !isExactNumeric(value) ||
-    ['integer', 'decimal', 'money', 'double'].includes(kind) ||
-    !options.dataverseHttpReader
-  )
-    return;
-  const expected = httpExactNumericType(kind, definition);
-  if (expected) throw conversion(expected);
-  throw new DataError(
-    'An exact numeric value cannot be stored in nonnumeric column ' + entity + '.' + attribute,
-    400,
-    'InvalidValue',
-    { innerCode: '0x80048d19' },
-  );
-}
-
-function httpExactNumericType(kind, definition) {
-  if (kind === 'string' || kind === 'multichoice') return 'Edm.String';
-  if (kind === 'boolean') return 'Edm.Boolean';
-  if (kind === 'choice') return 'Edm.Int32';
-  if (kind === 'datetime') return isDateOnlyField(definition) ? 'Edm.Date' : 'Edm.DateTimeOffset';
-  return null;
-}
-
-function coerceHttpDecimalInput(value, kind, options, conversion) {
-  if (!options.dataverseHttpReader || !['decimal', 'money'].includes(kind)) return value;
-  // A body the Web API payload reader converted has had its spellings checked there (dataverse-records.mjs readPayload).
-  if (options.dataverseHttpReader.decimalsRead && typeof value !== 'string') return value;
-  const compatible = options.dataverseHttpReader.ieee754Compatible === true;
-  if (typeof value === 'string') {
-    if (!compatible) throw conversion('Edm.Decimal');
-    const parsed = parseDataverseDecimalString(value);
-    if (parsed === null) throw conversion('Edm.Decimal');
-    return parsed;
-  }
-  if (compatible && (typeof value === 'number' || isExactNumeric(value))) throw conversion('Edm.Decimal');
-  return value;
-}
-
-function coerceByKind(kind, entity, attribute, value, definition, options, conversion) {
-  switch (kind) {
-    case 'string':
-      return coerceString(entity, attribute, value, definition, options, conversion);
-    case 'integer':
-      return coerceInteger(entity, attribute, value, definition, kind, conversion);
-    case 'decimal':
-    case 'money':
-    case 'double':
-      return coerceDecimal(entity, attribute, value, definition, kind, options, conversion);
-    case 'boolean':
-      return coerceBoolean(value, conversion);
-    case 'choice':
-      return coerceChoice(entity, attribute, value, definition, options, conversion);
-    case 'multichoice':
-      return coerceMultiChoice(entity, attribute, value, definition, options, conversion);
-    case 'datetime':
-      return coerceDateTime(value, definition, options, conversion);
-    case 'guid':
-      if (typeof value !== 'string' || !GUID_PATTERN.test(value)) throw conversion('Edm.Guid');
-      return value.toLowerCase();
-    default:
-      return value;
-  }
-}
-
-// The characters XML 1.0 has no place for.
-// eslint-disable-next-line no-control-regex -- Text with these bytes is refused, as the platform does.
-const XML_INVALID = /[\0-\x08\v\f\x0E-\x1F\uFFFE\uFFFF]/; // NOSONAR: control characters are what this finds
-/** What the platform's XML writer says of the first character it cannot write, or null. */
-export function xmlCharacterProblem(text) {
-  const found = XML_INVALID.exec(text)?.[0];
-  if (!found) return null;
-  const code = found.codePointAt(0).toString(16).toUpperCase().padStart(2, '0');
-  return `'${found === '\u0000' ? '.' : found}', hexadecimal value 0x${code}, is an invalid character.`;
-}
-function coerceString(entity, attribute, value, definition, options, conversion) {
-  if (typeof value !== 'string') throw conversion('Edm.String');
-  const cause = options.dataverseWebApi && xmlCharacterProblem(value);
-  if (cause) {
-    // An Upsert hands its Target to the RetrieveMultiple steps of its existence check; writing it out for them fails first.
-    // Without such a step the column rule answers (live 2026-12-17, both ways).
-    if (options.upsertReadSteps) {
-      const message = `System.ArgumentException: ${cause}`;
-      throw new DataError(message, 400, 'InvalidValue', {
-        innerCode: '0x80040216',
-        cdsAnnotations: { 'Microsoft.PowerApps.CDS.InnerError.Message': message },
-      });
-    }
-    // The Upsert refuses it before any step of the write (live 2026-12-17 values.text.5.patch).
-    throw new DataError(`Invalid character in field '${attribute}': ${cause}`, 400, 'InvalidValue', {
-      innerCode: '0x80040278',
-      ...(options.preValidationSourceOperation === 'upsert' ? { beforeSteps: true } : {}),
-    });
-  }
-  if (value === '') return null;
-  // A surrogate without its pair cannot be stored.
-  if (options.dataverseHttpReader) value = value.toWellFormed();
-  const max = Number(definition.maxLength);
-  if (Number.isFinite(max) && max > 0 && value.length > max)
-    throw new DataError(
-      `A validation error occurred.  The length of the '${attribute}' attribute of the '${entity}' entity exceeded the maximum allowed length of '${max}'.`,
-      400,
-      'StringLengthExceeded',
-      { innerCode: '0x80044331' },
-    );
-  const declared = String(definition.dataverseType ?? definition.type ?? '').toLowerCase();
-  const email =
-    (declared !== 'memo' && String(definition.format ?? '').toLowerCase() === 'email') || declared === 'email';
-  return email ? value.trim().toLowerCase() || null : value;
-}
-
-function coerceInteger(entity, attribute, value, definition, kind, conversion) {
-  const int64 = String(definition.dataverseType ?? definition.type ?? '').toLowerCase() === 'bigint';
-  const type = int64 ? 'Edm.Int64' : 'Edm.Int32';
-  if (int64 && (isExactNumeric(value) || (typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())))) {
-    const parts = decimalParts(typeof value === 'string' ? value.trim() : value);
-    if (
-      parts?.scale !== 0 ||
-      compareNumeric(value, '-9223372036854775808') < 0 ||
-      compareNumeric(value, '9223372036854775807') > 0 ||
-      (isExactNumeric(value) && !['Literal', 'Int64'].includes(value.numericType))
-    )
-      throw conversion(type);
-    value = exactNumeric(parts.coefficient.toString(), 'Int64');
-    assertBounds(value, definition, 'IntegerValueOutOfRange', '0x8004432f', { entity, attribute, kind });
-    return value;
-  }
-  if (typeof value === 'string' && /^[+-]?\d+$/.test(value.trim())) value = Number(value.trim());
-  if (typeof value !== 'number' || !Number.isInteger(value)) throw conversion(type);
-  if (int64 ? !Number.isSafeInteger(value) : value < -2147483648 || value > 2147483647) throw conversion(type);
-  assertBounds(value, definition, 'IntegerValueOutOfRange', '0x8004432f', { entity, attribute, kind });
-  return value;
-}
-
-/* NOSONAR */ function coerceDecimal(entity, attribute, value, definition, kind, options, conversion) {
-  if (isExactNumeric(value) && kind !== 'double')
-    return coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion);
-  if (isExactNumeric(value) && kind === 'double' && value.numericType === 'Literal') value = Number(value.value);
-  if (kind === 'double' && options.dataverseWebApi && (value === 'Infinity' || value === '-Infinity'))
-    throw new DataError(
-      `A validation error occurred for ${entity}.${attribute}. The value ${value === 'Infinity' ? '∞' : '-∞'} of type System.Double is outside the valid range(${definition.minValue ?? ''} to ${definition.maxValue ?? ''}).`,
-      400,
-      'DecimalValueOutOfRange',
-      { innerCode: '0x80044330' },
-    );
-  if (kind === 'double' && value === 'NaN' && options.dataverseHttpReader) return notANumber(attribute, options);
-  if (
-    kind === 'double' &&
-    typeof value === 'string' &&
-    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim())
-  )
-    value = Number(value.trim());
-  if (typeof value !== 'number' || !Number.isFinite(value))
-    throw conversion(kind === 'double' ? 'Edm.Double' : 'Edm.Decimal');
-  let precision = 2;
-  if (Number.isInteger(definition.precision)) precision = definition.precision;
-  else if (kind === 'double') precision = null;
-  let result = value;
-  if (precision != null)
-    result = kind === 'double' ? roundDouble(value, precision) : roundDecimalNumber(value, precision);
-  // A decimal is checked and stated as it arrived, before it is rounded to its precision (live open34 decimal.0.direct).
-  const checked = kind === 'double' ? result : value;
-  assertBounds(checked, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
-  return result;
-}
-
-// The reader takes NaN and the database refuses it. `sqlParameter` is the column's place in the statement, 0 in a bulk copy;
-// a pre-check that runs no statement leaves the value to the write.
-function notANumber(attribute, { sqlParameter }) {
-  if (sqlParameter === undefined) return 'NaN';
-  if (sqlParameter === 0)
-    throw new DataError(
-      ' Sql error: Generic SQL error. CRM ErrorCode: -2147204784 Sql ErrorCode: -2146232060 Sql Number: 8043',
-      500,
-      'InvalidValue',
-      { innerCode: '0x80044150', httpStatus: 500 },
-    );
-  throw floatParameterError(`${attribute}0`, sqlParameter);
-}
-
-function coerceExactDecimal(entity, attribute, value, definition, kind, options, conversion) {
-  if (!['Literal', kind === 'money' ? 'Money' : 'Decimal'].includes(value.numericType)) throw conversion('Edm.Decimal');
-  const parts = decimalParts(value);
-  if (
-    !parts ||
-    parts.scale > 28 ||
-    compareNumeric(value, '-79228162514264337593543950335') < 0 ||
-    compareNumeric(value, '79228162514264337593543950335') > 0
-  )
-    throw conversion('Edm.Decimal');
-  const result = roundNumeric(
-    value,
-    Number.isInteger(definition.precision) ? definition.precision : 2,
-    kind === 'money' ? 'Money' : 'Decimal',
-  );
-  assertBounds(value, definition, 'DecimalValueOutOfRange', '0x80044330', { entity, attribute, kind, options });
-  return result;
-}
-
-/** A collection navigation takes records to create with a new row; it is not a column, so any other value is refused. */
-export function assertRelatedRecords(mapping, name, relationship, value, { update = false } = {}) {
-  if (relationship?.many !== true || own(mapping.fields ?? {}, name)) return;
-  const record = (item) => item !== null && typeof item === 'object' && !Array.isArray(item);
-  if (!update && Array.isArray(value) && value.every(record)) return;
-  throw new DataError(
-    update
-      ? 'Deep update of navigation properties is not allowed.'
-      : `The collection-valued navigation property ${name} requires an array of records.`,
-    400,
-    'InvalidRequest',
-    update ? { innerCode: '0x80060888' } : undefined,
-  );
-}
-
-function roundDecimalNumber(value, precision) {
-  const text = String(Math.abs(value));
-  if (/e/i.test(text)) return Number(value.toFixed(precision));
-  const scaled = Math.round(Number(`${text}e${precision}`));
-  // From 1e21 on a number prints with an exponent, which the next line could not append to; it has no decimals to round.
-  if (Number.isNaN(scaled) || scaled >= 1e21) return value;
-  const rounded = Number(`${scaled}e-${precision}`);
-  return value < 0 ? -rounded : rounded;
-}
-
-// Math.Round of a double: the scaled value goes to the nearest whole number, a tie to the even one.
-function roundDouble(value, precision) {
-  const power = 10 ** precision;
-  const scaled = value * power;
-  if (Math.abs(value) >= 1e16 || !Number.isFinite(scaled)) return value;
-  const floor = Math.floor(scaled);
-  const tie = scaled - floor === 0.5;
-  return (tie && floor % 2 === 0 ? floor : Math.floor(scaled + 0.5)) / power;
-}
-
-function coerceBoolean(value, conversion) {
-  if (typeof value === 'string' && /^(true|false)$/i.test(value.trim())) value = value.trim().toLowerCase() === 'true';
-  if (typeof value !== 'boolean') throw conversion('Edm.Boolean');
-  return value;
-}
-
-function coerceChoice(entity, attribute, value, definition, options, conversion) {
-  let raw = value && typeof value === 'object' ? value.value : value;
-  if (typeof raw === 'string' && /^[+-]?\d+$/.test(raw.trim())) raw = Number(raw.trim());
-  if (typeof raw !== 'number' || !Number.isInteger(raw)) throw conversion('Edm.Int32');
-  if (
-    options.dataverseWebApi &&
-    raw === -1 &&
-    String(definition.dataverseType ?? definition.type ?? '').toLowerCase() === 'picklist'
-  )
-    return raw;
-  assertOption(raw, definition, { entity, attribute });
-  return raw;
-}
-
-// Whether a value may hold more than one option of a multi-select choice, as an array or as comma-separated text.
-const holdsSeveral = (value) =>
-  Array.isArray(value) ? value.length > 1 : typeof value === 'string' && value.includes(',');
-
-function coerceMultiChoice(entity, attribute, value, definition, options, conversion) {
-  if (options.dataverseWebApi) return coerceWebApiMultiChoice(entity, attribute, value, definition, conversion);
-  if (typeof value === 'string' && /^\s*\[/.test(value)) {
-    try {
-      value = JSON.parse(value)
-        .map((item) => (item && typeof item === 'object' ? item.Value : item))
-        .join(',');
-    } catch {
-      throw conversion('Edm.String');
-    }
-  }
-  let parts = null;
-  if (Array.isArray(value)) parts = value;
-  else if (typeof value === 'string') parts = value.split(',').filter((part) => part.trim() !== '');
-  if (!parts) throw conversion('Edm.String');
-  const numbers = new Set();
-  for (const part of parts) {
-    const number = Number(typeof part === 'string' ? part.trim() : part);
-    if (!Number.isInteger(number)) throw conversion('Edm.Int32');
-    assertOption(number, definition, { entity, attribute });
-    numbers.add(number);
-  }
-  // Portal Web API writes take the Dataverse Web API form: distinct options, ordered when they are stored (orderChoices).
-  return options.portalRequest === true ? [...numbers].join(',') : value;
-}
-
-function coerceWebApiMultiChoice(entity, attribute, value, definition, conversion) {
-  if (typeof value !== 'string') throw conversion('Edm.String');
-  if (value.trim() === '')
-    throw new DataError('Edm Object passed should have the options selected. ', 400, 'InvalidValue', {
-      innerCode: '0x80060888',
-    });
-  const numbers = new Set();
-  for (const part of value.split(',')) {
-    const text = part.trim();
-    const number = /^[+-]?\d+$/.test(text) ? Number(text) : Number.NaN;
-    if (!Number.isInteger(number))
-      throw new DataError(`The optionset values sent ${text} are not valid integers.`, 400, 'InvalidValue', {
-        innerCode: '0x80060888',
-      });
-    assertOption(number, definition, { entity, attribute });
-    numbers.add(number);
-  }
-  return [...numbers].join(',');
-}
-
-function coerceDateTime(value, definition, options, conversion) {
-  if (typeof value !== 'string')
-    throw conversion(options.dataverseWebApi && isDateOnlyField(definition) ? 'Edm.Date' : 'Edm.DateTimeOffset');
-  if (
-    options.dataverseWebApi &&
-    isDateOnlyField(definition) &&
-    (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !parseDateValue(value))
-  )
-    throw conversion('Edm.Date');
-  const parsed = parseDateValue(value);
-  const timestamp =
-    /* NOSONAR */ /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(
-      value.trim(),
-    );
-  if (!parsed && invalidTimestampParts(timestamp)) throw conversion('Edm.DateTimeOffset');
-  const year = parsed ? new Date(parsed.ms).getUTCFullYear() : Number.NaN;
-  if (!parsed || year < 1753 || year > 9999) throw dateTimeRangeError(value, parsed);
-  return isDateOnlyField(definition) ? isoUtc(parsed.ms, { dateOnly: true }) : isoUtc(parsed.ms);
-}
-
-function invalidTimestampParts(timestamp) {
-  return (
-    timestamp &&
-    (+timestamp[2] < 1 ||
-      +timestamp[2] > 12 ||
-      +timestamp[3] < 1 ||
-      +timestamp[3] > 31 ||
-      new Date(Date.UTC(+timestamp[1], +timestamp[2] - 1, +timestamp[3])).getUTCDate() !== +timestamp[3] ||
-      +timestamp[4] > 23 ||
-      +timestamp[5] > 59 ||
-      +(timestamp[6] ?? 0) > 59)
-  );
 }

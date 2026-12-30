@@ -16,9 +16,9 @@ import {
   solutionPluginRows,
 } from '../lib/dataverse-plugin-registration.mjs';
 import { createAsyncPluginRunner } from '../lib/plugin-async.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 import {
-  importSolutionPlugins,
-  parsePluginDocument,
   pluginCatalogue,
   pluginHandlers,
   pluginPhaseRequiresCheckpoint,
@@ -37,7 +37,7 @@ import { createHash } from 'node:crypto';
 import { assemblyBase64, fakePublicKey, certificateInspectionFixture } from './clr-assembly-fixture.mjs';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { X509Certificate } from 'node:crypto';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 

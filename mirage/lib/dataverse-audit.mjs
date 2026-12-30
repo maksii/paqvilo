@@ -7,11 +7,12 @@ import { organizationSetting } from './platform-settings.mjs';
 // afterWrite hook for N:N association.
 import { stampMs, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { columnsOf } from './dataverse-files.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { bindStoreHook } from './store-hooks.mjs';
 
 // Enums from the Auditing (Audit) table reference: Operation 1-5 and the Action option set (0-125).
 const OPERATION = { create: 1, update: 2, delete: 3, access: 4 };
@@ -829,12 +830,27 @@ export function reset(api) {
   return api.store.transact(() => seed(api.store));
 }
 
+const subscriptions = new WeakMap();
+const auditOwner = Symbol('audit owner');
+
+export function close(api) {
+  subscriptions.get(api)?.();
+  subscriptions.delete(api);
+}
+
 export function install(api) {
+  close(api);
   const { store } = api;
   seed(store);
-  store.addCommittedEvents((events, { commitIdentity }) =>
-    onCommitted(api, events, transactionIds.get(commitIdentity)),
-  );
+  // During a restart both APIs may be listening, but only the newest active one writes the shared audit table.
+  const unsubscribe = store.addCommittedEvents((events, { commitIdentity }) => {
+    if (store[auditOwner] === api) onCommitted(api, events, transactionIds.get(commitIdentity));
+  });
+  const release = bindStoreHook(store, auditOwner, api);
+  subscriptions.set(api, () => {
+    unsubscribe();
+    release();
+  });
   api.recordHooks.add('beforeWrite', beforeWrite);
   api.recordHooks.add('afterWrite', (c, mapping, info) => afterWrite(api, c, mapping, info));
   for (const op of operations(api)) api.registry.register(op);

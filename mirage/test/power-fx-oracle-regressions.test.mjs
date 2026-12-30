@@ -1,7 +1,8 @@
 // @test-kind unproven: Mirage's own model of coercion, lazy-host and language cases; no native or official recording backs them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ErrorKind, FxError, FxFloat, evaluateFx, powerFxEngine, toFx } from '../lib/power-fx.mjs';
+import { evaluateFx, powerFxEngine } from '../lib/power-fx.mjs';
+import { ErrorKind, FxError, FxFloat, toFx } from '../lib/power-fx-values.mjs';
 
 // PAC 2.13.1, pure-expression evidence: .paqvilo/power-fx-oracle/iferror{,2}.txt.
 test('IfError coerces the selected replacement to its failing value type', () => {

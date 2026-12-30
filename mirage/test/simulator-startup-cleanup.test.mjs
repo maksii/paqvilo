@@ -36,13 +36,15 @@ test('a failed startup closes every record owner and reports close failures with
   const close = RecordPageSession.prototype.close,
     closeStore = DataStore.prototype.closeRecordStorage;
   let failures = 1,
-    storeCloses = 0;
+    storeCloses = 0,
+    failedStore;
   RecordPageSession.prototype.close = function (...args) {
     if (failures-- > 0) throw Error('Invented close failure');
     return close.apply(this, args);
   };
   DataStore.prototype.closeRecordStorage = function (...args) {
     storeCloses++;
+    failedStore = this;
     return closeStore.apply(this, args);
   };
   const restore = () => {
@@ -66,4 +68,9 @@ test('a failed startup closes every record owner and reports close failures with
     ['Invented close failure'],
   );
   assert.equal(storeCloses, 1, 'The store still closes after the first owner failed.');
+  await assert.rejects(failedStore.save(), { code: 'HostEnded' });
+  await assert.rejects(
+    failedStore.transact(() => {}),
+    { code: 'HostEnded' },
+  );
 });

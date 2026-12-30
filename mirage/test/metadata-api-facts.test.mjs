@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import {
   SOLUTION_FILES,
   admin,

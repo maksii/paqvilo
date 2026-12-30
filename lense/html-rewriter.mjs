@@ -13,7 +13,15 @@ import { createHash } from 'node:crypto';
 import { racyStat } from './file-cache.mjs';
 import { readLocalFile } from './local-file.mjs';
 import { diffLines } from './line-diff.mjs';
-import { urlKey, sourceText, createSourceReader, isSourceFile, indexingPass, isPageSource } from './portal-model.mjs';
+import {
+  urlKey,
+  pageKey,
+  sourceText,
+  createSourceReader,
+  isSourceFile,
+  indexingPass,
+  isPageSource,
+} from './portal-model.mjs';
 import { applyRenderEdits, finalizePortalProvenance, TOOLKIT_MARKUP } from '../mirage/lib/render-provenance.mjs';
 import { antiXssHtmlEncode, htmlDecode, htmlEncode } from '../mirage/lib/liquid-dotnet.mjs';
 import { alignDocument, scanLiquidTokens as liquidTokens } from './response-alignment.mjs';
@@ -157,15 +165,6 @@ function readText(file) {
   } catch {
     return null;
   }
-}
-
-/** URL path without the optional language segment (/en-US/...), as a lookup key. */
-export function pageKey(urlPath, model = null) {
-  const key = urlKey(urlPath);
-  if (model?.pagePaths?.has(key)) return key;
-  const prefix = key.split('/')[1];
-  if (!model?.languageCodes?.has(prefix)) return key;
-  return key.slice(prefix.length + 1) || '/';
 }
 
 // ---- block sources

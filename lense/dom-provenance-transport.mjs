@@ -404,7 +404,7 @@ export function createDomProvenanceTransport(context, configs) {
         if (scriptSources.get(key) === provider) scriptSources.delete(key);
       };
     },
-    async onAttach({ cdp, configure, report, clock = globalThis }) {
+    async onAttach({ cdp, configure, report, isGone, clock = globalThis }) {
       const controller = new AbortController();
       setMaxListeners(0, controller.signal);
       const contexts = new Map(),
@@ -457,7 +457,7 @@ export function createDomProvenanceTransport(context, configs) {
         try {
           return await Promise.race([
             Promise.resolve()
-              .then(() => cdp.send(method, params))
+              .then(() => (isGone?.() ? null : cdp.send(method, params)))
               .catch(() => rejected),
             expired,
           ]);

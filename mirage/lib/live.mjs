@@ -1,38 +1,11 @@
 import { liveInputAttributes } from './live-input-attributes.mjs';
-import { parseFetchXml, withLiquidEntityId } from './data.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
+import { withLiquidEntityId } from './mock-records.mjs';
+import { formattedAnnotation as formatted, lookupAnnotation as lookupType } from './record-values.mjs';
+import { liveBridgeError as fail, validateLivePath } from './live-path.mjs';
 
-const fail = (message, status = 502) => Object.assign(new Error(message), { status, code: 'LIVE_BRIDGE' });
-
-/** Validate before URL normalization can hide traversal or encoded separators. */
-export function validateLivePath(pathname) {
-  if (arguments.length === 0) throw new TypeError('validateLivePath(pathname) requires an origin-relative path.');
-  if (
-    typeof pathname !== 'string' ||
-    !pathname.startsWith('/') ||
-    pathname.startsWith('//') ||
-    // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-    /[\\\u0000-\u001f\u007f#]/.test(pathname)
-  )
-    throw fail('Live paths must be relative to the configured origin without fragments or control characters.', 400);
-  let decoded = pathname.split('?')[0];
-  for (let i = 0; i < 3; i++) {
-    try {
-      decoded = decodeURIComponent(decoded);
-    } catch {
-      throw fail('Live path has invalid percent encoding.', 400);
-    }
-    if (
-      decoded.includes('\\') ||
-      decoded.startsWith('//') ||
-      decoded.split('/').some((s) => s === '..' || s === '.') ||
-      // eslint-disable-next-line no-control-regex -- This parser intentionally recognizes control bytes in untrusted text.
-      /[\u0000-\u001f\u007f?#]/.test(decoded)
-    )
-      throw fail('Live path traversal or encoded path delimiters are not allowed.', 400);
-    if (!/%[\da-f]{2}/i.test(decoded)) break;
-  }
-  return pathname;
-}
+export { validateLivePath };
+export { stripAnsi } from './text-scanning.mjs';
 
 const tokenDecode = (value) =>
   value.replace(
@@ -47,8 +20,6 @@ const tokenDecode = (value) =>
         '&gt;': '>',
       })[v],
   );
-const formatted = '@OData.Community.Display.V1.FormattedValue';
-const lookupType = '@Microsoft.Dynamics.CRM.lookuplogicalname';
 const moreFlag = (value) => value === true || value === 'true' || value === 1;
 export function normalizeLiveRecord(record, mapping, { aggregate = false } = {}) {
   const output = { ...record };
@@ -282,10 +253,6 @@ function liveRedirectResponse(bridge, url, status, responseHeaders, bytes) {
     body: bytes,
   };
 }
-
-// Playwright errors carry ANSI colour codes; every report and console line that can receive one strips them.
-const ANSI_ESCAPE = new RegExp(String.fromCodePoint(27) + String.raw`\[[0-9;?]*[ -/]*[@-~]`, 'g');
-export const stripAnsi = (value) => String(value ?? '').replace(ANSI_ESCAPE, '');
 
 export const CDP_CONNECT_FAILURE =
   'Could not connect to the loopback browser debugging endpoint. Confirm its port and availability.';

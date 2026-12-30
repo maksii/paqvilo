@@ -1,11 +1,12 @@
 // @test-kind contract: Paqvilo's organization composition designed to close every provider it created when composition fails
-// Pack factory ownership (organization-host.mjs composeProviders adopt/own): what a factory creates is owned by the
+// Pack factory ownership (organization-providers.mjs composeProviders adopt/own): what a factory creates is owned by the
 // composition before validation, so a rejected instance, a resource opened by a factory that then throws and a promise a
 // factory returned are all closed when composition fails, and none of them escapes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { composeOrganizationHost, composeProviders } from '../lib/organization-host.mjs';
+import { composeOrganizationHost } from '../lib/organization-host.mjs';
+import { composeProviders } from '../lib/organization-providers.mjs';
 import '../lib/provider-modules.mjs';
 
 const compose = async (factory) => {

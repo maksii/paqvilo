@@ -6,7 +6,7 @@
 // state.dataverse.solutionComponents, filled by metadata writes that name the solution in MSCRM.SolutionUniqueName
 // (dataverse-metadata-relationships.mjs withSolutionMembership). A solution loaded from a source starts from the source's own
 // files (solution-source-archive.mjs). Import reads the zip with the Solution reader
-// (solution-schema.mjs readSolutionZip, parseSchemaDocument) and creates each component through the metadata create
+// (solution-documents.mjs and solution-schema.mjs) and creates each component through the metadata create
 // functions (createTable, replaceColumn, createOneToMany, createManyToMany, createGlobalSet), so the rows, mappings and
 // metadata log match an API-created component. An import runs in one isolated store transaction: a throw discards it.
 //
@@ -18,12 +18,14 @@
 // importjob id. App/form/view/workflow definitions and opaque asset bytes
 // persist in bounded, per-solution transport layers; metadata rows share the record store and export retains current edits.
 // Error messages and statuses the platform does not document are guesses.
+import { bindOrganizationHook } from './store-hooks.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { errorNumber, whenJobSettled } from './dataverse-async.mjs';
-import { readSolutionZip, parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
+import { solutionAssetDocuments } from './solution-documents.mjs';
+import { parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -111,7 +113,6 @@ import {
   namedSolution,
   solutionHeadersOf,
   assertUnpatched,
-  componentObjectId,
   lastMetadataSeq,
   managedLayerOf,
   managedLayerId,
@@ -120,8 +121,7 @@ import {
   projectManagedFlags,
   DEFAULT_SOLUTION,
 } from './dataverse-metadata-relationships.mjs';
-
-export { zipOf };
+import { componentObjectId } from './dataverse-metadata-writes.mjs';
 
 const DEFAULT_LCID = 1033;
 // asyncoperation.operationtype of an ImportSolutionAsync job: 203 "Import Solution Async Operation".
@@ -1218,9 +1218,8 @@ function readArchiveParts(base64) {
     throw invalid('CustomizationFile is required and must be a base64 solution zip.');
   let docs, assetEntries;
   try {
-    const bytes = Buffer.from(base64, 'base64');
-    assetEntries = readSolutionAssetEntries(bytes);
-    docs = readSolutionZip(bytes);
+    assetEntries = readSolutionAssetEntries(Buffer.from(base64, 'base64'));
+    docs = solutionAssetDocuments(assetEntries);
   } catch (_error) /* NOSONAR: error intentionally ignored */ {
     // Invalid archive details are intentionally hidden behind the stable bad-zip response.
     throw new DataError(
@@ -2378,11 +2377,11 @@ export function install(api) {
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
   });
-  store.rowDeleted = (table, id) => {
+  bindOrganizationHook(api, 'rowDeleted', (table, id) => {
     leaveSolutionsAsRow(api, table, id);
     forgetSourceSecurity(store.state, table, id);
     dropUnpublished(store.state, table, id);
-  };
+  });
   installSolutionDelete(api);
   installSolutionMessages(api, {
     readArchive,

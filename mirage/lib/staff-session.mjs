@@ -2,7 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { answerCode } from './admin-api.mjs';
 import { parseCookies } from './auth-session.mjs';
 import { DataError } from './data-error.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { STAFF_SELECTION_STALE_MESSAGE, STAFF_UNAVAILABLE_MESSAGE } from './dataverse-principal-context.mjs';
 import { TIME_ZONE_IDS } from './platform-time-zones.mjs';
 import { parseSelect } from './odata-query.mjs';

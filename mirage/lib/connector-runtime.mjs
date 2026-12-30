@@ -26,9 +26,8 @@ import { localOrganizationService, validateServiceProfile } from './local-organi
 import { parseExpand, parseSelect } from './odata-query.mjs';
 import { isElastic, samePartition } from './dataverse-elastic.mjs';
 import { scalar } from './dataverse-values.mjs';
-import { createWebApiFormatter } from './webapi-format.mjs';
+import { createWebApiFormatter, shapeOwnerAnnotations } from './webapi-format.mjs';
 import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
-import { shapeOwnerAnnotations } from './dataverse-records.mjs';
 import { registerSettingParser } from './config-keys.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
 import { registerPackExport } from './pack-exports.mjs';

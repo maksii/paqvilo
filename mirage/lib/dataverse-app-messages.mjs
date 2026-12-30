@@ -4,7 +4,7 @@ import { idKey as key, idOf, argsOf, rowOf, tablePrivilegeCheck } from './datave
 // DownloadReportDefinition returns the stored definition text, and nothing runs a report.
 import { DataError } from './data-error.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';

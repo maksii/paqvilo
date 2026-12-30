@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import diagnosticsChannel from 'node:diagnostics_channel';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -15,6 +17,7 @@ import { readLocalFile } from '../../lense/local-file.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 import { asciiTemporaryFolder } from './support/ascii-folder.mjs';
+import { calledFrom } from './support/timer-origin.mjs';
 
 const APP = '77777777-7777-4777-8777-777777777777';
 const CLIENT = '99999999-9999-4999-8999-999999999999';
@@ -758,6 +761,55 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
   for (const [relative, content] of Object.entries(files))
     assert.equal(await fs.readFile(path.join(solution, relative), 'utf8'), content);
 });
+
+for (const finish of [true, false]) {
+  // @test-kind contract: shutdown guards both listeners and preserves an in-progress write when the sender finishes.
+  test(`standalone close ${finish ? 'drains an active' : 'ends an idle'} request body`, async (t) => {
+    const idleMs = finish ? 60_000 : 50;
+    const { sim } = await fixture(t, { runtime: { kind: 'dataverse-api' }, shutdownBodyIdleMs: idleMs });
+    const url = new URL('/_sim/api/records/x_item', finish ? sim.url : sim.adminOrigin);
+    const payload = JSON.stringify({ x_name: 'Accepted during shutdown' });
+    const received = Promise.withResolvers();
+    const started = ({ request }) => {
+      if (request.socket.localPort === Number(url.port) && request.url === url.pathname) received.resolve();
+    };
+    diagnosticsChannel.subscribe('http.server.request.start', started);
+    const request = http.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': payload.length, 'x-sim-csrf': sim.csrf },
+    });
+    const result = Promise.withResolvers();
+    request.on('response', (response) => {
+      response.resume();
+      result.resolve(response.statusCode);
+    });
+    request.on('error', (error) => {
+      received.reject(error);
+      result.resolve(null);
+    });
+    try {
+      request.write(payload[0]);
+      await received.promise;
+      const bounds = [];
+      const original = setTimeout;
+      const source = new URL('../lib/http-body.mjs', import.meta.url).href;
+      t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+        if (calledFrom(source, import.meta.url)) bounds.push(delay);
+        return original(callback, delay, ...args);
+      });
+      const closing = sim.close();
+      assert.deepEqual(bounds, [idleMs]);
+      if (finish) request.end(payload.slice(1));
+      assert.equal(await result.promise, finish ? 201 : null);
+      await closing;
+      assert.equal(sim.pendingWork().requests, 0);
+      assert.equal(sim.store.tableRows('x_item').length, finish ? 1 : 0);
+    } finally {
+      diagnosticsChannel.unsubscribe('http.server.request.start', started);
+      request.destroy();
+    }
+  });
+}
 
 test('standalone close settles an accepted admin write before tearing down its organization', async (t) => {
   const { sim } = await fixture(t, { runtime: { kind: 'model-driven' } });

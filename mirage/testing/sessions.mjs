@@ -1,7 +1,7 @@
 import { assertKnownOptions } from '../lib/known-options.mjs';
 import { randomUUID } from 'node:crypto';
 import { cookieJar } from './cookie-jar.mjs';
-import { runtimeOrigin } from './runtime.mjs';
+import { runtimeOrigin } from './runtime-origin.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
 import { runtimeFailure } from './transport-failure.mjs';
 

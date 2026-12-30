@@ -186,8 +186,10 @@ export async function runInit(args = process.argv.slice(2)) {
   const directory = path.resolve(positionals[0] ?? '.');
   let report;
   if (values.check) report = await (await check()).completionReport(directory, { config: values.config });
-  else if (values.ready) report = await (await check()).readyProject(directory, { config: values.config });
-  else if (values['refresh-editor'])
+  else if (values.ready) {
+    const { readyProject } = await import('../project-readiness.mjs');
+    report = await readyProject(directory, { config: values.config });
+  } else if (values['refresh-editor'])
     report = await (
       await editor()
     ).refreshEditor(directory, {

@@ -5,14 +5,22 @@ import { spawn } from 'node:child_process';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { releaseOutputAtExit } from '../child-output.mjs';
-import { isLoopbackOrigin } from './client.mjs';
+import { publishExclusive } from '../local-file.mjs';
 import { readInputFile, readInputJson } from './input-file.mjs';
 import { matchNamedLine } from '../../mirage/lib/text-scanning.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
-const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+export const GUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+// Only loopback origins may stand in for production hosts, and only when a caller allows it.
+export function isLoopbackOrigin(value) {
+  const url = value instanceof URL ? value : new URL(value);
+  return ['http:', 'https:'].includes(url.protocol) && LOOPBACK_HOSTS.has(url.hostname);
+}
+
 export function environmentOrigin(value, { allowLoopback = false } = {}) {
   const url = new URL(value);
   const secure = url.protocol === 'https:' || (allowLoopback && url.protocol === 'http:' && isLoopbackOrigin(url));
@@ -156,27 +164,36 @@ export function existingPathError(file) {
 
 export async function privateJson(file, value, exclusive = false) {
   await fs.mkdir(path.dirname(path.resolve(file)), { recursive: true });
-  if (exclusive)
-    return fs.writeFile(file, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 }).catch((error) => {
-      throw error.code === 'EEXIST' ? existingPathError(file) : error;
-    });
+  const text = JSON.stringify(value, null, 2) + '\n';
   const temp = `${file}.${randomUUID()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  const handle = await fs.open(temp, 'wx', 0o600);
+  let moved = false;
   try {
+    try {
+      await fs.writeFile(handle, text);
+    } finally {
+      await handle.close();
+    }
+    if (exclusive) {
+      await publishExclusive(temp, file).catch((error) => {
+        throw error.code === 'EEXIST' ? existingPathError(file) : error;
+      });
+      return;
+    }
     // Windows readers/antivirus can briefly lock the destination. Only retry the
     // local atomic replacement; never repeat a Dataverse mutation for this error.
     for (let attempt = 0; ; attempt++) {
       try {
         await fs.rename(temp, file);
+        moved = true;
         break;
       } catch (error) {
         if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 9) throw error;
         await delay(Math.min(500, 25 * 2 ** attempt));
       }
     }
-  } catch (error) {
-    await fs.unlink(temp).catch(() => {});
-    throw error;
+  } finally {
+    if (!moved) await fs.unlink(temp).catch(() => {});
   }
 }
 
@@ -238,7 +255,7 @@ export function publicConnection(
   };
 }
 
-function privateStatePath(file, option) {
+export function privateStatePath(file, option) {
   if (!path.resolve(file).split(path.sep).includes('.paqvilo'))
     throw new Error(
       `${option} ${file} is outside an ignored .paqvilo directory; credential and connection files must be under ` +
@@ -470,85 +487,6 @@ export async function registerApplication(
   };
   await privateJson(connectionFile, connection, true);
   return publicConnection(connection);
-}
-
-export async function connectExistingApplication(
-  { registrationFile, secretFile, connectionFile, role, consumeSecretFile = false, ...unknown } = requiredArgument(
-    'connectExistingApplication({ registrationFile, secretFile, connectionFile })',
-    'an options object with registrationFile, secretFile and connectionFile',
-  ),
-) {
-  assertKnownOptions('connectExistingApplication(options)', unknown, [
-    'registrationFile',
-    'secretFile',
-    'connectionFile',
-    'role',
-    'consumeSecretFile',
-  ]);
-  if (!registrationFile || !secretFile || !connectionFile)
-    throw new Error('Connect requires registration, secret-file and connection paths.');
-  privateStatePath(registrationFile, '--registration');
-  privateStatePath(secretFile, '--secret-file');
-  privateStatePath(connectionFile, '--connection');
-  if (existsSync(connectionFile))
-    throw new Error('Connection already exists; existing credentials will not be overwritten.');
-  const registration = await readInputJson(registrationFile, 'registration');
-  const supplied = parseCredentialFile(await readInputFile(secretFile, 'secret-file'));
-  const secret = supplied.value;
-  if (!secret || secret.length > 4096 || /\s/.test(secret))
-    throw new Error('Secret file must contain only the client-secret value.');
-  if (
-    supplied.clientId &&
-    registration.partialApplicationId &&
-    supplied.clientId.toLowerCase() !== registration.partialApplicationId.toLowerCase()
-  )
-    throw new Error(
-      'Credential application ID differs from the saved registration; reconcile the identity before connecting.',
-    );
-  const connection = {
-    schemaVersion: 1,
-    environmentUrl: environmentOrigin(registration.environmentUrl),
-    environmentId: registration.environmentId,
-    organisationId: registration.organisationId,
-    organisationName: registration.organisationName,
-    friendlyName: registration.friendlyName,
-    tenantId: supplied.tenantId ?? registration.tenantId,
-    clientId: supplied.clientId ?? registration.partialApplicationId ?? registration.clientId,
-    secretId: supplied.secretId ?? null,
-    applicationName: registration.applicationName,
-    role: role ?? registration.role,
-    expiration: supplied.expiration ?? null,
-    createdAt: new Date().toISOString(),
-    credentialSource: credentialStore().source,
-    protectedSecret: await protectSecret(secret),
-    state: 'Connected',
-  };
-  for (const field of ['tenantId', 'clientId'])
-    if (!new RegExp(`^${GUID}$`, 'i').test(connection[field] ?? ''))
-      throw new Error('Registration is missing its tenant/application identity.');
-  const { connectedClient } = await import('./client.mjs');
-  const client = connectedClient(connection);
-  const verified = await client.verify(connection.organisationId);
-  const roles = await client.list(
-    `systemusers(${verified.applicationUserId})/systemuserroles_association?$select=name,roleid`,
-  );
-  connection.applicationUserId = verified.applicationUserId;
-  connection.verifiedRoles = roles.map((r) => ({ name: r.name, id: r.roleid }));
-  await privateJson(connectionFile, connection, true);
-  await privateJson(registrationFile, {
-    ...registration,
-    state: 'Connected',
-    connectionFile: path.resolve(connectionFile),
-    role: connection.role,
-    applicationUserId: verified.applicationUserId,
-  });
-  if (consumeSecretFile) await fs.unlink(secretFile);
-  return {
-    ...publicConnection(connection),
-    applicationUserId: verified.applicationUserId,
-    verifiedRoles: connection.verifiedRoles,
-    sourceSecretFileRemoved: consumeSecretFile,
-  };
 }
 
 export function parseCredentialFile(input) {

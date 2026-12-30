@@ -1,3 +1,4 @@
+import { bindOrganizationHook } from './store-hooks.mjs';
 import { cloneStateData } from './state-clone.mjs';
 // Dataverse data messages: the recycle bin (the delete record hook, Restore, EmptyRecycleBin) and the classic import job
 // (ParseImport, TransformImport, ImportRecordsImport). Assumptions: undocumented error codes and message texts, the
@@ -12,7 +13,7 @@ import { parseNumericLiteral } from './exact-numeric.mjs';
 
 import { fileColumnKind } from './dataverse-files.mjs';
 import { denied } from './dataverse-fls.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
@@ -1179,12 +1180,12 @@ function installRetentionMessages(api) {
 export function install(api) {
   const { store, registry } = api;
   // DataStore's Dataverse-only delete collector includes cascaded rows, children first and root last.
-  store.recycleDeleted = (entries, identity) => {
+  bindOrganizationHook(api, 'recycleDeleted', (entries, identity) => {
     const root = entries.at(-1);
     if (root && eligible(store.resolveMapping(root.logicalName)) && recycleBinEnabled(store, root.logicalName))
       writeReference(store, entries, identity);
-  };
-  store.datasourceRows = (source, logical, identity, context = {}) => {
+  });
+  bindOrganizationHook(api, 'datasourceRows', (source, logical, identity, context = {}) => {
     // Retained queries read one table; joins and aggregate functions are unsupported natively.
     // The Dataverse-only fourth argument comes from the planned query, so ordinary portal fetches are untouched.
     if (source === 'retained' && (context.plan?.aggregate || context.plan?.links?.length))
@@ -1202,7 +1203,7 @@ export function install(api) {
     const filter = api.principals.readFilter({ user, entity: logical });
     const visible = filter ? rows.filter(filter) : rows;
     return api.fieldSecurity?.maskAll?.(user, logical, visible) ?? visible;
-  };
+  });
   registry.register({
     name: 'GetEntitiesEligibleForRecycleBin',
     kind: 'action',

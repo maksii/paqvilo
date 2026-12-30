@@ -8,7 +8,7 @@
 // IDs are name-based UUIDs of the seed and a readable path, so the same
 // portal, metadata, profile and seed always produce identical rows.
 import { createHash } from 'node:crypto';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { portalWebRoles } from './permissions.mjs';
 
 const DEFAULT_SCAFFOLD_SEED = 'scaffold-v1';

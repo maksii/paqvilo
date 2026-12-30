@@ -726,7 +726,7 @@ async function checkedScope(args, context) {
  * of a startup profile that no selected portal declares. Answers the warnings about the other default personas.
  */
 async function checkInspected(args, context) {
-  const { checkConfiguration } = await import('./lib/capability-report.mjs');
+  const { checkConfiguration } = await import('./lib/preflight.mjs');
   const { project, runtime } = context;
   const portals =
     project && runtime.kind === 'power-pages'
@@ -766,22 +766,25 @@ async function missingStartupPersonas(args, context, scope, loaded) {
   const { options, catalogue, site } = scope;
   const profiles = Object.entries(catalogue?.profiles ?? {}).filter(([, profile]) => profile.defaultPersona);
   if (!profiles.length) return [];
-  const { missingPersona } = await import('./lib/startup-persona.mjs');
+  const [{ startupPersonaLookup }, { runWithPackRegistries }] = await Promise.all([
+    import('./lib/startup-persona.mjs'),
+    import('./lib/extensions.mjs'),
+  ]);
   const { packs, portal, sources, presets } = await startPacks(args, context, scope, loaded);
+  const missingPersona = startupPersonaLookup({
+    packs,
+    portal,
+    metadata: sources.solutionData,
+    presets,
+    stateFile: options.stateFile,
+    simulation: context.simulation,
+  });
   const found = [];
   for (const [profile, { defaultPersona: key, datasets }] of profiles) {
     const { preset, presetMode } = startupPresetChoice({ ...args, profile }, { ...context, catalogue });
-    const missing = await missingPersona(key, {
-      packs,
-      portal,
-      metadata: sources.solutionData,
-      presets,
-      preset,
-      presetMode,
-      datasets,
-      stateFile: options.stateFile,
-      simulation: context.simulation,
-    });
+    const missing = await runWithPackRegistries(packs.registries, () =>
+      missingPersona(key, { preset, presetMode, datasets }),
+    );
     if (!missing) continue;
     const shared = await sharedPersonaSources(site, { ...args, profile }, context.cwd);
     const unread = [...missing.unread, ...shared];
@@ -888,8 +891,9 @@ async function inspectedMetadata({ portal, metadata, solutionData }, args, runti
 /** The `preflight` command for these arguments: prints its report and resolves to the exit code. */
 async function runPreflight(args, context) {
   const { givenScenario, runtime, out } = context;
-  // Same input resolution as serve; sources are loaded without listeners (lib/capability-report.mjs).
-  const { preflight, standalonePreflight, preflightExitCode } = await import('./lib/capability-report.mjs');
+  // Same input resolution as serve; sources are loaded without listeners (lib/preflight.mjs).
+  const { preflightExitCode } = await import('./lib/capability-report.mjs');
+  const { preflight, standalonePreflight } = await import('./lib/preflight.mjs');
   const parses = await shareStoredParses(args, context);
   let report;
   try {

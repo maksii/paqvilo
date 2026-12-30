@@ -10,15 +10,21 @@ import { sourceFiles } from './source-files.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const FUNCTION = /Function/;
 
-// The hosts get the options of createSimulator and preflight through a spread, which no reading of the call can follow.
+// Follow options forwarded to other modules or passed through a spread. The optional third field is the parameter index.
 const READERS = {
+  'createPersonaBrowserContext(browser, options)': [['mirage/testing/runtime.mjs', 'launchPersonaSession']],
+  'loadDevTargets(options)': [
+    ['lense/config.mjs', 'loadCatalogue'],
+    ['lense/config.mjs', 'resolveDevTargets', 1],
+  ],
+  'loadDevTargets(options, env, resolution)': [['lense/config.mjs', 'resolveDevTargets', 2]],
   'createSimulator(options)': [
     ['mirage/server.mjs', 'createPowerPagesSimulator'],
     ['mirage/lib/standalone-runtime.mjs', 'createStandaloneRuntime'],
   ],
   'preflight(options)': [
-    ['mirage/lib/capability-report.mjs', 'composePreflight'],
-    ['mirage/lib/capability-report.mjs', 'describeConfiguration'],
+    ['mirage/lib/preflight.mjs', 'composePreflight'],
+    ['mirage/lib/preflight.mjs', 'describeConfiguration'],
   ],
 };
 
@@ -133,9 +139,9 @@ export async function optionLists() {
       if (!call?.includes('(')) continue;
       const { declaration, index, rest } = checkedParameter(ancestors, values[1].name ?? values[1].left?.name);
       const read = namesRead(module, declaration, index);
-      for (const [reader, name] of READERS[call] ?? []) {
+      for (const [reader, name, parameter = 0] of READERS[call] ?? []) {
         const host = moduleOf(path.join(root, reader));
-        read.push(...namesRead(host, host.functions.get(name), 0));
+        read.push(...namesRead(host, host.functions.get(name), parameter));
       }
       lists.set(call, { accepted: [...(await evaluate(module, values[2]))], read: [...new Set(read)], complete: rest });
     }

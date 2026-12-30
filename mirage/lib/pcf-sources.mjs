@@ -14,6 +14,18 @@ import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText } from './solution-xml.mjs';
 import { expectedKeys } from './close-matches.mjs';
 
+/**
+ * The canonical form of a code component GUID reference (lower case, hyphenated, without braces), or null when the value
+ * is no GUID. A tag may name the control's id in upper case or without hyphens (a braced id ends the page there:
+ * liquid.mjs codeComponentName); observed mappings use this form as their key.
+ */
+export function codeComponentGuid(value) {
+  const match = /^\{?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\}?$/i.exec(
+    String(value ?? ''),
+  );
+  return match ? match.slice(1).join('-').toLowerCase() : null;
+}
+
 const isPlainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Learn, pac pcf push --publisher-prefix: 2 to 8 alphanumerics, starting with a letter, not starting with mscrm.
 const PREFIX = /^[a-z][a-z\d]{1,7}$/i;

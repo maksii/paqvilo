@@ -1,4 +1,4 @@
-import { parseFetchXml } from './data.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
 
 const childrenNamed = (node, name) => (node?.children ?? []).filter((child) => child.name === name);
 

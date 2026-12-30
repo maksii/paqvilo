@@ -13,6 +13,26 @@ import {
   requireSdkSample,
   auditServiceClientDependencies,
 } from '../scripts/sdk-preparation.mjs';
+import { buildDotnetProject, dotnetGateSkip } from '../mirage/test-sdk/dotnet-gate.mjs';
+
+test('optional SDK gates probe dotnet, required gates go straight to the build and fail if missing', (t) => {
+  t.mock.property(process, 'env', { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '0' });
+  const run = t.mock.method(childProcess, 'spawnSync', () => ({ status: null, stderr: 'missing dotnet' }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  assert.equal(dotnetGateSkip('example'), 'dotnet is not installed: example skipped');
+  assert.deepEqual(run.mock.calls[0].arguments.slice(0, 2), ['dotnet', ['--version']]);
+  process.env.PAQ_TEST_REQUIRE_SDK_GATES = '1';
+  assert.equal(dotnetGateSkip('example'), false);
+  assert.throws(() => buildDotnetProject('Example.csproj'), /dotnet build failed/);
+  assert.deepEqual(
+    run.mock.calls.map(({ arguments: [, args] }) => args[0]),
+    ['--version', 'build'],
+  );
+});
 
 const pin = '8e42f87026f4c93d7e468f28416f5852375d325a';
 const hashed = `msal==1.39.0 --hash=sha256:${'a'.repeat(64)}\n`;

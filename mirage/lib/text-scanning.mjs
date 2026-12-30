@@ -1,3 +1,7 @@
+// Playwright errors carry ANSI colour codes; every report and console line that can receive one strips them.
+const ANSI_ESCAPE = new RegExp(String.fromCodePoint(27) + String.raw`\[[0-9;?]*[ -/]*[@-~]`, 'g');
+export const stripAnsi = (value) => String(value ?? '').replace(ANSI_ESCAPE, '');
+
 /**
  * Remove a trailing run of one UTF-16 code unit from a primitive string.
  * Callers pass primitive strings and a one-code-unit character; this does not

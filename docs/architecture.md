@@ -27,6 +27,24 @@ acceptance tests, in its own repository.
 
 Package entry points are listed in [public API](public-api.md).
 
+Runtime imports point from commands and hosts to the code they use. For example, `preflight.mjs` loads the
+organization host for offline checks. Both the running host and offline checks use `capability-report.mjs` to
+describe requirements. The report builder never starts or imports a host.
+
+Setup previews and runtime clients use `lense/mirage-status.mjs` to find local sessions without loading the
+Mirage CLI. This module checks process ownership, probes loopback endpoints and removes stale discovery records.
+The command starts processes. Setup and the CLI use `lense/mirage-stop.mjs` to stop owned sessions.
+Doctor checks configuration and local prerequisites through `lense/mirage-readiness.mjs`.
+
+Static page inspection and Liquid rendering share template selection in `mirage/lib/runtime-templates.mjs` and
+stylesheet selection in `mirage/lib/page-stylesheets.mjs`. Inspecting an export does not initialize the renderer.
+A pack can validate a plan through `mirage/lib/parity-plan.mjs` without loading the browser driver. The plan
+validator and runner share the same accumulated route denials.
+
+`test/runtime-dependencies.test.mjs` checks static imports and re-exports across the runtime, including browser
+modules served under different paths. It excludes dynamic imports. Check those separately when changing when a
+service starts or when a synchronous API becomes available.
+
 ## Lense: overlay on a live portal
 
 1. `portal-model.mjs` indexes the export: web files by URL, and inline sources (page/form/list JavaScript and CSS,
@@ -45,19 +63,21 @@ browser's requests. The Actions tab uses the current form and session. A live se
 
 ## Mirage: import, render, simulate
 
-1. **Source graph.** The importers read the portal export and the selected Solution layers once; `source-graph.mjs`
-   indexes them with one precedence rule and lists what a run requires.
+1. **Source graph.** `solution-runtime-source.mjs` loads the selected Solution layers and optional portal export.
+   `source-graph.mjs` indexes the assembled inputs with one precedence rule and lists what a run requires.
 2. **Organization core.** `DataStore` (`lib/data.mjs`) holds the state. `createOrganizationRuntime` installs the ordered
    Dataverse extensions over it: record pipeline, security, plug-ins, workflows, custom APIs and contract modules.
    Committed work (asynchronous plug-ins, workflows, flow triggers, webhooks) runs as durable `asyncoperation` jobs.
 3. **App hosts.** The Power Pages host (`server.mjs`: Liquid rendering, forms, lists, `/_api`) and the Solution-only
    host (`standalone-runtime.mjs`) share one composition, `composeOrganizationHost` in `organization-host.mjs`, which
-   owns handler maps, operation catalogues, providers, the flow run store and the close order. Canvas and code apps live
-   under `/_apps/`; administration under `/_sim/`.
+   connects handler maps, operation catalogues, providers and the flow run store. `organization-topology.mjs` builds
+   the dashboard graph and caches committed snapshots. Canvas and code apps live under `/_apps/` and administration
+   under `/_sim/`.
 4. **Connectors.** `connector-runtime.mjs` resolves each flow action through its connection reference to a declared
    connection, principal and provider. The flow interpreter journals runs so waiting runs can resume.
-5. **Providers.** The host builds `api.providers` once (storage, messaging, Azure endpoints, outbox, connectors,
-   secrets, service fixtures, Power Fx, local services); an unconfigured provider is `null`.
+5. **Providers.** `organization-providers.mjs` builds and closes the host's storage, messaging, Azure endpoint,
+   outbox, connector, secret, service fixture, Power Fx and local service providers. An unconfigured provider is
+   `null`. Persistence reads the internal table definitions from `organization-tables.mjs` without starting providers.
 
 Cross-cutting rules: one request context per call carries the initiator, principal and correlation id; one clock, id
 source and scheduler per runtime drive every timer, so tests can fix time and ids; one settings table

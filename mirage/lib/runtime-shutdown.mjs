@@ -27,6 +27,21 @@ export function holdShutdownSignals({ owner = process, exit = (code) => owner.ex
 
 const STOPPED_DURING_START = 'Mirage was asked to stop while it was starting.';
 
+/** Share an async close, including calls from synchronous abort listeners. A failed close can be retried. */
+export function closeOnce(stop) {
+  let closing;
+  return () => {
+    if (closing) return closing;
+    const { promise, resolve, reject } = Promise.withResolvers();
+    closing = promise;
+    stop().then(resolve, (error) => {
+      closing = null;
+      reject(error);
+    });
+    return promise;
+  };
+}
+
 /**
  * Ends the start of a host that is closed before it is ready. `launch(start)` runs the start of the companion services with
  * the signal that cancels it; `stop()` cancels, and `settled()` resolves once no start is in progress any more.

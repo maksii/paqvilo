@@ -1,5 +1,6 @@
 // @test-kind compatibility: Microsoft.Xrm.Sdk / Microsoft.Crm.Sdk.Proxy message contracts (WhoAmI, RetrieveVersion, ExecuteMultiple, ExecuteTransaction, RetrieveEntity, ConcurrencyBehavior) answered on the plug-in SDK drive; these are contract checks against the SDK message contracts, and the native bulkRequests capture is compared in the parity harness, not here
 import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -229,6 +230,43 @@ test('Update and Delete with ConcurrencyBehavior IfRowVersionMatches check the s
     () => execute('Create', { Target: item('x'), SuppressDuplicateDetection: 'yes' }),
     /requires a boolean/,
   );
+});
+
+// @test-kind contract: synchronous SDK services must be usable before any organization or host starts
+test('SDK faults, metadata reads and endpoint lookup are available immediately on first import', () => {
+  // A running organization has already loaded these services, so exercise the first call in a fresh process.
+  const script = `
+    import assert from 'node:assert/strict';
+    import { DataError } from './data-error.mjs';
+    import { executePluginServiceCall, executeSdkOrganizationMessage, sdkFault } from './plugin-sdk-messages.mjs';
+    const invalid = sdkFault(new DataError('invalid', 400, 'InvalidArgument'));
+    const missing = sdkFault(new DataError('gone', 404, 'NotFound'), { depth: 2, requestId: 'request' });
+    const organizationApi = { store: { state: { mappings: {} } } };
+    const response = executeSdkOrganizationMessage({
+      store: { recordPipeline: { organizationApi } },
+      request: { requestName: 'RetrieveAllOptionSets' },
+      parameters: {},
+    });
+    assert.throws(
+      () => executePluginServiceCall({
+        store: { tableRows: () => [] },
+        method: 'IServiceEndpointNotificationService.Execute',
+        args: [{ $type: 'EntityReference', id: 'missing' }, '{}'],
+      }),
+      { status: 404, code: 'NotFound' },
+    );
+    console.log(JSON.stringify({ invalid, missing, response }));
+  `;
+  const output = execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
+    cwd: new URL('../lib/', import.meta.url),
+    encoding: 'utf8',
+  });
+  const { invalid, missing, response } = JSON.parse(output);
+  assert.equal(invalid.errorCode, 0x80060888 | 0);
+  assert.equal(missing.errorDetails.ApiDepthKey, '2');
+  assert.equal(missing.errorDetails.ApiActivityIdKey, 'request');
+  assert.equal(response.$type, 'OrganizationResponseXml');
+  assert.match(response.xml, /RetrieveAllOptionSetsResponse/);
 });
 
 test('organization failures map to the OrganizationServiceFault code the Web API answers', () => {

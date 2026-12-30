@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { readStateFile, StateStorage } from '../lib/state-storage.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { QUEUE_MESSAGE_TABLE, QUEUE_RULE_TABLE } from '../lib/service-state.mjs';
 import { globalMetadataVersion } from '../lib/metadata-version.mjs';
@@ -103,6 +104,49 @@ test('checkpoint reads are detached without a second whole-state copy, while cal
   assert.equal(next.settings.saved.value, 'Original');
   assert.equal(next.tables.item[0].name, 'Original');
   assert.equal(copies.mock.calls.filter(({ arguments: [value] }) => value?.settings?.saved).length, 0);
+});
+
+test('simulation compares against the checkpoint it loaded, even if the file changes immediately after parsing', async (t) => {
+  const { directory } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  const external = JSON.stringify({ ...initial(), settings: { saved: 'external' } });
+  const load = StateStorage.prototype.load;
+  t.mock.method(StateStorage.prototype, 'load', async function (options) {
+    const state = await load.call(this, options);
+    if (this.file === stateFile) await fs.writeFile(stateFile, external);
+    return state;
+  });
+  for (const journalThresholdBytes of [0, 1024 * 1024]) {
+    await fs.rm(stateFile, { force: true });
+    await new StateStorage(stateFile, { journalThresholdBytes }).prepareCheckpoint(stateFile, initial());
+    const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+    const restored = await adapter.load(initial());
+    assert.equal(restored.settings.permissionMode, 'permissive');
+    adapter.activate(restored);
+    restored.settings.saved = 'stale write';
+    await assert.rejects(adapter.save(restored), { code: 'PackDataConflict' });
+    assert.equal(await fs.readFile(stateFile, 'utf8'), external);
+  }
+  // A recovered journal needs its tail read separately. Refuse the replacement before returning that state.
+  await fs.rm(stateFile);
+  await new StateStorage(stateFile, { journalThresholdBytes: 0 }).prepareCheckpoint(stateFile, initial());
+  await fs.appendFile(stateFile, '{"op":"begin"}\n{"op":');
+  const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+  await assert.rejects(adapter.load(initial()), { code: 'StateConflict' });
+  assert.equal(await fs.readFile(stateFile, 'utf8'), external);
+});
+
+test('simulation can save a recovered journal using the exact file digest including its incomplete tail', async (t) => {
+  const { directory } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  await new StateStorage(stateFile, { journalThresholdBytes: 0 }).prepareCheckpoint(stateFile, initial());
+  await fs.appendFile(stateFile, '{"op":"begin"}\n{"op":');
+  const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+  const restored = await adapter.load(initial());
+  adapter.activate(restored);
+  restored.settings.saved = 'after recovery';
+  await adapter.save(restored);
+  assert.equal((await readStateFile(stateFile)).settings.saved, 'after recovery');
 });
 
 test('a root DATA array is replaced without cloning the discarded rows', async (t) => {

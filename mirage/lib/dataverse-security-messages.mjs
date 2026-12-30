@@ -6,7 +6,7 @@ import { keepsRecordUnits, ownsAcrossUnits } from './organization-settings.mjs';
 // Registered as extension operations (dataverse-operations.mjs).
 // The built-in RetrieveUserPrivileges and RetrievePrincipalAccess stay in dataverse-api.mjs and are not registered here.
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { principalAccessesOf } from './plugin-platform-messages.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { assertNoParentLoop } from './dataverse-hierarchy.mjs';
@@ -1369,19 +1369,28 @@ function csdlOf(kind, name, { bound = null, params = [], returns = null, respons
   return [complexType, `${head}\n  ${parts.join('\n  ')}\n</${tag}>`].filter(Boolean).join('\n');
 }
 
+const roleObservers = new WeakMap();
+
+export function close(api) {
+  roleObservers.get(api)?.();
+  roleObservers.delete(api);
+}
+
 // Registers the operations and the record hook of the role and team links (an access team holds no role, and a caller hands on
 // only what it holds). The teamtemplate table exists from
 // install on, so /teamtemplates answers before any record-team call (its privileges follow from the security seeding).
 // Synchronous: runs before the first transaction, and the security seeding that follows saves the whole state.
 export function install(api) {
+  close(api);
   api.savedJobs = { ...api.savedJobs, ownedUnits: (userId) => moveOwnedUnits(api, userId) };
   api.recordHooks.add('beforeWrite', (c, mapping, write) => guardRoleLinks(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => guardLinkRows(api, c, mapping, write));
   api.recordHooks.add('mainOperation', (c, mapping, write) => followUnitUpdate(api, c, mapping, write));
   // Every created role, also the one of a plug-in, which runs no record hook.
-  api.store.addMutationObserver(({ row }) => grantNewRole(api.store, key(row.roleid)), {
+  const unsubscribe = api.store.addMutationObserver(({ row }) => grantNewRole(api.store, key(row.roleid)), {
     matches: ({ entity, operation }) => entity === 'role' && operation === 'create',
   });
+  roleObservers.set(api, unsubscribe);
   seedTeamTemplateTable(api.store);
   for (const op of operations(api)) api.registry.register(op);
 }

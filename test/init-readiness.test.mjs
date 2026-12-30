@@ -6,13 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import childProcess, { spawnSync, execFile } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import {
-  checkProject,
-  inspectProjectAdoption,
-  inspectProjectPaths,
-  readyProject,
-  scaffoldMarkers,
-} from '../lense/project-check.mjs';
+import { checkProject, inspectProjectAdoption, inspectProjectPaths, scaffoldMarkers } from '../lense/project-check.mjs';
+import { readyProject } from '../lense/project-readiness.mjs';
 import { developmentScript, developmentWorkflows } from '../lense/project-workflows.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 import { tempDir } from './fixture.mjs';

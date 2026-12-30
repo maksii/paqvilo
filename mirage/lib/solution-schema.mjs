@@ -3,7 +3,6 @@ import { standardTableDef } from './dataverse-standard.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { materializeRecordSource, projectRecordSource, recordSourceOf } from './record-sources.mjs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { solutionRootKind } from '../solution-root-path.mjs';
@@ -12,11 +11,7 @@ import {
   solutionLayerFiles,
   solutionSideFileHashes,
 } from './solution-content-fingerprint.mjs';
-import {
-  inflateSolutionZipMember,
-  SCAN_ARCHIVE_BYTES,
-  validateSolutionZipDirectory,
-} from './dataverse-solution-assets.mjs';
+import { classifySolutionPath, isSchemaFile, readSolutionZip, XML_LIMIT } from './solution-documents.mjs';
 import { metadataNumeric } from './exact-numeric.mjs';
 import {
   parseSolutionXml,
@@ -32,7 +27,7 @@ import { classifyYamlPath, yamlNode, yamlEntityNode, yamlComponentNode, YAML_ROO
 import { parseAnalysisLimits } from '../../lense/analysis/limits.mjs';
 import { EncodingError, savedText, stripByteOrderMark } from '../../lense/local-file.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from './solution-cache.mjs';
-import { parsePluginDocument } from './exported-plugins.mjs';
+import { parsePluginDocument, pluginDocumentFacts } from './solution-plugin-document.mjs';
 import { hasStepConstructorSettings, copyStepConstructorSettings } from './plugin-constructor-configuration.mjs';
 import { DataError } from './data-error.mjs';
 import { parseAppDefinitions, embeddedAppComponents, parseDashboards } from './model-driven/solution.mjs';
@@ -45,7 +40,6 @@ import {
   INVENTORY_TREE_DIRS,
   CANVAS_MSAPP_LIMIT,
   TEXT_LIMIT,
-  classifyInventoryPath,
   inventoryFacts,
   inventoryEntry,
   missingDependencies,
@@ -61,16 +55,24 @@ import {
 } from './solution-inventory.mjs';
 import {
   standardTable,
-  standardOptionSet,
   standardRelationships,
   customIntersectSetName,
   pluralizeEntitySetName,
-  IMPLICIT_SYSTEM_COLUMNS,
-  STANDARD_LOOKUP_TARGETS,
 } from './solution-standard.mjs';
+import { norm, compact } from './solution-fields.mjs';
+
+export { tableFields, tableColumnDefaults } from './solution-fields.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@36';
+export const SCHEMA_PARSER_ID = 'schema@37';
+
+// The same file can be selected under different roots. Only share facts when
+// the path relative to each root supplied the same context to the parser.
+const schemaFileParser = (file, inventoryParser) =>
+  file.kind === 'inventory'
+    ? inventoryParser + ':' + JSON.stringify([file.component, file.componentName])
+    : SCHEMA_PARSER_ID + ':' + JSON.stringify([file.kind, file.entityDir, file.envDir, file.formulaFile]);
+
 // Cache JSON and shared structuredClone results deliberately contain no
 // constructor text. Rehydrate just that execution input from the local source;
 // public facts and their cached metadata remain unchanged.
@@ -98,7 +100,6 @@ const IO_CONCURRENCY = 24;
 // Listing a folder and a stat hold no file open between turns. Many at once need few turns of a runtime that also answers
 // requests while it reloads.
 const LOOKUP_CONCURRENCY = 1024;
-const XML_LIMIT = 128 * 1024 * 1024;
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'bin', 'obj', '.paqvilo']);
 // Directories of an unpacked solution tree that carry table metadata.
 // Inventory folders (solution-inventory.mjs) are listed, not imported.
@@ -125,10 +126,6 @@ const TREE_DIRS = new RegExp(`^(?:${SOLUTION_TREE_FOLDER_NAMES.join('|')})$`, 'i
 // primary key and all of them is a full table export rather than a column patch.
 const STANDARD_COLUMNS = ['createdon', 'createdby', 'modifiedon', 'modifiedby', 'statecode', 'statuscode'];
 
-const norm = (value) =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase();
 const valid = (name) => /^[a-z]\w*$/i.test(String(name ?? ''));
 const bit = (value) => {
   if (value === '1') return true;
@@ -148,151 +145,12 @@ const num = (value) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : undefined;
 };
-const compact = (object) =>
-  Object.fromEntries(
-    Object.entries(object).filter(([, value]) => value !== undefined && value !== null && value !== ''),
-  );
 const compare = (a, b) => {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
 };
 const deepText = (node, name) => childText(node, name) ?? descendants(node, name)[0]?.text.trim();
-
-/** Classify a path inside a solution tree (or loose metadata directory). */
-export function classifySolutionPath(relative) {
-  const parts = String(relative).replaceAll('\\', '/').split('/');
-  const lower = parts.map((part) => part.toLowerCase());
-  const file = lower.at(-1),
-    parent = lower.at(-2);
-  const xml = file.endsWith('.xml');
-  const { app, workflow, plugin, form, view } = inspectSolutionPath(parts, lower, file, xml);
-  if (app) return { kind: 'app' };
-  if (workflow) return { kind: 'workflow' };
-  if (plugin) return { kind: 'plugin' };
-  return classifyRemainingSolutionPath(parts, lower, file, parent, xml, form, view);
-}
-
-function inspectSolutionPath(parts, lower, file, xml) {
-  let app = false,
-    workflow = false,
-    plugin = false,
-    form,
-    view;
-  // Inspect segments once: repeated directory names in an invalid long path
-  // cannot cause a suffix regex to retry the entire remaining path.
-  for (let index = 0; index < lower.length - 1; index++) {
-    const folder = lower[index];
-    const descendantXml = xml && (index < lower.length - 2 || file.length > 4);
-    if (descendantXml) ({ app, workflow, plugin } = inspectXmlFolder(folder, { app, workflow, plugin }));
-    ({ form, view } = inspectEntityFolder(parts, lower, index, folder, file, xml, { form, view }));
-  }
-  return { app, workflow, plugin, form, view };
-}
-
-function inspectXmlFolder(folder, flags) {
-  if (folder === 'appmodules' || folder === 'appmodulesitemaps' || folder === 'sitemaps') flags.app = true;
-  if (folder === 'workflows') flags.workflow = true;
-  if (
-    folder === 'pluginassemblies' ||
-    folder === 'plugintypes' ||
-    folder === 'sdkmessageprocessingsteps' ||
-    folder === 'sdkmessages'
-  )
-    flags.plugin = true;
-  return flags;
-}
-
-function inspectEntityFolder(parts, lower, index, folder, file, xml, names) {
-  if (
-    folder === 'entities' &&
-    parts[index + 1] &&
-    index + 3 < lower.length &&
-    xml &&
-    (index + 3 < lower.length - 1 || file.length > 4)
-  ) {
-    if (lower[index + 2] === 'formxml') names.form ??= parts[index + 1];
-    if (lower[index + 2] === 'savedqueries') names.view ??= parts[index + 1];
-  }
-  return names;
-}
-
-function classifyRemainingSolutionPath(parts, lower, file, parent, xml, form, view) {
-  return (
-    classifyMetadataPath(parts, lower, file, parent, xml, form, view) ??
-    classifyEnvironmentPath(parts, lower, file) ??
-    classifyInventoryPath(parts, lower)
-  );
-}
-
-function classifyMetadataPath(parts, lower, file, parent, xml, form, view) {
-  return (
-    classifyEntityMetadataPath(parts, lower, file, parent, xml, form, view) ??
-    classifyOtherMetadataPath(parts, file, parent, xml)
-  );
-}
-
-function classifyEntityMetadataPath(parts, lower, file, parent, xml, form, view) {
-  if (parent === 'formulas' && /\.(?:ya?ml|xaml)$/i.test(file) && (parts.length === 2 || lower.at(-4) === 'entities'))
-    return { kind: 'formula', formulaFile: parts.at(-1), ...(parts.length > 2 ? { entityDir: parts.at(-3) } : {}) };
-  if (lower.at(-3) === 'entities' && parts.at(-2) && file === 'entity.xml')
-    return { kind: 'entity', entityDir: parts.at(-2) };
-  if (form !== undefined) return { kind: 'form', entityDir: form };
-  if (view !== undefined) return { kind: 'view', entityDir: view };
-}
-
-function classifyOtherMetadataPath(parts, file, parent, xml) {
-  if (parent === 'optionsets' && xml && file.length > 4) return { kind: 'optionset' };
-  if ((parent === 'relationships' && xml && file.length > 4) || file === 'relationships.xml')
-    return { kind: 'relationships' };
-  // SolutionPackager keeps this one part of customizations.xml, every profile included, in a file of its own.
-  if (file === 'customizations.xml' || (parent === 'other' && file === 'fieldsecurityprofiles.xml'))
-    return { kind: 'customizations' };
-  if ((parent === 'other' || parts.length === 1) && file === 'solution.xml') return { kind: 'solution' };
-  // An unpacked web resource: its definition next to the file. The file itself is read when its content is asked for.
-  if (file.endsWith('.data.xml') && parts.some((part) => part.toLowerCase() === 'webresources'))
-    return { kind: 'webresource' };
-}
-
-function classifyEnvironmentPath(parts, lower, file) {
-  // As `pac solution pack` writes the values of a YAML repository.
-  if (lower.at(-4) === 'environmentvariabledefinitions' && /^environmentvariablevalues?\.xml$/.test(file))
-    return { kind: 'envvalue', envDir: parts.at(-3) };
-  if (lower.at(-3) === 'environmentvariabledefinitions' && parts.at(-2)) {
-    if (file === 'environmentvariabledefinition.xml') return { kind: 'envdef', envDir: parts.at(-2) };
-    if (
-      [
-        'environmentvariablevalue.json',
-        'environmentvariablevalues.json',
-        'environmentvariablevalue.xml',
-        'environmentvariablevalues.xml',
-      ].includes(file)
-    )
-      return { kind: 'envvalue', envDir: parts.at(-2) };
-  }
-  // The YAML source-control format names the values file environment_variable_values.json:
-  // https://learn.microsoft.com/power-platform/alm/solution-source-control-yaml-format#component-type-support
-  if (file === 'environment_variable_values.json' && lower.length > 1)
-    return { kind: 'envvalue', envDir: parts.at(-2) };
-}
-const SCHEMA_KINDS = new Set([
-  'app',
-  'form',
-  'view',
-  'workflow',
-  'entity',
-  'formula',
-  'relationships',
-  'customizations',
-  'optionset',
-  'solution',
-  'envdef',
-  'envvalue',
-  'xml',
-  'plugin',
-  'webresource',
-  'inventory',
-]);
 
 async function manifestOf(dir) {
   let entries;
@@ -361,32 +219,26 @@ async function yamlManifestsOf(dir) {
 // The solution.yml facts with its rootcomponents.yml and missingdependencies.yml, read as one SolutionManifest node by the
 // XML↔YAML element rule (solution-yaml.mjs), so root components and missing dependencies feed the same inventory and graph
 // rows as Solution.xml. UniqueName falls back to the folder name. An unparsable file is SOLUTION_YAML_INVALID.
-async function yamlSolutionFacts(manifest, diagnostics = []) {
+async function yamlSolutionFacts(manifest, cache, diagnostics) {
   const folder = path.dirname(manifest.file);
+  const digest = createHash('sha256');
   const read = async (name, root) => {
-    let text;
+    const source = path.join(folder, name);
     try {
-      text = await fs.readFile(path.join(folder, name), 'utf8');
+      const { value, hash } = await cache.parse(source, SCHEMA_PARSER_ID + ':manifest:' + root, (text) =>
+        yamlNode(text, root),
+      );
+      digest.update(JSON.stringify([name.replaceAll('\\', '/'), hash]));
+      return value;
     } catch (error) {
       // The other files are optional; the manifest was listed.
-      if (error.code !== 'ENOENT' || name === path.basename(manifest.file))
+      if (error.code !== 'ENOENT' || source === manifest.file)
         diagnostics.push({
           code: 'SOLUTION_YAML_INVALID',
           severity: 'error',
-          source: path.join(folder, name),
-          message: error.message,
+          source,
+          message: error.message.split('\n')[0],
         });
-      return null;
-    }
-    try {
-      return yamlNode(text, root);
-    } catch (error) {
-      diagnostics.push({
-        code: 'SOLUTION_YAML_INVALID',
-        severity: 'error',
-        source: path.join(folder, name),
-        message: error.message.split('\n')[0],
-      });
       return null;
     }
   };
@@ -416,11 +268,14 @@ async function yamlSolutionFacts(manifest, diagnostics = []) {
     node.children = [...node.children.filter((item) => item.name !== 'Publisher'), publisher];
   const facts = solutionFacts(node);
   const deep = (name) => descendants(node, name)[0]?.text.trim() || undefined;
-  return compact({
-    ...facts,
-    uniqueName: facts.uniqueName ?? deep('UniqueName') ?? manifest.name,
-    version: facts.version ?? deep('Version'),
-  });
+  return {
+    solution: compact({
+      ...facts,
+      uniqueName: facts.uniqueName ?? deep('UniqueName') ?? manifest.name,
+      version: facts.version ?? deep('Version'),
+    }),
+    yamlManifestHash: digest.digest('hex'),
+  };
 }
 
 // The component paths a YAML solution's solutioncomponents.yml lists (`- Path: entities/x_item`, or `'@path': /entities/x_item` as
@@ -458,12 +313,14 @@ async function yamlComponentPaths(manifest) {
  * be used is SOLUTION_YAML_INVALID.
  */
 export async function yamlMembership(solution) {
-  const paths = await yamlComponentPaths(solution);
-  // A listed path names a component folder or a component file without its extension (optionsets/x_status).
-  const stem = (relative) => relative.replace(/\.[^./]+$/, '');
-  return (relative) =>
-    !paths.length ||
-    paths.some((entry) => relative === entry || stem(relative) === entry || relative.startsWith(`${entry}/`));
+  const paths = new Set(await yamlComponentPaths(solution));
+  // A listed path names a component file, its stem (optionsets/x_status) or a containing folder.
+  return (relative) => {
+    if (!paths.size || paths.has(relative) || paths.has(relative.replace(/\.[^./]+$/, ''))) return true;
+    for (let end = relative.indexOf('/'); end >= 0; end = relative.indexOf('/', end + 1))
+      if (paths.has(relative.slice(0, end))) return true;
+    return false;
+  };
 }
 
 // The YAML component documents of one layer as schema documents: one Customizations.xml-shaped <Entity> per table folder and
@@ -1084,8 +941,10 @@ function parseXmlSchemaFacts(text, info, facts) {
   if (
     /<(?:PluginAssembly|PluginType|SdkMessageProcessingStep|SdkMessage)[\s>]/i.test(text) ||
     (root.name === 'Workflow' && /<Category>\s*3\s*<\/Category>/.test(text) && /<SdkMessageId>/.test(text))
-  )
-    facts.plugins = parsePluginDocument(text);
+  ) {
+    // Plug-in registrations require strict XML. Replay a recovered document to preserve the original parse error.
+    facts.plugins = root.recovered ? parsePluginDocument(text) : pluginDocumentFacts(root);
+  }
   const processes = processesIn(root, info.path ?? info.name);
   if (processes.length) facts.processes = processes;
   if (root.recovered) facts.recovered = root.recovered;
@@ -1133,66 +992,6 @@ function attributeImageConfigs(root) {
       canStoreFullImage: childText(node, 'canstorefullimage')?.trim() === '1',
     }))
     .filter((config) => valid(config.entity) && valid(config.attribute));
-}
-
-// ---- ZIP (in memory; no archive path is written to disk)
-
-// The entries the scan keeps; the others are skipped unread, so only traversal and header checks apply to them.
-const isKeptZipEntry = (name) => {
-  const classified = classifySolutionPath(name);
-  return Boolean(classified && (SCHEMA_KINDS.has(classified.kind) || ['form', 'view'].includes(classified.kind)));
-};
-
-/**
- * Walks the central directory through the shared asset-reader checks before any payload is inflated: entry count, declared
- * sizes against the budget, offsets inside the archive and no shared local header. Refusals throw SolutionArchiveError.
- * A local header whose content disagrees with its directory fails only the payload that needs it: an XML document throws,
- * and a binary inventory payload reports its failure when it is read. The archive ceiling is SCAN_ARCHIVE_BYTES.
- */
-export function readSolutionZip(buffer) {
-  const { bytes, members } = validateSolutionZipDirectory(buffer, {
-    archiveBytes: SCAN_ARCHIVE_BYTES,
-    deferLocalHeaders: true,
-    strictNames: isKeptZipEntry,
-  });
-  const documents = [];
-  for (const member of members) {
-    const document = readSolutionZipEntry(bytes, member);
-    if (document) documents.push(document);
-  }
-  return documents;
-}
-
-function readSolutionZipEntry(bytes, member) {
-  const classified = classifySolutionPath(member.name);
-  if (!classified || (!SCHEMA_KINDS.has(classified.kind) && !['form', 'view'].includes(classified.kind))) return null;
-  if (
-    classified.kind === 'inventory' &&
-    (!/\.(?:xml|json|ya?ml)$/i.test(member.name) || member.info.unpacked > XML_LIMIT)
-  )
-    return inventoryZipEntry(bytes, member, classified);
-  if (member.error) throw member.error;
-  return xmlZipEntry(bytes, member, classified);
-}
-
-function inventoryZipEntry(bytes, member, classified) {
-  // Binary inventory payloads (.msapp) and oversized component files keep name and size; `read()` inflates on demand.
-  return {
-    name: member.name,
-    size: member.info.unpacked,
-    ...classified,
-    read: (limit = CANVAS_MSAPP_LIMIT) => {
-      if (member.info.unpacked > limit) throw new Error('Solution archive entry exceeds its read limit.');
-      if (member.error) throw member.error;
-      return inflateSolutionZipMember(bytes, member, { maxBytes: limit });
-    },
-  };
-}
-
-function xmlZipEntry(bytes, member, classified) {
-  if (member.info.unpacked > XML_LIMIT) throw new Error('Invalid or oversized solution XML entry.');
-  const xml = inflateSolutionZipMember(bytes, member, { maxBytes: XML_LIMIT, verifyCrc: false }).toString('utf8');
-  return { name: member.name, xml, ...classified };
 }
 
 // ---- Scan: inputs -> layers -> parsed schema documents (cached)
@@ -1287,7 +1086,8 @@ function xmlZipEntry(bytes, member, classified) {
             loose: false,
             type: 'directory',
             format: 'yaml',
-            yamlSolutions: [solution],
+            // The manifest, publisher and dependency lists are outside the component files checked for reuse.
+            ...(await yamlSolutionFacts(solution, cache, diagnostics)),
             files: files.filter((file) => member(file.relative)).map((file) => ({ ...file })),
           });
         }
@@ -1345,6 +1145,7 @@ function xmlZipEntry(bytes, member, classified) {
         layer.dir,
         layer.type,
         layer.manifestFile,
+        layer.yamlManifestHash,
         layer.files.map((file) => [file.path, file.kind, file.stamp, file.error]),
       ]),
     );
@@ -1362,6 +1163,22 @@ function xmlZipEntry(bytes, member, classified) {
   layers.forEach((layer, discoveryIndex) => {
     layer.discoveryIndex = discoveryIndex;
   });
+  // Each layer assembles fresh documents from its parts. Concurrent layers can share a component's read and parse.
+  const yamlParts = new Map();
+  const yamlPart = (file) => {
+    const parserId = SCHEMA_PARSER_ID + ':yaml:' + file.part;
+    const key = parserId + ':' + file.path;
+    if (!yamlParts.has(key)) {
+      yamlParts.set(
+        key,
+        cache.parse(file.path, parserId, (text) => yamlNode(text, YAML_ROOTS[file.part]), {
+          stamp: file.stamp,
+          size: file.size,
+        }),
+      );
+    }
+    return yamlParts.get(key);
+  };
   /* NOSONAR: single-pass routine, splitting it would change shared state */ const parseFile = async (file) => {
     if (file.error) {
       diagnostics.push({ code: 'SOLUTION_XML_READ_FAILED', severity: 'error', source: file.path, message: file.error });
@@ -1384,7 +1201,7 @@ function xmlZipEntry(bytes, member, classified) {
       try {
         const { value, hash } = await cache.parse(
           file.path,
-          inventoryParser + ':msapp',
+          schemaFileParser(file, inventoryParser) + ':msapp',
           async (bytes) => ({
             inventory: [
               await canvasMsappRecord(bytes, { name: file.componentName, size: bytes.length, limit: msappLimit }),
@@ -1418,12 +1235,7 @@ function xmlZipEntry(bytes, member, classified) {
     try {
       // A YAML component file is cached as its XML node; the table folder is assembled per layer below.
       if (file.kind === 'yaml') {
-        const { value, hash } = await cache.parse(
-          file.path,
-          SCHEMA_PARSER_ID + ':yaml',
-          (text) => yamlNode(text, YAML_ROOTS[file.part]),
-          { stamp: file.stamp, size: file.size },
-        );
+        const { value, hash } = await yamlPart(file);
         return [
           {
             file: file.path,
@@ -1527,7 +1339,7 @@ function xmlZipEntry(bytes, member, classified) {
       }
       const { value, hash } = await cache.parse(
         file.path,
-        file.kind === 'inventory' ? inventoryParser : SCHEMA_PARSER_ID,
+        schemaFileParser(file, inventoryParser),
         (text) => parseSchemaDocument(text, { ...file, textLimit }),
         { stamp: file.stamp, size: file.size },
       );
@@ -1546,9 +1358,7 @@ function xmlZipEntry(bytes, member, classified) {
       return [];
     }
   };
-  const schemaFiles = allFiles.filter(
-    (file) => SCHEMA_KINDS.has(file.kind) || file.kind === 'zip' || file.kind === 'yaml',
-  );
+  const schemaFiles = allFiles.filter(isSchemaFile);
   const parsed = await mapLimit(schemaFiles, IO_CONCURRENCY, parseFile);
   const byFile = new Map(schemaFiles.map((file, index) => [file, parsed[index]]));
   for (const layer of layers) {
@@ -1556,7 +1366,6 @@ function xmlZipEntry(bytes, member, classified) {
     if (layer.format === 'yaml') layer.documents = yamlDocuments(layer.documents, diagnostics);
     const manifest = layer.documents.find((doc) => doc.facts.solution)?.facts.solution;
     if (manifest) layer.solution = manifest;
-    else if (layer.format === 'yaml') layer.solution = await yamlSolutionFacts(layer.yamlSolutions[0], diagnostics);
     layer.name = layer.solution?.uniqueName ?? path.basename(layer.dir);
   }
   markUnreadRoots(inputs, layers, diagnostics);
@@ -1955,24 +1764,6 @@ const ENVIRONMENT_TABLE_COLUMNS = {
   ],
 };
 
-const SIMPLE_TYPES = {
-  memo: 'textarea',
-  ntext: 'textarea',
-  bit: 'boolean',
-  boolean: 'boolean',
-  picklist: 'number',
-  state: 'number',
-  status: 'number',
-  int: 'number',
-  decimal: 'number',
-  float: 'number',
-  money: 'number',
-  datetime: 'date',
-  lookup: 'lookup',
-  customer: 'lookup',
-  owner: 'lookup',
-};
-
 // Metadata without a Solution folder structure (an unzipped Solution, an empty root): the top-level folders it was read
 // from, for the source watcher. Undefined for an unpacked Solution, whose folders are known.
 const looseFolders = (layer) =>
@@ -1991,6 +1782,9 @@ const looseFolders = (layer) =>
 // The modules whose code builds a schema from scanned facts: a stored schema is reused only by the same code.
 const SCHEMA_BUILDERS = [
   'solution-schema.mjs',
+  'solution-documents.mjs',
+  'solution-fields.mjs',
+  'solution-managed-source.mjs',
   'solution-standard.mjs',
   'solution-inventory.mjs',
   'solution-process-files.mjs',
@@ -2075,6 +1869,7 @@ function compileSolutionSchema(scan, { lcid }) {
       origin,
     });
   for (const layer of scan.layers) {
+    if (layer.yamlManifestHash) fingerprint.update(layer.yamlManifestHash);
     const resolveFormula = solutionFormulaResolver(layer.documents, diagnostics);
     for (const doc of layer.documents) {
       fingerprint
@@ -2200,12 +1995,7 @@ function compileSolutionSchema(scan, { lcid }) {
     connectionReferences: Object.values(connectionReferences).sort((a, b) =>
       compare(norm(a.logicalName), norm(b.logicalName)),
     ),
-    targets: Object.fromEntries(
-      Object.entries(targets).map(([key, set]) => [
-        key,
-        [...set].sort(/* NOSONAR: preserve default string coercion */),
-      ]),
-    ),
+    targets: Object.fromEntries(Object.entries(targets).map(([key, set]) => [key, [...set].sort(compare)])),
     diagnostics,
     standardRelationships: standardCount,
     documentLocationRelationships: documentLocationCount,
@@ -2646,348 +2436,4 @@ function mergeEntityKeys(table, entity, file) {
     const previous = table.keys[key.name];
     table.keys[key.name] = { ...key, source: file, sources: [...(previous?.sources ?? []), file] };
   }
-}
-
-/**
- * Exported column facts behind the platform's AttributeMetadata (entity-grid-data echoes
- * them per record): the column's own properties and its local or global option set.
- */
-function columnMetadataFacts(tableName, attribute, globalSet) {
-  if (attribute.implicit || attribute.intersectTarget) return undefined;
-  const {
-    source: _s, // NOSONAR: binding is excluded from the rest object or is a placeholder
-    sources: _ss, // NOSONAR: binding is excluded from the rest object or is a placeholder
-    name: _n, // NOSONAR: binding is excluded from the rest object or is a placeholder
-    formulaDefinitionSource: _fs, // NOSONAR: binding is excluded from the rest object or is a placeholder
-    formulaDefinitionFileName: _ff, // NOSONAR: binding is excluded from the rest object or is a placeholder
-    optionSet,
-    ...facts
-  } = attribute;
-  const set =
-    optionSet ??
-    (globalSet && !globalSet.dynamic ? (({ source: _gs, sourceKind: _k, ...rest }) => rest)(globalSet) : undefined);
-  return { ...facts, ...(set ? { optionSet: set } : {}), customTable: !standardTable(tableName) };
-}
-
-/** Field definition used by forms, the Web API policy and persisted mapping metadata. */
-export function fieldDefinition(
-  schema,
-  tableName,
-  attribute,
-  { lcid = schema.lcid ?? 1033, provenance = true, diagnostics } = {},
-) {
-  const table = schema.tables[tableName];
-  const labelText = (labels, fallback) => pickLabel(labels, lcid) ?? fallback;
-  const { states, statuses, options } = fieldOptions(attribute, labelText);
-  const globalSet = attribute.optionSetName
-    ? (schema.optionSets[norm(attribute.optionSetName)] ?? standardOptionSet(attribute.optionSetName))
-    : null;
-  appendGlobalOptions(options, globalSet, labelText, attribute);
-  if (attribute.optionSetName && !options.length && !globalSet?.dynamic)
-    diagnostics?.push({
-      code: 'SOLUTION_OPTIONSET_UNRESOLVED',
-      file: attribute.source,
-      entity: tableName,
-      field: attribute.name,
-      optionSetName: attribute.optionSetName,
-      message: `Global option set ${attribute.optionSetName} is not available in the selected solution roots.`,
-    });
-  const type = !options.length && globalSet?.dynamic ? 'entityname' : (attribute.type ?? 'nvarchar');
-  const lookupTargets = lookupTargetsFor(schema, tableName, attribute, type);
-  const appDefault = attribute.appDefaultValue;
-  const defaultValue = fieldDefault(type, appDefault);
-  const optionSetType = fieldOptionSetType(attribute, globalSet);
-  return {
-    name: attribute.name,
-    ...(attribute.validForCreate !== undefined ? { validForCreate: attribute.validForCreate } : {}),
-    ...(attribute.validForUpdate !== undefined ? { validForUpdate: attribute.validForUpdate } : {}),
-    label: labelText(attribute.labels, attribute.name),
-    dataverseType: type,
-    ...fieldOptionNameFacts(attribute, globalSet),
-    ...(states.length ? { states } : {}),
-    ...(statuses.length ? { statuses } : {}),
-    type: SIMPLE_TYPES[type] ?? 'text',
-    required: ['required', 'systemrequired', 'applicationrequired'].includes(attribute.requiredLevel),
-    maxLength: attribute.maxLength || undefined,
-    ...(options.length || ['picklist', 'state', 'status'].includes(type) ? { options } : {}),
-    ...compact({
-      schemaName: attribute.schemaName,
-      requiredLevel: attribute.requiredLevel,
-      validForRead: attribute.validForRead,
-      precision: attribute.precision,
-      precisionSource: attribute.precisionSource,
-      minValue: attribute.minValue,
-      maxValue: attribute.maxValue,
-      format: attribute.format,
-      dateTimeBehavior: attribute.dateTimeBehavior,
-      autoNumberFormat: attribute.autoNumberFormat,
-      isSecured: attribute.isSecured || undefined,
-      canStoreFullImage: attribute.canStoreFullImage,
-      defaultValue,
-      optionSetType,
-      targets: lookupTargets,
-      isPrimaryId: table?.primaryIdAttribute === attribute.name || undefined,
-      isPrimaryName: table?.primaryNameAttribute === attribute.name || undefined,
-      attributeOf: attribute.attributeOf,
-      implicit: attribute.implicit,
-      ...(provenance ? fieldProvenanceFacts(tableName, attribute, globalSet) : {}),
-    }),
-  };
-}
-
-function fieldOptionNameFacts(attribute, globalSet) {
-  if (!attribute.optionSetName) return {};
-  return {
-    optionSetName: attribute.optionSetName,
-    optionSetSource: globalSet?.source,
-    ...(globalSet?.sourceKind ? { optionSetSourceKind: globalSet.sourceKind } : {}),
-    ...(!attribute.optionSet?.options?.length && globalSet?.open ? { optionSetOpen: true } : {}),
-    ...(globalSet?.dynamic ? { optionSetDynamic: true } : {}),
-  };
-}
-
-function fieldProvenanceFacts(tableName, attribute, globalSet) {
-  return {
-    source: attribute.source,
-    sources: attribute.sources?.length > 1 ? attribute.sources : undefined,
-    columnMetadata: columnMetadataFacts(tableName, attribute, globalSet),
-  };
-}
-
-// A choices (multi-select) option's labels in every exported language when it has more than one: the choices control's
-// option metadata lists each of them (hosted F2: LocalizedLabels carry the 1033 and 1031 labels).
-const languageLabels = (attribute, labels) =>
-  /^multiselect/i.test(attribute.type ?? '') && Object.keys(labels ?? {}).length > 1 ? { labels: { ...labels } } : {};
-
-function fieldOptions(attribute, labelText) {
-  const states = (attribute.optionSet?.states ?? []).map((o) => ({
-    value: o.value,
-    label: labelText(o.labels, String(o.value)),
-    defaultStatus: o.defaultStatus,
-    invariantName: o.invariantName,
-  }));
-  const statuses = (attribute.optionSet?.statuses ?? []).map((o) => ({
-    value: o.value,
-    label: labelText(o.labels, String(o.value)),
-    state: o.state,
-  }));
-  const options = (attribute.optionSet?.options ?? [])
-    .map((o) => ({
-      value: o.value,
-      label: labelText(o.labels, String(o.value)),
-      ...languageLabels(attribute, o.labels),
-    }))
-    .concat(states, statuses);
-  return { states, statuses, options };
-}
-
-function appendGlobalOptions(options, globalSet, labelText, attribute) {
-  if (!options.length && globalSet)
-    options.push(
-      ...(globalSet.options ?? []).map((o) => ({
-        value: o.value,
-        label: labelText(o.labels, String(o.value)),
-        ...languageLabels(attribute, o.labels),
-      })),
-    );
-}
-
-function lookupTargetsFor(schema, tableName, attribute, type) {
-  const sourceLookupTargets =
-    schema.targets[tableName + '/' + attribute.name] ??
-    (attribute.intersectTarget ? [attribute.intersectTarget] : undefined) ??
-    (['lookup', 'owner'].includes(type) ? STANDARD_LOOKUP_TARGETS[attribute.name] : undefined);
-  // Solution relationships can name the abstract owner table. Owner columns
-  // resolve to the concrete user/team targets, unlike ordinary lookup columns.
-  return type === 'owner' && sourceLookupTargets?.includes('owner')
-    ? [
-        ...new Set(
-          sourceLookupTargets.flatMap((target) => (target === 'owner' ? STANDARD_LOOKUP_TARGETS.ownerid : [target])),
-        ),
-      ]
-    : sourceLookupTargets;
-}
-
-/* NOSONAR: mixed return values are part of the contract */ function fieldDefault(type, appDefault) {
-  if (['bit', 'boolean'].includes(type) && /^[01]$/.test(appDefault ?? '')) return appDefault === '1';
-  if (
-    ['picklist', 'multiselectpicklist', 'state', 'status'].includes(type) &&
-    /^-?\d+$/.test(appDefault ?? '') &&
-    appDefault !== '-1'
-  )
-    return Number(appDefault);
-}
-
-function fieldOptionSetType(attribute, globalSet) {
-  if (attribute.optionSet)
-    return { bit: 'boolean', state: 'state', status: 'status' }[attribute.optionSet.type] ?? 'local';
-  if (globalSet || attribute.optionSetName) return 'global';
-}
-
-function addDeclaredPrimaryFields(fields, table, options) {
-  // A selected layer may extend a base table without repeating the base
-  // attribute definitions. Its declared primary columns still exist. Keep
-  // these narrow declarations distinct from a complete inferred schema.
-  for (const [name, dataverseType, source] of [
-    [table.primaryIdAttribute, 'primarykey', table.primaryIdSource],
-    [table.primaryNameAttribute, 'nvarchar', table.primaryNameSource],
-  ])
-    if (name && source && source !== 'convention')
-      fields[name] ??= {
-        name,
-        dataverseType,
-        ...(options.provenance === false ? {} : { source: `${source}-primary-declaration` }),
-      };
-}
-
-/** All field definitions of a table, adding Dataverse columns never written to solution XML when the table is complete. */
-export function tableFields(schema, tableName, options = {}) {
-  const table = schema.tables[tableName];
-  if (!table) return {};
-  const fields = {};
-  for (const attribute of Object.values(table.attributes))
-    fields[attribute.name] = fieldDefinition(schema, tableName, attribute, options);
-  addDeclaredPrimaryFields(fields, table, options);
-  // Implicit Dataverse columns (versionnumber) exist on stored tables, not on virtual ones.
-  if (table.schemaComplete && !table.isVirtual)
-    for (const [name, column] of Object.entries(IMPLICIT_SYSTEM_COLUMNS))
-      fields[name] ??= options.provenance === false ? (({ source, ...rest }) => rest)(column) : { ...column };
-  return fields;
-}
-
-/**
- * The column values Dataverse fills on create when a row omits them: the two-option and choice
- * AppDefaultValue of the table's columns. The create pipeline (DataStore.createRecord through the
- * solution mapping's recordDefaults) and seeded rows (seedRecordDefaults) share this table.
- */
-export function tableColumnDefaults(attributes) {
-  const defaults = {};
-  for (const a of Object.values(attributes ?? {})) {
-    const raw = a.appDefaultValue;
-    if (['bit', 'boolean'].includes(a.type) && /^[01]$/.test(raw ?? '')) defaults[a.name] = raw === '1';
-    else if (a.type === 'picklist' && /^-?\d+$/.test(raw ?? '') && raw !== '-1') defaults[a.name] = Number(raw);
-  }
-  return defaults;
-}
-
-const isoSecond = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-/**
- * Rows a data pack or preset seeds bypass the create pipeline; give them what Dataverse sets on
- * create: `createdon`/`modifiedon` (the seeding time) on tables that export them, the column
- * default of omitted Yes/No and choice columns (AppDefaultValue), a state with its default status
- * reason, and autonumber values ({SEQNUM:n} from seed 1000 in row order; `sequences` receives the
- * next value per `table.column`, the DataStore's autoNumberSequences). A store gives its own `stamp`. Explicit values
- * (including null) are kept. Returns new row arrays.
- */
-function seedRecordDefaults(
-  tables,
-  schema,
-  { now = Date.now(), stamp = isoSecond(now), sequences = {}, owned = false } = {},
-) {
-  if (!schema?.tables || !tables) return tables;
-  const out = {};
-  for (const [name, rows] of Object.entries(tables)) {
-    const attributes = schema.tables[name]?.attributes;
-    if (!attributes || (!Array.isArray(rows) && !recordSourceOf(rows))) {
-      out[name] = rows;
-      continue;
-    }
-    const defaults = Object.entries(tableColumnDefaults(attributes));
-    // Historical seed rows get deterministic sequence numbers only; random/time components are assigned on create.
-    const autonumbers = Object.values(attributes).filter(
-      (a) =>
-        /\{SEQNUM:\d+\}/.test(a.autoNumberFormat ?? '') && !/\{(?:RANDSTRING|DATETIMEUTC):/.test(a.autoNumberFormat),
-    );
-    const states = attributes.statecode?.optionSet?.states ?? [];
-    if (
-      owned &&
-      !defaults.length &&
-      !autonumbers.length &&
-      !states.length &&
-      !attributes.createdon &&
-      !attributes.modifiedon
-    ) {
-      out[name] = rows;
-      continue;
-    }
-    // A stream stays one, so that its rows are read once. The numbers of the sequences are due when this returns.
-    const seeded = recordSourceOf(rows) && !autonumbers.length ? projectRecordSource : materializeRecordSource;
-    out[name] = seeded(rows, (row) =>
-      seedRecordDefaultRow(row, { owned, defaults, states, attributes, autonumbers, name, sequences, stamp }),
-    );
-  }
-  return out;
-}
-
-function seedRecordDefaultRow(row, { owned, defaults, states, attributes, autonumbers, name, sequences, stamp }) {
-  if (!row || typeof row !== 'object') return row;
-  let next = owned ? row : { ...row };
-  next = applySeedColumnDefaults(next, row, defaults);
-  next = applySeedStateDefaults(next, row, states, attributes);
-  next = applySeedAutonumbers(next, row, autonumbers, name, sequences);
-  next = applySeedTimestampDefaults(next, row, attributes, stamp);
-  return next;
-}
-
-function assignSeedValue(current, original, key, value) {
-  if (current === original) current = { ...original };
-  current[key] = value;
-  return current;
-}
-
-function applySeedColumnDefaults(next, original, defaults) {
-  for (const [column, value] of defaults)
-    if (!Object.hasOwn(next, column)) next = assignSeedValue(next, original, column, value);
-  return next;
-}
-
-function applySeedStateDefaults(next, original, states, attributes) {
-  if (states.length && !Object.hasOwn(next, 'statecode')) next = assignSeedValue(next, original, 'statecode', 0);
-  const statusOf = (state) => states.find((entry) => entry.value === Number(state))?.defaultStatus;
-  if (
-    states.length &&
-    attributes.statuscode &&
-    !Object.hasOwn(next, 'statuscode') &&
-    statusOf(next.statecode) !== undefined
-  )
-    next = assignSeedValue(next, original, 'statuscode', statusOf(next.statecode));
-  return next;
-}
-
-function applySeedAutonumbers(next, original, autonumbers, name, sequences) {
-  for (const attribute of autonumbers) {
-    if (next[attribute.name] != null && next[attribute.name] !== '') continue;
-    const key = `${name}.${attribute.name}`;
-    const value = Number(sequences[key] ?? 1000);
-    sequences[key] = value + 1;
-    next = assignSeedValue(
-      next,
-      original,
-      attribute.name,
-      attribute.autoNumberFormat.replace(/\{SEQNUM:(\d+)\}/g, (_all, width) =>
-        String(value).padStart(Number(width), '0'),
-      ),
-    );
-  }
-  return next;
-}
-
-function applySeedTimestampDefaults(next, original, attributes, stamp) {
-  if (attributes.createdon && !Object.hasOwn(next, 'createdon'))
-    next = assignSeedValue(next, original, 'createdon', stamp);
-  if (attributes.modifiedon && !Object.hasOwn(next, 'modifiedon'))
-    next = assignSeedValue(next, original, 'modifiedon', next.createdon ?? stamp);
-  return next;
-}
-
-/** A preset body with seeded tables; autonumber counters continue in its settings. */
-export function seedPresetBody(body, schema, options = {}) {
-  if (!body?.tables || !schema?.tables) return body;
-  const sequences = { ...body.settings?.autoNumberSequences };
-  const tables = seedRecordDefaults(body.tables, schema, { ...options, sequences });
-  return {
-    ...body,
-    tables,
-    ...(Object.keys(sequences).length ? { settings: { ...body.settings, autoNumberSequences: sequences } } : {}),
-  };
 }

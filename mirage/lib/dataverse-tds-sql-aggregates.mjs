@@ -2,7 +2,7 @@
 // (movingAggregate), where a row that comes into the frame or leaves it changes the value and the rest is not read again.
 // Both give the same value for the same rows. vals never holds NULL.
 import { castValue, formatDecimal, parseDecimal } from './dataverse-tds-sql-functions.mjs';
-import { fail } from './dataverse-tds-sql-sources.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
 
 export const INT_BOUNDS = { int: [-(2n ** 31n), 2n ** 31n - 1n], bigint: [-(2n ** 63n), 2n ** 63n - 1n] };
 export const KIND_OF_TYPE = {

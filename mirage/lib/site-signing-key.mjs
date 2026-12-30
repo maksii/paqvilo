@@ -11,7 +11,7 @@ import { generateSigningKey, keyFileError, readSigningKey } from './auth-token.m
 import { restrictKeyFile } from './dataverse-tls.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { restrictToCurrentUserAsync } from './flow-vault.mjs';
-import { NO_LINKS } from './record-file-lease.mjs';
+import { publishExclusive } from '../../lense/local-file.mjs';
 
 /** The folder of the key files in the state directory. */
 export const SITE_KEY_FOLDER = 'implicit-grant';
@@ -37,10 +37,7 @@ async function createKeyFile(file, pem) {
     await fs.writeFile(temporary, '', { flag: 'wx', mode: 0o600 });
     await restrict(temporary);
     await fs.writeFile(temporary, pem);
-    await fs.link(temporary, file).catch((error) => {
-      if (!NO_LINKS.has(error.code)) throw error;
-      return fs.copyFile(temporary, file, fs.constants.COPYFILE_EXCL);
-    });
+    await publishExclusive(temporary, file);
   } catch (error) {
     if (error.code !== 'EEXIST') throw keyFileError(file, `cannot be written (${error.code ?? 'error'}).`);
   } finally {

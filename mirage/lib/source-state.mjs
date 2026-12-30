@@ -2,6 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 
+/** Where Mirage processes announce themselves and where the toolkit records the ones it started. */
+export function miragePaths(cfg = null, args = {}) {
+  let directory;
+  if (args.config) directory = path.dirname(path.resolve(args.config));
+  else if (args.project) directory = path.dirname(path.resolve(args.project));
+  else directory = process.cwd();
+  const stateDir = cfg?.stateDir ?? path.join(directory, '.paqvilo');
+  return {
+    discoveryRoot: path.join(stateDir, 'simulator'),
+    ownershipFile: path.join(stateDir, 'mirage', 'sessions.json'),
+    logRoot: path.join(stateDir, 'mirage', 'logs'),
+  };
+}
+
 // Windows names one file in any letter case: a drive path takes the case the disk has, a missing one stays as written.
 function onDisk(_key, value) {
   if (process.platform !== 'win32' || typeof value !== 'string' || !/^[a-z]:[\\/]/i.test(value)) return value;

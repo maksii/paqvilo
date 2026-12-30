@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateLivePath } from './live.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { webFileBytes, webFileSourcePath } from './web-file-source.mjs';
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const prefix = '/__sim-static/observed-stylesheets/';

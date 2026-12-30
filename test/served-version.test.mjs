@@ -6,9 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { PortalModel } from '../lense/portal-model.mjs';
 import { GitBaseline, fileVersions, refVersions, blobText } from '../lense/git.mjs';
 import { HtmlRewriter } from '../lense/html-rewriter.mjs';
-import { ServedVersions } from '../lense/served-version.mjs';
+import { ServedVersions, servedVersionLine } from '../lense/served-version.mjs';
 import { OverlaySession } from '../lense/session.mjs';
-import { servedVersionLine } from '../lense/commands/dev.mjs';
 import { createSourceInspector } from '../lense/source-inspection.mjs';
 import { createFixture, SITE } from './fixture.mjs';
 

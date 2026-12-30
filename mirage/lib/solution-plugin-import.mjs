@@ -1,6 +1,6 @@
 // The plug-in registrations of an imported Solution archive: read from its files as those of a Solution source are, and handed
 // to the import as rows. An import runs no code; a registered step or type runs when it is called, like an uploaded one.
-import { importSolutionPlugins } from './exported-plugins.mjs';
+import { importSolutionPlugins } from './solution-plugin-metadata.mjs';
 import { assertImportedAssembly, solutionPluginRows } from './dataverse-plugin-registration.mjs';
 import {
   addAssemblyContent,

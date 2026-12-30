@@ -2,7 +2,8 @@
 // Collections as values, Patch and Remove over tables, date arithmetic and Text formats, at the evaluator boundary.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateFx, fromFx } from '../lib/power-fx.mjs';
+import { evaluateFx } from '../lib/power-fx.mjs';
+import { fromFx } from '../lib/power-fx-values.mjs';
 
 const NOW = Date.UTC(2026, 11, 22, 14, 5, 6, 78);
 

@@ -21,7 +21,8 @@
 // Mirage's values are reached through evaluateFx and powerFxEngine.checkSync; the conversions below are the same for
 // every case, so they are the one place where a Mirage value becomes an oracle value.
 import { createHash } from 'node:crypto';
-import { ErrorKind, FxDate, FxError, FxFloat, evaluateFx, fromFx, powerFxEngine } from '../../../lib/power-fx.mjs';
+import { evaluateFx, powerFxEngine } from '../../../lib/power-fx.mjs';
+import { ErrorKind, FxDate, FxError, FxFloat, fromFx } from '../../../lib/power-fx-values.mjs';
 import { decimalParts, decimalText, isExactNumeric } from '../../../lib/exact-numeric.mjs';
 import { TIME_ZONE_IDS } from '../../../lib/platform-time-zones.mjs';
 

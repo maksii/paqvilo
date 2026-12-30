@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DataError } from './data-error.mjs';
+import { assertExpectedRunId } from './scene-id.mjs';
 import { systemClock } from './runtime-clock.mjs';
 
 // Run status, like wait(), measures real time even when the simulated organization's clock is frozen.
@@ -32,16 +33,17 @@ function context(actor, signal, run) {
   };
 }
 
-function cancel({ controller, run }) {
-  run.status = 'stopping';
-  controller.abort();
-}
-
 /** One in-memory run per scene. Only public metadata and a copy of the latest progress leave the controller. */
-export function createScenes({ scenes, actor }) {
+export function createScenes({ scenes, actor, runInScope = (fn) => fn(), isClosing }) {
   const latest = new Map();
   const active = new Map();
   let closed = false;
+
+  // A stop or close can come from another runtime. Abort listeners run in the caller's scope.
+  function cancel({ controller, run }) {
+    run.status = 'stopping';
+    runInScope(() => controller.abort());
+  }
 
   function lookup(id) {
     if (typeof id !== 'string' || !id.trim()) throw new DataError('A scene ID is required.');
@@ -59,9 +61,8 @@ export function createScenes({ scenes, actor }) {
     list: () => ({ scenes: Array.from(scenes.values(), snapshot) }),
     start(id, expectedRunId) {
       const scene = lookup(id);
-      if (closed) throw new DataError('The scene controller is closed.', 409, 'ScenesClosed');
-      if (expectedRunId != null && (typeof expectedRunId !== 'string' || !expectedRunId.trim()))
-        throw new DataError('expectedRunId must be a run ID or null.');
+      if (closed || isClosing?.()) throw new DataError('The scene controller is closed.', 409, 'ScenesClosed');
+      assertExpectedRunId(expectedRunId);
       // Compare and reserve synchronously. A quick run in another tab can finish between a refresh and Start.
       if (expectedRunId !== undefined && expectedRunId !== (latest.get(id)?.runId ?? null))
         throw new DataError('The scene has run since your last refresh.', 409, 'SceneRunChanged');
@@ -77,7 +78,7 @@ export function createScenes({ scenes, actor }) {
         total: 0,
         message: '',
       };
-      const done = Promise.resolve().then(async () => {
+      const execute = async () => {
         try {
           // A synchronous return ends the actor lifetime before the handler's queued callbacks can run.
           const work = signal.aborted ? null : scene.run(context(actor, signal, run));
@@ -93,7 +94,8 @@ export function createScenes({ scenes, actor }) {
           active.delete(id);
           controller.abort();
         }
-      });
+      };
+      const done = runInScope(() => Promise.resolve().then(execute));
       active.set(id, { run, controller, done });
       latest.set(id, run);
       return { scene: snapshot(scene) };

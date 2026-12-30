@@ -11,7 +11,7 @@ import { idKey as idText, readMessageRecords, writeMessageRecord } from './datav
 // users when it is added. Email attachments are activitymimeattachment rows of the email.
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { belongsToActivity, callerParties } from './dataverse-activity-parties.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { modelOf } from './dataverse-misc-messages.mjs';

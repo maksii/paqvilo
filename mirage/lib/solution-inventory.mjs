@@ -1234,6 +1234,16 @@ export function inventoryVariants(records) {
 /** The records of inventoryVariants alone. */
 export const currentInventory = (records) => inventoryVariants(records).map((entry) => entry.record);
 
+/** `{ component: { level: count } }` for Solution inventory records. */
+export function inventoryCounts(records = []) {
+  const counts = {};
+  for (const record of records) {
+    const row = (counts[record.component] ??= {});
+    row[record.level] = (row[record.level] ?? 0) + 1;
+  }
+  return counts;
+}
+
 /** Canvas payloads and metadata may be supplied by separate selected layers. */
 export function mergeCanvasLayers(records) {
   const canvas = new Map(),

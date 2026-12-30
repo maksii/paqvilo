@@ -1,7 +1,7 @@
 // @test-kind unproven: the order in which a page picks a content snippet between languages is a local model without a recording; these tests hold the page, the source index and the reports to one choice
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { effectiveSnippetRecords } from '../lib/importer.mjs';
+import { effectiveSnippetRecords } from '../lib/page-snippets.mjs';
 import { localizedSnippet, snippetNames } from '../lib/portal-languages.mjs';
 import { client, LOCAL_PROVIDER, simulator } from './support/external-sign-in.mjs';
 import { createSourceInspector } from '../../lense/source-inspection.mjs';

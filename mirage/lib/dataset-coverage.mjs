@@ -1,7 +1,7 @@
 // Aggregate project-owned fixture coverage. Values and record identities never
 // enter this report; metadata option codes and column names describe its scope.
 import { assertKnownOptions } from './known-options.mjs';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { inspectionBudget, chargeSchemaMetadata } from './inspection-budget.mjs';
 import { requiredArgument } from './required-argument.mjs';

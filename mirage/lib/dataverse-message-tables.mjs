@@ -6,7 +6,8 @@
 // one bound to a table; binding information on the api/data side only. No live API had a Float or Money value.
 import fs from 'node:fs';
 import { customMessageRows, messageParametersOf, messagePropertiesOf } from './custom-process-actions.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
+import { bindOrganizationMapEntry } from './store-hooks.mjs';
 
 const NAMESPACE = '5f0a5bd9-0c5e-4d55-9b0e-6d6f2a6b7c11';
 const FILE = new URL('./dataverse-sdk-message-definitions.json', import.meta.url);
@@ -224,9 +225,8 @@ function install(api) {
   let platform;
   let rows;
   let rowsKey;
-  store.computedTables ??= new Map();
   for (const table of Object.keys(TABLES))
-    store.computedTables.set(table, () => {
+    bindOrganizationMapEntry(api, 'computedTables', table, () => {
       const key = `${store.dataRevision()}|${Object.keys(store.state.mappings).length}`;
       if (key !== rowsKey) {
         const messages = new Map(store.tableRows('sdkmessage').map((row) => [row.name, row.sdkmessageid]));

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
-import { preflight } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
 import { summarizedReport } from '../lib/source-report.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';

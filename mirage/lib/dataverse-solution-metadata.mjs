@@ -5,7 +5,8 @@ import { editedChoices, withEditedOptions } from './column-options.mjs';
 import { isProjectedColumn } from './model-driven-storage.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { classifySolutionPath, parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
+import { classifySolutionPath } from './solution-documents.mjs';
+import { parseSchemaDocument, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { parseSolutionXml, descendants, pickLabel, translatedLabel } from './solution-xml.mjs';
 
 const id = (value) =>

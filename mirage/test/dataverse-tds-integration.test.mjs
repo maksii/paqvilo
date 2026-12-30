@@ -9,6 +9,8 @@ import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { QUEUE_MESSAGE_TABLE } from '../lib/service-state.mjs';
+import { OUTBOX_TABLE } from '../lib/organization-tables.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { hashSecret } from '../lib/dataverse-auth.mjs';
@@ -16,8 +18,6 @@ import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { queryLimitMs } from '../lib/dataverse-tds.mjs';
 import { parsePrefer } from '../lib/dataverse-odata.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { QUEUE_MESSAGE_TABLE } from '../lib/message-bus.mjs';
-import { OUTBOX_TABLE } from '../lib/outbox.mjs';
 import { tdsLogin, tdsQuery, utf16 } from './support/tds-client.mjs';
 
 const ANNOTATIONS = 'odata.include-annotations="*"';

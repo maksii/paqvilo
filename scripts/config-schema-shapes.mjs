@@ -14,7 +14,7 @@ import {
   SIMULATION_LEVELS,
 } from '../mirage/lib/simulation-settings.mjs';
 import { PLATFORM_SETTINGS } from '../mirage/lib/platform-setting-definitions.mjs';
-import { OBSERVED_CHOICES } from '../mirage/lib/project-config.mjs';
+import { OBSERVED_CHOICES } from '../mirage/lib/observed-choices.mjs';
 import { RUNTIME_KINDS } from '../mirage/lib/runtime-config.mjs';
 import { STORAGE_ROUTES } from '../mirage/lib/storage-settings.mjs';
 

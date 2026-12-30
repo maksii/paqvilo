@@ -2,7 +2,7 @@
 // the message; the seven body operations other clients send are accepted too. Each message becomes Web API calls on
 // api.records.handle and its result is encoded back. A DataError is a fault whose ErrorCode is the signed inner code.
 // Bearer checks and the HTTP socket belong to the router, which passes the resolved user, caller and identity.
-import { organizationServiceOrigin } from './dataverse-organization.mjs';
+import { organizationServiceOrigin } from './dataverse-url.mjs';
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';

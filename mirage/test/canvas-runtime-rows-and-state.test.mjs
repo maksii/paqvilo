@@ -516,3 +516,29 @@ test('a long session keeps the latest notifications and still reports each new e
   for (let index = 0; index < 205; index++) await app.select('Bad');
   assert.equal(app.errors.length >= 205, true, `each failing action reports its error, got ${app.errors.length}`);
 });
+
+// @test-kind contract: gallery edit tokens resolve a moved record and reject stale or foreign records before mutation
+test('text and input with a gallery item token follow only that record', async (t) => {
+  const app = await start(t, {
+    app: { OnStart: ITEMS },
+    children: [rowGallery(), gallery('Other', { Items: '=items' }), button('Rebuild', ITEMS)],
+  });
+  const { itemToken } = app.find('Rows').items[1];
+  assert.equal(typeof itemToken, 'string');
+  const edit = { action: 'text', control: 'Note', item: 1, itemToken, value: 'typed' };
+  await assert.rejects(app.instance.act({ ...edit, itemToken: app.find('Other').items[1].itemToken }), {
+    code: 'CanvasItemNotFound',
+  });
+  await assert.rejects(app.instance.act({ ...edit, itemToken: null }), { code: 'CanvasActionInvalid' });
+  assert.equal(await app.evaluate(notes), 'a,b,c');
+  await app.select('Drop', 0);
+  assert.equal(app.find('Rows').items[0].itemToken, itemToken);
+  await app.instance.act(edit);
+  assert.equal(await app.evaluate(notes), 'typed,c');
+  await app.select('Drop', 1);
+  await app.instance.act({ ...edit, action: 'input', value: 'committed' });
+  assert.equal(await app.evaluate(notes), 'committed');
+  await app.select('Rebuild');
+  await assert.rejects(app.instance.act(edit), { code: 'CanvasItemNotFound' });
+  assert.equal(await app.evaluate(notes), 'a,b,c');
+});

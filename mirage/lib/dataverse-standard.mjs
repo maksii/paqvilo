@@ -4,7 +4,7 @@
 // stand-in mappings for the standard tables. Partial elastic mappings inherit the table type. dataverse-standard-sitemap.json
 // holds the site map table in the same layout, read from its own Learn page.
 import fs from 'node:fs';
-import { tableFields, tableColumnDefaults } from './solution-schema.mjs';
+import { tableFields, tableColumnDefaults } from './solution-fields.mjs';
 import { HIERARCHICAL_STANDARD, standardReference } from './solution-standard.mjs';
 import { builtInKey, SYSTEM_ATTRIBUTES } from './dataverse-elastic.mjs';
 import { untrackedMember } from './state-tracking.mjs';

@@ -1,7 +1,7 @@
 // What SET changes for the rest of a batch in the TDS evaluator. A connection keeps none of it: the next batch starts with
 // the defaults again (recorded). DATEFIRST, DATEFORMAT, LANGUAGE, ROWCOUNT, FMTONLY, NOEXEC and PARSEONLY have an effect;
 // the other accepted options change nothing here.
-import { fail } from './dataverse-tds-sql-sources.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
 
 // Languages SET LANGUAGE takes, by the name @@LANGUAGE answers: each is recorded with its first day of the week, its date
 // order and the names of March and Monday. Spanish writes these names with a capital. ponytail: not SQL Server's whole list.

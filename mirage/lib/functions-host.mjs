@@ -707,15 +707,22 @@ export async function startFunctionsHost({
       server.listen(port, '127.0.0.1', resolve);
     });
     starting.signal.throwIfAborted();
+    await Promise.race([startEnded, dispatcher.start?.()]);
+    starting.signal.throwIfAborted();
     ready = true;
     signal?.removeEventListener('abort', stopStart);
-    await dispatcher.start?.();
     for (const fn of functions) if (timers[fn.name]) intervals.push(repeat(fn, timers[fn.name]));
     return { origin: `http://127.0.0.1:${server.address().port}`, functions: functions.map(listed), drain, close };
   } catch (error) {
     signal?.removeEventListener('abort', stopStart);
     const cause = starting.signal.aborted ? starting.signal.reason : error;
-    await close();
+    await close().catch((cleanupError) => {
+      try {
+        log('warn', `Functions host cleanup failed: ${cleanupError.message}`);
+      } catch {
+        // A failed diagnostic must not replace the startup error either.
+      }
+    });
     throw maskedError(cause);
   }
 }

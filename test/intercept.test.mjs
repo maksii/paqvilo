@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { interceptOrigin, interceptOrigins, MAX_ANSWER_BYTES } from '../lense/intercept.mjs';
+import { createInspectionProvenanceTransport } from '../lense/inspection-provenance-transport.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
 import { liveTimers } from './helpers/live-timers.mjs';
 
@@ -770,6 +771,290 @@ function ownedClock() {
   };
   return { guards, clock };
 }
+
+test('a closed, crashed or timed out initial tab stops waiting for CDP and never starts late setup', async () => {
+  for (const event of ['close', 'crash', 'timeout']) {
+    const { guards, clock } = ownedClock();
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    const session = Promise.withResolvers();
+    let detached = 0;
+    b.context.newCDPSession = () => session.promise;
+    tab.cdp.detach = async () => void detached++;
+    const opening = interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), { clock });
+    assert.deepEqual(
+      [...guards].map(({ ms }) => ms),
+      [30_000],
+    );
+    if (event === 'timeout') {
+      [...guards][0].fire();
+      await assert.rejects(opening, /CDP attachment did not answer within 30000 ms/);
+    } else {
+      tab.page.emit(event);
+      const stop = await opening;
+      await stop();
+    }
+    assert.equal(tab.page.listenerCount('close') + tab.page.listenerCount('crash'), 0);
+    assert.equal(b.context.listenerCount('page'), 0);
+    assert.equal(guards.size, 0);
+    session.resolve(tab.cdp);
+    await setImmediate();
+    assert.equal(detached, event === 'crash' ? 0 : 1);
+    assert.deepEqual(b.sent, []);
+  }
+});
+
+test('interrupted Fetch and frame registration release local provenance and listeners before the late reply', async () => {
+  for (const [phase, event] of [
+    ['Fetch.enable', 'crash'],
+    ['Target.setAutoAttach', 'close'],
+    ['Target.setAutoAttach', 'crash'],
+    ['Target.setAutoAttach', 'timeout'],
+  ]) {
+    const { guards, clock } = ownedClock();
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    const command = Promise.withResolvers(),
+      entered = Promise.withResolvers();
+    const answer = tab.cdp.send;
+    tab.cdp.send = (method, params) => {
+      if (method !== phase || params?.autoAttach === false) return answer(method, params);
+      entered.resolve();
+      return command.promise;
+    };
+    const provenance = createInspectionProvenanceTransport(b.context, [{ origin: ORIGIN }]);
+    const opening = interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+      clock,
+      onAttach: provenance.onAttach,
+    });
+    await entered.promise;
+    const before = b.sent.length;
+    if (event === 'timeout') {
+      [...guards][0].fire();
+      await assert.rejects(opening, /Target.setAutoAttach did not answer/);
+    } else {
+      tab.page.emit(event);
+      const stop = await opening;
+      await stop();
+    }
+    assert.deepEqual(tab.cdp.eventNames(), [], phase);
+    assert.equal(tab.page.listenerCount('crash'), 0);
+    assert.equal(guards.size, 0);
+    const sent = b.sent.length;
+    if (event === 'crash') assert.equal(sent, before);
+    command.resolve({});
+    await setImmediate();
+    assert.equal(b.sent.length, sent);
+  }
+});
+
+function answerFrameCommands(tab, refused = {}) {
+  const resumed = [];
+  const answer = tab.cdp.send;
+  tab.cdp.send = async (method, params) => {
+    const result = await answer(method, params);
+    if (method === 'Target.sendMessageToTarget') {
+      const { sessionId, message } = params;
+      const child = JSON.parse(message);
+      if (child.method === 'Runtime.runIfWaitingForDebugger') resumed.push(sessionId);
+      const reply = child.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: sessionId } } } : {};
+      const payload =
+        refused[sessionId] === child.method ? { error: { message: 'Refused ' + child.method } } : { result: reply };
+      tab.cdp.emit('Target.receivedMessageFromTarget', {
+        sessionId,
+        message: JSON.stringify({ id: child.id, ...payload }),
+      });
+    }
+    return result;
+  };
+  return resumed;
+}
+
+test('a failed frame resumes and rolls back while a sibling without nested frame support keeps serving', async (t) => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const { clock, guards } = ownedClock();
+  const retired = [],
+    errors = [];
+  const resumed = answerFrameCommands(tab, { broken: 'Fetch.enable', sibling: 'Target.setAutoAttach' });
+  const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+    clock,
+    onError: (error) => errors.push(error.message),
+    onAttach({ frame }) {
+      return () => retired.push(frame?.targetId ?? 'tab');
+    },
+  });
+  t.after(stop);
+  for (const sessionId of ['broken', 'sibling']) {
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', targetId: sessionId },
+      waitingForDebugger: true,
+    });
+    await setImmediate();
+  }
+  assert.deepEqual(errors, ['Refused Fetch.enable', 'Refused Target.setAutoAttach']);
+  assert.deepEqual(resumed, ['broken', 'sibling']);
+  assert.deepEqual(retired, ['broken']);
+  const commands = b.sent
+    .filter((item) => item.sessionId === 'broken' && item.message)
+    .map((item) => JSON.parse(item.message));
+  const resume = commands.findIndex(({ method }) => method === 'Runtime.runIfWaitingForDebugger');
+  assert.ok(commands.findIndex(({ method }) => method === 'Fetch.disable') > resume);
+  assert.ok(commands.some(({ params }) => params?.cacheDisabled === false));
+  assert.ok(commands.some(({ params }) => params?.bypass === false));
+  assert.ok(b.sent.some((item) => item.sessionId === 'broken' && item.method === 'Target.detachFromTarget'));
+  tab.cdp.emit('Target.receivedMessageFromTarget', {
+    sessionId: 'sibling',
+    message: JSON.stringify({ method: 'Fetch.requestPaused', params: { requestId: 'active', request: { url: URL } } }),
+  });
+  await setImmediate();
+  assert.equal(JSON.parse(b.sent.at(-1).message).method, 'Fetch.continueRequest');
+  await stop();
+  assert.deepEqual(retired.sort(), ['broken', 'sibling', 'tab']);
+  assert.equal(guards.size, 0);
+});
+
+test('a late frame attachment is disposed silently after the tab closes or interception stops', async () => {
+  for (const event of ['close', 'stop']) {
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    answerFrameCommands(tab);
+    const errors = [];
+    const entered = Promise.withResolvers(),
+      attachment = Promise.withResolvers();
+    let disposed = 0;
+    const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+      onError: (error) => errors.push(error.message),
+      onAttach({ frame }) {
+        if (!frame) return;
+        entered.resolve();
+        return attachment.promise;
+      },
+    });
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId: 'pending',
+      targetInfo: { type: 'iframe', targetId: 'pending' },
+      waitingForDebugger: true,
+    });
+    await entered.promise;
+    if (event === 'close') tab.page.emit(event);
+    await stop();
+    const before = b.sent.length;
+    attachment.resolve({ dispose: () => disposed++ });
+    await setImmediate();
+    assert.equal(disposed, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(b.sent.length, before);
+  }
+});
+
+test('a detached frame retires its own provenance while a sibling and the tab keep serving requests', async () => {
+  const { guards, clock } = ownedClock();
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const provenance = createInspectionProvenanceTransport(b.context, [{ origin: ORIGIN }]);
+  const retired = [],
+    errors = [];
+  const resumed = answerFrameCommands(tab);
+  const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+    clock,
+    onError: (error) => errors.push(error),
+    async onAttach(options) {
+      const attachment = await provenance.onAttach(options);
+      return {
+        async dispose() {
+          await attachment.dispose();
+          retired.push(options.frame?.targetId ?? 'tab');
+        },
+      };
+    },
+  });
+  for (const sessionId of ['first', 'second']) {
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', targetId: sessionId },
+      waitingForDebugger: true,
+    });
+    await setImmediate();
+  }
+  assert.deepEqual(resumed, ['first', 'second']);
+  const before = b.sent.length;
+  tab.cdp.emit('Target.detachedFromTarget', { sessionId: 'first' });
+  await setImmediate();
+  assert.deepEqual(retired, ['first']);
+  assert.equal(b.sent.length, before);
+  pause(tab);
+  tab.cdp.emit('Target.receivedMessageFromTarget', {
+    sessionId: 'second',
+    message: JSON.stringify({ method: 'Fetch.requestPaused', params: { requestId: 'child', request: { url: URL } } }),
+  });
+  await setImmediate();
+  assert.deepEqual(
+    b.sent.slice(before).map(({ method, message }) => (message ? JSON.parse(message).params.requestId : method)),
+    ['Fetch.continueRequest', 'child'],
+  );
+  const throughCrash = b.sent.length;
+  tab.page.emit('crash');
+  await stop();
+  assert.deepEqual(retired.sort(), ['first', 'second', 'tab']);
+  assert.equal(b.sent.length, throughCrash);
+  assert.deepEqual(tab.cdp.eventNames(), []);
+  assert.deepEqual(errors, []);
+  assert.equal(guards.size, 0);
+});
+
+test('a handler released after a crash cannot fetch or answer the dead request', async () => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers(),
+    result = Promise.withResolvers();
+  const stop = await interceptOrigin(b.context, ORIGIN, async (route) => {
+    entered.resolve();
+    await resume.promise;
+    result.resolve(route.fetch());
+  });
+  pause(tab);
+  await entered.promise;
+  const before = b.sent.length;
+  tab.page.emit('crash');
+  resume.resolve();
+  await assert.rejects(result.promise, /Request already answered/);
+  await stop();
+  assert.deepEqual(b.fetched, []);
+  assert.equal(b.sent.length, before);
+});
+
+test('a crash and a finishing handler release their response only once', async () => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const fetched = Promise.withResolvers(),
+    resume = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let disposals = 0;
+  b.context.request.fetch = async () => ({
+    dispose() {
+      disposals++;
+      return release.promise;
+    },
+  });
+  const stop = await interceptOrigin(b.context, ORIGIN, async (route) => {
+    await route.fetch();
+    fetched.resolve();
+    await resume.promise;
+  });
+  pause(tab);
+  await fetched.promise;
+  tab.page.emit('crash');
+  await setImmediate();
+  assert.equal(disposals, 1);
+  resume.resolve();
+  await setImmediate();
+  release.resolve();
+  await stop();
+  assert.equal(disposals, 1);
+});
 
 test('the setup hang guard runs on the clock its caller passes', async () => {
   const { guards, clock } = ownedClock();

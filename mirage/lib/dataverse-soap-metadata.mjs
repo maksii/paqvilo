@@ -14,7 +14,7 @@ import { handleMetadataWrite } from './dataverse-metadata-tables.mjs';
 import { metadataWriteRoutes } from './dataverse-metadata-relationships.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 
-export const METADATA_NS = 'http://schemas.microsoft.com/xrm/2011/Metadata';
+const METADATA_NS = 'http://schemas.microsoft.com/xrm/2011/Metadata';
 
 const esc = (value) => xmlEscapeAttribute(String(value));
 // Prefix per contract namespace. a is declared on the envelope (xrm/2011/Contracts), so only the others are declared per value.

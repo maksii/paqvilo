@@ -1,3 +1,4 @@
+// @test-kind contract: runtime-owned tables persist without exposing private providers through Dataverse.
 // The organization composes its internal tables (message bus queue rows, outbox entries, flow runs) at startup,
 // independent of the simulation level: at level `simulation` the first send and the first outbox capture write rows
 // without a schema change.
@@ -7,9 +8,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
-import { INTERNAL_TABLES } from '../lib/dataverse-organization.mjs';
-import { QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from '../lib/message-bus.mjs';
-import { OUTBOX_TABLE } from '../lib/outbox.mjs';
+import { INTERNAL_TABLES, OUTBOX_TABLE } from '../lib/organization-tables.mjs';
+import { QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from '../lib/service-state.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ENTITY =

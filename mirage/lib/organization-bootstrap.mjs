@@ -1,4 +1,4 @@
-import { emptyState } from './data.mjs';
+import { emptyState } from './state-import.mjs';
 import { applySolutionData } from './solution-data.mjs';
 import { bootstrapPresetLibrary } from './presets.mjs';
 

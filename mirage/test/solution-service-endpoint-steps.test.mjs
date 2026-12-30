@@ -1,3 +1,4 @@
+// @test-kind unproven: invented Solution steps and local service endpoints model handler resolution and delivery.
 // A Solution's SdkMessageProcessingStep whose <EventHandler> is a service endpoint (eventhandler targets plugintype and
 // serviceendpoint) is delivered like a registered one: a contract 2 queue through the core Service Bus emulator
 // bus to the fake broker, a contract 8 web hook to a loopback receiver.
@@ -22,7 +23,9 @@ import {
   messagingSettings,
 } from '../lib/message-bus.mjs';
 import { createAsyncPluginRunner } from '../lib/plugin-async.mjs';
-import { importSolutionPlugins, parsePluginDocument, pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
+import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { startFakeBroker } from '../testing/amqp-fake-broker.mjs';
 
 const KEY = 'invented-key-5e1d',

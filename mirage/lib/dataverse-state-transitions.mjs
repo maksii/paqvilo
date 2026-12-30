@@ -20,7 +20,7 @@
 // which tells the evaluator that a table named by `transitions` enforces them too. The answer holds no verdict (IsValid null).
 // The XML is matched with sourcestatusid before tostatusid, the order of the documented example; another order is not read.
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { isValidStateTransition } from './dataverse-record-messages.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';

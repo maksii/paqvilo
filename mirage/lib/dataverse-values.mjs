@@ -406,6 +406,22 @@ export function isoUtc(ms, { dateOnly = false, timeZoneOffsetMinutes = 0 } = {})
   return dateOnly ? iso.slice(0, 10) : iso.replace(/\.\d{3}Z$/, 'Z');
 }
 
+// A raw value is the text .NET writes for it: a moment in the invariant culture, a boolean capitalized, a decimal at its scale.
+export function rawText(value, type) {
+  if (type === 'Boolean' || typeof value === 'boolean') return value ? 'True' : 'False';
+  if (type === 'DateTimeOffset') return invariantMoment(value);
+  if (isExactNumeric(value)) return type === 'Double' ? String(Number(value.value)) : (value.lexeme ?? value.value);
+  return String(value);
+}
+/** The invariant text of a UTC moment: `12/17/2026 6:17:41 AM +00:00`. */
+function invariantMoment(text) {
+  const at = new Date(text);
+  const two = (number) => String(number).padStart(2, '0');
+  const hours = at.getUTCHours();
+  const clock = `${hours % 12 || 12}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${hours < 12 ? 'AM' : 'PM'}`;
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${clock} +00:00`;
+}
+
 /** SQL Server orders uniqueidentifier values by byte groups 10-15, 8-9, 6-7, 4-5, 0-3. */
 export function sqlGuidSortKey(value) {
   const id = guidKey(value);

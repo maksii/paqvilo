@@ -18,7 +18,7 @@ import {
   isLoopbackUrl,
   loopbackFetch,
   serviceEndpointDelivery,
-  webhookDelivery,
+  serviceEndpointDelivery as webhookDelivery,
 } from '../lib/dataverse-webhooks.mjs';
 import { createLocalMessageBus } from '../lib/message-bus.mjs';
 import { createCounters } from '../lib/runtime-counters.mjs';

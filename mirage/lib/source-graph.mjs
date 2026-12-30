@@ -1,11 +1,9 @@
-import { assertKnownOptions } from './known-options.mjs';
 import { canvasRenderingGaps } from './canvas-rendering.mjs';
 // Read-only index over the sources the existing loaders already produced (Solution scan, schema, metadata, workflows,
 // optional portal). Nothing is re-read or rewritten; consumers ask the graph which source of a component is in effect
 // and what a run still requires.
 import { createHash } from 'node:crypto';
 import { COMPONENT_BY_TYPE, currentInventory, inventoryVariants } from './solution-inventory.mjs';
-import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { loaderFindings } from './solution-schema.mjs';
 import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { portalPcfRefusals } from './code-components.mjs';
@@ -802,25 +800,4 @@ function hostSurfaceNodes(
   const profiles = inventory.filter((record) => record.component === 'mobileofflineprofile');
   addOfflineProfileNodes(add, profiles, relationships);
   addMissingOfflineProfileNodes(add, metadata?.modelDrivenApps ?? [], profiles);
-}
-
-/** Load the Solution (and optional portal) sources once and return their graph. Public: `paqvilo/mirage`. */
-export async function loadSourceGraph({
-  solutionRoots = [],
-  solutionOrder = 'derived',
-  sourceDir = null,
-  lcid = 1033,
-  bindings,
-  ...unknown
-} = {}) {
-  assertKnownOptions('loadSourceGraph(options)', unknown, [
-    'solutionRoots',
-    'solutionOrder',
-    'sourceDir',
-    'lcid',
-    'bindings',
-  ]);
-  const sources = await loadOrganizationSources({ solutionRoots, solutionOrder, lcid });
-  const portal = sourceDir ? await (await import('./importer.mjs')).importPortal(sourceDir, { lcid }) : null;
-  return buildSourceGraph({ ...sources, portal, bindings });
 }

@@ -2,7 +2,8 @@
 // and tables, the number of a function's arguments, and derived tables whose columns have no name or one name twice. An
 // empty table or a branch of IF that does not run therefore hides none of them.
 import { scalarFunction } from './dataverse-tds-sql-functions.mjs';
-import { fail, placedText, queryNames, sourceNames, TABLE_FUNCTIONS, tableOf } from './dataverse-tds-sql-sources.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
+import { placedText, queryNames, sourceNames, TABLE_FUNCTIONS, tableOf } from './dataverse-tds-sql-sources.mjs';
 import { WINDOW_FUNCTIONS } from './dataverse-tds-sql-window.mjs';
 
 const lower = (value) => String(value).toLowerCase();

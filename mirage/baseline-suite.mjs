@@ -298,24 +298,19 @@ async function liveSide({
       'matrix.live.command is required for the live side (a browser bridge that exposes a Playwright page, such as @playwright/mcp --extension).',
     );
   refuseWriteStepsWithoutPermission(bridge, allowWrites);
+  const source = pageRunnerSource();
+  const runTool = bridge.tool ?? 'browser_run_code_unsafe';
   const stderr = [];
   const client = startBridge({
     command: bridge.command === 'node' ? process.execPath : bridge.command,
     args: bridge.args ?? [],
     cwd: bridge.cwd ? path.resolve(cwd, bridge.cwd) : cwd,
-    onStderr: (text) => stderr.push(text.slice(0, 300)),
+    onStderr(text) {
+      stderr.push(text.slice(0, 300));
+      if (stderr.length > 20) stderr.shift();
+    },
   });
   let saver;
-  const abortSetup = async (error) => {
-    await Promise.allSettled([saver?.close(), client.close()]);
-    throw error;
-  };
-  await client.initialize().catch(abortSetup);
-  const tools = new Set((await client.listTools().catch(abortSetup)).map((tool) => tool.name));
-  const runTool = bridge.tool ?? 'browser_run_code_unsafe';
-  if (!tools.has(runTool)) await abortSetup(new Error(`The browser bridge offers no ${runTool} tool.`));
-  saver = await startEvidenceSaver().catch(abortSetup);
-  const source = pageRunnerSource();
   const runInBridge = async (scenario, { ids = {}, allowWrites: writes = allowWrites } = {}) => {
     const options = runnerOptions({ scenario, origin: matrix.origin, ids, matrix, allowWrites: writes });
     // A scenario expecting the sign-in page (`expect.signIn`, anonymous access to a restrict-read page) checks its markers itself.
@@ -482,7 +477,17 @@ async function liveSide({
     }
   };
 
-  await ensureSignedIn().catch(abortSetup);
+  try {
+    await client.initialize();
+    const tools = await client.listTools();
+    if (!Array.isArray(tools) || !tools.some((tool) => tool?.name === runTool))
+      throw new Error(`The browser bridge offers no ${runTool} tool.`);
+    saver = await startEvidenceSaver();
+    await ensureSignedIn();
+  } catch (error) {
+    await Promise.allSettled([saver?.close(), client.close()]);
+    throw error;
+  }
   return {
     name: 'live',
     async persona(name, { ids = {} } = {}) {
@@ -526,7 +531,7 @@ async function liveSide({
     },
     diagnostics: () => [
       ...(bridge.cdpUrl ? [] : [NO_CDP_NET_DIAGNOSTIC]),
-      ...stderr.slice(-20),
+      ...stderr,
       ...saver.late.map((post) => `late evidence post of an abandoned run ${post.run} at ${post.at} refused`),
     ],
     async close() {

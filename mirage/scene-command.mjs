@@ -1,6 +1,6 @@
 import { reportResult, unknownNameError } from '../lense/cli-contract.mjs';
 import { printable } from '../lense/printable.mjs';
-import { connect, runtimeCommand } from './operations-command.mjs';
+import { connect, runtimeCommand } from './runtime-command.mjs';
 import { checkSceneSyntax } from './scene-options.mjs';
 import { assertToolPaths } from './tool-options.mjs';
 

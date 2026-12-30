@@ -6,13 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
-import {
-  scanSolutionSources,
-  buildSolutionSchema,
-  classifySolutionPath,
-  readSolutionZip,
-  parseSchemaDocument,
-} from '../lib/solution-schema.mjs';
+import { classifySolutionPath, readSolutionZip } from '../lib/solution-documents.mjs';
+import { scanSolutionSources, buildSolutionSchema, parseSchemaDocument } from '../lib/solution-schema.mjs';
 import { importSolutionData, applySolutionData } from '../lib/solution-data.mjs';
 import { SolutionFileCache } from '../lib/solution-cache.mjs';
 import {

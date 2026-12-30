@@ -1,10 +1,12 @@
+// @test-kind contract+security: Solution imports preserve mappings, scoped relationships and archive path safety
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
-import { importSolutionData, applySolutionData, readSolutionZip } from '../lib/solution-data.mjs';
+import { readSolutionZip } from '../lib/solution-documents.mjs';
+import { importSolutionData, applySolutionData } from '../lib/solution-data.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 

@@ -3,9 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { PortalModel, mimeFor, inlineKindOf, isSourceFile, isPortalMetadata, urlKey } from './portal-model.mjs';
+import {
+  PortalModel,
+  mimeFor,
+  inlineKindOf,
+  isSourceFile,
+  isPortalMetadata,
+  pageKey,
+  urlKey,
+} from './portal-model.mjs';
 import { Resolver, globToRegExp } from './resolver.mjs';
-import { HtmlRewriter, pageKey, INLINE_PREFIX, LOCAL_PREFIX, API_PREFIX } from './html-rewriter.mjs';
+import { HtmlRewriter, INLINE_PREFIX, LOCAL_PREFIX, API_PREFIX } from './html-rewriter.mjs';
 import { GitBaseline, gitHead, gitHeadState } from './git.mjs';
 import { FileBodyCache } from './file-cache.mjs';
 import { MAX_ANSWER_BYTES, megabytes } from './intercept.mjs';

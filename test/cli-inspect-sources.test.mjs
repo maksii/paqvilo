@@ -111,6 +111,76 @@ test('inspect refuses a startup profile whose defaultPersona no start declares, 
   );
 });
 
+test('inspect resolves a lazy preset persona with the matched pack operator', BUDGET, async (t) => {
+  const profiles = { team: { preset: 'contoso-team', defaultPersona: 'alice' } };
+  const { write, run } = smallPortal(t, { catalogue: profileSite(profiles) });
+  const extensions = new URL('../mirage/lib/extensions.mjs', import.meta.url).href;
+  write(
+    'people.mjs',
+    `import { expressionOperator, registerExpressionOperators } from ${JSON.stringify(extensions)};
+const persona = ${persona};
+registerExpressionOperators('legacy', { personaKey: () => 'other' });
+export default {
+  id: 'contoso-people',
+  name: 'Contoso people',
+  description: 'Invented people',
+  matches: () => true,
+  expressionOperators: { personaKey: () => 'alice' },
+  presets: () => ({
+    'contoso-team': {
+      name: 'Team',
+      createOwned: () => ({ personaCatalog: persona(expressionOperator('personaKey')()) }),
+    },
+  }),
+};`,
+  );
+  const [status, report] = await inspect(run, '--site', 'contoso');
+  assert.deepEqual([status, report.ok], [0, true], report.error?.message);
+  assert.deepEqual(startupWarnings(report), []);
+});
+
+test('inspect checks all profiles of one site against one saved revision', BUDGET, async (t) => {
+  const { runMirageCommand } = await import('../mirage/cli-command.mjs');
+  const { StateStorage } = await import('../mirage/lib/state-storage.mjs');
+  const { directory, write } = smallPortal(t, {
+    catalogue: contosoCatalogue({ profiles: { first: { defaultPersona: 'one' }, second: { defaultPersona: 'two' } } }),
+  });
+  const save = (key) => write('.paqvilo/simulator/contoso/state.json', { personaCatalog: persona(key) });
+  const file = save('one');
+  const load = StateStorage.prototype.load;
+  let reads = 0;
+  t.mock.method(StateStorage.prototype, 'load', async function (...args) {
+    const state = await load.apply(this, args);
+    if (this.file === file) {
+      reads++;
+      if (reads === 1) save('two');
+    }
+    return state;
+  });
+  const check = async () => {
+    let stdout = '';
+    const status = await runMirageCommand(['inspect', '--site', 'contoso', '--json'], {
+      cwd: directory,
+      stdout: { write: (text) => (stdout += text) },
+    });
+    return [status, JSON.parse(stdout).error?.message];
+  };
+  assert.deepEqual(await check(), [
+    1,
+    'Startup profile second: defaultPersona: Unknown persona "two". Available personas: one.',
+  ]);
+  assert.equal(reads, 1);
+  assert.deepEqual(await check(), [
+    1,
+    'Startup profile first: defaultPersona: Unknown persona "one". Available personas: two.',
+  ]);
+  assert.equal(reads, 2);
+  write('people.mjs', PACK);
+  write('paqvilo.config.yml', profileSite({ team: { defaultPersona: 'alice' } }));
+  assert.deepEqual(await check(), [0, undefined]);
+  assert.equal(reads, 2, 'a persona declared by a pack needs no saved state');
+});
+
 test('inspect knows the personas of packs, presets, datasets and the saved state', BUDGET, async (t) => {
   const { write, run } = smallPortal(t);
   write('people.mjs', PACK);

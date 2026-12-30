@@ -1,3 +1,4 @@
+// @test-kind contract: offline preflight matches runtime reports and releases its temporary host on failure.
 // composeHostDescription (organization-host.mjs): the listener-free composition the offline preflight shares with the running
 // hosts. For one configuration it lists the same capability records and provider rows as GET /_sim/api/preflight.
 import test from 'node:test';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { loadOrganizationSources } from '../lib/solution-runtime-source.mjs';
 import { composeHostDescription, activeDeploymentProfile } from '../lib/organization-host.mjs';
+import { materializeRecordSource } from '../lib/record-sources.mjs';
 import '../lib/provider-modules.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -153,6 +155,80 @@ test('a pack factory that throws rejects the description with PROVIDER_FACTORY_F
   );
 });
 
+for (const phase of ['success', 'factory failure', 'descriptor failure']) {
+  test(`offline description releases its paged store after provider cleanup on ${phase}`, async (t) => {
+    const fault = new Error('invented ' + phase);
+    let store, directory;
+    const closed = [];
+    const pack = {
+      id: 'fx-pages',
+      messageProviders: {
+        bus({ store: target, own }) {
+          store = target;
+          ownedFixture(t).add(() => store.recordSession && store.closeRecordStorage());
+          const rows = store.recordContext().records.table([{ messageid: 'one' }], { primaryKey: 'messageid' });
+          materializeRecordSource(rows);
+          directory = store.temporaryRecordDirectory;
+          own({ close: () => closed.push(store.recordSession ? 'provider' : 'store first') });
+          if (phase === 'factory failure') throw fault;
+          return {
+            send() {},
+            get descriptor() {
+              if (phase === 'descriptor failure') throw fault;
+              return { name: 'fx-pages' };
+            },
+          };
+        },
+      },
+    };
+    const opening = composeHostDescription({
+      sources: await loadOrganizationSources({ solutionRoots: [] }),
+      runtime: { kind: 'dataverse-api' },
+      packs: [pack],
+      config: { providers: { messaging: { external: { kind: 'pack:fx-pages/bus' } } } },
+    });
+    if (phase === 'success') {
+      const description = await opening;
+      await Promise.all([description.close(), description.close()]);
+    } else if (phase === 'factory failure') {
+      await assert.rejects(opening, (error) => error.code === 'PROVIDER_FACTORY_FAILED' && error.cause === fault);
+    } else await assert.rejects(opening, (error) => error === fault);
+    assert.deepEqual(closed, ['provider']);
+    assert.ok(store.recordSession === null, 'the temporary store released its record session');
+    await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
+  });
+}
+
+test('a provider descriptor failure closes the temporary host and its owned resources', async () => {
+  const closed = [];
+  const fault = new Error('Invented descriptor failure');
+  const pack = {
+    id: 'fx-report',
+    messageProviders: {
+      bus({ own }) {
+        own({ close: () => closed.push('resource') });
+        return {
+          send() {},
+          get descriptor() {
+            throw fault;
+          },
+          close: () => closed.push('bus'),
+        };
+      },
+    },
+  };
+  await assert.rejects(
+    composeHostDescription({
+      sources: await loadOrganizationSources({ solutionRoots: [], projectRoot: process.cwd() }),
+      runtime: { kind: 'dataverse-api' },
+      packs: [pack],
+      config: { providers: { messaging: { external: { kind: 'pack:fx-report/bus' } } } },
+    }),
+    (error) => error === fault,
+  );
+  assert.deepEqual(closed, ['bus', 'resource']);
+});
+
 // The offline description installs the organization modules over its in-memory store, so every module and operation
 // level equals the running host's (both hosts), not only the module names.
 const levels = (report) =>
@@ -174,7 +250,7 @@ test('offline preflight and both running hosts report the same module and operat
     path.join(root, 'portal', 'Home.webpage.yml'),
     'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
   );
-  const { preflight } = await import('../lib/capability-report.mjs');
+  const { preflight } = await import('../lib/preflight.mjs');
   const { runtime, ...shared } = options;
   for (const hostOptions of [options, { ...shared, sourceDir: path.join(root, 'portal') }]) {
     const offline = await preflight({ ...hostOptions, env: {} });
@@ -208,7 +284,7 @@ test('the offline preflight applies the startup preset, so a step whose service 
     await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
     await fs.writeFile(path.join(root, name), text);
   }
-  const { preflight } = await import('../lib/capability-report.mjs');
+  const { preflight } = await import('../lib/preflight.mjs');
   const options = {
     runtime: { kind: 'dataverse-api' },
     solutionRoots: [path.join(root, 'solution')],

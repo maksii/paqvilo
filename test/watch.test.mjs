@@ -8,10 +8,10 @@ import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { watchSources, trackOnlineState } from '../lense/commands/dev.mjs';
+import { watchSources, trackOnlineState } from '../lense/dev-source-watch.mjs';
 import { calledFrom } from '../mirage/test/support/timer-origin.mjs';
 
-const DEV_MODULE = new URL('../lense/commands/dev.mjs', import.meta.url).href;
+const WATCH_MODULE = new URL('../lense/dev-source-watch.mjs', import.meta.url).href;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -698,7 +698,8 @@ function trackIdlePollTimers() {
   const schedule = globalThis.setTimeout,
     cancel = globalThis.clearTimeout;
   globalThis.setTimeout = function recordIdlePoll(callback, ms, ...args) {
-    if (callback?.name !== 'check' || !calledFrom(DEV_MODULE, import.meta.url)) return schedule(callback, ms, ...args);
+    if (callback?.name !== 'check' || !calledFrom(WATCH_MODULE, import.meta.url))
+      return schedule(callback, ms, ...args);
     seen++;
     const handle = schedule(() => {
       armed.delete(handle);
@@ -783,7 +784,7 @@ function scriptedRepository(t, answers) {
   const arm = globalThis.setInterval,
     disarm = globalThis.clearInterval;
   t.mock.method(globalThis, 'setInterval', (callback, delay, ...rest) => {
-    if (!calledFrom(DEV_MODULE, import.meta.url)) return arm(callback, delay, ...rest);
+    if (!calledFrom(WATCH_MODULE, import.meta.url)) return arm(callback, delay, ...rest);
     const poll = { callback, delay, cleared: false, unref: () => poll };
     polls.push(poll);
     return poll;

@@ -44,7 +44,7 @@ function finishWorkDirectory(work, { keep, remove, report }) {
 }
 function packAndInstallBootstrap(work, run) {
   const packed = packedPackage(run(['pack', '--json', '--ignore-scripts', '--pack-destination', work], root));
-  validateReleaseFiles(packed.files);
+  validateReleaseFiles(packed.files, root);
   const archive = `file:${path.join(work, packed.filename).replaceAll('\\', '/')}`;
   const bootstrap = path.join(work, 'bootstrap');
   fs.mkdirSync(bootstrap);

@@ -15,7 +15,7 @@ import {
 } from './dataverse-document.mjs';
 import { analyzeDataverseSchema, collectDataverseSchema } from './dataverse-schema.mjs';
 import { dataverseQueryRules, analyzeDataverseQueries } from './dataverse-query.mjs';
-import { SDK_MESSAGES } from '../../mirage/lib/exported-plugins.mjs';
+import { SDK_MESSAGES } from '../../mirage/lib/dataverse-sdk-message-catalogue.mjs';
 
 const alm = 'https://learn.microsoft.com/power-platform/alm/solution-concepts-alm';
 const environment = 'https://learn.microsoft.com/power-apps/maker/data-platform/environmentvariables';

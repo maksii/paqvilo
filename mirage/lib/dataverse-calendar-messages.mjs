@@ -18,7 +18,7 @@ import {
 // ponytail: calendar rules repeat by RRULE FREQ=DAILY or WEEKLY only (other frequencies are refused), a lower rank trims a higher
 // one on the same span, and Book on a series validates attendees against the first occurrence only.
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { belongsToActivity, callerParties, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { fixedScaleNumeric } from './exact-numeric.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';

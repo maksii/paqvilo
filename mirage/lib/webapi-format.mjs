@@ -9,7 +9,13 @@ import { isElastic } from './dataverse-elastic.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
 import { pickLabel, translatedLabel } from './solution-xml.mjs';
-import { standardFields, standardTableDef, unnamedLookup, unnavigatedLookup } from './dataverse-standard.mjs';
+import {
+  ownerNavigation,
+  standardFields,
+  standardTableDef,
+  unnamedLookup,
+  unnavigatedLookup,
+} from './dataverse-standard.mjs';
 import {
   fieldKind,
   formattedValue,
@@ -50,6 +56,18 @@ const rowKey = (value) => {
   const raw = scalar(value);
   return raw == null ? null : String(guidKey(raw) ?? raw).toLowerCase();
 };
+
+// Both Web API and connector responses fill in the owner navigation annotation. Owningteam is assumed null.
+const OWNER_FIELDS = ['ownerid', 'owningbusinessunit'];
+export function shapeOwnerAnnotations(formatted, logical) {
+  for (const field of OWNER_FIELDS) {
+    const key = `_${field}_value`;
+    if (formatted[key] != null && formatted[`${key}${NAVIGATION}`] === undefined)
+      formatted[`${key}${NAVIGATION}`] = field === 'ownerid' ? ownerNavigation(logical) : field;
+  }
+  delete formatted[`_owninguser_value${FORMATTED}`];
+  delete formatted[`_owninguser_value${NAVIGATION}`];
+}
 
 /** The text of an amount in `currency`: its symbol and precision (the column keeps its own with PrecisionSource 0). */
 export function statedMoneyText(value, definition, currency, settings = {}) {

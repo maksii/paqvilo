@@ -11,8 +11,8 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createSimulator } from '../api.mjs';
-import { preflight } from '../lib/capability-report.mjs';
-import { providerRequirements } from '../lib/organization-host.mjs';
+import { preflight } from '../lib/preflight.mjs';
+import { providerRequirements } from '../lib/organization-providers.mjs';
 import {
   PREFLIGHT_IDLE_TIMEOUT_MS,
   assertProvider,

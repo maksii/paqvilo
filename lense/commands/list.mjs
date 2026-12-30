@@ -3,7 +3,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
-  applyProjectPort,
   loadCatalogue,
   resolveConfig,
   resolveDevTargets,
@@ -13,15 +12,15 @@ import {
   sourceEnvironment,
   catalogueOptions,
 } from '../config.mjs';
+import { applyProjectPort } from '../dev-targets.mjs';
 import { hasSourceProfiles, sourceSelectionText, selectedPluginBuilds } from '../source-reports.mjs';
 import { printable } from '../printable.mjs';
 import { detectFormat } from '../portal-model.mjs';
 import { browserProfileInfo, validateBrowserProfile } from '../browser-profile.mjs';
 import { catalogueReport } from '../resolved-catalogue.mjs';
 import { scanSolutionSources } from '../../mirage/lib/solution-schema.mjs';
-import { currentInventory } from '../../mirage/lib/solution-inventory.mjs';
-import { inventoryCounts } from '../model-driven.mjs';
-import { miragePaths } from './mirage.mjs';
+import { currentInventory, inventoryCounts } from '../../mirage/lib/solution-inventory.mjs';
+import { miragePaths } from '../../mirage/lib/source-state.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { canonicalPath, nearestRealPath, samePath } from '../local-file.mjs';
@@ -695,7 +694,7 @@ export default async function list(_cfg, args) {
   // A Mirage-only selected site is a valid catalogue choice, not a broken one: list reports it and succeeds.
   const usable = !sourceError && (Boolean(inEffect) || problemCode === 'mirage_only_site');
   // Solution inventory (canvas apps, connectors, dashboards...): listed with counts, never coverage.
-  // The same solution cache the derived Solution order uses (lense/commands/mirage.mjs), so a repeated list parses only what changed.
+  // The same solution cache the derived Solution order uses (lense/mirage-readiness.mjs), so a repeated list parses only what changed.
   const cacheFile = path.join(
     miragePaths(null, { config: catalogue.configFile }).discoveryRoot,
     'cache/solution-discovery.json',

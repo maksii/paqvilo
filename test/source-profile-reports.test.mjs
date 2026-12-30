@@ -5,7 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { collectDoctor } from '../lense/commands/doctor.mjs';
 import list from '../lense/commands/list.mjs';
-import { checkProject, inspectProjectPaths, readyProject } from '../lense/project-check.mjs';
+import { checkProject, inspectProjectPaths } from '../lense/project-check.mjs';
+import { readyProject } from '../lense/project-readiness.mjs';
 import { resolveCatalogue } from '../lense/resolved-catalogue.mjs';
 import { createFixture, withoutToolkitEnvironment } from './fixture.mjs';
 

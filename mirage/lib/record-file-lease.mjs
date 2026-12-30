@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { NO_LINKS } from '../../lense/local-file.mjs';
 import { isAlive as processAlive } from '../../lense/process-identity.mjs';
 
 const hashOf = (identity) =>
@@ -126,8 +127,6 @@ function removeTemporary(directory, name, pid, otherLive, isAlive) {
   }
 }
 
-// Link failures meaning the filesystem has no hard links (FAT32, exFAT, some shares).
-export const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EISDIR', 'EINVAL', 'EXDEV', 'EMLINK']);
 /** Publish an owner marker unless one exists. A complete temporary is linked to
  * the final name; without hard links the final name is created exclusively and
  * written by one call, and readers wait for that write to land. */

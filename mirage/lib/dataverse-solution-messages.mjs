@@ -26,7 +26,6 @@ import { organizationRecord } from './organization-context.mjs';
 import {
   requireMetadataPrivilege,
   addSolutionComponents,
-  componentObjectId,
   solutionRowOf,
   withViewTables,
   DEFAULT_SOLUTION,
@@ -44,7 +43,8 @@ import {
   projectManagedFlags,
   takeBackOptions,
 } from './dataverse-metadata-relationships.mjs';
-import { dropColumn, dropTable, replaceColumn, updateTable } from './dataverse-metadata-tables.mjs';
+import { componentObjectId, dropColumn } from './dataverse-metadata-writes.mjs';
+import { dropTable, replaceColumn, updateTable } from './dataverse-metadata-tables.mjs';
 import { isPrimary, keptFromSource } from './managed-takeover.mjs';
 import { removeSolutionAssetLayers, reassignSolutionAssetLayers } from './dataverse-solution-assets.mjs';
 import { releaseCustomApiMessages } from './dataverse-plugin-registration.mjs';

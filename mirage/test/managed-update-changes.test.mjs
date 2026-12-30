@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
-import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
+import { solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { IN_CONTOSO, SOLUTION, id, organization, withSolution } from './support/solution-organization.mjs';
 
 const [VIEW, SCRIPT, FLOW, VARIABLE, VALUE] = ['30', '31', '32', '33', '34'].map(id);

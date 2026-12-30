@@ -16,8 +16,7 @@ import {
   stepTypeName,
 } from './solution-assembly-content.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
-import { portalField as field } from './importer.mjs';
-import { formMetadataApplies } from './portal-field.mjs';
+import { formMetadataApplies, isNativeTextarea, portalField as field } from './portal-field.mjs';
 import {
   parseSolutionXml,
   descendants,
@@ -26,11 +25,12 @@ import {
   label,
   pickLabel,
   serializeXml as serialize,
+  systemForms,
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
 import { isManagedLayer } from './solution-managed-source.mjs';
-import { importSolutionPlugins, resolvePluginSourceFiles } from './exported-plugins.mjs';
+import { importSolutionPlugins, resolvePluginSourceFiles } from './solution-plugin-metadata.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
 import { unknownPluginTypeFindings } from './custom-api-plugin-type.mjs';
@@ -48,7 +48,7 @@ const norm = (value) =>
   String(value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
-const FORM_PARSER_ID = 'metadata-form@7';
+const FORM_PARSER_ID = 'metadata-form@8';
 // Systemform control classes: web resource and subgrid (sub-grid) controls.
 const WEB_RESOURCE_CLASS = '9fdf5f91-88b1-47f4-ad53-c11efc01a01d';
 const SUBGRID_CLASS = 'e7a81278-8635-4d9e-8d4d-59480b391c5b';
@@ -59,29 +59,16 @@ const IO_CONCURRENCY = 24;
 function parseFormDocument(xml, entity, file, lcid) {
   const document = parseSolutionXml(xml);
   const forms = [];
-  const sourceTypes = new Map();
-  const visit = (node, enclosingType) => {
-    const type = node.name === 'forms' ? node.attrs.type : enclosingType;
-    if (node.name === 'systemform' && type !== undefined) sourceTypes.set(node, type);
-    for (const nested of node.children ?? []) visit(nested, type);
-  };
-  visit(document, undefined);
   // A solution export groups systemforms by type under FormXml/<group>/ (main, card, quick,
   // quickcreate ...); a document without a declared type takes its group as the form type.
   const groupType = /(?:^|[\\/])FormXml[\\/]([^\\/]+)[\\/][^\\/]+\.xml$/i.exec(String(file ?? ''))?.[1];
-  for (const systemform of document.name === 'systemform' ? [document] : descendants(document, 'systemform')) {
-    const form = child(systemform, 'form');
-    if (!form) continue;
+  for (const { systemform, form, formType } of systemForms(document, groupType)) {
     const declaredType = text(systemform, 'type');
     const systemFormType = /^\d+$/.test(declaredType ?? '') ? Number(declaredType) : undefined;
     forms.push({
       id: norm(text(systemform, 'formid') ?? path.basename(file, '.xml')),
       entity,
-      ...chooseLazily(
-        () => sourceTypes.has(systemform),
-        () => ({ formType: sourceTypes.get(systemform) }),
-        () => (groupType ? { formType: groupType } : {}),
-      ),
+      ...(formType !== undefined ? { formType } : {}),
       ...(systemFormType !== undefined ? { systemFormType } : {}),
       name: label(child(systemform, 'LocalizedNames'), lcid) ?? '',
       xml: serialize(form),
@@ -89,13 +76,48 @@ function parseFormDocument(xml, entity, file, lcid) {
       active: text(systemform, 'FormActivationState') !== '0',
     });
   }
-  return {
-    forms,
-    viewRefs: [...xml.matchAll(/<DefaultViewId>\s*([^\s<][^<]*|\s)<\/DefaultViewId>/gi)].map((m) => norm(m[1])),
-    entityRefs: [
-      ...xml.matchAll(/QuickFormId\s+entityname=(?:"|&quot;)([^"&]+)|<TargetEntityType>([^<]+)<\/TargetEntityType>/gi),
-    ].map((m) => norm(m[1] ?? m[2])),
-  };
+  return { forms, ...formReferences(xml, document) };
+}
+
+// QuickForms can hold XML text (including CDATA) or a nested element. Only actual QuickFormId elements
+// reference a table: names in a label, comment or unrelated text do not.
+function nestedQuickFormEntities(xml) {
+  let root;
+  try {
+    root = parseSolutionXml(xml);
+  } catch {
+    // A broken quick view reference must not discard the enclosing form.
+    return [];
+  }
+  const ids = root.name === 'QuickFormId' ? [root] : descendants(root, 'QuickFormId');
+  return ids.map((node) => norm(node.attrs.entityname));
+}
+
+function formReferences(xml, document) {
+  const viewRefs = [];
+  const entityRefs = [];
+  if (!/QuickFormId|<TargetEntityType|<DefaultViewId/i.test(xml)) return { viewRefs, entityRefs };
+  const stack = [document ?? parseSolutionXml(xml)];
+  while (stack.length) {
+    const node = stack.pop();
+    switch (node.name.toLowerCase()) {
+      case 'defaultviewid':
+        viewRefs.push(norm(node.text.trim()));
+        break;
+      case 'targetentitytype':
+        entityRefs.push(norm(node.text.trim()));
+        break;
+      case 'quickformid':
+        entityRefs.push(norm(node.attrs.entityname));
+        break;
+      case 'quickforms':
+        if (node.text.includes('QuickFormId'))
+          for (const entity of nestedQuickFormEntities(node.text)) entityRefs.push(entity);
+        break;
+    }
+    for (let i = node.children.length - 1; i >= 0; i--) stack.push(node.children[i]);
+  }
+  return { viewRefs, entityRefs };
 }
 
 function parseViewDocument(xml, entity, file, lcid) {
@@ -264,13 +286,6 @@ function quickFormCell(cell, control, quickForms, context) {
     label: label(child(cell, 'labels'), lcid),
     colspan: Number(cell.attrs.colspan) || 1,
   };
-}
-
-/** Identifies a bound column the portal can render as a standard textarea. */
-export function isNativeTextarea(field, type = String(field.dataverseType ?? '').toLowerCase()) {
-  return (
-    /^(memo|ntext)$/.test(type) || field.type === 'textarea' || String(field.format ?? '').toLowerCase() === 'textarea'
-  );
 }
 
 /**
@@ -531,6 +546,45 @@ function selectFormTabs(tree, definition, lcid) {
   return { chosen, tabSelection };
 }
 
+function layerFormSources(layer, files, viewEntities) {
+  const forms = [];
+  for (const { facts, kind } of layer.documents) {
+    for (const view of facts.appComponents?.views ?? []) viewEntities.set(view.id, view.entity);
+    // A loose FormXml file is also present as a schema document. Its own parser already collects references.
+    if (kind === 'form' && layer.type !== 'zip') continue;
+    for (const form of facts.appComponents?.forms ?? []) forms.push(form);
+  }
+  for (const file of files) {
+    if (file.kind === 'form') forms.push(file);
+    if (file.kind === 'view') viewEntities.set(norm(path.parse(file.path).name), file.entity);
+  }
+  return forms;
+}
+
+// Follow quick views, subgrids and lookups once per requested table, whether a form is embedded or a loose XML file.
+async function includeFormDependencies(names, layers, filesByLayer, parse) {
+  const viewEntities = new Map();
+  const forms = layers.flatMap((layer, index) => layerFormSources(layer, filesByLayer[index], viewEntities));
+  const byEntity = Map.groupBy(forms.keys(), (index) => forms[index].entity);
+  let pending = [...names];
+  while (pending.length) {
+    // Retain source order independently of the order in which the tables were requested.
+    const indices = pending.flatMap((name) => byEntity.get(name) ?? []).sort((a, b) => a - b);
+    const references = await mapLimit(indices, IO_CONCURRENCY, (index) => {
+      const source = forms[index];
+      return source.kind === 'form' ? parse(source) : formReferences(source.xml);
+    });
+    pending = [];
+    for (const { viewRefs, entityRefs } of references) {
+      for (const entity of [...viewRefs.map((id) => viewEntities.get(id)), ...entityRefs]) {
+        if (!entity || names.has(entity)) continue;
+        names.add(entity);
+        pending.push(entity);
+      }
+    }
+  }
+}
+
 /**
  * Discover unpacked solution forms/views and table columns for portal tables.
  * Roots may be repositories, solution trees or a common parent; the shared scan
@@ -562,13 +616,12 @@ function selectFormTabs(tree, definition, lcid) {
   const names = entities?.length ? new Set(entities.map(norm)) : null;
   const diagnostics = [];
   const fingerprint = createHash('sha256');
-  const files = scan.layers.flatMap((layer, layerIndex) =>
+  const filesByLayer = scan.layers.map((layer) =>
     layer.files
       .filter((file) => ['entity', 'form', 'view'].includes(file.kind))
-      .map((file) => ({ ...file, entity: norm(file.entityDir), layerIndex })),
+      .map((file) => ({ ...file, entity: norm(file.entityDir) })),
   );
   const parse = async (file) => {
-    if (file.parsed) return file.parsed;
     try {
       const parser = file.kind === 'form' ? parseFormDocument : parseViewDocument;
       const { value, hash } = await scan.cache.parse(
@@ -585,38 +638,11 @@ function selectFormTabs(tree, definition, lcid) {
     }
     return file.parsed;
   };
-  // Follow form dependencies into other tables (quick views and subgrids).
-  // A portal's basic forms alone do not describe its complete solution inputs.
-  if (names) {
-    const viewEntities = new Map(
-      files.filter((f) => f.kind === 'view').map((f) => [norm(path.basename(f.path, '.xml')), f.entity]),
-    );
-    const inspected = new Set();
-    let expanded;
-    do {
-      expanded = false;
-      const pending = files.filter((f) => f.kind === 'form' && names.has(f.entity) && !inspected.has(f));
-      await mapLimit(pending, IO_CONCURRENCY, parse);
-      for (const file of pending) {
-        inspected.add(file);
-        for (const viewId of file.parsed.viewRefs ?? []) {
-          const entity = viewEntities.get(viewId);
-          if (entity && !names.has(entity)) {
-            names.add(entity);
-            expanded = true;
-          }
-        }
-        for (const entity of file.parsed.entityRefs ?? [])
-          if (!names.has(entity)) {
-            names.add(entity);
-            expanded = true;
-          }
-      }
-    } while (expanded);
-  }
-  const candidates = files.filter((file) => !names || names.has(file.entity));
+  if (names) await includeFormDependencies(names, scan.layers, filesByLayer, parse);
+  const selected = names ? filesByLayer.map((files) => files.filter((file) => names.has(file.entity))) : filesByLayer;
+  const candidates = selected.flat();
   await mapLimit(
-    candidates.filter((f) => f.kind !== 'entity'),
+    candidates.filter((f) => f.kind !== 'entity' && !f.parsed),
     IO_CONCURRENCY,
     parse,
   );
@@ -641,8 +667,7 @@ function selectFormTabs(tree, definition, lcid) {
       )
         fingerprint.update(document.hash ?? '');
     }
-    for (const file of candidates) {
-      if (file.layerIndex !== layerIndex) continue;
+    for (const file of selected[layerIndex]) {
       if (file.kind === 'form') forms.push(...file.parsed.forms);
       else if (file.kind === 'view') views.push(...file.parsed.views);
     }

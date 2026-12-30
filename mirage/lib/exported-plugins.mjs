@@ -1,5 +1,4 @@
-import { assertKnownOptions } from './known-options.mjs';
-import { initializePluginOperation } from './plugin-operation-context.mjs';
+import { changedEntityType, initializePluginOperation, messageNameOf } from './plugin-operation-context.mjs';
 import { projectCode } from './project-code-watch.mjs';
 import { canonicalTagVariables } from './plugin-request-tag.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -14,17 +13,12 @@ import {
 } from './plugin-images.mjs';
 import { currentRequest } from './request-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { systemClock, systemIds } from './runtime-clock.mjs';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { uploadedClrRuntime } from './plugin-uploaded.mjs';
 import { conditionsOf, publishedRules } from './dataverse-duplicate-rules.mjs';
-import { describedIn, parseSolutionXml } from './solution-xml.mjs';
-import { requiredArgument } from './required-argument.mjs';
-import { PLATFORM_SDK_MESSAGES, requestMessage } from './dataverse-sdk-message-catalogue.mjs';
+import { canonicalPluginKey as canonical } from './solution-plugin-document.mjs';
 import {
   clrContext,
   deleteExecutionUser,
@@ -38,7 +32,7 @@ import {
   pluginDepthFault,
   pluginHandlerServices,
 } from './plugin-clr.mjs';
-import { sdkValueToRecord } from './local-organization-service.mjs';
+import { sdkValueToRecord } from './plugin-sdk-values.mjs';
 import {
   pluginMessageParameters,
   pluginMessageValues,
@@ -64,8 +58,7 @@ import { pluginAssemblyName, qualifiedTypeName, recordPluginTrace } from './plug
 import { delegatedPluginParent, upsertSourceOperation } from './plugin-delegation.mjs';
 import { populatePluginSystemOutputs, upsertOutputs } from './plugin-response.mjs';
 import { notePluginFault, pluginFailure } from './plugin-fault.mjs';
-import { pluginStepBypassed, projectOwnership } from './plugin-bypass.mjs';
-import { pluginMessageHasPipeline, pluginStepOnUpsert } from './plugin-message-admission.mjs';
+import { matchingPluginSteps, pluginUnsupported, pluginStepMatchesAttributes } from './plugin-message-admission.mjs';
 import {
   bridgeTargetInputs,
   bulkTargetsCollection,
@@ -75,15 +68,19 @@ import {
   writesTargets,
 } from './plugin-single-multiple.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
-import { isManagedLayer } from './solution-managed-source.mjs';
-import { ownershipOf } from './dataverse-security.mjs';
 import { portalCall, portalCallerUserId } from './plugin-portal-caller.mjs';
 import {
-  recordStepConstructorSettings,
   copyStepConstructorSettings,
   runtimeConstructorSettings,
   stepConstructorSettings,
 } from './plugin-constructor-configuration.mjs';
+
+export { messageNameOf, pluginStepMatchesAttributes };
+export {
+  pluginPhaseMatches,
+  pluginPhaseRequiresCheckpoint,
+  pluginStepMatchesEntity,
+} from './plugin-message-admission.mjs';
 
 // A plug-in record is mostly scalar columns: copy those directly and clone only structured values.
 const detachedRecord = (value) => {
@@ -122,38 +119,6 @@ function preValidationSnapshot(frame, values, images) {
 }
 // The plugin-stage span names (tracing): Create account · PostOperation.
 const STAGE_NAMES = { 10: 'PreValidation', 20: 'PreOperation', 30: 'MainOperation', 40: 'PostOperation' };
-// The message name a plug-in sees for an operation (IPluginExecutionContext.MessageName).
-export const messageNameOf = (operation) =>
-  ({
-    retrievemultiple: 'RetrieveMultiple',
-    createmultiple: 'CreateMultiple',
-    updatemultiple: 'UpdateMultiple',
-    deletemultiple: 'DeleteMultiple',
-    upsertmultiple: 'UpsertMultiple',
-    onexternalcreated: 'OnExternalCreated',
-    onexternalupdated: 'OnExternalUpdated',
-    onexternaldeleted: 'OnExternalDeleted',
-  })[operation] ?? operation[0].toUpperCase() + operation.slice(1);
-
-const canonical = (value) =>
-  String(value ?? '')
-    .trim()
-    .replace(/[{}]/g, '')
-    .toLowerCase();
-const nodes = (node, name) => {
-  if (!node) return [];
-  return [
-    ...(node.name?.toLowerCase() === name.toLowerCase() ? [node] : []),
-    ...(node.children ?? []).flatMap((child) => nodes(child, name)),
-  ];
-};
-const child = (node, name) => node?.children?.find((item) => item.name.toLowerCase() === name.toLowerCase());
-const attr = (node, name) =>
-  node?.attrs?.[Object.keys(node.attrs ?? {}).find((key) => key.toLowerCase() === name.toLowerCase())];
-const text = (node, name) => child(node, name)?.text.trim();
-const value = (node, name) => text(node, name) || attr(node, name);
-const lookupId = (node, name) => canonical(value(node, name) || text(child(node, name), name));
-const lookupName = (node, name) => text(child(node, name), 'Name');
 const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
   return no();
@@ -165,12 +130,6 @@ const supportedPluginResultFields = ({ customApi, association, bulk, bridged, re
   if (read) return ['query', 'collection', 'entityResult', 'error'];
   return ['target', 'error'];
 };
-const numeric = (value) =>
-  chooseLazily(
-    () => value === undefined || value === '',
-    () => null,
-    () => (Number.isInteger(Number(value)) ? Number(value) : null),
-  );
 const error = (message, code = 'LocalPluginInvalid', status = 400) => new DataError(message, status, code);
 // A handler's own local refusal (a promise answer or an unusable result) raised in its step, not one that already passed a
 // step's fault handling (pluginFrame): it answers like the handler's exception, keeping its local code for in-process callers.
@@ -186,535 +145,6 @@ function handlerFailure(cause, item, { stage, depth, traces, assembly }, typed) 
   if (cause instanceof DataError) return cause;
   return pluginFault(cause, item, run, typed || cause?.pluginFault === 'InvalidPluginExecutionException');
 }
-const stages = { 10: 'PreValidation', 20: 'PreOperation', 40: 'PostOperation' };
-
-function pluginStepEventHandlerOnly(step, serviceEndpointId, handlerType, handlerId) {
-  return (
-    !serviceEndpointId &&
-    !lookupId(step, 'PluginTypeId') &&
-    !value(step, 'PluginTypeName') &&
-    !lookupName(step, 'EventHandler') &&
-    !['4602', 'plugintype'].includes(handlerType) &&
-    Boolean(handlerId)
-  );
-}
-
-function pluginStepImages(step) {
-  return nodes(step, 'SdkMessageProcessingStepImage').map((image) => ({
-    name: value(image, 'Name') || '',
-    alias: value(image, 'EntityAlias') || '',
-    type: numeric(value(image, 'ImageType')),
-    ...(value(image, 'MessagePropertyName') ? { messagePropertyName: value(image, 'MessagePropertyName') } : {}),
-    attributes: String(value(image, 'Attributes') ?? '')
-      .split(',')
-      .map(canonical)
-      .filter(Boolean),
-  }));
-}
-
-function pluginStepConfiguration(step) {
-  return child(step, 'Configuration') || attr(step, 'Configuration') !== undefined
-    ? { unsecureConfiguration: child(step, 'Configuration')?.text ?? attr(step, 'Configuration') }
-    : {};
-}
-
-function pluginStepFact(step) {
-  const id = canonical(value(step, 'SdkMessageProcessingStepId'));
-  if (!id) return null;
-  const filter = child(step, 'SdkMessageFilterId');
-  const primary = canonical(
-    value(step, 'PrimaryEntity') ||
-      value(step, 'PrimaryEntityName') ||
-      value(step, 'PrimaryEntityTypeCode') ||
-      value(step, 'PrimaryObjectTypeCode') ||
-      value(filter, 'PrimaryObjectTypeCode'),
-  );
-  const messageFilterId = lookupId(step, 'SdkMessageFilterId') || null;
-  const unfiltered =
-    (primary === 'none' ||
-      Boolean(filter && !messageFilterId && !(filter.text ?? '').trim() && !filter.children?.length)) &&
-    !messageFilterId;
-  // EventHandler is polymorphic (sdkmessageprocessingstep.eventhandler targets plugintype or serviceendpoint). A service
-  // endpoint handler is named by ServiceEndpointId or by EventHandlerTypeCode 4618 (serviceendpoint); an EventHandler with no
-  // plug-in type facts is resolved by importSolutionPlugins. The exported element names of a service endpoint step are a guess.
-  const handlerType = String(value(step, 'EventHandlerTypeCode') ?? '')
-    .trim()
-    .toLowerCase();
-  const handlerId = lookupId(step, 'EventHandler') || null;
-  const serviceEndpointId =
-    lookupId(step, 'ServiceEndpointId') ||
-    (['4618', 'serviceendpoint'].includes(handlerType) ? handlerId : null) ||
-    null;
-  return recordStepConstructorSettings(
-    {
-      id,
-      name: value(step, 'Name') || id,
-      ...describedIn(step),
-      typeId: lookupId(step, 'PluginTypeId') || (serviceEndpointId ? null : handlerId),
-      serviceEndpointId,
-      eventHandlerOnly: pluginStepEventHandlerOnly(step, serviceEndpointId, handlerType, handlerId),
-      typeName:
-        value(step, 'PluginTypeName') || lookupName(step, 'PluginTypeId') || lookupName(step, 'EventHandler') || null,
-      messageId: lookupId(step, 'SdkMessageId') || null,
-      message: value(step, 'SdkMessageName') || lookupName(step, 'SdkMessageId') || value(step, 'MessageName') || null,
-      entity: primary && primary !== 'none' ? primary : null,
-      messageFilterId,
-      unfiltered,
-      stage: numeric(value(step, 'Stage')),
-      rank: numeric(value(step, 'Rank')),
-      mode: numeric(value(step, 'Mode')),
-      supportedDeployment: numeric(value(step, 'SupportedDeployment')),
-      ...(numeric(value(step, 'CustomizationLevel')) != null
-        ? { customizationLevel: numeric(value(step, 'CustomizationLevel')) }
-        : {}),
-      enabled: numeric(value(step, 'StateCode') ?? '0') === 0,
-      // Verbatim tokens (native refuses a padded one, and the row keeps the Solution's case); the runtime matcher canonicalises.
-      filteringAttributes: String(value(step, 'FilteringAttributes') ?? '')
-        .split(',')
-        .filter((item) => item !== ''),
-      impersonatingUserId: lookupId(step, 'ImpersonatingUserId') || null,
-      ...(lookupId(step, 'SdkMessageProcessingStepSecureConfigId')
-        ? { secureConfigurationId: lookupId(step, 'SdkMessageProcessingStepSecureConfigId') }
-        : {}),
-      images: pluginStepImages(step),
-    },
-    pluginStepConfiguration(step),
-  );
-}
-
-// An activated classic custom process action (workflow Category 3) defines its own SDK message: the Workflow file names its
-// SdkMessageId and UniqueName, and the message is <publisher prefix>_<UniqueName>, so its name is completed per layer.
-function customProcessActionMessage(root) {
-  if (root.name !== 'Workflow' || numeric(value(root, 'Category')) !== 3) return null;
-  const id = canonical(value(root, 'SdkMessageId')),
-    uniqueName = value(root, 'UniqueName');
-  if (!id || !uniqueName) return null;
-  return { id, name: null, customProcessAction: { uniqueName, primaryEntity: value(root, 'PrimaryEntity') ?? null } };
-}
-
-function pluginMessageFacts(root) {
-  const messages = [],
-    messageFilters = [];
-  for (const message of nodes(root, 'SdkMessage')) {
-    const id = canonical(value(message, 'SdkMessageId')),
-      name = value(message, 'Name');
-    const availability = numeric(value(message, 'Availability'));
-    if (id && name) messages.push({ id, name, ...([0, 1, 2].includes(availability) ? { availability } : {}) });
-  }
-  const processAction = customProcessActionMessage(root);
-  if (processAction) messages.push(processAction);
-  for (const filter of nodes(root, 'SdkMessageFilter')) {
-    const id = canonical(value(filter, 'SdkMessageFilterId')),
-      messageId = lookupId(filter, 'SdkMessageId'),
-      entity = canonical(value(filter, 'PrimaryObjectTypeCode')),
-      availability = numeric(value(filter, 'Availability'));
-    if (id && messageId && entity && [0, 1, 2].includes(availability))
-      messageFilters.push({ id, messageId, entity, availability });
-  }
-  return { messages, messageFilters };
-}
-
-function pluginAssemblyFacts(root) {
-  const assemblies = [],
-    types = [];
-  for (const assembly of nodes(root, 'PluginAssembly')) {
-    const id = canonical(value(assembly, 'PluginAssemblyId'));
-    if (!id) continue;
-    const fullName = value(assembly, 'FullName') ?? null;
-    assemblies.push({
-      id,
-      name: value(assembly, 'Name') ?? fullName?.split(',')[0].trim() ?? '',
-      fullName,
-      version: value(assembly, 'Version') ?? /(?:^|,)\s*Version=([^,]+)/i.exec(fullName ?? '')?.[1] ?? null,
-      isolationMode: numeric(value(assembly, 'IsolationMode')),
-      sourceType: numeric(value(assembly, 'SourceType')),
-      binaryPath: value(assembly, 'FileName') ?? null,
-      ...describedIn(assembly),
-    });
-    for (const type of nodes(assembly, 'PluginType')) {
-      const typeId = canonical(value(type, 'PluginTypeId'));
-      if (typeId)
-        types.push({
-          id: typeId,
-          assemblyId: id,
-          name: value(type, 'TypeName') || value(type, 'Name') || '',
-          friendlyName: value(type, 'FriendlyName') ?? null,
-        });
-    }
-  }
-  return { assemblies, types };
-}
-
-function appendRootPluginTypes(root, types) {
-  for (const type of nodes(root, 'PluginType')) {
-    const id = canonical(value(type, 'PluginTypeId'));
-    if (id && !types.some((item) => item.id === id))
-      types.push({
-        id,
-        assemblyId: lookupId(type, 'PluginAssemblyId') || null,
-        name: value(type, 'TypeName') || value(type, 'Name') || '',
-        friendlyName: value(type, 'FriendlyName') ?? null,
-      });
-  }
-}
-
-/** Facts only. Configuration values are not indexed or exposed; DLLs and .NET code are never read or executed. */
-export function parsePluginDocument(
-  xml = requiredArgument('parsePluginDocument(xml)', 'the text of an exported plug-in XML document'),
-) {
-  const root = parseSolutionXml(xml);
-  const { messages, messageFilters } = pluginMessageFacts(root);
-  const { assemblies, types } = pluginAssemblyFacts(root),
-    steps = [];
-  appendRootPluginTypes(root, types);
-  for (const step of nodes(root, 'SdkMessageProcessingStep')) {
-    const fact = pluginStepFact(step);
-    if (fact) steps.push(fact);
-  }
-  return { assemblies, types, steps, messages, ...(messageFilters.length ? { messageFilters } : {}) };
-}
-
-/**
- * Well-known SDK message ids: the platform ships the sdkmessage rows, so these ids are the same
- * in every Dataverse organisation. A project's observed.sdkMessages adds or overrides entries for
- * messages not listed here.
- */
-// Every platform message with a recorded native sdkmessageid (dataverse-sdk-message-catalogue.mjs), by id.
-const PLATFORM_MESSAGE_NAMES = new Map(
-  Object.entries(PLATFORM_SDK_MESSAGES).map(([name, message]) => [message.id.toLowerCase(), name]),
-);
-// Messages whose only native sdkmessagefilter is 'none' (no table filter exists for them).
-const NONE_FILTER_ONLY = new Set(['Associate', 'Disassociate']);
-
-export const SDK_MESSAGES = Object.freeze({
-  '9ebdbb1b-ea3e-db11-86a7-000a3a5473e8': 'Create',
-  '20bebb1b-ea3e-db11-86a7-000a3a5473e8': 'Update',
-  'a1bdbb1b-ea3e-db11-86a7-000a3a5473e8': 'Delete',
-  'f2bdbb1b-ea3e-db11-86a7-000a3a5473e8': 'Retrieve',
-  '03bebb1b-ea3e-db11-86a7-000a3a5473e8': 'RetrieveMultiple',
-});
-
-function importPluginRecords(records, kind, document, maps, diagnostics) {
-  for (const record of records ?? []) {
-    if (maps[kind].has(record.id))
-      diagnostics.push({
-        code: 'PLUGIN_SOURCE_LAYER_SELECTED',
-        id: record.id,
-        sourceFile: document.file,
-        message: 'The last selected solution layer supplies this registration; deployed state is unknown.',
-      });
-    maps[kind].set(record.id, copyStepConstructorSettings(record, { ...record, sourceFile: document.file }));
-  }
-}
-
-function importPluginDocument(document, maps, diagnostics, fingerprint) {
-  const facts = document.facts.plugins;
-  if (!facts) return;
-  fingerprint.update(document.file).update(document.hash ?? '');
-  for (const kind of Object.keys(maps)) importPluginRecords(facts[kind], kind, document, maps, diagnostics);
-}
-
-function importPluginLayer(layer, maps, diagnostics, fingerprint) {
-  const prefix = layer.documents?.find((document) => document.facts?.solution?.publisherPrefix)?.facts.solution
-    .publisherPrefix;
-  const earlier = new Map(maps.messages);
-  for (const document of layer.documents ?? []) importPluginDocument(document, maps, diagnostics, fingerprint);
-  const files = new Set((layer.documents ?? []).map((document) => document.file));
-  for (const message of maps.messages.values()) {
-    if (!message.customProcessAction || message.name || !files.has(message.sourceFile)) continue;
-    // A layer without a publisher prefix cannot name the message: the name of the earlier layer stays.
-    message.name = prefix
-      ? `${prefix}_${message.customProcessAction.uniqueName}`
-      : (earlier.get(message.id)?.name ?? null);
-  }
-}
-
-const managedRegistrations = (layers) => [
-  ...new Set(
-    layers
-      .filter(isManagedLayer)
-      .flatMap((layer) => (layer.documents ?? []).map((document) => document.facts.plugins))
-      .flatMap((facts) => [...(facts?.assemblies ?? []), ...(facts?.types ?? []), ...(facts?.steps ?? [])])
-      .map((fact) => fact.id),
-  ),
-];
-
-// The files alone cannot tell whether a step's images reach a handler, assembly or endpoint; the operation catalogue
-// decides that (plugin-step-report.mjs). Only what no configuration can run is a finding here.
-function diagnoseUnsupportedPluginSteps(steps, diagnostics) {
-  for (const step of steps) {
-    if (step.eventHandlerId || step.enabled === false) continue;
-    const message = pluginUnsupported(step, { images: true });
-    if (message)
-      diagnostics.push({ code: 'PLUGIN_STEP_UNSUPPORTED', stepId: step.id, sourceFile: step.sourceFile, message });
-    else if (step.unfiltered === true && pluginStepOnUpsert(step))
-      diagnostics.push({
-        code: 'PLUGIN_STEP_UPSERT_NOT_RUN',
-        severity: 'warning',
-        stepId: step.id,
-        sourceFile: step.sourceFile,
-        message: `A step on ${step.message} runs for elastic tables only: an upsert of a standard table runs the steps of Create or Update. Register the step on these messages too, if it must run for a standard table.`,
-      });
-  }
-}
-
-/** Selected solution layer order wins, with explicit provenance and no inferred deployed state. */
-export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessLogicOwnership = {}, ...unknown } = {}) {
-  assertKnownOptions('importSolutionPlugins(layers, options)', unknown, ['sdkMessages', 'businessLogicOwnership']);
-  const maps = {
-    assemblies: new Map(),
-    types: new Map(),
-    steps: new Map(),
-    messages: new Map(),
-    messageFilters: new Map(),
-  };
-  const diagnostics = [],
-    fingerprint = createHash('sha256');
-  for (const layer of layers) importPluginLayer(layer, maps, diagnostics, fingerprint);
-  const managed = managedRegistrations(layers);
-  const steps = [...maps.steps.values()].map((exported) => {
-    const namedTypes = [...maps.types.values()].filter((item) => exported.typeName && item.name === exported.typeName);
-    const type = maps.types.get(exported.typeId) ?? (namedTypes.length === 1 ? namedTypes[0] : null);
-    // A bare EventHandler that names no exported plug-in type of the selected layers is resolved against the organization's
-    // rows (overlayRegisteredSteps: a serviceendpoint row makes it a service endpoint step, a plugintype row a plug-in step).
-    // Until then it is unsupported "handler unresolved", so a missing dependency never runs as a silent pass.
-    const { eventHandlerOnly, ...step } =
-      !type && exported.eventHandlerOnly ? { ...exported, eventHandlerId: exported.typeId, typeId: null } : exported;
-    const assembly = type && maps.assemblies.get(type.assemblyId);
-    const sourceMessage = maps.messages.get(step.messageId);
-    const platformName = SDK_MESSAGES[step.messageId] ?? PLATFORM_MESSAGE_NAMES.get(step.messageId);
-    const observedMessage =
-      sdkMessages[step.messageId] ??
-      (platformName ? { name: platformName, evidence: 'platform SDK message id' } : undefined);
-    const message = step.message || sourceMessage?.name || observedMessage?.name || null;
-    // A Solution step file names its table in PrimaryEntity; an Associate or Disassociate step has none because those
-    // messages have only the 'none' filter, so the missing binding is that filter, not an unresolved one.
-    if (!step.entity && !step.messageFilterId && step.unfiltered !== true && NONE_FILTER_ONLY.has(message))
-      step.unfiltered = true;
-    const sourceFilter = maps.messageFilters.get(step.messageFilterId);
-    const ownership = projectOwnership(businessLogicOwnership, step.id);
-    const messageAvailability = sourceMessage?.availability ?? observedMessage?.availability;
-    const filterAvailability =
-      sourceFilter?.availability ?? observedMessage?.filterAvailability?.[step.entity ?? 'none'];
-    const resolved = {
-      ...step,
-      ...(ownership ? { bypassOwnership: ownership } : {}),
-      message,
-      ...([0, 1, 2].includes(messageAvailability) ? { messageAvailability } : {}),
-      ...([0, 1, 2].includes(filterAvailability) ? { filterAvailability } : {}),
-      messageEvidence: chooseLazily(
-        () => step.message,
-        () => 'exported-step',
-        () =>
-          chooseLazily(
-            () => sourceMessage,
-            () => 'exported-sdk-message',
-            () =>
-              chooseLazily(
-                () => observedMessage,
-                () => (sdkMessages[step.messageId] ? 'project-observation' : 'platform-sdk-message'),
-                () => 'unresolved',
-              ),
-          ),
-      ),
-      messageSourceFile: sourceMessage?.sourceFile ?? null,
-      typeName: type?.name ?? step.typeName,
-      typeId: type?.id ?? step.typeId,
-      assemblyId: assembly?.id ?? type?.assemblyId ?? null,
-      assemblyName: assembly?.name ?? null,
-      typeSourceFile: type?.sourceFile ?? null,
-      assemblySourceFile: assembly?.sourceFile ?? null,
-      stageName: stages[step.stage] ?? `Stage ${step.stage ?? 'unknown'}`,
-    };
-    return copyStepConstructorSettings(exported, { ...resolved, unsupported: pluginUnsupported(resolved) });
-  });
-  // A pending EventHandler is reported where it is resolved against the organization rows (PLUGIN_STEP_UNSUPPORTED at run time).
-  diagnoseUnsupportedPluginSteps(steps, diagnostics);
-  fingerprint.update(JSON.stringify(sdkMessages));
-  fingerprint.update(JSON.stringify(businessLogicOwnership));
-  return {
-    assemblies: [...maps.assemblies.values()],
-    types: [...maps.types.values()],
-    steps,
-    // The ids of the registrations that a managed Solution has.
-    ...(managed.length ? { managed } : {}),
-    ...(maps.messages.size ||
-    Object.values(sdkMessages).some((message) => message.availability != null || message.filterAvailability)
-      ? {
-          messages: [
-            ...Object.entries(sdkMessages).map(([id, message]) => ({ id, ...message })),
-            ...maps.messages.values(),
-          ],
-        }
-      : {}),
-    ...(maps.messageFilters.size ? { messageFilters: [...maps.messageFilters.values()] } : {}),
-    diagnostics,
-    fingerprint: fingerprint.digest('hex'),
-  };
-}
-
-/** Resolve only an explicitly mapped, confined regular C# source file. */
-export async function resolvePluginSourcePath(mapping, defaultRoot) {
-  const relative = String(mapping.path ?? '').replaceAll('\\', '/');
-  if (
-    !relative.endsWith('.cs') ||
-    path.isAbsolute(relative) ||
-    relative
-      .split('/')
-      .some(
-        (part) => !part || part === '.' || part === '..' || /^(?:\.git|\.paqvilo|node_modules|bin|obj)$/i.test(part),
-      )
-  )
-    throw new Error('Use a relative .cs path inside the declared source root, excluding local/runtime directories.');
-  if (!mapping.root && !defaultRoot) throw new Error('No trusted source root is available for this mapping.');
-  const root = await fs.realpath(mapping.root ?? defaultRoot);
-  const candidate = path.resolve(root, relative);
-  const real = await fs.realpath(candidate);
-  const bound = path.relative(root, real);
-  if (!bound || bound === '..' || bound.startsWith('..' + path.sep) || path.isAbsolute(bound))
-    throw new Error('The mapped C# source resolves outside its declared source root.');
-  const stat = await fs.lstat(candidate);
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024)
-    throw new Error('The mapped C# source must be a regular file of at most 1 MiB.');
-  return real;
-}
-
-/** Explicit source navigation only: inspect file identity, never parse or execute C#. */
-export async function resolvePluginSourceFiles(plugins, mappings = {}, defaultRoot) {
-  const sourceRoots = new Set(),
-    sourceFiles = new Set();
-  const typeSources = new Map();
-  for (const [typeName, mapping] of Object.entries(mappings)) {
-    let sourceFile = null,
-      issue = null;
-    try {
-      const real = await resolvePluginSourcePath(mapping, defaultRoot);
-      if (!plugins.types.some((type) => type.name === typeName))
-        throw new Error('This exact plugin type is not present in the selected solution exports.');
-      sourceFile = real;
-      sourceFiles.add(real);
-      sourceRoots.add(path.dirname(real));
-    } catch (cause) {
-      issue = cause.message;
-      plugins.diagnostics.push({ code: 'PLUGIN_SOURCE_UNRESOLVED', typeName, message: issue });
-    }
-    typeSources.set(typeName, {
-      codeSourceFile: sourceFile,
-      ...(issue ? { codeSourceDiagnostic: issue } : {}),
-    });
-  }
-  plugins.types = plugins.types.map((type) => ({ ...type, ...typeSources.get(type.name) }));
-  plugins.steps = plugins.steps.map((step) =>
-    copyStepConstructorSettings(step, { ...step, ...typeSources.get(step.typeName) }),
-  );
-  plugins.sourceRoots = [...sourceRoots];
-  plugins.sourceFiles = [...sourceFiles];
-  plugins.fingerprint = createHash('sha256')
-    .update(plugins.fingerprint)
-    .update(JSON.stringify([...typeSources]))
-    .digest('hex');
-  return plugins;
-}
-
-// An impersonated step runs with the impersonated user as UserId (every handler and the CLR context implement it).
-function pluginExecutionIssue(step) {
-  if (![0, 1].includes(step.mode)) return { issue: 'Execution mode is missing or unsupported.' };
-  const external = /^onexternal(created|updated|deleted)$/.test(String(step.message).toLowerCase());
-  const customApi = step.customApi;
-  if (
-    customApi &&
-    (!customApi.allowedCustomProcessingStepType || (customApi.allowedCustomProcessingStepType === 1 && step.mode !== 1))
-  )
-    return { issue: 'The custom API does not allow this processing step execution mode.', customApi };
-  if (external && (step.mode !== 1 || step.stage !== 40))
-    return { issue: 'External virtual-table events require asynchronous PostOperation execution.', customApi };
-  if (step.mode === 1 && step.stage !== 40)
-    return {
-      issue:
-        'Asynchronous execution supports post-commit stage 40 mutation and external virtual-table event registrations.',
-      customApi,
-    };
-  if (!stages[step.stage]) return { issue: 'Only synchronous stages 10, 20 and 40 are simulated.', customApi };
-  return { issue: null, customApi };
-}
-
-function pluginPipelineIssue(step, customApi) {
-  if (!step.message)
-    return 'The SDK message name is not exported. Add it to observed.sdkMessages or add exported SDK message metadata; the step label is not used to guess behaviour.';
-  const actual = customApi ? step.message : requestMessage(step.message);
-  if (actual !== step.message)
-    return `'${step.message}' is a request, not an SDK message: online, steps register on '${actual}'. Name '${actual}' in the step or in observed.sdkMessages.`;
-  if (!pluginMessageHasPipeline(step)) return 'This message has no configured local execution pipeline.';
-  if (step.unfiltered === true && (step.entity || step.messageFilterId))
-    return 'Unfiltered execution requires an explicit null filter.';
-  if (!customApi && step.unfiltered !== true && (!step.entity || !/^[a-z][a-z0-9_]*$/i.test(step.entity)))
-    return 'An explicit logical table binding is required.';
-  return null;
-}
-
-function pluginImageIssue(step, images) {
-  if (step.images?.length && !images) return 'Registered pre/post images require an explicit image adapter.';
-  if (images && (step.images ?? []).some((image) => ![0, 1, 2].includes(image.type) || (!image.alias && !image.name)))
-    return 'Registered image type or alias is unresolved.';
-  const duplicateAlias = (types) => {
-    const aliases = (step.images ?? [])
-      .filter((image) => types.includes(image.type))
-      .map((image) => image.alias || image.name);
-    return new Set(aliases).size !== aliases.length;
-  };
-  if (images && (duplicateAlias([0, 2]) || duplicateAlias([1, 2]))) return 'Registered image aliases must be unique.';
-  return null;
-}
-
-function pluginRegistrationIssue(step) {
-  if (!Number.isInteger(step.rank)) return 'An explicit execution rank is required.';
-  if (step.supportedDeployment === 1) return 'Offline-only client registration is skipped by online/server execution.';
-  if (![0, 2].includes(step.supportedDeployment)) return 'Server deployment is missing or unsupported.';
-  return null;
-}
-
-function pluginDependencyIssue(step) {
-  if (step.eventHandlerId && !step.serviceEndpointId && !step.assemblyId)
-    return "The step's EventHandler names neither a plug-in type nor a service endpoint of the organization (handler unresolved).";
-  if (!step.serviceEndpointId && (!step.typeName || !step.assemblyId))
-    return 'The exported plugin type or assembly dependency is unresolved.';
-  return null;
-}
-
-export function pluginUnsupported(step, { images = false } = {}) {
-  // An exported assembly file that does not define the registered type (solution-metadata.mjs): native would fail to load it.
-  if (step.typeMissingFrom)
-    return `The registered plug-in type ${String(step.typeName).split(',')[0].trim()} is not defined in ${step.typeMissingBuild ? 'the local plug-in assembly build' : 'the exported assembly file'} ${step.typeMissingFrom}; the step cannot load until that file contains it.`;
-  const { issue: executionIssue, customApi } = pluginExecutionIssue(step);
-  if (executionIssue) return executionIssue;
-  // Native accepts an asynchronous step on any message at stage 40; the message's pipeline decides below.
-  const pipelineIssue = pluginPipelineIssue(step, customApi);
-  if (pipelineIssue) return pipelineIssue;
-  // An unfiltered (global) step runs for every table its message fires on, with that table in the context.
-  const registrationIssue = pluginRegistrationIssue(step);
-  if (registrationIssue) return registrationIssue;
-  const imageIssue = pluginImageIssue(step, images);
-  if (imageIssue) return imageIssue;
-  const dependencyIssue = pluginDependencyIssue(step);
-  if (dependencyIssue) return dependencyIssue;
-  // A pre and a post image may share an alias (native accepts 'dup' type 0 with 'dup' type 1); the aliases of one
-  // collection (pre: types 0 and 2, post: types 1 and 2) must be unique.
-  return null;
-}
-
-/** Whether the registration of a step covers the table. A step on Upsert or UpsertMultiple covers elastic tables only. */
-export function pluginStepMatchesEntity(step, entity, store = null) {
-  if (pluginStepOnUpsert(step) && !isElastic(store?.state?.mappings?.[entity])) return false;
-  return (
-    (step.customApi && (step.customApi.bindingType === 0 ? !entity || entity === 'none' : step.entity === entity)) ||
-    step.entity === entity ||
-    (step.unfiltered === true &&
-      !step.customApi &&
-      step.entity == null &&
-      step.messageFilterId == null &&
-      pluginMessageHasPipeline(step))
-  );
-}
 // One handler per plug-in type name (pluginTypes) serves every step of that type, including steps the Dataverse API
 // registered; pluginSteps handlers are keyed by canonical step id. Validation and the collision message are pack-exports.mjs'.
 export function pluginHandlers(packs = []) {
@@ -725,7 +155,7 @@ export function pluginHandlers(packs = []) {
 // Step id first, then the plug-in type name. Step ids are GUIDs and type names cannot contain a hyphen, so the keys never collide.
 const handlerOf = (handlers, step) => handlers.get(step.id) ?? handlers.get(step.typeName);
 // Nesting of synchronous JavaScript handlers (step id and plug-in type): a write a handler makes runs its own steps one level
-// deeper (Depth). The counter is the one CLR steps use (plugin-clr.mjs pluginExecutionDepth), so a JS/CLR chain shares one
+// deeper (Depth). The counter is the one CLR steps use (plugin-execution-lifetime.mjs pluginExecutionDepth), so a JS/CLR chain shares one
 // Depth. Handlers must return synchronously, so it is balanced within one call stack. Depth past the limit fails.
 // A plug-in type handler's exception is the InvalidPluginExecutionException fault: 0x80040265 with the SubErrorCode native sends.
 // A step-id handler's exception is one only when it says so ({ pluginFault: 'InvalidPluginExecutionException' }, as for custom
@@ -1502,47 +932,6 @@ export function pluginCatalogue({
   });
 }
 
-export function pluginStepMatchesAttributes(item, { store, entity, operation, changedAttributes = [] }) {
-  // Create filters on the attributes its Target carries (native: a POST without the filtered column does not run the
-  // step); only Update adds the table's id column, which the Update Target always carries.
-  const filtered = ['create', 'createmultiple', 'update', 'updatemultiple'].includes(operation);
-  if (!filtered || !item.filteringAttributes?.length) return true;
-  const attributes = new Set(changedAttributes.map(canonical));
-  if (store && entity && ['update', 'updatemultiple'].includes(operation))
-    attributes.add(canonical(store.resolveMapping(entity).idColumn));
-  return item.filteringAttributes.some((name) => attributes.has(canonical(name)));
-}
-
-function matchingPluginSteps(
-  items,
-  {
-    store,
-    entity,
-    operation,
-    stage,
-    changedAttributes = [],
-    asyncExecution = false,
-    ignoreFiltering = false,
-    bypassStepIds = [],
-    bypassCustomPlugins = false,
-    diagnostic,
-    bridgedMessage = null,
-  },
-) {
-  return items.filter(
-    (item) =>
-      item.enabled &&
-      item.contract?.supportedDeployment !== 1 &&
-      (item.contract?.mode === 1) === asyncExecution &&
-      pluginStepMatchesEntity(item, entity, store) &&
-      (String(item.message).toLowerCase() === operation ||
-        (bridgedMessage != null && String(item.message).toLowerCase() === bridgedMessage)) &&
-      item.stage === stage &&
-      (ignoreFiltering || pluginStepMatchesAttributes(item, { store, entity, operation, changedAttributes })) &&
-      !pluginStepBypassed(item, { bypassStepIds, bypassCustomPlugins }, diagnostic),
-  );
-}
-
 /** The entries the platform puts in every pipeline's SharedVariables (native recordings of Web API and plug-in
  * SDK requests): IsAutoTransact (false for reads), the caller's Accept-Language ('' for a plug-in's SDK request)
  * and, on Create, DefaultsAddedFlag; CreateMultiple carries it when its steps run for a Create, not for a CreateMultiple
@@ -1553,27 +942,6 @@ function platformSharedVariables(operation, acceptLanguage = '', { bulkOrigin = 
     AcceptLang: String(acceptLanguage ?? ''),
     ...(operation === 'create' || (operation === 'createmultiple' && !bulkOrigin) ? { DefaultsAddedFlag: true } : {}),
   };
-}
-
-/** The ChangedEntityTypes key a main operation adds (always with the value 'Update', also for Create and Delete).
- * Natively it lists user-owned tables and association intersects; an organization-owned table is absent. */
-export function changedEntityType(store, operation, entity, intersectEntity) {
-  if (['associate', 'disassociate'].includes(operation)) return intersectEntity ?? null;
-  if (!['create', 'update', 'delete', 'createmultiple', 'updatemultiple'].includes(operation) || !store) return null;
-  const mapping = store.resolveMapping(entity);
-  return ownershipOf(entity, null, mapping) === 'user' ? entity : null;
-}
-
-/** Metadata admission is shared by synchronous phases and queued delivery. */
-export function pluginPhaseMatches(items, context) {
-  return matchingPluginSteps(items, context).length > 0;
-}
-
-/** Handlers and CLR can make arbitrary backend writes. Mocks only change the tracked target or response. */
-export function pluginPhaseRequiresCheckpoint(items, context) {
-  return matchingPluginSteps(items, context).some(
-    (item) => ['handler', 'clr'].includes(item.mode) && !item.unsupported,
-  );
 }
 
 function restoreMissingPluginAttributes(target, attributes, mapping, saved, record, stage) {

@@ -34,18 +34,40 @@ export const diagnosticsOfTrace = (answer, traceId) => {
     ...(Array.isArray(answer.requests) ? { requests: answer.requests.filter((item) => item.traceId === traceId) } : {}),
   };
 };
-/**
- * The file URL of the /_sim/<name> asset, or null (answer 404): a shared lib module, else `<name>.mjs|css` matching
- * ^[a-z0-9-]+$ that exists in mirage/admin/. `name` is the raw path segment after /_sim/, so an encoded separator never matches.
- */
-export async function adminAssetFile(name) {
+// Only the empty segment serves the page. Encoded separators and Windows device names never reach the file system.
+function adminAssetFile(name) {
+  if (name === '') return new URL('../admin/index.html', import.meta.url);
   if (SHARED_ADMIN_MODULES.has(name)) return new URL(`./${name}`, import.meta.url);
   if (!/^[a-z0-9-]+\.(?:mjs|css|js)$/.test(name)) return null;
-  const file = new URL(`../admin/${name}`, import.meta.url);
-  return fs.access(file).then(
-    () => file,
-    () => null,
-  );
+  if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./.test(name)) return null;
+  return new URL(`../admin/${name}`, import.meta.url);
+}
+
+/** Resolve the raw segment after /_sim/ and read it once. Browser coverage uses the same URL and bytes as both hosts. */
+export async function readAdminAsset(name, head = false) {
+  const file = adminAssetFile(name);
+  if (!file) return null;
+  try {
+    if (head) await fs.access(file);
+    return { file, bytes: head ? undefined : await fs.readFile(file) };
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
+/** Both hosts keep their own routing and missing-resource responses. */
+export async function answerAdminAsset(req, res, name) {
+  const asset = await readAdminAsset(name, req.method === 'HEAD' || req.headMirror);
+  if (!asset) return false;
+  res.writeHead(200, {
+    'content-type': adminAssetType(name),
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...(name === '' ? { 'content-security-policy': ADMIN_CSP } : {}),
+  });
+  res.end(asset.bytes);
+  return true;
 }
 /**
  * HEAD mirrors every GET administration route on both hosts: the response was created for a HEAD request, so the HTTP
@@ -61,7 +83,7 @@ export { queryFlag };
 // What a client needs to control the runtime: the token, which sources it runs and whether it is local (?summary=1).
 const controlStatus = ({ csrf, runtime, sourceDir, mode, pageMode }) => ({ csrf, runtime, sourceDir, mode, pageMode });
 /** Content type of an admin asset; modules are text/javascript. */
-export const adminAssetType = (name) => {
+const adminAssetType = (name) => {
   if (name.endsWith('.css')) return 'text/css; charset=utf-8';
   if (name.endsWith('.mjs') || name.endsWith('.js')) return 'text/javascript; charset=utf-8';
   return 'text/html; charset=utf-8';

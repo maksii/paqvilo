@@ -3,6 +3,7 @@
 // sees the Solution files alone, so its step findings are replaced wherever a catalogue exists.
 import { operationMessage, operationStatus } from './capability-report.mjs';
 import { runtimeOptions, startupPresetChoice } from './config-keys.mjs';
+import { runWithPackRegistries } from './extensions.mjs';
 import { projectSummary } from './project-config.mjs';
 
 const UNSUPPORTED = 'PLUGIN_STEP_UNSUPPORTED';
@@ -138,9 +139,19 @@ export async function resolvedOperations({
   const { dataPacks = [], preset = null, ...config } = settings;
   try {
     const packs = await discoverPacks({ project, portal, explicit: dataPacks });
-    const description = await composeHostDescription({ sources, portal, packs, runtime, projectRoot, preset, config });
-    await description.close();
-    return { operations: description.operations, sourceFindings: description.sourceFindings, diagnostics: [] };
+    return await runWithPackRegistries(packs.registries, async () => {
+      const description = await composeHostDescription({
+        sources,
+        portal,
+        packs,
+        runtime,
+        projectRoot,
+        preset,
+        config,
+      });
+      await description.close();
+      return { operations: description.operations, sourceFindings: description.sourceFindings, diagnostics: [] };
+    });
   } catch (error) {
     return {
       operations: pluginCatalogue({ plugins: sources.metadata.plugins, uploadedAssemblies: config.uploadedAssemblies }),

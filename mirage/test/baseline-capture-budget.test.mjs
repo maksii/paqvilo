@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { pageRunner, runnerOptions } from '../baseline-capture.mjs';
+import { pageRunner, pageRunnerSource, runnerOptions } from '../baseline-capture.mjs';
 import { withContextRoutes } from './support/context-routes.mjs';
 
 const origin = 'http://127.0.0.1:4010';
@@ -56,6 +56,90 @@ function runnerPage(screenshot) {
   });
   return page;
 }
+
+const { default: bridge } = await import(
+  'data:text/javascript,' + encodeURIComponent('export default ' + pageRunnerSource())
+);
+
+// @test-kind contract: a failed capture releases its own page and routes, including from the standalone bridge source.
+for (const stage of ['viewport', 'context route', 'page route', 'frame inventory'])
+  test(`a failed ${stage} leaves no capture hooks on the caller's context`, async () => {
+    for (const run of [pageRunner, bridge]) {
+      const owned = withContextRoutes(runnerPage());
+      const context = owned.context();
+      const caller = { context: () => context };
+      const existing = () => {};
+      context.on('page', existing);
+      await context.route('**/*', existing);
+      let closed = 0;
+      owned.close = async () => {
+        closed++;
+      };
+      const failure = new Error(stage);
+      if (stage === 'viewport')
+        owned.setViewportSize = async () => {
+          throw failure;
+        };
+      else if (stage === 'frame inventory')
+        owned.frames = () => {
+          throw failure;
+        };
+      else {
+        // A routing command can fail after Playwright has registered the handler.
+        const target = stage === 'context route' ? context : owned;
+        const install = target.route;
+        target.route = async (...args) => {
+          await install(...args);
+          throw failure;
+        };
+      }
+      await assert.rejects(
+        run(caller, { origin, scenario: { id: 'invented/setup' }, settle: { timeout: 0 } }),
+        failure,
+      );
+      assert.equal(closed, 1);
+      assert.deepEqual(owned.routes, []);
+      assert.deepEqual(context.listeners('page'), [existing]);
+      assert.equal(context.listenerCount('close'), 0);
+      assert.deepEqual(context.routes, [{ pattern: '**/*', handler: existing }]);
+    }
+  });
+
+// @test-kind contract: stop observing provisional pages at shutdown and only close a confirmed child.
+test('a delayed opener after shutdown closes only the capture popup', async () => {
+  for (const run of [pageRunner, bridge]) {
+    const gate = deferred();
+    const closed = [];
+    const existing = () => {};
+    const makePopup = (owner) =>
+      Object.assign(new EventEmitter().on('request', existing), {
+        async opener() {
+          await gate.promise;
+          return owner;
+        },
+        async close() {
+          closed.push(owner);
+          throw new Error('already closed');
+        },
+      });
+    const owned = runnerPage(async () => {
+      for (const popup of popups) context.emit('page', popup);
+      return png;
+    });
+    const context = owned.context();
+    const caller = { context: () => context };
+    const popups = [makePopup(owned), makePopup(caller)];
+    await run(caller, { origin, scenario: { id: 'invented/popup' }, settle: { timeout: 0 } });
+    assert.equal(closed.length, 0);
+    for (const popup of popups) {
+      assert.deepEqual(popup.eventNames(), ['request']);
+      assert.deepEqual(popup.listeners('request'), [existing]);
+    }
+    gate.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(closed, [owned]);
+  }
+});
 
 // Starts a capture whose screenshot is still pending, advances the mocked clock, then releases the page.
 async function captureWithPageDelay(t, { scenarioTimeout, delayMs }) {

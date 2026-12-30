@@ -453,6 +453,15 @@ export class StateStorage {
     this.tables = new Set(Object.keys(state.tables ?? {}));
     this.sections = this.format === FORMAT ? new FileSections(state) : null;
   }
+  /** Release the pages after copying their records, retaining the digest of the state just read. */
+  async loadDetached(options) {
+    try {
+      const state = await this.load(options);
+      return this.recordSession ? cloneStateData(state) : state;
+    } finally {
+      this.recordSession?.close();
+    }
+  }
   /** The state in the file, or its `sections`; content that cannot be read is refused by naming the file and what to do. */
   async load(options) {
     try {
@@ -861,13 +870,7 @@ export class StateStorage {
  * StateStorage.load() to retain bounded page storage and close its session. */
 export async function readStateFile(file = requiredArgument('readStateFile(file)', 'a state file path'), options) {
   assertKnownOptions('readStateFile(file, options)', options, ['sections', 'describeRecords']);
-  const storage = new StateStorage(file);
-  try {
-    const state = await storage.load(options);
-    return storage.recordSession ? cloneStateData(state) : state;
-  } finally {
-    storage.recordSession?.close();
-  }
+  return new StateStorage(file).loadDetached(options);
 }
 
 /**

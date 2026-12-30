@@ -14,9 +14,9 @@ import {
   lockOwnershipNote,
   lockVerdict,
   releaseHeld,
-} from '../commands/mirage.mjs';
+} from '../mirage-ownership.mjs';
 import { GIT_HANG_GUARD_MS, GIT_MISSING_MESSAGE, gitAnswered, gitMissing } from '../git.mjs';
-import { assertProcessFolder, readLocalFile } from '../local-file.mjs';
+import { assertProcessFolder, keepPermissions, NO_LINKS, readLocalFile } from '../local-file.mjs';
 import { detectFormat, portalSourceDir } from '../portal-model.mjs';
 import {
   defaultedSetting,
@@ -27,7 +27,7 @@ import {
   projectPort,
   projectStateFile,
   PROJECT_ONLY_KEYS,
-} from '../../mirage/lib/project-config.mjs';
+} from '../../mirage/lib/project-settings.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
 import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
@@ -368,18 +368,22 @@ function missingIgnoreRules(ignores, directory, file, projectFile) {
   return rules;
 }
 
-/** Keeps the permissions of a file that a save replaces: `temporary` was created for its owner only. */
-async function keepPermissions(temporary, existing, personal) {
-  // Windows has no permission bits; other file systems may refuse them.
-  if (process.platform === 'win32' || !existing) return;
-  let mode = existing.mode & (personal ? 0o600 : 0o777);
-  const { uid, gid } = await fs.stat(temporary);
-  // Without its group the file would open to another group.
-  if (gid !== existing.gid)
-    await fs.chown(temporary, uid, existing.gid).catch(() => {
-      mode &= ~0o070;
-    });
-  await fs.chmod(temporary, mode).catch(() => {});
+/** A first save must not replace a file that appeared after validation. A link publishes the complete staged
+ * file, including its permissions. On volumes without hard links, keep the checked rename used for updates. */
+async function publishConfiguration(temporary, file, original) {
+  const conflict = () => setupError('Configuration changed while saving. Reload before saving.', 409);
+  if (original === null) {
+    await assertScaffoldPath(file);
+    try {
+      return await fs.link(temporary, file);
+    } catch (error) {
+      if (error.code === 'EEXIST') throw conflict();
+      if (!NO_LINKS.has(error.code)) throw error;
+    }
+  }
+  // An editor may have changed the file while the replacement was prepared or between attempts.
+  if ((await textFile(file)) !== original) throw conflict();
+  await fs.rename(temporary, file);
 }
 
 /** The ignore rule for the local files of a project file, given relative to the ignore file. */
@@ -391,7 +395,7 @@ function projectLocalRule(file) {
 const SAVE_LOCK_STALE_MS = 30_000;
 const SAVING = { state: 'Configuration is being saved.', work: 'save', again: 'save again' };
 
-// The save lock has the record and the rule of the Mirage ownership lock (lense/commands/mirage.mjs): it is removed
+// The save lock has the record and the rule of the Mirage ownership lock (lense/mirage-ownership.mjs): it is removed
 // when its process has gone, and a live save holds it however long its work takes. A save does not wait, it answers
 // busy at once, so the stale window decides only when the holder is checked, never whether a live holder is
 // overridden: a lock older than the window has its live holder checked, and is removed when the number now names
@@ -657,6 +661,12 @@ const placeholder = (value) => {
   }
 };
 
+// Site IDs in a revision use UTF-16 code unit order, independent of the host locale.
+function compareSiteIds(a, b) {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 /** Fixed configuration destinations. No arbitrary filesystem read/write endpoint. */
 export class SetupStore {
   constructor({ directory = process.cwd(), config, project, processEnv = process.env, runGit = run, lock = {} } = {}) {
@@ -725,10 +735,10 @@ export class SetupStore {
       projects[site] = { file, text, raw, ...(await projectLocal(file, this.directory)) };
     }
     const linked = Object.keys(projects)
-      .sort(/* NOSONAR: preserve default string coercion */)
+      .sort(compareSiteIds)
       .map((site) => [site, projects[site].file, projects[site].text, localText(projects[site])]);
     const refusals = Object.keys(refused)
-      .sort(/* NOSONAR: preserve default string coercion */)
+      .sort(compareSiteIds)
       .map((site) => [site, refused[site].file, refused[site].code]);
     const revision = createHash('sha256')
       .update(JSON.stringify([shared, personal, env, ignores, localText(own), ...linked, ...refusals]))
@@ -1189,11 +1199,12 @@ export class SetupStore {
         throw setupError('Configuration changed outside this page. Reload before saving.', 409);
       if (linkedSite && before.projects[linkedSite]?.file !== file)
         throw setupError('Configuration changed outside this page. Reload before saving.', 409);
-      const created = createSaveText(this, input, before, file, linkedSite, layerText(before));
+      const original = layerText(before);
+      const created = createSaveText(this, input, before, file, linkedSite, original);
       const { text } = created;
       ({ sharedChanges } = created);
       if (input.operations && input.layer !== 'personal')
-        await this.keepPersonalOut(input.operations, before, file, layerText(before), text, linkedSite);
+        await this.keepPersonalOut(input.operations, before, file, original, text, linkedSite);
       if (Buffer.byteLength(text) > LIMIT) throw setupError('Configuration exceeds 256 KiB', 413);
 
       if (linkedSite) {
@@ -1228,15 +1239,7 @@ export class SetupStore {
           withLineEndingsOf(ignores, `\n# Paqvilo local settings and state\n${rules.join('\n')}\n`),
         );
 
-      let known;
-      await waitOutSharingHold(file, async () => {
-        // An editor may have saved the file while another program kept it open.
-        const current = await textFile(file);
-        if (known !== undefined && current !== known)
-          throw setupError('Configuration changed while saving. Reload before saving.', 409);
-        known = current;
-        await fs.rename(temporary, file);
-      });
+      await waitOutSharingHold(file, () => publishConfiguration(temporary, file, original));
     } finally {
       if (temporary) await fs.rm(temporary, { force: true }).catch(() => {});
       for (const lockFile of held.toReversed()) await releaseHeld(lockFile, this.lock.warn);

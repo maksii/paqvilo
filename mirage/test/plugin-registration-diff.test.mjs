@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { comparePluginRegistrations } from '../fixtures.mjs';
-import { parsePluginDocument } from '../lib/exported-plugins.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 
 const id = (index) => `20000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
 const step = () => ({

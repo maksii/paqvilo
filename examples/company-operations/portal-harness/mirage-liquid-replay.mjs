@@ -1,5 +1,5 @@
 import { createPortalRenderer } from 'paqvilo/mirage/lib/liquid.mjs';
-import { normalizeMockLiquidFetchXml } from 'paqvilo/mirage/lib/data.mjs';
+import { normalizeMockLiquidFetchXml } from 'paqvilo/mirage/lib/mock-records.mjs';
 import { parseSolutionXml } from 'paqvilo/mirage/lib/solution-xml.mjs';
 
 /** Parse the actual query template response, retaining selected Liquid values

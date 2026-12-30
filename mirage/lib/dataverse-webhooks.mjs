@@ -27,8 +27,9 @@ import { randomUUID } from 'node:crypto';
 import { syncIo } from './sync-io-bridge.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { messageNameOf } from './exported-plugins.mjs';
-import { clrContext, deleteExecutionUser, recordToSdkEntity } from './plugin-clr.mjs';
+import { messageNameOf } from './plugin-operation-context.mjs';
+import { clrContext, deleteExecutionUser } from './plugin-sdk-context.mjs';
+import { recordToSdkEntity } from './plugin-sdk-entity.mjs';
 import { imageAttributes } from './plugin-images.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
@@ -1460,9 +1461,6 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     },
   };
 }
-
-/** Alias of serviceEndpointDelivery: the name the organization backend calls (without options, contract 8 only). */
-export const webhookDelivery = (store, options) => serviceEndpointDelivery(store, options);
 
 /**
  * IServiceEndpointNotificationService.Execute from a plug-in (plugin-sdk-messages.mjs): posts the plug-in's RemoteExecutionContext

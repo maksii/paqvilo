@@ -2,10 +2,9 @@
 import { sourceSelectionText } from '../source-reports.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { PortalModel, isSourceFile, createSourceReader } from '../portal-model.mjs';
+import { PortalModel, pageKey, isSourceFile, createSourceReader } from '../portal-model.mjs';
 import { GitBaseline } from '../git.mjs';
 import { Resolver } from '../resolver.mjs';
-import { pageKey } from '../html-rewriter.mjs';
 
 export const RESOURCE_KINDS = [
   'page',

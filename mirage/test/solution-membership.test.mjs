@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { childText, descendants, parseSolutionXml, serializeXml } from '../lib/solution-xml.mjs';
 import { assemblyBase64, fakePublicKey } from './clr-assembly-fixture.mjs';
 import {

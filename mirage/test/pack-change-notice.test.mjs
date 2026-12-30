@@ -83,6 +83,34 @@ test('a file that Mirage saved itself is not reported, and a later edit of it is
   assert.deepEqual(changed, ['data.json'], 'nothing is reported after the end of the watch');
 });
 
+test('closing a pack watch waits for every folder and retries only failed closes', async () => {
+  const { folders, watch } = fakeWatch();
+  const modules = ['first', 'second'].map((name) => path.resolve('invented-project', name, 'pack.mjs'));
+  const release = watchPackFiles(modules, () => {}, { watch });
+  const [{ watcher: first }, { watcher: second }] = folders.values();
+  const gate = Promise.withResolvers();
+  let firstCalls = 0,
+    secondCalls = 0;
+  first.close = async () => {
+    firstCalls++;
+    await gate.promise;
+  };
+  second.close = async () => {
+    if (++secondCalls === 1) throw new Error('invented close failure');
+  };
+  const closing = release();
+  assert.equal(release(), closing);
+  assert.deepEqual([firstCalls, secondCalls], [1, 1]);
+  const rejected = assert.rejects(closing, (error) => error.errors[0].message === 'invented close failure');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(release(), closing, 'the failed folder does not finish cleanup while another is still closing');
+  gate.resolve();
+  await rejected;
+  await release();
+  await release();
+  assert.deepEqual([firstCalls, secondCalls], [1, 2]);
+});
+
 test('the notice names the file and says a restart applies the change', () => {
   const file = path.resolve('invented-project', 'pack', 'plugins.mjs');
   assert.deepEqual(packChangeNotice(file), {

@@ -69,6 +69,10 @@ test('distribution evidence preserves transitive version, integrity and layout d
   assert.equal(report.consumerPackages.length, 4);
 });
 
+test('each required release path is listed once', () => {
+  assert.equal(new Set(REQUIRED_RELEASE_FILES).size, REQUIRED_RELEASE_FILES.length);
+});
+
 test('release counts distinct archive entries whose GUID paths npm masks identically', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   const masked = { path: 'examples/project/solution/PluginAssemblies/PaqviloDemoPlugins-***/PaqviloDemoPlugins.dll' };
@@ -283,6 +287,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
   assert.throws(() => validateReleaseFiles(required.slice(1)), /Required release file/);
   for (const requiredPath of [
     'lense/setup/favicon.svg',
+    'mirage/admin/shell-menu.js',
     'mirage/lib/model-driven/icons.mjs',
     'mirage/lib/model-driven/control-descriptors.mjs',
     'mirage/lib/model-driven/providers.mjs',

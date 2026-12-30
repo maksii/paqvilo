@@ -8,22 +8,9 @@ import { registerSettingParser } from './config-keys.mjs';
 import { outboxSettings } from './outbox-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { OUTBOX_MAPPING, OUTBOX_TABLE } from './organization-tables.mjs';
 
-export const OUTBOX_TABLE = 'paqvilo_outboxentry';
-const ID = 'paqvilo_outboxentryid';
-export const OUTBOX_MAPPING = Object.freeze({
-  logicalName: OUTBOX_TABLE,
-  idColumn: ID,
-  dataverseOnly: true,
-  // Internal capture state: no entity set, so neither the portal nor the Web API routes to it.
-  fields: {
-    [ID]: { dataverseType: 'uniqueidentifier' },
-    channel: { dataverseType: 'nvarchar' },
-    state: { dataverseType: 'nvarchar' },
-    createdon: { dataverseType: 'datetime' },
-  },
-  relationships: {},
-});
+const ID = OUTBOX_MAPPING.idColumn;
 const CHANNELS = new Set(['email', 'teams', 'outlook', 'portal-email']);
 const STATES = new Set(['queued', 'delivered', 'failed']);
 const BODY_TYPES = new Set(['text', 'html']);
@@ -115,7 +102,7 @@ export function createOutbox({
   // Stored dates, held across a small backward step of the wall clock (runtime-clock.mjs stampMs).
   const stamp = () => stampMs(store, clock ?? systemClock);
   const rowsOf = () => store.state.tables?.[OUTBOX_TABLE] ?? [];
-  // The organization composes the table at startup (dataverse-organization.mjs INTERNAL_TABLES); this seed covers a bare store.
+  // The organization composes the table at startup (organization-tables.mjs INTERNAL_TABLES); this seed covers a bare store.
   const seed = () => {
     store.state.mappings[OUTBOX_TABLE] ??= structuredClone(OUTBOX_MAPPING);
     store.state.tables[OUTBOX_TABLE] ??= [];

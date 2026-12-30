@@ -5,13 +5,16 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { activatePackRegistries, createPackRegistries, validateEndpoints } from './extensions.mjs';
 import { checkPackExports, collectPackExport, snapshotPackExports } from './pack-exports.mjs';
+// Validate rollups during pack discovery without loading the Dataverse scheduler or execution engine.
+import './rollup-contract.mjs';
 import { validateWebApiErrorTemplates } from './webapi-error-templates.mjs';
 import { validateDataverseErrorTemplates } from './dataverse-error-templates.mjs';
 import { collectDataverseMetadataDocument } from './dataverse-metadata-document.mjs';
-import { seedPresetBody } from './solution-schema.mjs';
+import { seedPresetBody } from './preset-defaults.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { configurationPresetReport, experimentId } from './experiment-presets.mjs';
-import { validatePackDataFiles } from './pack-data-files.mjs';
+import { recordPackDirectory, validatePackDataFiles } from './pack-data-files.mjs';
+export { packDirectory } from './pack-data-files.mjs';
 import { flattenRows } from './flat-text.mjs';
 import { recordSources, finishRecordSources } from './record-sources.mjs';
 
@@ -41,12 +44,10 @@ export const GENERATED_PRESET = Symbol('paqvilo-mirage.generated-preset');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
 const presetIdPattern = /^[\w.-]+$/;
 const reserved = new Set(['__proto__', 'constructor', 'prototype']);
-const packDirectories = new WeakMap();
 // Export diagnostics (PACK_EXPORT_UNKNOWN, PACK_EXPORT_PENDING) recorded when a pack is validated.
 const packExportDiagnostics = new WeakMap();
 // One frozen snapshot per loaded pack module, so a module imported twice still dedupes by identity.
 const packSnapshots = new WeakMap();
-export const packDirectory = (pack) => packDirectories.get(pack) ?? pack.parity?.directory;
 
 /** Presets that are valid for every exported portal. */
 export function genericPresets() {
@@ -304,7 +305,7 @@ export async function loadPack(
     throw new Error(`Data pack ${file}: could not be loaded: ${reason}`, { cause: error });
   }
   const pack = validatePack(imported.default, file);
-  packDirectories.set(pack, path.dirname(file));
+  recordPackDirectory(pack, path.dirname(file));
   return pack;
 }
 

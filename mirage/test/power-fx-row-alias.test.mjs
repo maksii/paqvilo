@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ALIASES, FxDataSource, evaluateFx, fromFx } from '../lib/power-fx.mjs';
+import { evaluateFx } from '../lib/power-fx.mjs';
+import { ALIASES, FxDataSource, fromFx } from '../lib/power-fx-values.mjs';
 
 test('sorting by a known display alias treats an unset column as blank', () => {
   const first = { name: 'one' };

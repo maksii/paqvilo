@@ -8,7 +8,7 @@ import { createWebApiFormatter } from '../lib/webapi-format.mjs';
 import { compileOperator } from '../lib/dataverse-conditions.mjs';
 import { validateValues } from '../lib/model-driven/data.mjs';
 import { modelDrivenFixture } from './model-driven-fixture.mjs';
-import { multiSelectValues } from '../lib/platform.mjs';
+import { multiSelectValues } from '../lib/native-form-fields.mjs';
 import { attributeEntry } from '../lib/native-services.mjs';
 import { buildCatalog, projectRow } from '../lib/dataverse-tds-catalog.mjs';
 import { liquidRecord, choiceColumnsOf } from '../lib/liquid.mjs';

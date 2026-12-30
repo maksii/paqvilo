@@ -16,7 +16,7 @@ import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { releaseStaleUploadedRuntimes, releaseUploadedRuntime, resolveXrmSdk } from '../lib/plugin-uploaded.mjs';
 import { settleClrReleases } from '../lib/plugin-clr.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { install as installCustomApis } from '../lib/dataverse-customapi.mjs';
 import { CLR_SKIP, clrSdk, compileClr, strongNameKey } from './fixtures/clr-sdk.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';

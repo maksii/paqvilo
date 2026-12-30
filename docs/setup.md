@@ -139,8 +139,8 @@ or connections, in **Settings file**.
   files in **Settings file**.
 - **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
   Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
-- **Saves.** Guided edits preserve unrelated fields, comments, indentation, line endings and the permissions of the
-  file; replacing a whole document is an explicit action; JSON project files stay JSON; schema errors reject the save.
+- **Saves.** Guided edits preserve unrelated fields, comments, indentation and line endings. Replacing a whole
+  document requires an explicit action. JSON project files stay JSON. Setup rejects saves with schema errors.
   Missing folders and placeholder origins are findings, not errors, so configuration can be completed step by step.
   When another process edited the file, reload before saving; unsaved form edits stay visible. If a save elsewhere in
   Setup changes a form you're editing, copy your edits, choose **Load saved values** and reapply them. This reloads
@@ -181,6 +181,13 @@ Saves ensure project ignore rules for `.env`, personal configuration, a saved pr
 runtime state, preserving existing ignore-file content. While a save runs, `<file>.setup.lock` beside the settings
 file, and beside the saved file when that is another one, keeps other setup sessions from overwriting it. A personal
 file already tracked in Git must be untracked before private overrides can be saved.
+
+Setup writes a temporary file beside the destination. For a new file, it uses a hard link where available to avoid
+overwriting a file another program just created. For updates and on volumes without hard links, Setup rechecks the
+destination and renames the complete temporary file. An external edit between that check and the rename can be lost.
+
+On systems with Unix file modes, Setup tries to preserve the mode of an existing shared file and limits personal
+files to owner access. On Windows, check the folder's access permissions before saving private settings.
 
 Tooling requests have a two-minute deadline and timed-out writes are never retried automatically: the server may have
 completed the write, so check the refreshed configuration before retrying.

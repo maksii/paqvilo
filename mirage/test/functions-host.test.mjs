@@ -199,6 +199,69 @@ test('a broker that is lost while a trigger subscribes ends the start', async (t
   await assert.rejects(starting, /the broker is gone/);
 });
 
+for (const cause of ['shutdown', 'broker loss']) {
+  test(`${cause} during broker activation stops the Functions host before startup completes`, async (t) => {
+    const stopping = new AbortController();
+    const activating = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const reason = new Error(cause);
+    let closed = 0;
+    const starting = start(t, {
+      signal: stopping.signal,
+      createDispatcher({ signal, failed }) {
+        const dispatcher = createLocalDispatcher();
+        return {
+          ...dispatcher,
+          start() {
+            activating.resolve({ signal, failed });
+            return release.promise;
+          },
+          close() {
+            closed++;
+            return dispatcher.close();
+          },
+        };
+      },
+    });
+    const { signal, failed } = await Promise.race([activating.promise, starting]);
+    try {
+      if (cause === 'shutdown') stopping.abort(reason);
+      else failed(reason);
+      assert.equal(signal.reason, reason);
+      await assert.rejects(starting, (error) => error === reason);
+      assert.equal(closed, 1);
+    } finally {
+      release.resolve();
+      await starting.catch(() => {});
+    }
+  });
+}
+
+test('broker activation failure survives a cleanup failure and the cleanup log masks settings', async (t) => {
+  const failure = new Error('Invented activation failure');
+  const lines = [];
+  const starting = start(t, {
+    env: { ApiKey: 'invented-cleanup-secret' },
+    log: (level, text) => lines.push(`${level} ${text}`),
+    createDispatcher({ failed }) {
+      const dispatcher = createLocalDispatcher();
+      return {
+        ...dispatcher,
+        start() {
+          failed(failure);
+        },
+        async close() {
+          await dispatcher.close();
+          throw new Error('Invented cleanup failure: invented-cleanup-secret');
+        },
+      };
+    },
+  });
+  await assert.rejects(starting, (error) => error === failure);
+  assert.equal(lines.filter((line) => line.includes('Invented cleanup failure')).length, 1);
+  assert.equal(lines.join('\n').includes('invented-cleanup-secret'), false);
+});
+
 test('a worker that does not connect is reported while the start waits', async (t) => {
   const { setTimeout: original } = globalThis;
   let notice = null;
@@ -214,7 +277,7 @@ test('a worker that does not connect is reported while the start waits', async (
   assert.match(lines.join('\n'), /^warn Functions host: The worker has not connected after 10 seconds\./m);
 });
 
-test('a second signal lets the stop finish and the third forces the exit', async () => {
+test('a second signal lets the stop finish and the third forces the exit', async (t) => {
   const run = () => {
     const closed = Promise.withResolvers();
     const exits = [];
@@ -226,22 +289,27 @@ test('a second signal lets the stop finish and the third forces the exit', async
     const { exit } = source;
     // As bin/paqvilo.mjs registers it: a signal that nothing else handles ends the process.
     exitOnUnhandledTermination({ platform: 'linux', source, exit });
-    stopOnSignals({
-      starting: Promise.resolve({ close: () => closed.promise }),
+    const close = t.mock.fn(() => closed.promise);
+    const stop = stopOnSignals({
+      starting: Promise.resolve({ close }),
       stopping: new AbortController(),
       source,
     });
-    return { source, closed, exits, written };
+    return { source, closed, exits, written, close, stop };
   };
   const twice = run();
   twice.source.emit('SIGINT');
+  twice.stop(); // The companion input ends while the signal's cleanup is in progress.
   twice.source.emit('SIGINT');
+  await setImmediate();
+  assert.equal(twice.close.mock.callCount(), 1);
   assert.deepEqual(twice.exits, [], 'the cleanup still runs');
   const exited = once(twice.source, 'exited');
   twice.closed.resolve();
   await exited;
   assert.deepEqual([twice.exits, twice.written], [[0], []]);
   const forced = run();
+  forced.stop();
   for (let count = 0; count < 3; count++) forced.source.emit('SIGINT');
   assert.deepEqual(forced.exits, [130]);
   assert.match(forced.written.join(''), /Forced exit/);

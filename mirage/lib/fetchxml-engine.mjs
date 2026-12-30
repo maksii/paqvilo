@@ -438,6 +438,11 @@ export function cookieColumnName(name, definition) {
   return ['lookup', 'choice', 'boolean'].includes(fieldKind(definition)) ? `${name}name` : name;
 }
 
+/** Small non-resolving XML parser: external entities and doctypes are rejected. */
+export function parseFetchXml(source) {
+  return parseXmlDocument(source, { root: 'fetch' });
+}
+
 /** Small non-resolving XML parser. Declarations and external entities are rejected. */
 export function parseXmlDocument(source, { root, maxDepth = FETCH_LIMITS.xmlDepth } = {}) {
   if (/<!DOCTYPE|<!ENTITY/i.test(source))

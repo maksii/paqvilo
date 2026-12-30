@@ -11,9 +11,14 @@ import { scalar } from './dataverse-values.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { upsertResults } from './plugin-response.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { initializePluginOperation } from './plugin-operation-context.mjs';
-import { pluginExecutionLifetime, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
-import { nextOperationDepth, pluginImage, pluginExecutionDepth, recordToSdkEntity } from './plugin-clr.mjs';
+import { changedEntityType, initializePluginOperation } from './plugin-operation-context.mjs';
+import {
+  nextOperationDepth,
+  pluginExecutionDepth,
+  pluginExecutionLifetime,
+  pluginInvocationSdkParent,
+} from './plugin-execution-lifetime.mjs';
+import { pluginImage, recordToSdkEntity } from './plugin-sdk-entity.mjs';
 import {
   mainOperationParent,
   mainOperationStep,
@@ -21,9 +26,8 @@ import {
   selectSdkEntryParent,
 } from './plugin-sdk-parent.mjs';
 import { BUSINESS_ENTITY_IMAGE } from './plugin-images.mjs';
-import { changedEntityType, pluginPhaseMatches } from './exported-plugins.mjs';
 import { internalStepReference, setInternalStageSource } from './plugin-internal-stage.mjs';
-import { pluginEntryStep } from './plugin-message-admission.mjs';
+import { pluginEntryStep, pluginPhaseMatches } from './plugin-message-admission.mjs';
 import { authorizeGrant, messageFilters, sdkRecordKey, sdkValueToRecord } from './local-organization-service.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';

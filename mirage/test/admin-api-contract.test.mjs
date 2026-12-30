@@ -217,8 +217,13 @@ test('both hosts serve an OpenAPI 3 document of exactly their routes at both add
 });
 
 test('the prefixes a host lists in its status are the prefixes of its registered routes', async (t) => {
-  for (const { name, call } of await startAdminHosts(t)) {
+  for (const { name, sim, call } of await startAdminHosts(t)) {
     const { routes: prefixes } = (await call('GET', '/api/status')).body;
+    const summaryRoutes = () => sim.state({ summary: true }).status.routes;
+    const first = summaryRoutes();
+    assert.deepEqual(first, prefixes, name);
+    first.length = 0;
+    assert.deepEqual(summaryRoutes(), prefixes, name);
     const routes = hostRoutes(name).map((route) => route.path);
     const under = (path, prefix) => path === prefix || path.startsWith(prefix + '/');
     for (const prefix of prefixes)

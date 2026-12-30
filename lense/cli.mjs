@@ -338,7 +338,7 @@ try {
   if (command === 'mirage' && positionals.length > 2)
     throw new Error('mirage accepts one action: init, start, dev, status, whoami, inspect or stop');
   // An option that inspect does not take is refused as such, before a check of its value.
-  if (inspects) (await import('./commands/mirage.mjs')).validateMirageArguments(values, 'inspect');
+  if (inspects) (await import('./mirage-arguments.mjs')).validateMirageArguments(values, 'inspect');
   for (const option of Object.keys(values))
     if (!allowed[command].includes(option))
       throw Object.assign(new Error(`--${option} is not supported by ${command}`), { code: 'unsupported_option' });
@@ -390,8 +390,8 @@ try {
   if (command === 'resources') (await import('./commands/resources.mjs')).resourceFilters(values);
   if (command === 'model-driven')
     (await import('./commands/model-driven.mjs')).validateModelDrivenArguments(values, positionals[1] ?? 'dev');
-  if (command === 'mirage')
-    (await import('./commands/mirage.mjs')).validateMirageArguments(values, positionals[1] ?? 'status');
+  if (command === 'mirage' && !inspects)
+    (await import('./mirage-arguments.mjs')).validateMirageArguments(values, positionals[1] ?? 'status');
   const { load, needsSite } = commands[command];
   if (
     command === 'dev' ||
@@ -431,8 +431,9 @@ try {
     ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
   else if (needsSite) {
     if (values.pick) await pick(values);
-    const { catalogueOptions, loadConfig, loadDevTargets } = await configuration();
+    const { catalogueOptions, loadConfig } = await configuration();
     if (command === 'dev') {
+      const { loadDevTargets } = await import('./dev-targets.mjs');
       values.devSelection = await loadDevTargets(catalogueOptions(values));
       cfg = values.devSelection.initial;
     } else cfg = await loadConfig(catalogueOptions(values), process.env, { checkSource: true });

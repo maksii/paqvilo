@@ -246,7 +246,7 @@ export function createPortalProvenanceTransport(context, configs, { onDescriptor
   return {
     slot,
     // `frame`: the target info of an out-of-process frame's target (absent for the tab's own).
-    async onAttach({ page, cdp, configure, report, clock = globalThis, frame = null }) {
+    async onAttach({ page, cdp, configure, report, isGone, clock = globalThis, frame = null }) {
       const controller = new AbortController();
       setMaxListeners(0, controller.signal);
       const tab = tabState(page);
@@ -268,6 +268,7 @@ export function createPortalProvenanceTransport(context, configs, { onDescriptor
       const tracking = [...documentTracking, ...registry.tracking];
       // A rejected command resolves to `rejected`; a command ended by disposal or the hang guard resolves to null.
       const send = async (method, params = {}, rejected = null) => {
+        if (isGone?.()) return null;
         let timer, onAbort;
         const aborted = new Promise((resolve) => {
           timer = clock.setTimeout(() => {

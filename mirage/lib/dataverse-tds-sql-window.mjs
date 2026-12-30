@@ -1,7 +1,7 @@
 // Window functions of the TDS evaluator: functions and aggregates with OVER, over the rows of one SELECT. They are worked
 // out after WHERE, GROUP BY and HAVING and before DISTINCT, ORDER BY and TOP. The accepted names, the frames and the
 // refusals follow a live organization (recorded); RANK, DENSE_RANK and NTILE are unknown functions there.
-import { fail } from './dataverse-tds-sql-sources.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
 
 // The fewest and most arguments of each function that needs OVER.
 export const WINDOW_FUNCTIONS = new Map([

@@ -1,5 +1,5 @@
 import { LiquidError } from './liquid-engine.mjs';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { portalLanguage } from './portal-languages.mjs';
 import { observedValue } from './observed-settings.mjs';
 

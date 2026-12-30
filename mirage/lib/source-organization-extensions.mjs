@@ -7,14 +7,14 @@ import {
   prepareCustomApiRuntimes,
 } from './dataverse-customapi.mjs';
 import { parseDuplicateRuleXml } from './dataverse-duplicates.mjs';
-import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
+import { isCatalogFile, solutionLayerFiles } from './solution-content-fingerprint.mjs';
 import { isManagedLayer } from './solution-managed-source.mjs';
 import { readSolutionWorkflows, workflowExtension } from './dataverse-workflows.mjs';
 import { solutionPluginExtension } from './dataverse-plugin-registration.mjs';
 import { addonHandlerExtension, withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { parseSolutionXml, descendants, child, childText } from './solution-xml.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 // Source-owned row ids per table (state.dataverse.sourceSeeded): what the last seed wrote, so a later seed removes the rows
 // whose source definition is gone. It lives in state, so a rolled-back transaction restores it with the rows.
@@ -138,11 +138,9 @@ function readSolutionCatalogs(layers, customapis, { folderFiles, text, diagnosti
     idOf = (name) => uuidV5(NS, 'catalog:' + String(name).toLowerCase()),
     context = { rows, NS, idOf, customapis, text, diagnostic };
   for (const { files } of folderFiles(layers, /^catalogs$/i))
-    for (const file of files.filter((item) => /^[^/]+\/[^/]+\/catalog\.xml$/i.test(item.name)))
-      appendCatalogFile(file, context);
+    for (const file of files.filter((item) => isCatalogFile(item.name))) appendCatalogFile(file, context);
   for (const { files } of folderFiles(layers, /^assets$/i))
-    for (const file of files.filter((item) => /^[^/]+\/catalogassignments\.xml$/i.test(item.name)))
-      appendCatalogAssignmentFile(file, context);
+    for (const file of files.filter((item) => isCatalogFile(item.name))) appendCatalogAssignmentFile(file, context);
   return layered(rows);
 }
 

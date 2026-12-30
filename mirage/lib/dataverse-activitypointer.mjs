@@ -12,10 +12,10 @@ import {
   contextUrl,
   decodeQuerySkipToken,
   encodeSkipToken,
+  nextLinkOf,
   parseDataverseRoute,
   preferenceApplied,
 } from './dataverse-odata.mjs';
-import { nextLinkOf } from './dataverse-records.mjs';
 import {
   compileODataPredicate,
   expressionPaths,

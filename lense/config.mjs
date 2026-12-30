@@ -45,7 +45,6 @@ import {
 import { deepMerge } from '../mirage/lib/merge-settings.mjs';
 export { deepMerge } from '../mirage/lib/merge-settings.mjs';
 import { checkProfileProviders, resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
-import { isLoopbackUrl } from '../mirage/lib/loopback-url.mjs';
 import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
@@ -225,7 +224,7 @@ function readYamlFile(file, readText, cwd) {
     return YAML.parse(text, { merge: true }) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
-    // for a Mirage project file (mirage/lib/project-config.mjs), and the cause is not chained.
+    // for a Mirage project file (mirage/lib/project-settings.mjs), and the cause is not chained.
     const at = err.linePos?.[0];
     const where = [err.code ?? 'YAMLParseError', at && `at line ${at.line}, column ${at.col}`]
       .filter(Boolean)
@@ -1027,28 +1026,6 @@ function chooseAllDevInitial(catalogue, initial, targets) {
       'No non-caution targets are configured; select an environment explicitly or set includeCaution: true.',
     );
   return initial;
-}
-
-/** Gives a configuration the port in effect with its linked project file (projectPort). */
-export async function applyProjectPort(cfg) {
-  const file = cfg?.mirageConfig?.project;
-  if (!file || !fs.existsSync(file)) return cfg;
-  const { loadProjectConfig, projectPort } = await import('../mirage/lib/project-config.mjs');
-  const port = projectPort(await loadProjectConfig(file, { checkSources: false }), cfg.mirageConfig.port);
-  if (port != null) cfg.mirageConfig.port = port;
-  return cfg;
-}
-
-/** Resolve all dev origins once, before any browser or source model is created. */
-export async function loadDevTargets(opts = {}, processEnv = process.env, options = {}) {
-  assertKnownOptions('loadDevTargets(options)', opts, CATALOGUE_OPTIONS);
-  assertKnownOptions('loadDevTargets(options, env, resolution)', options, ['checkSource', 'resolveSources']);
-  const selection = resolveDevTargets(loadCatalogue(opts, processEnv), opts, options);
-  // The port tells whether a loopback target is the site's own Mirage (lense/panel.mjs servedByLocalMirage). Lense does
-  // not run the project, so a project file that does not load leaves the catalogue's port.
-  for (const target of selection.targets)
-    if (isLoopbackUrl(target.origin)) await applyProjectPort(target).catch(() => {});
-  return selection;
 }
 
 export function resolveDevTargets(input, opts, { resolveSources = true, checkSource = true } = {}) {

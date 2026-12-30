@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataError } from '../lib/data-error.mjs';
-import { METADATA_NS, metadataRequests } from '../lib/dataverse-soap-metadata.mjs';
+import { metadataRequests } from '../lib/dataverse-soap-metadata.mjs';
 import { NS, envelope, parseXml } from '../lib/dataverse-soap-xml.mjs';
 
+const METADATA_NS = 'http://schemas.microsoft.com/xrm/2011/Metadata';
 const ORG = 'aaaaaaaa-0000-4000-8000-0000000000aa';
 const text = (value) => ({ type: 'string', value });
 

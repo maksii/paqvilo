@@ -1,6 +1,6 @@
 import { parse } from 'parse5';
 import { savedText } from '../../lense/local-file.mjs';
-import { validateLivePath } from './live.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { officeFontPath } from './asset-cache.mjs';
 import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
 import { webFileBytes } from './web-file-source.mjs';
@@ -273,7 +273,7 @@ const fieldsIn = (schemas) => {
 };
 
 // The rich text editor renders only on a column whose form metadata sets Control Style to Code Component; a FormXml-only
-// binding renders the plain textarea (platform.mjs formRichTextField, hosted F2), so it needs no editor assets.
+// binding renders the plain textarea (native-form-fields.mjs formRichTextField, hosted F2), so it needs no editor assets.
 const CODE_COMPONENT_STYLE = 756150001;
 const idText = (value) =>
   String(value?.id ?? value ?? '')

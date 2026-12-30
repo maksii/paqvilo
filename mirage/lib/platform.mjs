@@ -1,3 +1,46 @@
+import {
+  formText,
+  localizedText,
+  settingsJson,
+  canonicalId,
+  scalarValue,
+  fieldOf,
+  truthy,
+  metadataFor,
+  componentError,
+  requestLanguage,
+} from './native-component-settings.mjs';
+import {
+  schemaFromFormXml,
+  formLookupView,
+  formRichTextField,
+  nativeControlKind,
+  formChoiceField,
+  multiSelectValues,
+  nativeRangeBounds,
+  numberBoxFormatter,
+  nativeRangeMessage,
+  nativeNumberFormatMessage,
+  nativeDateOnly,
+  dateFormatMessage,
+} from './native-form-fields.mjs';
+import {
+  FORM_MODE,
+  resolveFormRecord,
+  resolveEntityReference,
+  formFieldPrepopulate,
+  resolveFormFieldValue,
+  referenceParameters,
+} from './native-form-record.mjs';
+import {
+  timelineMetadata,
+  notesMetadata,
+  notesCellSettings,
+  isTimelineCell,
+  timelineCommentRules,
+  missingCommentRights,
+} from './native-form-timeline.mjs';
+import { contextualViewFetchXml, readLookupView } from './native-view.mjs';
 import { throughGridOrBasicForm, throughService } from './inactive-parent.mjs';
 import { redactUrlQuery, redactUrlUserinfo } from './query-redaction.mjs';
 import { isAnonymous } from './permission-query.mjs';
@@ -5,8 +48,8 @@ import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { RICH_TEXT_FILE_COLUMN, RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
-import { decodeXml, portalField } from './importer.mjs';
-import { xmlAttributes } from './xml-text.mjs';
+import { portalField } from './portal-field.mjs';
+import { decodeXml } from './xml-text.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -15,8 +58,7 @@ import { renderFormLabel } from './form-labels.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { clientManagedControlsRuntime, validateManagedControlDefinition } from './managed-controls.mjs';
 import { mountRichTextEditors } from './richtext-client.mjs';
-import { customTable, notesRichTextEnabled, PORTAL_COMMENT_TABLE } from './portal-timeline.mjs';
-import { TIMELINE_METADATA_TYPE, timelineFileRules } from './timeline-files.mjs';
+import { customTable, notesRichTextEnabled } from './portal-timeline.mjs';
 import { clientLocalSelfOriginRuntime } from './local-self-origin.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
 import {
@@ -32,22 +74,17 @@ import {
   subgridModel,
   lookupModel as nativeLookupModel,
   associateModel,
-  localizedText,
   formCells,
   executeGridQuery,
   readDenied,
   gridMasked,
   protectConfiguration,
-  settingsJson,
 } from './native-services.mjs';
 import { dynamicFilterColumn, hidesFilterPanel, metaFilterGroups } from './metafilters.mjs';
 import { gridItemActions } from './grid-item-actions.mjs';
 import { modernListUnservedActions } from './platform-changes.mjs';
 import {
   webFormSession,
-  sessionRecord,
-  previousSessionRecord,
-  formText,
   webFormSessionOwner,
   advancedFormAccess,
   appendRedirectRecordId,
@@ -62,7 +99,7 @@ import { portalDocumentAccess } from './permissions.mjs';
 import { sharePointControlMarkup } from './sharepoint-documents.mjs';
 import { deniedPageRoute } from './redirects.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema, formMetadataRows } from './form-schema-fallback.mjs';
-import { isNativeTextarea, systemFormSchemaFor } from './solution-metadata.mjs';
+import { systemFormSchemaFor } from './solution-metadata.mjs';
 import { webFileBytes } from './web-file-source.mjs';
 import { hasPlatformBundles, bootstrapVariant } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
@@ -115,20 +152,12 @@ import {
   nativeFieldHiddenValue,
   pcfHiddenValue,
 } from './pcf-field-host.mjs';
+
 const escape = (value) =>
   String(value ?? '').replace(
     /[&<>"']/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
-
-/** The lookup's exported default for both dropdown rendering and form submission. */
-export function formLookupView(field, entity, metadata) {
-  if (field.lookupView?.entity === entity) return field.lookupView;
-  return (metadata?.views ?? []).find(
-    (candidate) =>
-      candidate.entity === entity && candidate.queryType === 64 && candidate.isDefault && candidate.fetchXml,
-  );
-}
 
 /** The visitor of a list, form or other component, whose reads are requests of their own beside those of Liquid. */
 /** The ID column of a lookup's table, or null for a table that the project does not know, such as the owner of a row. */
@@ -140,237 +169,6 @@ function lookupIdColumn(store, logical) {
   }
 }
 const componentIdentity = (context) => throughService(context.user ?? context.identity);
-
-/**
- * Complete an exported lookup view without silently dropping later pages. `diagnostic` receives the findings about the view
- * `name`.
- */
-export async function readLookupView(fetchXml, readProvider, identity, { name, diagnostic } = {}) {
-  const root = lookupFetchRoot(fetchXml);
-  const { initialPage, baseAttributes } = root;
-  const rows = [],
-    cookies = new Set();
-  const options = diagnostic ? { gridView: { name }, reportUncheckedRead: diagnostic } : undefined;
-  let xml = fetchXml;
-  for (let page = initialPage; page < initialPage + 100; page++) {
-    const result = await readProvider.fetchXml(xml, identity, options);
-    rows.push(...(result.entities ?? result.value ?? []));
-    if (rows.length > 100000)
-      throw Object.assign(new Error('Lookup view exceeds the bounded 100,000-row limit.'), {
-        status: 501,
-        code: 'LOOKUP_VIEW_LIMIT',
-      });
-    if (!result.more_records) return rows;
-    const cookie = result.paging_cookie;
-    if (!cookie || cookies.has(cookie) || !(result.entities ?? result.value)?.length)
-      throw Object.assign(new Error('Lookup view pagination did not provide a new usable paging cookie.'), {
-        status: 501,
-        code: 'LOOKUP_VIEW_PAGING_UNRESOLVED',
-      });
-    cookies.add(cookie);
-    xml =
-      fetchXml.slice(0, root.start) +
-      `${root.tag}${baseAttributes} page="${page + 1}" paging-cookie="${escape(cookie)}">` +
-      fetchXml.slice(root.end);
-  }
-  throw Object.assign(new Error('Lookup view exceeds the bounded 100-page limit.'), {
-    status: 501,
-    code: 'LOOKUP_VIEW_LIMIT',
-  });
-}
-
-// Walk each attribute once. A global whitespace/backreference expression can
-// repeatedly rescan a long missing quote or whitespace run. Quoted values also
-// must stay opaque: text such as ` page='2'` inside another value is not paging.
-function tagEnd(source, start, stats) {
-  let quote = '',
-    end = start;
-  for (; end < source.length; end++) {
-    const char = source[end];
-    if (quote) {
-      if (char === quote) quote = '';
-    } else if (char === '"' || char === "'") quote = char;
-    else if (char === '>') break;
-  }
-  if (stats) stats.positions += end - start;
-  return end;
-}
-
-/* NOSONAR: single-pass routine, splitting it would change shared state */ function fetchAttribute(attributes, at) {
-  const whitespace = at;
-  while (at < attributes.length && /\s/.test(attributes[at])) at++;
-  const nameStart = at;
-  while (at < attributes.length && /[\w:.-]/.test(attributes[at])) at++;
-  if (at === nameStart) return { at: at + 1 };
-  const name = attributes.slice(nameStart, at).toLowerCase();
-  while (at < attributes.length && /\s/.test(attributes[at])) at++;
-  if (attributes[at] !== '=') return { at };
-  at++;
-  while (at < attributes.length && /\s/.test(attributes[at])) at++;
-  const delimiter = attributes[at];
-  if (delimiter !== '"' && delimiter !== "'") {
-    while (at < attributes.length && !/\s/.test(attributes[at])) at++;
-    return { at };
-  }
-  const valueStart = ++at;
-  while (at < attributes.length && attributes[at] !== delimiter) at++;
-  if (at === attributes.length) return { at, incomplete: true };
-  return { at: at + 1, name, whitespace, value: attributes.slice(valueStart, at) };
-}
-
-function lookupFetchRoot(xml) {
-  const match = /<fetch\b/i.exec(xml);
-  if (!match) throw new Error('Lookup view requires a FetchXML root.');
-  const start = match.index,
-    attributesStart = start + match[0].length;
-  const end = tagEnd(xml, attributesStart);
-  if (end === xml.length) throw new Error('Lookup view requires a complete FetchXML root.');
-  const attributes = xml.slice(attributesStart, end),
-    parts = [];
-  let at = 0,
-    copied = 0,
-    initialPage;
-  while (at < attributes.length) {
-    const parsed = fetchAttribute(attributes, at);
-    at = parsed.at;
-    if (parsed.incomplete) break;
-    if (parsed.name === 'page' || parsed.name === 'paging-cookie') {
-      parts.push(attributes.slice(copied, parsed.whitespace));
-      copied = at;
-      if (parsed.name === 'page' && initialPage === undefined && /^\d+$/.test(parsed.value))
-        initialPage = Number(parsed.value);
-    }
-  }
-  parts.push(attributes.slice(copied));
-  return { start, end: end + 1, tag: match[0], initialPage: initialPage ?? 1, baseAttributes: parts.join('') };
-}
-
-/**
- * Power Pages view controls substitute context-marked conditions at any depth. `stats`, when a caller passes one, gets
- * `positions`: the characters the tag, attribute and delimiter scans step over (tests use it to bound the work).
- */
-export function contextualViewFetchXml(xml, { user, identity, website } = {}, stats = undefined) {
-  const contact = user ?? identity;
-  const ids = {
-    contact: contact?.contactId ?? contact?.id,
-    account: contact?.accountId ?? contact?.parentcustomerid?.id ?? contact?.parentcustomerid,
-    adx_website: website?.id,
-  };
-  const parts = [];
-  let copied = 0,
-    position = 0;
-  while (position < xml.length) {
-    const start = xml.indexOf('<', position);
-    if (stats) stats.positions += (start < 0 ? xml.length : start + 1) - position;
-    if (start < 0) break;
-    position = start + 1;
-    if (xml.slice(start + 1, start + 10).toLowerCase() !== 'condition' || /\w/.test(xml[start + 10] ?? '')) continue;
-    const end = tagEnd(xml, start + 10, stats);
-    // An unterminated tag/attribute is left as authored; do not rescan each
-    // nested '<condition' prefix in its suffix.
-    if (end === xml.length) break;
-    const tag = xml.slice(start, end + 1);
-    const replacement = contextualConditionTag(tag, ids, stats);
-    parts.push(xml.slice(copied, start), replacement);
-    copied = end + 1;
-    position = end + 1;
-  }
-  parts.push(xml.slice(copied));
-  return parts.join('');
-}
-
-function contextualConditionTag(tag, ids, stats) {
-  const attributes = conditionAttributes(tag, stats);
-  const type = attributes.type?.toLowerCase();
-  if (!Object.hasOwn(ids, type)) return tag;
-  const value = escape(ids[type] || '00000000-0000-0000-0000-000000000000');
-  if (attributes.value)
-    return tag.slice(0, attributes.value.start) + `value="${value}"` + tag.slice(attributes.value.end);
-  if (attributes.hasValue) return tag;
-  let close = tag.length - 1;
-  while (close > 0 && /\s/.test(tag[close - 1])) {
-    close--;
-    if (stats) stats.positions++;
-  }
-  if (tag[close - 1] === '/') close--;
-  return tag.slice(0, close) + ` value="${value}"` + tag.slice(close);
-}
-
-// Read only the two contextual attributes, preserving all authored spacing,
-// quoting and unknown attributes outside the replaced value span.
-function conditionAttributes(tag, stats) {
-  const result = { hasValue: false };
-  let at = 10;
-  while (at < tag.length - 1) {
-    const parsed = readConditionAttribute(tag, at);
-    if (stats) stats.positions += parsed.at - at;
-    at = parsed.at;
-    if (parsed.hasValue) result.hasValue = true;
-    if (parsed.done) break;
-    if (parsed.name === 'uitype') result.type ??= parsed.value;
-    if (parsed.name === 'value' && parsed.valueSpan) result.value ??= parsed.valueSpan;
-  }
-  return result;
-}
-
-/* NOSONAR: single-pass routine, splitting it would change shared state */ function readConditionAttribute(tag, at) {
-  if (!/[\w:.-]/.test(tag[at])) return { at: at + 1 };
-  const start = at;
-  while (at < tag.length - 1 && /[\w:.-]/.test(tag[at])) at++;
-  const name = tag.slice(start, at).toLowerCase();
-  while (at < tag.length - 1 && /\s/.test(tag[at])) at++;
-  if (tag[at] !== '=') return { at };
-  at++;
-  while (at < tag.length - 1 && /\s/.test(tag[at])) at++;
-  const hasValue = name === 'value';
-  const quote = tag[at];
-  if (quote !== '"' && quote !== "'") {
-    while (at < tag.length - 1 && !/\s/.test(tag[at])) at++;
-    return { at, hasValue };
-  }
-  const valueStart = ++at;
-  while (at < tag.length - 1 && tag[at] !== quote) at++;
-  if (at === tag.length - 1) return { at, hasValue, done: true };
-  const value = tag.slice(valueStart, at);
-  const valueSpan = hasValue ? { start, end: at + 1 } : undefined;
-  return { at: at + 1, name, hasValue, value, valueSpan };
-}
-
-/** Dataverse systemform XML can accompany the PAC export or be supplied in an admin schema. */
-export function schemaFromFormXml(xml, { entity, title, fieldTypes = {}, lcid = 1033 } = {}) {
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('Form XML declarations are not supported');
-  if (!/<form\b/i.test(xml) || !/<\/form>/i.test(xml))
-    throw new Error('A complete systemform form XML document is required');
-  const attributes = (markup) =>
-    Object.fromEntries(xmlAttributes(markup).map(([name, value]) => [name, decodeXml(value)]));
-  const label = (body) => {
-    const labels = [...body.matchAll(/<label\b([^>]*)>/gi)].map((m) => attributes(m[1]));
-    return (labels.find((l) => Number(l.languagecode) === Number(lcid)) ?? labels[0])?.description;
-  };
-  const fields = [];
-  for (const cell of xml.matchAll(/<cell\b([^>]*)(?<!\/)>([\s\S]*?)<\/cell>/gi)) {
-    const control = /<control\b([^>]*)>/i.exec(cell[2]);
-    if (!control) continue;
-    const attrs = attributes(control[1]);
-    const name = attrs.datafieldname;
-    if (!name) continue;
-    if (!/^[a-z]\w*$/i.test(name)) throw new Error(`Invalid form field ${name}`);
-    const config = typeof fieldTypes[name] === 'object' ? fieldTypes[name] : { type: fieldTypes[name] };
-    const cellAttrs = attributes(cell[1]);
-    fields.push({
-      name,
-      id: attrs.id ?? name,
-      label: label(cell[2]) ?? name,
-      type: config.type ?? 'text',
-      readOnly: attrs.disabled === 'true',
-      hidden: cellAttrs.visible === 'false',
-      ...(Number(cellAttrs.rowspan) === 1 && isNativeTextarea(config) ? { rowspan: 1 } : {}),
-      ...config,
-    });
-  }
-  if (!fields.length) throw new Error('Form XML has no bound control fields');
-  return { entity, title, fields, source: 'systemform-xml' };
-}
 
 /** Client shims only for portal-owned APIs, leaving the export's scripts and markup intact. */
 // traceId: the page's audit id (X-Sim-Parent-Trace); site.rootTraceId: its trace-store trace id (X-Trace-Id), so
@@ -696,11 +494,6 @@ function clientRichTextRuntime(settings) {
 // mirage/docs/forms-lists-parity.md; behaviour is supplied by webforms-compat.js and
 // entity-grid-compat.js against the services in native-services.mjs.
 
-const canonicalId = (value) =>
-  String(value ?? '')
-    .replace(/[{}]/g, '')
-    .toLowerCase();
-const scalarValue = (value) => (value && typeof value === 'object' ? (value.id ?? value.value) : value);
 const json = (value) => JSON.stringify(value).replaceAll('<', String.raw`\u003c`);
 const attr = (value) => escape(value);
 // Escapes text for the inside of a JavaScript string literal. Callers add the quotes, and inside an
@@ -718,244 +511,11 @@ const JS_TEXT_ESCAPES = {
   '\u2029': String.raw`\u2029`,
 };
 const jsText = (value) => String(value ?? '').replaceAll(/[\\"'<>&\n\r\u2028\u2029]/g, (char) => JS_TEXT_ESCAPES[char]);
-const fieldOf = (record, name) => portalField(record ?? {}, name);
-const truthy = (value) => value === true || /^(true|1)$/i.test(String(value ?? ''));
+
 const base64Json = (value) => Buffer.from(JSON.stringify(value)).toString('base64');
 
 const RADIO_CLASS = '67fac785-cd58-4f9f-abb3-4b7ddc6ed5ed';
 const DROPDOWN_CLASS = '3ef39988-22bb-4f0b-bbbe-64b5a3748aee';
-const FORM_MODE = { insert: 100000000, edit: 100000001, readOnly: 100000002 };
-
-function componentError(message, status, code) {
-  return Object.assign(new Error(message), { status, code });
-}
-
-// A rich text column whose FormXml binds only the rich text editor renders the plain native textarea; the editor renders
-// when the form's attribute metadata gives the column code component style (756150001). Hosted capture F2 (2026-11-27,
-// runs a and b of choices and choices-rte): the platform then hosts MscrmControls.RichTextEditorV2.RichTextEditorControlV2.
-const CODE_COMPONENT_STYLE = 756150001;
-
-/** The field as its form renders it: without its rich text editor binding unless `metadataRow` enables the code component. */
-export function formRichTextField(field, metadataRow) {
-  if (!field?.richText || Number(portalField(metadataRow ?? {}, 'controlstyle')) === CODE_COMPONENT_STYLE) return field;
-  const plain = { ...field };
-  delete plain.richText;
-  return plain;
-}
-
-/* NOSONAR: single-pass routine, splitting it would change shared state */ export function nativeControlKind(field) {
-  const type = String(field.dataverseType ?? '').toLowerCase();
-  if (field.richText) return 'richtext';
-  if (field.type === 'lookup' || /^(lookup|customer|owner)$/.test(type)) return 'lookup';
-  if (type === 'multiselectpicklist') return 'multiselect';
-  if (type === 'file' || type === 'image') return type;
-  if (/^(state|status)$/.test(type)) return type;
-  if (type === 'picklist' || (field.options?.length && !/^(bit|boolean)$/.test(type) && field.type !== 'boolean'))
-    return 'picklist';
-  if (/^(bit|boolean)$/.test(type) || field.type === 'boolean' || field.type === 'checkbox') return 'boolean';
-  if (type === 'datetime' || ['date', 'datetime-local'].includes(field.type)) return 'datetime';
-  if (/^(int|integer|bigint)$/.test(type)) return 'integer';
-  if (type === 'decimal') return 'decimal';
-  if (/^(float|double)$/.test(type)) return 'double';
-  if (type === 'money') return 'money';
-  if (isNativeTextarea(field, type)) return 'textarea';
-  if (field.type === 'number') return 'integer';
-  if (field.type === 'email' || String(field.format ?? '').toLowerCase() === 'email') return 'email';
-  return 'text';
-}
-
-const boundFormChoice = Symbol('boundFormChoice');
-
-// The native control kind each choice column type binds to its global choice through.
-const BOUND_CHOICE_CONTROLS = { picklist: 'picklist', multiselectpicklist: 'multiselect' };
-/** Use published options for an authored native choice or choices field with a bound Dataverse column. */
-export function formChoiceField(field, column, globalChoices, lcid) {
-  const control = BOUND_CHOICE_CONTROLS[column?.dataverseType];
-  if (
-    !control ||
-    !column.globalOptionSet ||
-    !globalChoices ||
-    field.codeComponent ||
-    nativeControlKind(field) !== control
-  )
-    return field;
-  const options = choiceFieldOptions({ ...column, options: field.options }, globalChoices, lcid);
-  return { ...field, options, [boundFormChoice]: true };
-}
-
-export function acceptsFormChoice(field, value) {
-  if (field[boundFormChoice] && !Number.isSafeInteger(value)) return false;
-  if (!field[boundFormChoice] && !field.options?.length) return true;
-  return field.options.some((option) => Number(option.value) === Number(value));
-}
-
-/** The first posted value of a bound choices field outside its effective options, or null when every value is listed. */
-export function rejectedFormChoices(field, value) {
-  // Dataverse refuses a value outside the column's options, its own or its bound global choice's (hosted F2).
-  if (!field[boundFormChoice] && !field.options?.length) return null;
-  return (
-    multiSelectValues(value).find(
-      (item) =>
-        !/^-?\d+$/.test(item) ||
-        !Number.isSafeInteger(Number(item)) ||
-        !field.options.some((option) => Number(option.value) === Number(item)),
-    ) ?? null
-  );
-}
-
-// The supported range of each Dataverse number column type (Microsoft.Xrm.Sdk.Metadata IntegerAttributeMetadata,
-// DecimalAttributeMetadata, DoubleAttributeMetadata and MoneyAttributeMetadata MinSupportedValue/MaxSupportedValue).
-const SUPPORTED_NUMBER_RANGE = {
-  integer: [-2147483648, 2147483647],
-  decimal: [-100000000000, 100000000000],
-  double: [-100000000000, 100000000000],
-  money: [-922337203685477, 922337203685477],
-};
-
-/**
- * The [minimum, maximum] a native number field validates. Dataverse metadata always carries both bounds, so a bound
- * the exported metadata omits beside a configured one is the column type's supported limit.
- */
-export function nativeRangeBounds(field) {
-  const bounds = [field.minimum ?? field.minValue, field.maximum ?? field.maxValue].map((value) =>
-    value === '' || value == null ? null : value,
-  );
-  if (bounds.every((value) => value == null)) return bounds;
-  const supported =
-    String(field.dataverseType ?? '').toLowerCase() === 'bigint'
-      ? null
-      : SUPPORTED_NUMBER_RANGE[nativeControlKind(field)];
-  return supported ? bounds.map((value, index) => value ?? supported[index]) : bounds;
-}
-
-/** Native numeric range messages use the column's exported decimal precision. */
-export function nativeRangeMessage(field, locale) {
-  const control = nativeControlKind(field);
-  const precision =
-    Number.isInteger(field.precision) && field.precision >= 0 && field.precision <= 100 ? field.precision : null;
-  // Each bound is formatted on its own; whole numbers keep their digits ungrouped in every language (captured).
-  const formatter = locale && precision != null && control !== 'integer' ? numberBoxFormatter(locale, precision) : null;
-  const [lower, upper] = nativeRangeBounds(field).map((value) => {
-    if (value == null) return '';
-    if (formatter && Number.isFinite(Number(value))) return formatter.format(String(value));
-    if (precision != null && control !== 'integer') return Number(value).toFixed(precision);
-    return String(value);
-  });
-  const label = field.label ?? field.name;
-  return locale === 'de-DE'
-    ? `${label} muss einen Wert zwischen ${lower} und ${upper} haben.`
-    : `${label} must have a value between ${lower} and ${upper}.`;
-}
-
-/** The native format validator copy of a number field (IntegerValidator/FloatValidator) in the page language. */
-export function nativeNumberFormatMessage(field, locale, control = nativeControlKind(field)) {
-  const label = field.label ?? field.name;
-  if (locale === 'de-DE') {
-    const kind = { integer: 'ganzzahliger Wert', double: 'Gleitkommawert' }[control] ?? 'Dezimalwert';
-    return `${label} muss ein gültiger ${kind} sein.`;
-  }
-  const kind = { integer: 'integer', double: 'floating-point' }[control] ?? 'decimal';
-  return `${label} must be a valid ${kind} value.`;
-}
-
-/** The exported Dataverse format takes precedence over the generic input type. */
-export function nativeDateOnly(field) {
-  const format = String(field.format ?? '').toLowerCase();
-  return (
-    !/^(datetime|dateandtime)$/.test(format) &&
-    (/dateonly/i.test(field.dateTimeBehavior ?? field.behavior ?? format) ||
-      /^(date|dateonly)$/.test(format) ||
-      field.type === 'date' ||
-      String(field.dataverseType).toLowerCase() === 'datetime')
-  );
-}
-
-const metadataFor = (rows, type, predicate) =>
-  rows.find((row) => Number(fieldOf(row, 'type') ?? 100000000) === type && predicate(row));
-
-/** Locate the form record from the native record source settings. */
-/* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ export async function resolveFormRecord({
-  kind,
-  definition,
-  schema,
-  metadata: _metadata,
-  context,
-  readProvider,
-  store,
-  identity,
-  modal,
-  session,
-}) {
-  const mode = Number(schema.mode ?? definition?.mode ?? FORM_MODE.insert);
-  const params = context.request?.params ?? {};
-  const component = schema.metadata ?? definition?.metadata ?? {};
-  if (schema.recordId) return { mode, id: schema.recordId };
-  if (kind === 'webform') {
-    // A step already saved in this session is edited rather than inserted again.
-    const own = sessionRecord(session, schema.stepId);
-    if (own) return { mode: mode === FORM_MODE.insert ? FORM_MODE.edit : mode, id: own };
-    if (mode === FORM_MODE.insert) return { mode, id: null };
-    // WebForm.cs: a later step whose source is "Result From Previous Step" (or
-    // that declares no source) edits the record saved by the previous step.
-    const sourceType = Number(fieldOf(component, 'entitysourcetype') ?? 100000003);
-    if (sourceType === 100000003) {
-      const sourceStep = fieldOf(component, 'entitysourcestep');
-      const previous = sourceStep ? sessionRecord(session, sourceStep) : previousSessionRecord(session, schema.stepId);
-      return { mode, id: previous ?? params.id ?? null, queryName: 'id' };
-    }
-  }
-  if (mode === FORM_MODE.insert) return { mode, id: null };
-  const sourceType = Number(fieldOf(component, 'entitysourcetype') ?? (kind === 'webform' ? 100000001 : 756150001));
-  const queryName =
-    fieldOf(
-      component,
-      kind === 'webform' ? 'primarykeyquerystringparametername' : 'recordidquerystringparametername',
-    ) ||
-    fieldOf(component, 'recordidquerystringparametername') ||
-    'id';
-  const contactId = identity?.contactId ?? identity?.id;
-  if (sourceType === 756150002 || sourceType === 100000002) return { mode, id: contactId ?? null, sourceType };
-  if (sourceType === 756150003 || sourceType === 100000004) {
-    const relationship = fieldOf(component, 'recordsourcerelationshipname');
-    const contactMapping = store.resolveMapping('contact');
-    const entry = Object.entries(contactMapping.relationships ?? {}).find(
-      ([name, relation]) => name === relationship || relation.schemaName === relationship,
-    );
-    let id = null;
-    if (entry && contactId) {
-      const [, relation] = entry;
-      if (relation.many === false) {
-        const contact = await readProvider.get('contact', contactId, identity);
-        id = scalarValue(contact?.[relation.from]) ?? null;
-      } else {
-        const result = await readProvider.query(
-          relation.entity,
-          { $filter: `${relation.to} eq ${contactId}`, $top: 2 },
-          identity,
-        );
-        if ((result.value ?? []).length > 1) {
-          throw componentError('Sequence contains more than one element', 500, 'FORM_RECORD_SOURCE_AMBIGUOUS');
-        }
-        const target = store.resolveMapping(relation.entity);
-        id = result.value?.[0]?.[target.idColumn] ?? null;
-      }
-    }
-    if (!id && truthy(fieldOf(component, 'recordsourceallowcreateonnull')))
-      return { mode: FORM_MODE.insert, id: null, createOnNull: true };
-    return { mode, id, sourceType };
-  }
-  const id = params[queryName] ?? (modal ? params.id : undefined) ?? (kind === 'webform' ? params.id : undefined);
-  // An advanced form step whose own parameter is absent binds the page's `id` (the step reached by Next keeps it).
-  const own = params[queryName] != null;
-  const fallback = kind === 'webform' && !own && id != null;
-  return {
-    mode,
-    id: id ?? null,
-    queryName,
-    ...(fallback ? { idFallback: true } : {}),
-    ...(kind === 'webform' && own ? { ownParameter: true } : {}),
-  };
-}
 
 // The static arguments of a native field component. The bound value is not an argument: the host reads it from the
 // field's hidden input. A FormXml binding of another column is not honoured by the Power Pages host (that property
@@ -1249,9 +809,6 @@ export function summaryLink(fieldId, message, linksEnabled, focusId = fieldId) {
   const labelId = `${fieldId}_label`;
   return `<a href='#${attr(labelId)}' onclick='javascript:scrollToAndFocus("${attr(jsText(fieldId + '_label'))}","${attr(jsText(focusId))}");return false;' ${referenceControlAttribute(fieldId)}>${message} </a>`;
 }
-
-/** The stock date picker's format message. The platform leaves its second placeholder unfilled (hosted captures). */
-export const dateFormatMessage = (label) => `${label} must have a valid date format. Example: {1}`;
 
 /** Native validators (ASP.NET ids, Page_Validators expandos) for one field. */
 function fieldValidators(field, { linksEnabled, numberCopyLocale }) {
@@ -2007,13 +1564,6 @@ function columnDescription(field, language) {
 function actionLanguage(context, portal) {
   const { lcid, defaultLcid } = requestLanguage(context, portal);
   return lcid ?? defaultLcid ?? 1033;
-}
-
-function requestLanguage(context, portal) {
-  return {
-    lcid: context?.__language?.lcid ?? null,
-    defaultLcid: (portal?.websiteLanguages ?? []).find((language) => language.isDefault)?.lcid ?? null,
-  };
 }
 
 /** The legacy list control of a map list with credentials (EntityListControl map template). */
@@ -3175,66 +2725,9 @@ export async function renderComponent(kind, name, context, options) {
   }
 }
 
-/** The lookup field and value a form's Set Entity Reference query parameter supplies, or null. */
-async function resolveEntityReference({ componentMetadata, mode, params, store, readProvider, identity }) {
-  if (mode !== FORM_MODE.insert || !truthy(fieldOf(componentMetadata, 'setentityreference'))) return null;
-  // Basic forms name the query-string source 756150000, advanced form steps 100000000.
-  if (![756150000, 100000000].includes(Number(fieldOf(componentMetadata, 'referenceentitysourcetype') ?? 756150000)))
-    return null;
-  const parameter = fieldOf(componentMetadata, 'referencequerystringname');
-  const entity = canonicalId(fieldOf(componentMetadata, 'referenceentitylogicalname'));
-  const field = canonicalId(fieldOf(componentMetadata, 'referencetargetlookupattributelogicalname'));
-  const raw = parameter ? params[parameter] : null;
-  const primaryKey = fieldOf(componentMetadata, 'referencequerystringisprimarykey') !== false;
-  if (!raw || !entity || !field || typeof readProvider?.[primaryKey ? 'get' : 'query'] !== 'function') return null;
-  let row;
-  try {
-    if (primaryKey) {
-      row = await readProvider.get(entity, String(raw), identity);
-    } else {
-      const attribute = canonicalId(fieldOf(componentMetadata, 'referencequeryattributelogicalname'));
-      if (!/^[a-z_][a-z0-9_]*$/i.test(attribute)) return { field, value: null };
-      const literal = String(raw).replaceAll("'", "''");
-      const result = await readProvider.query(entity, { $filter: `${attribute} eq '${literal}'`, $top: 1 }, identity);
-      row = result?.value?.[0] ?? null;
-    }
-  } catch {
-    return null;
-  }
-  if (!row) return { field, value: null };
-  const mapping = store.resolveMapping(entity);
-  return {
-    field,
-    value: {
-      id: canonicalId(row[mapping.idColumn]),
-      logical_name: entity,
-      name: String(row[mapping.nameColumn] ?? ''),
-    },
-  };
-}
-
 // The portal's host clock (the store's clock, the same one the renderer uses); system time only when no store is injected.
 function renderNow(store) {
   return new Date(clockFunction(store?.clock ?? systemClock)());
-}
-
-function prepopulateValue(row, identity, now) {
-  const type = Number(fieldOf(row, 'prepopulatetype'));
-  if (type === 100000000) return fieldOf(row, 'prepopulatevalue');
-  if (type === 100000001) return now.toISOString();
-  if (type === 100000002) {
-    const attribute = fieldOf(row, 'prepopulatefromattribute') || 'contactid';
-    if (attribute === 'contactid')
-      return (identity?.contactId ?? identity?.id)
-        ? {
-            id: identity.contactId ?? identity.id,
-            logical_name: 'contact',
-            name: identity.fullname ?? identity.name ?? '',
-          }
-        : undefined;
-    return identity?.[attribute];
-  }
-  return undefined;
 }
 
 /* NOSONAR */ async function renderForm(kind, name, context, options) {
@@ -6242,38 +5735,6 @@ function noteAttachmentToken(formId, settings) {
   });
 }
 
-const timelineMetadata = (rows) => metadataFor(rows, TIMELINE_METADATA_TYPE, () => true);
-const notesMetadata = (rows) => metadataFor(rows, 100000005, () => true);
-
-/** The settings of a notes control. A timeline reads its own metadata only, never the Notes metadata (recorded, two runs). */
-function notesControlSettings(rows, timeline) {
-  return timeline
-    ? settingsJson(fieldOf(timelineMetadata(rows), 'timeline_settings'))
-    : settingsJson(fieldOf(notesMetadata(rows), 'notes_settings'));
-}
-
-const notesCellSettings = (rows, cell, timeline) => ({ ...cell.settings, ...notesControlSettings(rows, timeline) });
-/** Whether a notes control is the activity timeline: it lists the record's activities and adds portal comments, not notes. */
-export const isTimelineCell = (cell) =>
-  cell.type === 'notes' && String(cell.defaultTab ?? '').toLowerCase() === 'activitiestab';
-
-/**
- * The rules for the files of a timeline comment from the form's metadata as it is now, or null for a timeline that offers
- * no Add. The files of a timeline that only its local cell settings describe stay unchecked.
- */
-export function timelineCommentRules({ portal, kind, definition, stepId, cell, lcid }) {
-  const rows = formMetadataRows(portal, kind === 'webform' ? null : definition, stepId);
-  const settings = notesCellSettings(rows, cell, true);
-  if (settings.CreateEnabled !== true) return null;
-  const language = requestLanguage({ __language: { lcid } }, portal);
-  const rules = timelineFileRules(settings, (value, fallback) => formText(value, fallback, language));
-  return timelineMetadata(rows) ? rules : { ...rules, restrict: false, maximumSize: 0 };
-}
-
-/** Whether a basic form still has Timeline metadata, also when it offers no Add any more. */
-export const hasTimelineMetadata = (portal, definition) =>
-  Boolean(timelineMetadata(formMetadataRows(portal, definition, null)));
-
 const TIMELINE_ADD_LABEL = 'Add a Comment';
 /** The texts and the file field of the add dialog; a timeline's come from CreateDialog (recorded 2026-12-24, two runs). */
 function noteAddDialog(settings, timeline, language) {
@@ -6314,26 +5775,6 @@ function renderNotesControl({
   if (bs.v5)
     return `${info}<div class="control"><div id="notescontrol">${notesControlV5({ record, id, entity, websiteId, settings, page, addEnabled, bs, rowspan, urls, editor, timeline, addDialog })}</div></div>`;
   return `${info}<div class="control"><div id="notescontrol"><div class="col-md-8 entity-notes" data-url-get="${urls.get}" data-url-add="${urls.add}" data-url-edit="${urls.edit}" data-url-delete="${urls.delete}" data-url-get-attachments=""${timeline ? ' data-is-timeline="True"' + attachmentAttribute(settings) : ''}${editor ? ' data-rte-enabled="True"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-use-scrolling-pagination="False" data-hide-field-label="False" data-orders='[{"Attribute":"createdon","Alias":null,"Direction":null}]' data-target="${attr(JSON.stringify({ Id: canonicalId(id), LogicalName: entity, Name: record?.name ?? null }))}" data-pagesize="${Number(settings.PageSize) || 10}"><div class="notes-empty message"><div class="alert alert-block alert-info">${escape(page('EmptyMessage', 'There are no notes to display.'))}</div></div><div class="notes-access-denied message"><div class="alert alert-block alert-danger">You don't have permissions to view these notes.</div></div><div class="notes-error message"><div class="alert alert-block alert-danger">An error occurred while loading notes.<span class="details"></span></div></div><div class="notes-loading message text-center"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div><div class="notes" tabindex="0"></div><div class="note-actions row"><div class="col-sm-3">${legacyNotesAddLink(addEnabled, page('AddNoteButtonLabel', timeline ? TIMELINE_ADD_LABEL : 'Add a note'))}</div><div class="notes-pagination col-sm-9" data-pages="1" data-pagesize="${Number(settings.PageSize) || 10}" data-current-page="1"></div></div>${legacyAddDialog(bs, editor?.add, addDialog ?? undefined)}${legacyNoteDialog(bs, 'edit', editor?.edit)}${legacyNoteDialog(bs, 'delete')}${editor?.script ?? ''}</div></div></div>`;
-}
-
-// The notes services, or the activity timeline's (the platform's default portal route, EntityActivity/GetActivities),
-// which neither adds notes nor edits them here.
-const COMMENT_RIGHTS = ['create', 'append', 'appendTo'];
-
-/** The rights that the visitor lacks to comment on the record: Create and Append on the comment, AppendTo on the record. */
-export function missingCommentRights(store, entity, id, record, identity) {
-  if (typeof store?.allowed !== 'function' || !record) return COMMENT_RIGHTS;
-  try {
-    store.resolveMapping(PORTAL_COMMENT_TABLE);
-  } catch {
-    return COMMENT_RIGHTS;
-  }
-  const comment = { regardingobjectid: { id: canonicalId(id), logical_name: entity } };
-  return COMMENT_RIGHTS.filter((right) =>
-    right === 'appendTo'
-      ? !store.allowed(entity, right, record, identity)
-      : !store.allowed(PORTAL_COMMENT_TABLE, right, comment, identity),
-  );
 }
 
 function notesServiceUrls(websiteId, timeline) {
@@ -6561,23 +6002,6 @@ function notesControlV5({
   // The accepted attachment types come with the configured add, even when this visitor may not add.
   const element = timeline ? TIMELINE_ELEMENT_V5 : NOTES_ELEMENT_V5;
   return `<div class="${element.className}"${settings.attachmentToken ? ' data-add-accept-types="*"' : ''} data-add-enabled="${addEnabled ? 'True' : 'False'}"${attachmentAttribute(settings)} data-bs-target="${attr(JSON.stringify(regarding))}" data-delete-enabled="${settings.DeleteEnabled === true ? 'True' : 'False'}" data-edit-enabled="${settings.EditEnabled === true ? 'True' : 'False'}" data-hide-field-label="${element.is}" data-is-timeline="${element.is}" data-orders="${attr(JSON.stringify(orders))}" data-pagesize="${pageSize}" data-rte-enabled="${editor ? 'True' : 'False'}" data-url-add="${urls.add}" data-url-delete="${urls.delete}" data-url-edit="${urls.edit}" data-url-get="${urls.get}" data-url-get-attachments="" data-url-get-attachments-count="" data-use-scrolling-pagination="${element.is}" disable-validation="false">${page('ListTitle', '') ? '<div class="col-md-12 page-header mr-0"><h3>' + escape(page('ListTitle', '')) + '</h3></div>' : ''}${template}${message('notes-empty message', 'EmptyMessage', '<div class="alert alert-block alert-warning">There are no notes to display.</div>')}${message('notes-access-denied message', 'AccessDeniedMessage', '<div class="alert alert-block alert-danger">You don\'t have permissions to view notes.</div>')}${message('notes-error message', 'ErrorMessage', '<div class="alert alert-block alert-danger">Error completing request. <span class="details"></span></div>')}<div class="notes-loading message text-center" role="presentation" tabindex="0">${loading}</div><div class="notes"></div><div class="notes-loading-more message text-center">${loading}</div><div class="note-actions row">${addEnabled ? '<div class="col-md-3"><a class="addnote btn btn-default" href="#" role="button">' + escape(page('AddNoteButtonLabel', element.addLabel)) + '</a></div>' : ''}<div class="notes-pagination col-md-9" data-current-page="1" data-pages="1" data-pagesize="${pageSize}"></div></div>${dialogs}${editor?.script ?? ''}</div>`;
-}
-
-/** Selected option values of a multi-select column: a record array, a comma list or the control's posted JSON array. */
-export function multiSelectValues(current) {
-  if (Array.isArray(current)) return current.map((item) => String(scalarValue(item)));
-  const text = String(scalarValue(current) ?? '').trim();
-  if (text.startsWith('[')) {
-    try {
-      return JSON.parse(text).map((item) => String(item && typeof item === 'object' ? item.Value : item));
-    } catch {
-      return [];
-    }
-  }
-  return text
-    .split(',')
-    .map((part) => part.trim())
-    .filter(Boolean);
 }
 
 /**
@@ -6975,14 +6399,6 @@ function numberBoxValue(value, precision, locale, posted) {
   return numberBoxFormatter(locale, precision).format(String(value));
 }
 
-function numberBoxFormatter(locale, precision) {
-  return new Intl.NumberFormat(locale, {
-    numberingSystem: 'latn',
-    minimumFractionDigits: precision,
-    maximumFractionDigits: precision,
-  });
-}
-
 function numberSeparatorAttribute(field, separator, attr) {
   if (field.control !== 'double') return '';
   return ` data-numberdecimalseparator="${attr(separator)}"`;
@@ -7375,10 +6791,6 @@ function formFieldRequired(field, row, forceRequired, recommendedRequired) {
   );
 }
 
-function formFieldPrepopulate(row, identity, now) {
-  return row && fieldOf(row, 'prepopulatetype') != null ? prepopulateValue(row, identity, now) : undefined;
-}
-
 function fieldImmutable(field, mode) {
   // The calculated address value is immutable, while its source-defined editor
   // writes the component columns. Form/control read-only state still applies.
@@ -7405,68 +6817,6 @@ function isAddressComposite(field) {
   return /^[a-z]+\d*_composite$/.test(field.name) && field.validForCreate === false && field.validForUpdate === false;
 }
 
-function resolveFormFieldValue(field, context) {
-  const { record, mode } = context;
-  if (
-    record &&
-    Object.hasOwn(record, field.name) &&
-    record[field.name] !== undefined &&
-    record[field.name] !== null &&
-    mode !== FORM_MODE.insert
-  )
-    return record[field.name];
-  // An empty field of an existing record also shows its prepopulated value.
-  if (mode !== FORM_MODE.insert && field.prepopulate !== undefined && field.prepopulate !== null)
-    return field.prepopulate;
-  // Native radio choice controls render their exported default for an empty existing column.
-  // This affects displayed selection only; other controls and stored values retain their semantics.
-  if (
-    mode !== FORM_MODE.insert &&
-    record &&
-    record[field.name] == null &&
-    field.control === 'picklist' &&
-    [100000000, 100000001].includes(field.controlStyle) &&
-    !field.ignoreDefault
-  ) {
-    const defaultValue = field.default ?? field.defaultValue;
-    if (defaultValue !== undefined) return defaultValue;
-  }
-  if (mode === FORM_MODE.insert) return insertFormFieldValue(field, context);
-  return record?.[field.name] ?? null;
-}
-
-/**
- * The record a lookup of an editable form shows before the visitor edits it: the stored one, else one its form metadata
- * prepopulates, the page URL names or the column defaults to. A drop-down offers it whatever its view lists.
- */
-export async function shownLookupValue(
-  field,
-  { record, insert, row, params, componentMetadata, fields, mapping, store, readProvider, identity, now },
-) {
-  const mode = insert ? FORM_MODE.insert : FORM_MODE.edit;
-  const lookup = {
-    ...field,
-    control: 'lookup',
-    prepopulate: formFieldPrepopulate(row, identity, now),
-    ignoreDefault: truthy(fieldOf(row, 'ignoredefaultvalue')),
-  };
-  return resolveFormFieldValue(lookup, {
-    record,
-    mode,
-    entityReference: await resolveEntityReference({ componentMetadata, mode, params, store, readProvider, identity }),
-    reference: referenceParameters(params, mode),
-    mapping,
-    fields: fields.map((item) => ({ name: item.name, control: nativeControlKind(item) })),
-  });
-}
-
-/** The parent record a subgrid's create link names in the page URL (refentity, refid, refrel), or null. */
-function referenceParameters(params, mode) {
-  return mode === FORM_MODE.insert && params.refentity && params.refid && params.refrel
-    ? { entity: params.refentity, id: params.refid, rel: params.refrel }
-    : null;
-}
-
 /** A posted lookup value with its display name and table (native-form-submission.mjs postedLookups), or null. */
 // A posted hidden JSON input shown again: a code component's text stays its posted hidden value (pcf-field-host.mjs
 // re-shows it as posted); a rich text editor's JSON string is its HTML (as lib/native-form-submission.mjs decodes it).
@@ -7491,41 +6841,6 @@ function postedLookup(value, column, lookups, mapping) {
     (candidate) => candidate.many === false && candidate.from === column && candidate.entity === posted.entity,
   );
   return { id: value, logical_name: relation?.entity, name: posted.name };
-}
-
-function insertFormFieldValue(field, context) {
-  const { entityReference, reference, record } = context;
-  if (entityReference && field.name === entityReference.field) return entityReference.value;
-  if (field.prepopulate !== undefined) return field.prepopulate;
-  const relation = reference && field.control === 'lookup' ? referenceFieldRelation(field, context) : null;
-  if (relation) {
-    const id = opensWithoutParent(field, context) ? '' : canonicalId(reference.id);
-    return { id, logical_name: relation.entity, name: '' };
-  }
-  // An explicit schema default, else the column's exported default (AppDefaultValue).
-  if (!field.ignoreDefault && (field.default ?? field.defaultValue) !== undefined)
-    return field.default ?? field.defaultValue;
-  return record?.[field.name] ?? null;
-}
-
-/**
- * A basic form whose address names a parent, in a subgrid's create dialog or on a page, opens its lookup without the parent
- * and with the parent's table (recorded 2026-12-24, two runs). A required, a hidden, a read-only and a drop-down lookup and
- * a multistep form are not recorded and hold the parent.
- */
-const opensWithoutParent = (field, { kind }) =>
-  kind === 'entityform' && !field.required && !field.hidden && !field.readOnly && field.lookupStyle !== 'dropdown';
-
-function referenceFieldRelation(field, context) {
-  const { reference, mapping, fields } = context;
-  const candidates = Object.values(mapping.relationships ?? {}).filter(
-    (candidate) =>
-      candidate.many === false && candidate.from === field.name && candidate.entity === canonicalId(reference.entity),
-  );
-  return (
-    candidates.find((candidate) => candidate.schemaName === reference.rel) ??
-    (candidates.length === 1 && referenceField(fields, mapping, reference) === field.name ? candidates[0] : null)
-  );
 }
 
 function booleanCellClass(field) {
@@ -7744,17 +7059,4 @@ export async function renderQuickForm({
     },
   );
   return `<div id="ContentContainer_FormPanel">${html}</div>`;
-}
-
-/** The single lookup that references the native refentity parent. */
-function referenceField(fields, mapping, reference) {
-  const matches = fields.filter(
-    (field) =>
-      field.control === 'lookup' &&
-      Object.values(mapping.relationships ?? {}).some(
-        (relation) =>
-          relation.many === false && relation.from === field.name && relation.entity === canonicalId(reference.entity),
-      ),
-  );
-  return matches.length === 1 ? matches[0].name : null;
 }

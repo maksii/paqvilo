@@ -15,7 +15,7 @@ import { startupProgress, startupWaitOptions, waitForStartupPage } from './start
 import { guardShutdownSignals, onShutdownSignals } from './signal-forwarding.mjs';
 import { companionLogLines } from './mirage-identity.mjs';
 import { runningLines } from './running-report.mjs';
-import { logBrowserProfile } from './commands/dev.mjs';
+import { logBrowserProfile } from './browser-profile.mjs';
 
 const standaloneBase = Object.freeze({ sourceDir: null, envName: 'local', portals: 'selected', origin: null });
 

@@ -1,5 +1,5 @@
 import { cloneStateData } from './state-clone.mjs';
-import { validateDerivedColumns } from './derived-columns.mjs';
+import { validateRollups } from './rollup-contract.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
 import { isElastic, samePartition } from './dataverse-elastic.mjs';
 import { guidKey } from './dataverse-values.mjs';
@@ -64,11 +64,8 @@ import { decimalParts, decimalText, exactNumeric, isExactNumeric, roundNumeric, 
 //   The native job's cadence (hourly and incremental per column, configurable on the platform) is not modelled.
 import { DataError } from './data-error.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
-import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
-// runJob is imported when a job runs: a static import of dataverse-async.mjs would close an import cycle through
-// dataverse-security.mjs and data.mjs (config-keys.mjs loads this module early).
-const runJob = async (...args) => (await import('./dataverse-async.mjs')).runJob(...args);
+import { runJob } from './committed-work.mjs';
 
 const ROLLUP = 2;
 const STATE = { notCalculated: 0, calculated: 1, overflowError: 2 };
@@ -1414,7 +1411,7 @@ async function recalculateStale(api) {
 // The recurring task re-arms itself after each run; a failed run is reported and the next one still comes.
 function scheduleMass(api, state) {
   if (!api.scheduler?.schedule) return;
-  // Tracing: a run with stale columns is a job root (dataverse-async.mjs runJob, kind rollup-mass) whose rows event counts
+  // Tracing: a run with stale columns is a job root (committed-work.mjs runJob, kind rollup-mass) whose rows event counts
   // the recalculated columns; a run with nothing stale records nothing.
   const schedule = () =>
     api.scheduler.schedule(run, MASS_INTERVAL_MS, {
@@ -1836,11 +1833,6 @@ function readsAnyColumn(source, changed) {
   });
 }
 
-/** Validates a pack's rollups export: '<table>.<column>' keys mapping to synchronous (row, ctx) => value functions. Returns the map. */
-export function validateRollups(map) {
-  return validateDerivedColumns(map, 'rollups');
-}
-
 // Reseed: parsed formulas and the once-per-column diagnostics start again (the metadata may have changed).
 function reset(api) {
   const state = stateOf(api);
@@ -1881,6 +1873,5 @@ function describe(api) {
   };
 }
 
+export { validateRollups };
 export const EXTENSION = { name: 'dataverse-rollup', install, reset, close, describe };
-
-registerPackExport('rollups', { key: (key) => key.toLowerCase(), check: packCheck(validateRollups) });

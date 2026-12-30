@@ -9,7 +9,10 @@ import { join } from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { AUDIT_ACTION, install, recordUserAccess, reset, writeAudit } from '../lib/dataverse-audit.mjs';
 import { DataError } from '../lib/data-error.mjs';
+import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
+import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { privilegeDeniedError, uuidV5 } from '../lib/dataverse-security.mjs';
+import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ORG = '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f';
@@ -96,6 +99,71 @@ test('seeds the read-only audit mapping once and keeps an existing mapping', asy
   store.state.mappings.audit = { logicalName: 'audit', entitySet: 'custom', dataverseOnly: true, fields: {} };
   install(apiFor(store, allowed()));
   assert.equal(store.state.mappings.audit.entitySet, 'custom');
+});
+
+function organizationFixture(t) {
+  const store = new DataStore({ state: fixtureState() });
+  const settings = dataverseSettings({ enabled: false, organizationId: ORG });
+  const extensions = EXTENSIONS.filter(({ name }) => ['dataverse-audit', 'dataverse-security-messages'].includes(name));
+  const open = async (...extra) => {
+    const runtime = await createOrganizationRuntime({
+      store,
+      settings,
+      extensions: [...extensions, ...extra],
+      resume: false,
+    });
+    t.after(() => runtime.close());
+    return runtime;
+  };
+  return { store, open, extensions };
+}
+
+// @test-kind contract: retry and reopen on a caller-owned store must not duplicate committed writes
+test('a failed organization start and a normal reopen each leave one audit per write', async (t) => {
+  const { store, open, extensions } = organizationFixture(t);
+  // A duplicate installer fails during operation registration, after subscribing to the store.
+  for (const extension of extensions) await assert.rejects(open(extension), /already registered/);
+  for (const name of ['retry', 'reopen']) {
+    const runtime = await open();
+    await store.create('widget', { name }, IDENTITY);
+    await flush(runtime.api);
+    assert.equal(auditRows(runtime.api).filter((row) => row.objectid.id === widgetId(runtime.api)).length, 1);
+    await runtime.close();
+    assert.equal(store.mutationObservers.size, 0);
+    assert.equal(store.committedEventConsumers.size, 0);
+  }
+});
+
+// @test-kind contract: a shared store has one audit log, while each API owns its own listeners
+test('overlapping organizations audit each write once and keep the remaining listeners in either close order', async (t) => {
+  for (const newestFirst of [true, false]) {
+    const { store, open } = organizationFixture(t);
+    const older = await open();
+    const formerRoles = new Set(store.mutationObservers);
+    const formerConsumers = new Set(store.committedEventConsumers);
+    const newer = await open();
+    const currentRoles = store.mutationObservers.difference(formerRoles);
+    const currentConsumers = store.committedEventConsumers.difference(formerConsumers);
+    assert.equal(currentRoles.size, 1);
+    const firstChange = t.mock.method(older.api, 'change');
+    const secondChange = t.mock.method(newer.api, 'change');
+    await store.create('widget', { name: 'both' }, IDENTITY);
+    await flush(newer.api);
+    assert.equal(auditRows(newer.api).length, 1);
+    assert.equal(firstChange.mock.callCount(), 0);
+    assert.equal(secondChange.mock.callCount(), 1);
+
+    const [leaving, remaining] = newestFirst ? [newer, older] : [older, newer];
+    await leaving.close();
+    assert.deepEqual(store.mutationObservers, newestFirst ? formerRoles : currentRoles);
+    assert.deepEqual(store.committedEventConsumers, newestFirst ? formerConsumers : currentConsumers);
+    await store.create('widget', { name: 'remaining' }, IDENTITY);
+    await flush(remaining.api);
+    assert.deepEqual(
+      auditRows(remaining.api).map((row) => row.objectid.id),
+      store.state.tables.widget.map((row) => row.widgetid),
+    );
+  }
 });
 
 test('audit rows need organization, table and column flags', async () => {

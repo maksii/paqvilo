@@ -3,7 +3,7 @@
 // RetrieveExchangeRate (recorded native crud corpus). The issued message's steps see the issuing operation's
 // PreOperation context as their ParentContext, reported as that internal stage and owned by the platform step, with the
 // whole chain reporting the platform step's executing user (SYSTEM).
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 const sources = new WeakMap();
 

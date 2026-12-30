@@ -1,7 +1,7 @@
 // The nuspec identity read of a NuGet plug-in package: a whitespace run after the id must not block the process.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { workerAnswer } from './support/worker-answer.mjs';
 
 const READER = new URL('../lib/clr-assembly-reader.mjs', import.meta.url).href;

@@ -40,8 +40,8 @@ test('FormXml-only standard fields are enriched after a warm raw-form parse with
   await first.save();
   const reopened = await SolutionFileCache.open(file);
   assert.ok(
-    reopened.entries.get(formFile).results['metadata-form@7:1033'].forms[0].xml.includes('address1_composite'),
-    'the unchanged parser stores raw XML, not enriched field definitions',
+    reopened.entries.get(formFile).results['metadata-form@8:1033'].forms[0].xml.includes('address1_composite'),
+    'the parser stores raw XML, not enriched field definitions',
   );
   const warm = await importSolutionMetadata(root, { portal, cache: reopened });
   assert.ok(reopened.stats.hits > 0, 'the restart consumes retained source parse results');

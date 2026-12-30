@@ -158,6 +158,100 @@ async function writtenProject(t) {
   return { cfg, file, written: fs.readFileSync(file, 'utf8') };
 }
 
+for (const noLinks of [false, true])
+  test(`init does not replace a file created during preparation (noLinks=${noLinks})`, async (t) => {
+    const { cfg, file } = await writtenProject(t);
+    await fsPromises.rm(file);
+    const external = '# Saved by another editor\n';
+    let create = true;
+    for (const op of ['link', 'rename']) {
+      const original = fsPromises[op];
+      t.mock.method(fsPromises, op, async (from, to, ...args) => {
+        if (to === file) {
+          if (create) {
+            create = false;
+            await fsPromises.writeFile(file, external, { flag: 'wx' });
+          }
+          if (op === 'link' && noLinks) throw Object.assign(new Error('No hard links'), { code: 'ENOTSUP' });
+        }
+        return original(from, to, ...args);
+      });
+    }
+    await assert.rejects(initProject(cfg), /already exists/);
+    assert.equal(await fsPromises.readFile(file, 'utf8'), external);
+    assert.deepEqual(await fsPromises.readdir(path.dirname(file)), [path.basename(file)]);
+    await fsPromises.rm(file);
+    assert.equal((await initProject(cfg)).file, file);
+  });
+
+// @test-kind contract: a forced replacement and its validation rollback retain the project's access permissions.
+for (const rollback of [false, true])
+  test(`init --force preserves project permissions on ${rollback ? 'rollback' : 'replacement'}`, async (t) => {
+    const { cfg, file, written } = await writtenProject(t);
+    const previous = '# prior project\n' + written;
+    await fsPromises.writeFile(file, previous);
+    // Two personal files cause validation to fail after replacement.
+    if (rollback) {
+      for (const suffix of ['.local.yml', '.local.json'])
+        await fsPromises.writeFile(file.replace(/\.yml$/, suffix), '{}');
+    }
+    const mode = rollback ? 0o640 : 0o600;
+    if (process.platform !== 'win32') {
+      const mask = process.umask(0o022);
+      t.after(() => process.umask(mask));
+      await fsPromises.chmod(file, mode);
+    }
+    const init = initProject(cfg, { force: true });
+    if (rollback) await assert.rejects(init, /did not load, so the earlier file was kept/);
+    else await init;
+    assert.equal(await fsPromises.readFile(file, 'utf8'), rollback ? previous : written);
+    if (process.platform !== 'win32') assert.equal((await fsPromises.stat(file)).mode & 0o777, mode);
+    assert.deepEqual(
+      (await fsPromises.readdir(path.dirname(file))).filter((name) => name.endsWith('.tmp')),
+      [],
+    );
+  });
+
+test('init --force keeps a change made while Windows held the previous file', HOLDS_ON_WINDOWS, async (t) => {
+  const { cfg, file, written } = await writtenProject(t);
+  const edited = '# Newer edit\n' + written;
+  const hold = holdFile(t, file, { times: 1, onRefusal: () => fsPromises.writeFile(file, edited) });
+  await assert.rejects(initProject(cfg, { force: true }), /changed during/);
+  assert.equal(hold.refusals, 1);
+  assert.equal(await fsPromises.readFile(file, 'utf8'), edited);
+  assert.deepEqual(await fsPromises.readdir(path.dirname(file)), [path.basename(file)]);
+});
+
+for (const [force, edit] of [
+  [false, 'invalid'],
+  [true, 'invalid'],
+  [true, 'missing version'],
+  [true, 'valid'],
+])
+  test(`init retains a later edit during project validation (force=${force}, ${edit})`, async (t) => {
+    const { cfg, file, written } = await writtenProject(t);
+    if (!force) await fsPromises.rm(file);
+    const external = {
+      invalid: 'incomplete: [\n',
+      'missing version': 'site: newly-saved\n',
+      valid: '# Newer edit\n' + written,
+    }[edit];
+    let edited = false;
+    for (const op of ['link', 'rename', 'copyFile']) {
+      const original = fsPromises[op];
+      t.mock.method(fsPromises, op, async (from, to, ...args) => {
+        await original(from, to, ...args);
+        if (!edited && to === file) {
+          edited = true;
+          await fsPromises.writeFile(file, external);
+        }
+      });
+    }
+    await assert.rejects(initProject(cfg, { force }), /changed during/);
+    assert.equal(await fsPromises.readFile(file, 'utf8'), external);
+    assert.deepEqual(await fsPromises.readdir(path.dirname(file)), [path.basename(file)]);
+  });
+
 // @test-kind contract: mirage init --force replaces a project file that another program has open for a moment
 test('init waits for a program that has the project file open', HOLDS_ON_WINDOWS, async (t) => {
   const { cfg, file, written } = await writtenProject(t);

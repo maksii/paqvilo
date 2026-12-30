@@ -166,6 +166,17 @@ test('the panel function is self-contained: it is sent to the browser as text', 
   assert.doesNotThrow(() => new Function(`return (${panelUi.toString()})`));
 });
 
+// @test-kind contract: a redraw sends the panel and X-ray in one evaluation with one copy of their shared code
+test('the panel and X-ray share a single browser copy of the kit and evidence renderer', async (t) => {
+  const { tab, panel } = await setup();
+  const evaluate = t.mock.method(tab.page, 'evaluate');
+  await panel.draw(tab.page);
+  assert.equal(evaluate.mock.callCount(), 1);
+  const source = evaluate.mock.calls[0].arguments[0].toString();
+  for (const name of ['panelBrowserImpl', 'xrayBrowserImpl', 'lenseUiKit', 'renderInspectionEvidenceImpl'])
+    assert.equal(source.split(`function ${name}(`).length - 1, 1, name);
+});
+
 // @test-kind security+contract: selected-source editor admission rechecks a source edited during the final browser round trip
 test('selected-source editor admission rechecks a source edited during the final browser round trip', async (t) => {
   const { session, call, opened, tab } = await setup();
@@ -625,6 +636,53 @@ function fakeMirage(b, { report, status = {}, personas = null, onWrite } = {}) {
   };
   return calls;
 }
+
+// @test-kind contract: panel requests release Playwright responses even on alias fallback, malformed JSON or a write retry.
+test('the local panel releases admin responses while the browser context stays open', async () => {
+  const { b, call } = await setup({}, { origin: 'http://127.0.0.1:8910', mirage: true });
+  let writes = 0;
+  const history = [];
+  function response(pathname, status, body) {
+    const record = { pathname, disposed: 0 };
+    history.push(record);
+    return {
+      status: () => status,
+      ok: () => status === 200,
+      json: async () => {
+        assert.equal(record.disposed, 0, 'body read before disposal');
+        if (body === undefined) throw new SyntaxError('invalid JSON');
+        return body;
+      },
+      dispose: async () => record.disposed++,
+    };
+  }
+  b.context.request.get = async (url) => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/status'))
+      return response(pathname, 200, { csrf: 'panel-csrf', sceneCount: 1, presets: [{ id: 'demo', name: 'Demo' }] });
+    if (pathname.endsWith('/scenes')) return response(pathname, 200, { scenes: [] });
+    if (pathname.endsWith('/personas')) return response(pathname, 200, { enabled: false, contacts: [] });
+    if (pathname.endsWith('/session/preview')) return response(pathname, 200);
+    if (pathname === '/__sim/api/session') return response(pathname, 200, { signedIn: true });
+    return response(pathname, 404);
+  };
+  b.context.request.fetch = async (url) =>
+    ++writes === 1
+      ? response(url, 403, { error: 'CSRF expired' })
+      : response(url, 409, { error: 'Configuration changed' });
+  const first = await call('tweaks');
+  assert.equal(first.session.signedIn, true);
+  assert.equal(first.preview, null);
+  assert.deepEqual((await call('scenes', { refresh: true })).scenes, []);
+  assert.equal((await call('permissions', { mode: 'enforce' })).error, 'Configuration changed');
+  assert.equal(writes, 2);
+  assert.equal((await call('preset', { id: 'demo' })).ok, false);
+  assert.equal(writes, 3);
+  assert.deepEqual(
+    history.filter(({ disposed }) => disposed !== 1),
+    [],
+  );
+});
 
 test('Mirage inspection: redraws carry a compact summary; the Inspect report arrives on request with openable portal and Solution sources', async () => {
   const { b, tab, session, panel, call, opened } = await setup();

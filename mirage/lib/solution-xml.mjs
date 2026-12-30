@@ -194,6 +194,23 @@ export const descendants = (node, name) => {
 export const child = (node, name) => node?.children.find((c) => c.name === name);
 export const childText = (node, name) => child(node, name)?.text.trim();
 
+/** Systemforms in document order with their enclosing forms[type], or the FormXml folder when omitted. */
+export function systemForms(root, group) {
+  const result = [];
+  const stack = [group, root];
+  while (stack.length) {
+    const node = stack.pop();
+    const inherited = stack.pop();
+    const formType = node.name === 'forms' ? (node.attrs.type ?? group) : inherited;
+    if (node.name === 'systemform') {
+      const form = child(node, 'form');
+      if (form) result.push({ systemform: node, form, formType });
+    }
+    for (let index = node.children.length - 1; index >= 0; index--) stack.push(formType, node.children[index]);
+  }
+  return result;
+}
+
 /** Labels of a node keyed by LCID, including exported collection names. */
 export function labelsOf(node) {
   const rows = descendants(node, 'label').concat(

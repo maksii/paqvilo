@@ -3,7 +3,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 
 // setTimeout runs a delay above 2**31 - 1 ms after 1 ms. A longer wait is armed in clamped slices.
 export const MAX_TIMER_DELAY = 2 ** 31 - 1;

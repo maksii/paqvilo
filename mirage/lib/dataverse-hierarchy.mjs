@@ -22,6 +22,7 @@ import { standardNavigation } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { bindOrganizationHook } from './store-hooks.mjs';
 
 const DIRECTIONS = ['under', 'eq-or-under', 'above', 'eq-or-above'];
 const QUERY_OPERATORS = ['under', 'eq-or-under', 'above', 'eq-or-above', 'not-under'];
@@ -293,7 +294,7 @@ function install(api, options = {}) {
     describe: () => describe(api),
   };
   // Queries report a hierarchy condition that Dataverse joins although it stands in an or filter (hierarchy-query.mjs).
-  api.store.reportHierarchyJoin = (query) => report(state, hierarchyJoinedFinding(query));
+  bindOrganizationHook(api, 'reportHierarchyJoin', (query) => report(state, hierarchyJoinedFinding(query)));
   api.recordHooks?.add('mainOperation', (c, mapping, write) => guardParentLoops(api.store, mapping, write));
   api.recordHooks?.add('beforeWrite', (_c, mapping, write) => keepUnitParent(mapping, write));
   api.recordHooks?.add('beforeWrite', (c, mapping, write) => guardParentLinks(api.store, mapping, write));

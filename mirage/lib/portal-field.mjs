@@ -8,3 +8,17 @@ export const portalField = (record, name, fallback = null) =>
  * metadata has no hosted observation and keeps applying. */
 export const formMetadataApplies = (record) =>
   record.kind !== 'basicformmetadata' || Number(portalField(record, 'statecode', 0)) !== 1;
+
+/** Identifies a bound column the portal can render as a standard textarea. */
+export function isNativeTextarea(field, type = String(field.dataverseType ?? '').toLowerCase()) {
+  return (
+    /^(memo|ntext)$/.test(type) || field.type === 'textarea' || String(field.format ?? '').toLowerCase() === 'textarea'
+  );
+}
+
+export const portalRecordId = (value) =>
+  value == null ? null : String(idValue(value)).replace(/[{}]/g, '').toLowerCase();
+const idValue = (value) => {
+  if (typeof value !== 'object') return value;
+  return value.id ?? value.value ?? '';
+};

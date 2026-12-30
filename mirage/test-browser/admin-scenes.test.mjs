@@ -159,6 +159,91 @@ test('scene controls confirm local changes, preserve focus across progress and s
   ]);
 });
 
+async function observeSceneReads(page) {
+  // Count requests as they start, before the network can race a visibility change.
+  await page.evaluate(() => {
+    globalThis.sceneReads = 0;
+    const fetch = globalThis.fetch;
+    globalThis.fetch = (url, options) => {
+      if (url === '/__sim/api/scenes') globalThis.sceneReads++;
+      return fetch(url, options);
+    };
+  });
+  return (value) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value });
+      document.dispatchEvent(new Event('visibilitychange'));
+      return globalThis.sceneReads;
+    }, value);
+}
+
+test('returning to Scenes picks up activity started elsewhere without polling hidden or idle views', async (t) => {
+  const { page, source } = await fixture(t);
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+  const hidden = await observeSceneReads(page);
+
+  await hidden(true);
+  source.run = { runId: 'external', status: 'running', startedAt: '2026-01-01T08:00:00Z', completed: 0, total: 0 };
+  assert.equal(await hidden(false), 1, 'returning to an idle list immediately reads the latest runs');
+  await page.getByRole('button', { name: 'Stop Morning shift' }).waitFor();
+  await hidden(true);
+  await page.clock.fastForward(5000);
+  assert.equal(await page.evaluate(() => globalThis.sceneReads), 1, 'no background polls');
+
+  source.run.status = 'completed';
+  assert.equal(await hidden(false), 2);
+  await page.getByRole('button', { name: 'Restart Morning shift' }).waitFor();
+  await page.clock.fastForward(5000);
+  assert.equal(await page.evaluate(() => globalThis.sceneReads), 2, 'no idle polls');
+  await page.locator('#navigation a[href="#home"]').click();
+  await page.locator('.scene-list').waitFor({ state: 'detached' });
+  await hidden(true);
+  assert.equal(await hidden(false), 2, 'leaving the view removes its visibility listener');
+});
+
+for (const manual of [false, true]) {
+  const kind = manual ? 'manual refresh' : 'background read';
+  test(`returning to Scenes during a ${kind} discards an obsolete idle response`, async (t) => {
+    const { page, source } = await fixture(t);
+    const hidden = await observeSceneReads(page);
+    // Hold both responses after they arrive, even if their request is subsequently cancelled.
+    await page.evaluate(() => {
+      const fetch = globalThis.fetch;
+      const hold = () => ({ arrived: Promise.withResolvers(), resume: Promise.withResolvers() });
+      globalThis.stale = hold();
+      globalThis.fresh = hold();
+      const gates = [globalThis.stale, globalThis.fresh];
+      globalThis.fetch = async (url, options) => {
+        if (url !== '/__sim/api/scenes' || !gates.length) return fetch(url, options);
+        const gate = gates.shift();
+        const response = await fetch(url, options);
+        const snapshot = Response.json(await response.json());
+        gate.arrived.resolve();
+        await gate.resume.promise;
+        return snapshot;
+      };
+    });
+    if (manual) await page.locator('#refresh').evaluate((button) => button.click());
+    else {
+      await hidden(true);
+      await hidden(false);
+    }
+    await page.evaluate(() => globalThis.stale.arrived.promise);
+    await hidden(true);
+    source.run = { runId: 'external', status: 'running', startedAt: '2026-01-01T08:00:00Z', completed: 0, total: 0 };
+    await hidden(false);
+    await page.evaluate(() => globalThis.stale.resume.resolve());
+    assert.equal(await page.evaluate(() => globalThis.sceneReads), 2);
+    await page.evaluate(() => globalThis.fresh.arrived.promise);
+    if (manual) assert.equal(await page.locator('#refresh').isDisabled(), true, 'Refresh still owns the read');
+    await page.evaluate(() => globalThis.fresh.resume.resolve());
+    await page.getByRole('button', { name: 'Stop Morning shift' }).waitFor();
+    await workspaceSettled(page);
+    assert.equal(await page.locator('#refresh').isEnabled(), true);
+  });
+}
+
 test('scene discovery distinguishes an empty registry, a failed read and a runtime without scenes', async (t) => {
   const { state, current, page } = await fixture(t);
   current.scenes = [];

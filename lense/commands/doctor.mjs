@@ -5,7 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { catalogueOptions, loadCatalogue, resolveConfig, mirageOnlySite, TOOL_ROOT } from '../config.mjs';
 import { OverlaySession } from '../session.mjs';
 import { GIT_MISSING_MESSAGE, gitMarkerExists } from '../git.mjs';
-import { mirageReadiness } from './mirage.mjs';
+import { mirageReadiness } from '../mirage-readiness.mjs';
 import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { stripByteOrderMark } from '../local-file.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';

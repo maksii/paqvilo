@@ -6,7 +6,7 @@ import { describeMirage, identifyMirage, identitySummary } from '../lense/mirage
 import { printable } from '../lense/printable.mjs';
 import { IDENTITY_PATH } from '../mirage/lib/runtime-identity.mjs';
 import { mirageTarget, whoami, whoamiAddress, whoamiSiteWarning } from '../lense/commands/mirage.mjs';
-import { logServedBy } from '../lense/commands/dev.mjs';
+import { logServedBy } from '../lense/dev-reports.mjs';
 
 const IDENTITY = {
   schemaVersion: 1,

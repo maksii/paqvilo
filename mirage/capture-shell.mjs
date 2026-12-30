@@ -8,14 +8,15 @@ import { toolArguments } from './tool-registry.mjs';
 import { chromium } from 'playwright-core';
 import { captureLaunchOptions } from './lib/browser-launch.mjs';
 import { holdLoopbackPort } from './lib/loopback-port.mjs';
-import { applyProjectPort, loadCatalogue, loadConfig, unknownSiteError } from '../lense/config.mjs';
-import { miragePaths, discoveries, samePath } from '../lense/commands/mirage.mjs';
-import { createSimulator } from './server.mjs';
+import { loadCatalogue, loadConfig, unknownSiteError } from '../lense/config.mjs';
+import { applyProjectPort } from '../lense/dev-targets.mjs';
+import { discoveries } from '../lense/mirage-status.mjs';
+import { samePath } from '../lense/local-file.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
-import { selectedPluginSettings } from './lib/source-state.mjs';
+import { miragePaths, selectedPluginSettings } from './lib/source-state.mjs';
 import { catalogueReport } from '../lense/resolved-catalogue.mjs';
 import { assertOfflineState } from './lib/offline-state.mjs';
-import { validateLivePath } from './lib/live.mjs';
+import { validateLivePath } from './lib/live-path.mjs';
 
 export function captureCdpUrl(value) {
   const url = new URL(value);
@@ -128,7 +129,7 @@ async function configuredPort({ sites, configDir }, name) {
   onProgress,
   'no-rich-text': noRichText = false,
   launchBrowser = launchCaptureBrowser,
-  createLocalSimulator = createSimulator,
+  createLocalSimulator = async (options) => (await import('./server.mjs')).createSimulator(options),
 } = {}) {
   const timeoutMs = typeof timeout === 'string' && /^\d+$/.test(timeout) ? Number(timeout) : timeout;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)

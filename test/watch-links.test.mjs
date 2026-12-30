@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter, once } from 'node:events';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { watchFiles, watchPaths } from '../lense/watch-files.mjs';
 import { polls } from '../lense/watch-options.mjs';
 import { createSimulator } from '../mirage/server.mjs';

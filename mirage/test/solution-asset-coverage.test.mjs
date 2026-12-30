@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { appendSolutionAssetLayer, readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { dropCoveredAssetLayers } from '../lib/solution-asset-coverage.mjs';
 import { IN_CONTOSO, SOLUTION, TABLE, id, organization, text, withSolution } from './support/solution-organization.mjs';
 

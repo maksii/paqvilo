@@ -10,9 +10,10 @@ import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { customMessageRows, processActionRows } from './custom-process-actions.mjs';
-import { SDK_MESSAGES, pluginUnsupported } from './exported-plugins.mjs';
+import { pluginUnsupported } from './plugin-message-admission.mjs';
 import {
   CUSTOMIZED_PLATFORM_MESSAGES,
+  SDK_MESSAGES,
   PLATFORM_SDK_MESSAGES,
   PRIVATE_PLATFORM_MESSAGES_UNRECORDED,
   REQUEST_NAMES,

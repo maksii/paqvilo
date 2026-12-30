@@ -55,8 +55,7 @@ import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
 import v8 from 'node:v8';
 import { createHash } from 'node:crypto';
-import { runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
-import { answersWithResponse } from './exported-operations.mjs';
+import { answersWithResponse, runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
 import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
 
@@ -1363,7 +1362,7 @@ function writeProcessSession(store, api, run, error) {
 }
 
 // One workflow span per run (docs/design/tracing.md), nested where it runs: a background run runs inside its job span (the
-// system job's, dataverse-async.mjs runJob, or the committed job's, committed-work.mjs traceJob), which is parented by the
+// system job's, committed-work.mjs runJob, or the committed job's, committed-work.mjs traceJob), which is parented by the
 // span that queued it. The run's result (the workflow message, or the cloud flow run) is the span output.
 function tracedRun(api, run, work, { cloud = false } = {}) {
   const traces = api.store.traces;

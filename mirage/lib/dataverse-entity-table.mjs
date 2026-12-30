@@ -2,6 +2,7 @@
 // it (SQL 4 CDS joins recyclebinconfig to it). Columns and values follow a FetchXML read of a live organization
 // (2026-12-04): isactivity, the base table of activities and intersects, and entityid as the table's MetadataId.
 import { DataError } from './data-error.mjs';
+import { bindOrganizationMapEntry } from './store-hooks.mjs';
 
 const ENTITY = 'entity';
 // The Default Solution, the same id in every organization.
@@ -67,8 +68,7 @@ function install(api) {
   const { store } = api;
   let rows;
   let rowsKey;
-  store.computedTables ??= new Map();
-  store.computedTables.set(ENTITY, () => {
+  bindOrganizationMapEntry(api, 'computedTables', ENTITY, () => {
     const key = `${store.dataRevision()}|${Object.keys(store.state.mappings).length}`;
     if (key !== rowsKey) {
       rows = api.metadata.entities().map(rowOf);

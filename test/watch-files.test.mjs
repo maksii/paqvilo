@@ -7,7 +7,7 @@ import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import chokidar from 'chokidar';
 import { watchFiles } from '../lense/watch-files.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createFixture } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { passFileTimes } from '../mirage/test/support/file-times.mjs';

@@ -7,11 +7,11 @@ import {
   submitPortalForm,
   createWebFormSessions,
   webFormSessionOwner,
-  portalRecordWrites,
-  formText,
   redirectTarget,
   formAttachmentCount,
 } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
+import { formText } from '../lib/native-component-settings.mjs';
 
 test('native redirects preserve configured and omitted record parameter names while appending exported query values', () => {
   const id = 'D6300000-0000-4000-8000-000000000001';

@@ -26,6 +26,7 @@
 // written and has no due time, so it does not carry a timer.
 // ponytail: in-memory wait timers re-armed by rearm(); move them to a due-time job row when committedJobs gains one.
 // The flowrun status text values and the Approvals timeout outputs are guesses of the native ones.
+import { FLOW_RUN_TABLE } from './organization-tables.mjs';
 import { DataError } from './data-error.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { stampMs, storeScheduler, systemClock, systemIds } from './runtime-clock.mjs';
@@ -75,9 +76,6 @@ const timeOf = (value) => {
   return ms;
 };
 
-// The run rows' table: the standard flowrun table, composed by the organization at startup (dataverse-organization.mjs
-// INTERNAL_TABLES) so the first run is a row write, never a schema change.
-export const FLOW_RUN_TABLE = 'flowrun';
 export function createFlowRunStore({
   store,
   clock = store?.clock ?? systemClock,

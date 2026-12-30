@@ -15,11 +15,12 @@ import {
 } from '../lib/dataverse-security.mjs';
 import { dataverseError, encodeSkipToken, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
+import { rawText } from '../lib/dataverse-values.mjs';
 import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { fieldSecurity } from '../lib/dataverse-fls.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
-import { stringifyExactJson } from '../lib/exact-numeric.mjs';
+import { fixedScaleNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { readFile } from 'node:fs/promises';
 
 const ORIGIN = 'http://127.0.0.1:5555';
@@ -175,6 +176,17 @@ async function failure(promise) {
 }
 
 const lowerId = (value) => String(value?.id ?? value).toLowerCase();
+
+// @test-kind compatibility: records and metadata use invariant text for raw $value properties.
+test('raw property text retains exact scales, booleans and UTC timestamps', () => {
+  const price = fixedScaleNumeric('123.45', 4);
+  assert.equal(rawText(price, 'Decimal'), '123.4500');
+  assert.equal(rawText(price, 'Double'), '123.45');
+  assert.equal(rawText(false, 'Boolean'), 'False');
+  assert.equal(rawText(true), 'True');
+  assert.equal(rawText('2026-12-17T02:03:04+02:00', 'DateTimeOffset'), '12/17/2026 12:03:04 AM +00:00');
+  assert.equal(rawText('2026-12-17T12:03:04Z', 'DateTimeOffset'), '12/17/2026 12:03:04 PM +00:00');
+});
 
 // @test-kind contract: page projection reuses only identical selections and validates changes made by a record hook.
 test('row formatting keeps root and expanded selections separate and observes changes to the current list', async (t) => {

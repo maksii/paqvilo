@@ -11,7 +11,7 @@ import YAML from 'yaml';
 import list from '../lense/commands/list.mjs';
 import { runInit } from '../lense/commands/init.mjs';
 import { mirageCommandConfiguration, whoamiAddress } from '../lense/commands/mirage.mjs';
-import { applyProjectPort, loadDevTargets } from '../lense/config.mjs';
+import { applyProjectPort, loadDevTargets } from '../lense/dev-targets.mjs';
 import { inspectProjectPaths } from '../lense/project-check.mjs';
 import { resolveCatalogue } from '../lense/resolved-catalogue.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';

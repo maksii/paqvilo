@@ -16,7 +16,7 @@ import {
 } from '../lib/clr-assembly-reader.mjs';
 import { buildAssembly, fakePublicKey, certificateInspectionFixture } from './clr-assembly-fixture.mjs';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { compileCached, compileCacheKey } from '../lib/compile-cache.mjs';
 

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { controlDescriptor } from '../lib/model-driven/control-descriptors.mjs';
 import { compileForm } from '../lib/model-driven/solution.mjs';
-import { renderCanvasPcfControl, renderPcfControl } from '../lib/model-driven/pcf-runtime.mjs';
+import { renderCanvasPcfControl, renderPcfControl, renderPcfDataset } from '../lib/model-driven/pcf-runtime.mjs';
 
 test('registered native column types select scalar controls without redundant presentation metadata', () => {
   for (const [dataverseType, type] of [
@@ -450,4 +450,82 @@ test('a two-options column is a boolean control even when the import recorded te
       create: true,
       update: true,
     });
+});
+
+function mountGrid(t, { properties = [], bindings = {}, query = async () => ({ rows: [] }), openRecord } = {}) {
+  const browser = stubBrowser();
+  t.after(() => browser.restore());
+  let parameters;
+  globalThis.Invented = {
+    Grid: class extends StubEditor {
+      init(context) {
+        parameters = context.parameters;
+      }
+    },
+  };
+  const name = 'tst_Invented.Grid';
+  const definition = { name, constructor: 'Invented.Grid', datasets: [{ name: 'Rows' }], properties };
+  const runtime = renderPcfDataset(
+    { pcf: { name, bindings } },
+    {
+      clientExtensions: { trusted: true, pcf: { controls: [definition] } },
+      table: { entity: 'x_item', idColumn: 'id', nameColumn: 'name', fields: { name: { type: 'text' } } },
+      query,
+      openRecord,
+    },
+  );
+  t.after(() => runtime.destroy());
+  return { runtime, parameters: () => parameters };
+}
+
+test('dataset PCF inputs interpret typed literals and retain equally spelled text', async (t) => {
+  const { runtime, parameters } = mountGrid(t, {
+    properties: [
+      { name: 'Enabled', 'of-type': 'TwoOptions', 'default-value': 'false' },
+      { name: 'Visible', ofType: 'TwoOptions' },
+      { name: 'Label', ofType: 'SingleLine.Text' },
+      { name: 'Count', ofType: 'Decimal', defaultValue: '2.00' },
+    ],
+    bindings: { Visible: { value: '1' }, Label: { value: 'false' } },
+  });
+  await runtime.ready;
+  const { Enabled, Visible, Label, Count } = parameters();
+  assert.equal(Enabled.raw, false);
+  assert.equal(Visible.raw, true);
+  assert.equal(Label.raw, 'false');
+  assert.equal(Count.raw, 2);
+  assert.equal(Count.formatted, '2.00');
+});
+
+test('an invalid dataset PCF boolean fails visibly before init', async (t) => {
+  const { runtime, parameters } = mountGrid(t, {
+    properties: [{ name: 'Enabled', ofType: 'TwoOptions', defaultValue: 'unknown' }],
+  });
+  await runtime.ready;
+  assert.equal(runtime.element.dataset.pcfState, 'unsupported');
+  assert.equal(parameters(), undefined);
+});
+
+test('a destroyed dataset PCF ignores a pending page and cannot query or navigate', async (t) => {
+  const pending = Promise.withResolvers();
+  let calls = 0;
+  const opened = [];
+  const { runtime, parameters } = mountGrid(t, {
+    query: async () => (++calls === 1 ? { rows: [{ id: 'one' }] } : pending.promise),
+    openRecord: (entity, id) => opened.push([entity, id]),
+  });
+  await runtime.ready;
+  const { Rows } = parameters();
+  await Rows.openDatasetItem({ id: 'one' });
+  assert.deepEqual(opened, [['x_item', 'one']]);
+  const request = Rows.refresh();
+  assert.equal(calls, 2);
+  runtime.destroy();
+  pending.resolve({ rows: [{ id: 'two' }] });
+  await request;
+  await Rows.openDatasetItem({ id: 'two' });
+  await Rows.refresh();
+  assert.equal(calls, 2);
+  assert.deepEqual(opened, [['x_item', 'one']]);
+  assert.deepEqual(Rows.sortedRecordIds, ['one']);
 });

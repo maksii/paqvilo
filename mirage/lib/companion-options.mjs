@@ -1,7 +1,7 @@
 // The companion services of a createSimulator call. A catalogue and a project file validate theirs when they are read;
 // the options of a program take the same shape, are validated by the same parser and may also hold parsed entries.
 import { pluginOutboundSettings } from './config-keys.mjs';
-import { stateDirectoryOf } from './organization-host.mjs';
+import { stateDirectoryOf } from './simulation-settings.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
 import { companions, expandOperationGroups } from './startup-profiles.mjs';
 

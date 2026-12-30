@@ -1,10 +1,10 @@
 // @test-kind contract: HTML rewriting preserves non-code and externally loaded script elements
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { PortalModel } from '../lense/portal-model.mjs';
+import { PortalModel, pageKey } from '../lense/portal-model.mjs';
 import { GitBaseline } from '../lense/git.mjs';
 import { pathToFileURL } from 'node:url';
-import { HtmlRewriter, pageKey, INLINE_PREFIX, inlineScriptUrl } from '../lense/html-rewriter.mjs';
+import { HtmlRewriter, INLINE_PREFIX, inlineScriptUrl } from '../lense/html-rewriter.mjs';
 import { withFileSourceMap } from '../lense/source-map.mjs';
 import { buildPortalSourceIndex } from '../mirage/lib/portal-source-index.mjs';
 import { createFixture, SITE, ONLINE_HOME } from './fixture.mjs';

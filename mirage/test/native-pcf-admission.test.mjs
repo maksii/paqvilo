@@ -82,7 +82,7 @@ test('native column types use the exported Dataverse type and the native date-on
     ['lookup', {}, { dataverseType: 'customer' }, 'Lookup.Customer'],
     ['lookup', {}, { dataverseType: 'owner' }, 'Lookup.Owner'],
     ['text', {}, { dataverseType: 'partylist' }, 'Lookup.PartyList'],
-    // A datetime column without an exported Format renders a date-only native box (platform.mjs nativeDateOnly).
+    // A datetime column without an exported Format renders a date-only native box (native-form-fields.mjs nativeDateOnly).
     ['datetime', {}, { dataverseType: 'datetime', dateOnly: true }, 'DateAndTime.DateOnly'],
     ['datetime', { Format: 'date' }, { dataverseType: 'datetime', dateOnly: false }, 'DateAndTime.DateAndTime'],
   ];

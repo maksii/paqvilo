@@ -359,6 +359,12 @@ export function requireExampleBrowserDependency(project, checkout = root) {
     );
 }
 
+const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund'];
+function installLocked(project = '', flags = INSTALL_FLAGS) {
+  resetLinkedDependencyDirectory(path.join(root, project));
+  npm(['ci', ...(project ? ['--prefix', project] : []), ...flags]);
+}
+
 const PREPARE_SUITES = new Set(['lense', 'mirage', 'examples', 'all', 'quality', 'sdk']);
 export async function prepareLane(
   suite,
@@ -367,53 +373,22 @@ export async function prepareLane(
   if (!PREPARE_SUITES.has(suite)) throw new Error(`Unknown CI suite: ${suite}`);
   if (!['lense', 'quality'].includes(suite)) requireDotnet();
   quality ||= suite === 'quality';
-  for (const project of [
-    '',
-    'mirage',
-    'mirage/test-sdk/tds',
-    'mirage/test-sdk/dynamics-web-api',
-    'mirage/test-sdk/cert-auth',
-    'examples/company-operations',
-    'examples/implicit-grant/functions',
-  ])
-    resetLinkedDependencyDirectory(path.join(root, project));
-  npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
-  npm(['ci', '--prefix', 'mirage', '--ignore-scripts', '--no-audit', '--no-fund']);
-  if (suite === 'mirage' || suite === 'all' || quality || sdk) {
-    npm(['ci', '--prefix', 'mirage/test-sdk/tds', '--ignore-scripts', '--no-audit', '--no-fund']);
-  }
+  installLocked();
+  installLocked('mirage');
+  if (suite === 'mirage' || suite === 'all' || quality || sdk) installLocked('mirage/test-sdk/tds');
   if (requiresClrFixture(suite)) await clrFixture();
   if (needsEcosystem(suite, unit, shard)) await ecosystemFixtures();
   if (suite === 'all' || quality || sdk) {
-    for (const project of ['mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth'])
-      npm(['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund']);
+    for (const project of ['mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth']) installLocked(project);
   }
   if (suite === 'examples' || suite === 'all' || quality) {
     resetExampleModules();
     // This example intentionally has no lockfile. Exact direct pins still need
     // packuments: root npm ci may have cached only their tarballs. Preparation
     // may fetch that metadata; test:example verifies the prepared cache offline.
-    npm([
-      'install',
-      '--prefix',
-      'examples/project',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--package-lock=false',
-      '--install-links=false',
-    ]);
-    npm([
-      'ci',
-      '--prefix',
-      'examples/company-operations',
-      '--offline',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--install-links=false',
-    ]);
-    npm(['ci', '--prefix', 'examples/implicit-grant/functions', '--ignore-scripts', '--no-audit', '--no-fund']);
+    npm(['install', '--prefix', 'examples/project', ...INSTALL_FLAGS, '--package-lock=false', '--install-links=false']);
+    installLocked('examples/company-operations', ['--offline', ...INSTALL_FLAGS, '--install-links=false']);
+    installLocked('examples/implicit-grant/functions');
     if (process.platform === 'win32' && ['examples', 'all'].includes(suite)) {
       const probes = 'examples/company-operations/plugins/SdkProbes/SdkProbes.csproj';
       dotnet('restore', probes, '--locked-mode');

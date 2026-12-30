@@ -16,7 +16,7 @@ import { dotnetBuildInputs } from '../lib/clr-dotnet.mjs';
 import { nugetPackageFiles } from '../lib/clr-nuget.mjs';
 import { clrHostCommand, clrHostEnvironment, clrToolchain } from '../lib/clr-toolchain.mjs';
 import { workflowAssemblies } from '../lib/clr-workflow-assemblies.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import {
   buildClrRuntime,
   closeClrHostPool,

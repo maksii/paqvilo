@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { importPortal } from '../lib/importer.mjs';
-import { preflight } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { capturePortalShell } from '../lib/shell-capture.mjs';
 import { bootstrapReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { AssetCache } from '../lib/asset-cache.mjs';

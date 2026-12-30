@@ -10,7 +10,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { createOperationRegistry } from '../lib/dataverse-operations.mjs';
 import { EXTENSION } from '../lib/dataverse-metadata-messages.mjs';
 import { createPrincipals, ensureSecurityModel } from '../lib/dataverse-security.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';

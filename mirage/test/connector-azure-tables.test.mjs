@@ -6,7 +6,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { fixedClock, sequentialIds } from '../lib/runtime-clock.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { connectionSettings } from '../lib/connection-settings.mjs';
-import { composeProviders, closeProviders } from '../lib/organization-host.mjs';
+import { composeProviders, closeProviders } from '../lib/organization-providers.mjs';
 import { inspectFlowDefinition, executeFlowDefinition } from '../lib/flow-runtime.mjs';
 
 const connectorId = 'shared_azuretables';

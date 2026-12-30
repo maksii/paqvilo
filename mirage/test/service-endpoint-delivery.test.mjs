@@ -8,7 +8,7 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
-import { serviceEndpointDelivery, webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { createLocalMessageBus, messagingSettings } from '../lib/message-bus.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
@@ -121,7 +121,7 @@ async function world(
     settings: messagingSettings({ endpoints }),
     organizationUri: 'https://invented.example.test',
   };
-  const webhooks = withBus ? serviceEndpointDelivery(store, { messaging }) : webhookDelivery(store);
+  const webhooks = serviceEndpointDelivery(store, withBus ? { messaging } : undefined);
   const runner = wireRegisteredSteps(store, webhooks, diagnostic);
   ownedFixture(t).add(async () => {
     await runner.close();

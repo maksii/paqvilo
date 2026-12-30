@@ -11,7 +11,7 @@ import { createPortalAuthorization, portalAuthorizationModel } from '../lib/port
 import { observedConfig } from '../lib/project-config.mjs';
 import { runExportedServerLogic } from '../lib/exported-operations.mjs';
 import { createPrincipals } from '../lib/dataverse-security.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 import { recordFilterAdmits } from '../lib/record-filter.mjs';
 
 const text = { dataverseType: 'nvarchar' };
@@ -598,7 +598,7 @@ test('the derived security roles mirror the current web roles', async (t) => {
   assert.ok(!fixture.sim.store.tableRows('roleprivileges').some((row) => row.roleid.id === reviewer));
 });
 
-// Every portal write runs through form-service.mjs portalRecordWrites (the mapped user, column security).
+// Every portal write runs through portal-record-writes.mjs (the mapped user, column security).
 test('server logic and list action writes run as the mapped user under column security', async (t) => {
   for (const state of [0, 3]) {
     const fixture = await site(t, state),

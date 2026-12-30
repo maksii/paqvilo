@@ -79,13 +79,17 @@ async function read(ctx, data, background) {
   let changed;
   try {
     const { scenes } = await ctx.request('/scenes', { signal: controller.signal }, { background });
-    if (controller.signal.aborted) return;
+    controller.signal.throwIfAborted();
     if (!Array.isArray(scenes)) throw new Error('The runtime did not return a list of scenes.');
     changed = background && (data.error || !updateProgress(data.scenes, scenes));
     data.scenes = scenes;
     data.error = null;
   } catch (error) {
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted) {
+      // Only a visibility change leaves us in charge. Keep manual Refresh pending until its new read settles.
+      if (data.read === controller && (!background || !document.hidden)) return read(ctx, data, background);
+      return;
+    }
     changed = data.error !== error.message;
     data.error = error.message;
   } finally {
@@ -191,7 +195,14 @@ export const view = {
       if (dialog) dialog.addEventListener('close', data.redraw, { once: true });
       else renderCurrent(ctx);
     };
-    data.visible ??= () => schedule(ctx, data);
+    // Another client can start a scene while this tab is hidden, even if the last list was idle.
+    data.visible ??= () => {
+      if (document.hidden) clearTimeout(data.timer);
+      else if (!data.writing) {
+        if (data.read) data.read.abort();
+        else void read(ctx, data, true);
+      }
+    };
     document.addEventListener('visibilitychange', data.visible);
     schedule(ctx, data);
   },

@@ -1,6 +1,6 @@
 // Trusted pack mutations share portal authorization and the organization pipeline.
 import { createHash } from 'node:crypto';
-import { portalRecordWrites } from './form-service.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 
 const fail = (message, status = 400, code = 'PackWriteRefused') => Object.assign(new Error(message), { status, code });

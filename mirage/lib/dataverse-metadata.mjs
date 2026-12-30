@@ -15,7 +15,7 @@ import { mappedODataPropertyOrder } from './odata-property-order.mjs';
 import { importedIdOf, metadataComponentName, metadataUuidV5 } from './metadata-component-id.mjs';
 import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
   ACCESS_RIGHTS,

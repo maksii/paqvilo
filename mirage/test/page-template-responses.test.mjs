@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPortalRenderer } from '../lib/liquid.mjs';
-import { pageTemplateKind } from '../lib/importer.mjs';
+import { pageTemplateKind } from '../lib/portal-records.mjs';
 import { resolvePageResources } from '../lib/page-resources.mjs';
 import { webFileHeaders, platformResourceHeaders, notModified } from '../lib/response-headers.mjs';
 

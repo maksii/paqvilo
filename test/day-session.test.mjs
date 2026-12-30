@@ -10,7 +10,8 @@ import { EventEmitter, once } from 'node:events';
 import { OverlaySession } from '../lense/session.mjs';
 import { PortalModel, isSourceFile } from '../lense/portal-model.mjs';
 import { GitBaseline, gitHead, gitDirectories } from '../lense/git.mjs';
-import { watchSources, logHits } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
+import { logHits } from '../lense/dev-reports.mjs';
 import { createFixture, SITE, tempDirSync } from './fixture.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner

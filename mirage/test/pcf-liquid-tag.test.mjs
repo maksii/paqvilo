@@ -7,7 +7,8 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
 import { codeComponentGuid, liquidControlProperty } from '../lib/code-components.mjs';
-import { codeComponentReferences, createSourceInspector } from '../../lense/source-inspection.mjs';
+import { codeComponentReferences } from '../../lense/pcf-references.mjs';
+import { createSourceInspector } from '../../lense/source-inspection.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ID = '1a2b3c4d-0000-4000-8000-00000000000a';

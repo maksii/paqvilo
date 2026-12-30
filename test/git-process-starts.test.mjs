@@ -9,7 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
 import { OverlaySession } from '../lense/session.mjs';
 import { GitBaseline, gitDirectories, gitMarkerExists } from '../lense/git.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createFixture, SITE, tempDirSync } from './fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 

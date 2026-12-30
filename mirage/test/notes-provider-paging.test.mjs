@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { handleNativeService, parseFetchTree } from '../lib/native-services.mjs';
+import { handleNativeService } from '../lib/native-services.mjs';
+import { parseFetchTree } from '../lib/native-view.mjs';
 import { serveRoutes } from './support/route-server.mjs';
 
 const id = (n) => `01000000-0000-4000-8000-${String(n).padStart(12, '0')}`;

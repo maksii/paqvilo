@@ -3,7 +3,7 @@
 // are read again. Settings are compared, never reported: only the names of the changed ones leave this module.
 import { loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
 import { runtimeSources } from '../../lense/setup/source-profiles.mjs';
-import { loadProjectConfig } from './project-config.mjs';
+import { loadProjectConfig } from './project-settings.mjs';
 
 // Settings of the launcher alone: a running runtime does not depend on them.
 const LAUNCH_ONLY = new Set(['preStart', 'startupTimeout', 'profiles', 'browser']);

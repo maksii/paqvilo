@@ -1,7 +1,7 @@
 // The bytes of the plug-in assemblies that a Solution registers: read from its files, checked against the registration and
 // added to the facts of importSolutionPlugins. A Solution source and an imported archive use the same functions.
 import { InvalidAssembly, inspectAssembly } from './clr-assembly-reader.mjs';
-import { pluginUnsupported } from './exported-plugins.mjs';
+import { pluginUnsupported } from './plugin-message-admission.mjs';
 
 export const ASSEMBLY_LIMIT = 16 * 1024 * 1024;
 

@@ -1,4 +1,4 @@
-import { renderInspectionEvidence } from './inspection-evidence-ui.mjs';
+import { inspectionUiSource, renderInspectionEvidence } from './inspection-evidence-ui.mjs';
 import { lenseUiKit } from './ui-kit.mjs';
 
 // The dev panel as it runs inside the portal page.
@@ -5488,10 +5488,11 @@ function panelBrowserImpl(data) {
   }
 }
 
-// Fixed owned source keeps page.evaluate and panel.mjs composition self-contained.
+// Model-driven uses the panel on its own. The portal draw shares inspectionUiSource with X-ray.
+export const panelUiSource = `const drawPanel=(${panelBrowserImpl.toString()});`;
 /* NOSONAR: intentional local script execution or generated handler */ export const panelUi = new Function(
   'data',
-  `const renderInspectionEvidence=(${renderInspectionEvidence.toString()});const lenseUiKit=(${lenseUiKit.toString()});return (${panelBrowserImpl.toString()})(data);`,
+  `${inspectionUiSource}${panelUiSource}return drawPanel(data);`,
 );
 
 /** Evaluated in the page during detach; a queued old draw cannot recreate a stopped panel. */

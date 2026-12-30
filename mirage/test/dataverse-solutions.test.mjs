@@ -8,18 +8,21 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { readSolutionZip } from '../lib/solution-schema.mjs';
-import { zipOf, solutionImportJob, stampImportedRow } from '../lib/dataverse-solutions.mjs';
+import { readSolutionZip } from '../lib/solution-documents.mjs';
+import { solutionImportJob, stampImportedRow } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { resyncMessageFilters } from '../lib/dataverse-plugin-registration.mjs';
 import { applySolutionPayloads } from '../lib/dataverse-solution-components.mjs';
 import { standardTableDef } from '../lib/dataverse-standard.mjs';
 import { reset as resetAsyncJobs } from '../lib/dataverse-async.mjs';
 import { createScheduler, fixedClock, storeScheduler } from '../lib/runtime-clock.mjs';
-import { componentObjectId } from '../lib/dataverse-metadata-relationships.mjs';
+import { componentObjectId } from '../lib/dataverse-metadata-writes.mjs';
 import { dataverseOrganizationId } from '../lib/dataverse-organization.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { signedInRequester } from './support/web-api.mjs';
 import { randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
+import zlib from 'node:zlib';
 
 // The parameters each message declares Nullable="false" in the service $metadata. The service refuses a body that omits
 // one with 0x80048d19 ("One or more parameters of the operation ... are missing from the request payload."), so every
@@ -983,6 +986,36 @@ describe('Solution lifecycle messages', { concurrency: false }, () => {
       CustomizationFile: Buffer.from('not a zip').toString('base64'),
     });
     assert.equal(invalid.status, 400, JSON.stringify(invalid.json));
+  });
+
+  it('StageSolution inflates each entry once and validates opaque files as well as component XML', async (t) => {
+    const target = await open();
+    const stage = (CustomizationFile) => target.request('POST', '/StageSolution', { CustomizationFile });
+    const zip = solutionArchive({ files: [{ name: 'WebResources/icon.png', data: Buffer.from([0, 255]) }] });
+    // zipOf deflates every file, including [Content_Types].xml and the opaque web resource.
+    const inflate = t.mock.method(zlib, 'inflateRawSync');
+    syncBuiltinESMExports();
+    try {
+      const staged = await stage(zip);
+      assert.equal(staged.status, 200, JSON.stringify(staged.json));
+      assert.equal(staged.json.StageSolutionResults.SolutionDetails.SolutionUniqueName, SOLUTION);
+      assert.equal(inflate.mock.callCount(), 4);
+    } finally {
+      inflate.mock.restore();
+      syncBuiltinESMExports();
+    }
+    const corrupt = Buffer.from(zip, 'base64');
+    const lastHeader = corrupt.lastIndexOf(Buffer.from('PK\x01\x02'));
+    corrupt[lastHeader + 16] ^= 1; // CRC of the web resource in the central directory.
+    const refused = await stage(base64(corrupt));
+    assert.equal(refused.status, 400);
+    assert.equal(refused.json.error.code, '0x80060888');
+    assert.match(refused.json.error.message, /compressed file must contain/);
+    const malformed = await stage(
+      solutionArchive({ files: [{ name: 'Entities/x/Entity.xml', data: Buffer.from('<Entity></Other>') }] }),
+    );
+    assert.equal(malformed.status, 400);
+    assert.match(malformed.json.error.message, /Malformed XML closing element/);
   });
 
   it('RetrieveMissingComponents lists a relationship whose tables neither the zip nor the store has', async () => {

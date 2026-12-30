@@ -167,6 +167,25 @@ if (/preview-runner/.test(process.argv[1] ?? '')) {
 const operationOf = ({ file, configuration }, action) =>
   runPreviewOperation({ kind: 'catalogue', file, site: 'api', action, configuration });
 
+test('a runner that fails to launch leaves the prior operation intact and releases its lock', async (t) => {
+  const { at, file } = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site()}` });
+  const target = at('.paqvilo/setup/preview-operation.json');
+  const previous = JSON.stringify({ action: 'stop', site: 'api', state: 'done', at: new Date().toISOString() });
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, previous);
+  const executable = process.execPath;
+  try {
+    process.execPath = at('missing-node.exe');
+    await assert.rejects(runPreviewOperation({ kind: 'catalogue', file, site: 'api', action: 'start' }), {
+      code: 'ENOENT',
+    });
+  } finally {
+    process.execPath = executable;
+  }
+  assert.equal(await fs.readFile(target, 'utf8'), previous);
+  assert.deepEqual(await fs.readdir(path.dirname(target)), [path.basename(target)]);
+});
+
 test('a start can be ended although its runner was faster than the setup process', async (t) => {
   const work = await workspace(t, { [CONFIG]: `sites:\n  api:\n${site(PRE_START)}`, 'build.mjs': ENDLESS });
   const target = work.at('.paqvilo/setup/preview-operation.json');

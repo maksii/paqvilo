@@ -5,7 +5,7 @@ import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arcKeyFolder, privateKeyFolder } from './arc-key-folder.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { resourceKey } from './dataverse-settings.mjs';
 

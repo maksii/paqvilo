@@ -1,6 +1,7 @@
+// @test-kind unproven: associated record selection for an invented contact and form with no hosted capture.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveFormRecord as candidate } from '../lib/platform.mjs';
+import { resolveFormRecord as candidate } from '../lib/native-form-record.mjs';
 
 const actor = '10000000-0000-4000-8000-000000000001';
 const first = '20000000-0000-4000-8000-000000000001';

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { createFormClientRuntime, createWebApiExecute } from '../lib/model-driven/client-runtime.mjs';
-import { createModelDrivenWebApi } from '../lib/dataverse-model-driven.mjs';
+import { createModelDrivenWebApi } from '../lib/dataverse-model-driven-webapi.mjs';
 import { createModelDrivenHandler } from '../lib/model-driven/http.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';

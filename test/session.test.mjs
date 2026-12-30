@@ -14,7 +14,7 @@ import { interceptOrigin } from '../lense/intercept.mjs';
 import { createFixture, SITE, ONLINE_HOME, HOME_ID } from './fixture.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
 import { inspectionFixture } from './source-inspection-fixture.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createSimulator } from '../mirage/server.mjs';
 import { settleFileTimes } from '../mirage/test/support/file-times.mjs';
 

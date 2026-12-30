@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { SOLUTION_FILES, admin, organization, solutionProject } from './support/solution-project.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 

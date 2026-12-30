@@ -15,13 +15,14 @@ import { answerCode } from './admin-api.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { redactSecrets } from './sim-messaging-routes.mjs';
 import {
+  answersWithResponse,
   flowTriggerCallers,
   inspectFlowTrigger,
   runTrackedFlow,
   triggerPrincipal,
   validateTriggerInput,
 } from './flow-runtime.mjs';
-import { answersWithResponse, awaitPortalFlowResponse } from './exported-operations.mjs';
+import { awaitPortalFlowResponse } from './exported-operations.mjs';
 import { checkTriggerCaller, openToAnyone } from './flow-trigger-callers.mjs';
 import { flowTriggersOf, flowCallbackUrl, verifyFlowCallback } from './flow-triggers.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';

@@ -4,12 +4,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
+import { miragePaths } from '../../mirage/lib/source-state.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
-import { releaseHeld } from '../commands/mirage.mjs';
+import { recordedPidReused, releaseHeld } from '../mirage-ownership.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 import { assertProcessFolder } from '../local-file.mjs';
@@ -396,7 +398,7 @@ function restartSettings(session) {
 
 /** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
 export async function previewSessions({ kind, file, sites = [], live }) {
-  const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
+  const { mirageStatus } = await import('../mirage-status.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
   const sessions = (
     await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file, forSetup: true })
@@ -479,7 +481,6 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
   if (platform !== 'win32') return true;
   // The runner belongs to this user, so a process that refuses the signal is another program.
   if (signalRefused(pid)) return false;
-  const { recordedPidReused } = await import('../commands/mirage.mjs');
   return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
 }
 /**
@@ -603,6 +604,8 @@ async function beginOperation({ kind, file, site, action, selection, configurati
   );
   // A runner that has already ended is reported by its record.
   child.stdin?.on('error', () => {});
+  // A failed launch must reject the operation before it replaces the previous record.
+  await once(child, 'spawn');
   const record = {
     action,
     site,

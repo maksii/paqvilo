@@ -1,7 +1,7 @@
 // @test-kind security: alternate key and Liquid shorthand parsing of hostile input does work linear in its length.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseKeySegment } from '../lib/data.mjs';
+import { parseKeySegment } from '../lib/entity-reference.mjs';
 import { LiquidSyntaxError, tokenize } from '../lib/liquid-engine.mjs';
 
 test('alternate keys preserve quoting, separators and typed values while rejecting incomplete or ambiguous keys', () => {

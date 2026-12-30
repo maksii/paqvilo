@@ -203,6 +203,15 @@ export function urlKey(urlPath) {
   return p;
 }
 
+/** URL path without the optional language segment (/en-US/...), as a lookup key. */
+export function pageKey(urlPath, model = null) {
+  const key = urlKey(urlPath);
+  if (model?.pagePaths?.has(key)) return key;
+  const prefix = key.split('/')[1];
+  if (!model?.languageCodes?.has(prefix)) return key;
+  return key.slice(prefix.length + 1) || '/';
+}
+
 export const isServerLogicPath = (relativePath) => /^server-logics?\//i.test(relativePath);
 
 function joinUrl(parentPath, partial) {

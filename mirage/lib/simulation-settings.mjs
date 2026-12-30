@@ -1,8 +1,18 @@
+import path from 'node:path';
 import { expectedKeys } from './close-matches.mjs';
 
 /** Explicit simulation levels apply to every local mutation surface. Omission
  * retains existing ignored-state persistence for older project configurations. */
 export const SIMULATION_LEVELS = Object.freeze(['dry-run', 'simulation', 'deep']);
+
+/**
+ * Whether a simulation level keeps durable local files (state, blobs, caches, certificates). Only `dry-run` is memory-only;
+ * `simulation`, `deep` and the legacy configuration without a level (null) persist. Both hosts decide through this helper.
+ */
+export const persistentLevel = (level) => level !== 'dry-run';
+/** The private state directory of a runtime: the state file's folder at a persistent level, else null (memory only). */
+export const stateDirectoryOf = ({ stateFile = null, simulation = null } = {}) =>
+  stateFile && persistentLevel(simulation?.level ?? null) ? path.dirname(path.resolve(stateFile)) : null;
 
 export function simulationSettings(value, label = 'simulation') {
   if (value === undefined || value === null) return null;
@@ -35,7 +45,7 @@ export function simulationReport(settings = null) {
 
 function persistenceFor(settings) {
   if (!settings) return 'local-state';
-  if (settings.level === 'dry-run') return 'memory';
+  if (!persistentLevel(settings.level)) return 'memory';
   return 'pack-data-files';
 }
 

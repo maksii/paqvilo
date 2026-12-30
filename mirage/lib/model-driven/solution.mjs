@@ -1,4 +1,13 @@
-import { descendants, child, childText, label, labelsOf, parseSolutionXml, serializeXml } from '../solution-xml.mjs';
+import {
+  descendants,
+  child,
+  childText,
+  label,
+  labelsOf,
+  parseSolutionXml,
+  serializeXml,
+  systemForms,
+} from '../solution-xml.mjs';
 
 const id = (value) =>
   String(value ?? '')
@@ -308,12 +317,11 @@ export function embeddedAppComponents(root, { entity: enclosingEntity, lcid = 10
 
 function addEmbeddedComponents({ node, entity }, forms, views, lcid, file) {
   if (!entity) return;
-  for (const systemform of nodes(node, 'systemform')) {
-    const form = child(systemform, 'form');
-    if (!form) continue;
+  for (const { systemform, form, formType } of systemForms(node)) {
     const type = childText(systemform, 'type');
     forms.push({
       id: id(childText(systemform, 'formid')),
+      ...(formType !== undefined ? { formType } : {}),
       entity,
       name: label(child(systemform, 'LocalizedNames'), lcid) ?? '',
       nameLabels: labelsOf(child(systemform, 'LocalizedNames')),

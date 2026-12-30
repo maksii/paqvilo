@@ -5,7 +5,7 @@
 // bootstrapped state's mapping metadata (fieldIndexFromMappings).
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 
 const OPTION_TYPES = new Set(['picklist', 'multiselectpicklist', 'state', 'status']);
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FxEnum, LAZY, equals, evaluateFx, fromFx, parse, powerFxEngine } from '../lib/power-fx.mjs';
+import { evaluateFx, parse, powerFxEngine } from '../lib/power-fx.mjs';
+import { FxEnum, LAZY, equals, fromFx } from '../lib/power-fx-values.mjs';
 import { workerAnswer } from './support/worker-answer.mjs';
 
 const evaluate = (formula) => powerFxEngine.evaluateSync(formula, { host: {} }).value;
@@ -275,7 +276,8 @@ test('Distinct merges an offset datetime with a date that has its wall-clock day
 // The choice rows come from a generated option set built in the worker: a Choice cannot be sent across the thread boundary.
 const CHOICE_WORKER_SOURCE = `
 const { parentPort, workerData } = require('node:worker_threads');
-import(workerData.moduleUrl).then(({ FxEnum, evaluateFx, fromFx }) => {
+import(workerData.moduleUrl).then(async ({ evaluateFx }) => {
+  const { FxEnum, fromFx } = await import(new URL('./power-fx-values.mjs', workerData.moduleUrl));
   const entries = {};
   for (let index = 0; index < workerData.count; index++) entries['member' + index] = index;
   const rows = [...new FxEnum('Generated', entries).entries.values()].map((choice) => ({ V: choice }));

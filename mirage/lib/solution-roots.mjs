@@ -2,13 +2,9 @@ import { assertKnownOptions } from './known-options.mjs';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import {
-  classifySolutionPath,
-  discoverSolutionTrees,
-  scanSolutionSources,
-  SOLUTION_TREE_FOLDER_NAMES,
-} from './solution-schema.mjs';
-import { SOLUTION_SIDE_FOLDER_NAMES } from './solution-content-fingerprint.mjs';
+import { classifySolutionPath } from './solution-documents.mjs';
+import { discoverSolutionTrees, scanSolutionSources, SOLUTION_TREE_FOLDER_NAMES } from './solution-schema.mjs';
+import { isCatalogFile, SOLUTION_SIDE_FOLDER_NAMES } from './solution-content-fingerprint.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { realPath, spellings } from './path-spellings.mjs';
 
@@ -165,6 +161,7 @@ const FOLDER_FILES = {
 /** Below a Solution folder: a file that an import reads. */
 function isSolutionFile(file, segments) {
   const folder = segments[0].toLowerCase();
+  if (folder === 'catalogs' || folder === 'assets') return isCatalogFile(segments.join('/'));
   if (Object.hasOwn(FOLDER_FILES, folder)) return FOLDER_FILES[folder](file);
   return DATA_FILE.test(file) || classifySolutionPath(segments.join('/')) !== null;
 }

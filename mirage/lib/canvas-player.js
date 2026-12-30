@@ -24,7 +24,7 @@
     clockWanted = false,
     clockKey = null,
     clockOwned = false,
-    clockAcquiring = false,
+    acquiringClock = null,
     releaseClock = null,
     lastScreen = null,
     canvasDisplayGeometry = null;
@@ -118,14 +118,18 @@
         headers: { 'content-type': 'application/json', 'x-sim-csrf': token },
         body: JSON.stringify({ ...action, sourceRevision: source?.revision }),
       });
+      const fresh = snapshot?.clockKey !== result.snapshot?.clockKey;
+      if (fresh) clearDelayedText();
       snapshot = result.snapshot;
       announceNotices(action.action === 'start' || action.action === 'reset');
-      render();
+      render(fresh);
       if (result.errors?.length)
         status.textContent = result.errors.map((error) => error.message || error.kind).join('; ');
     } catch (error) {
       if (source && snapshot) render();
       status.textContent = error.message;
+    } finally {
+      for (const [key, entry] of delayedText) if (!entry.input.isConnected) cancelDelayedText(key);
     }
   }
   function display(v) {
@@ -301,9 +305,10 @@
         typeddatacard: 'card',
         datacard: 'card',
       };
+      const kind = model.kind || aliases[type] || type;
       const child = makeControl(
-        { ...model, name, kind: model.kind || aliases[type] || type, supported: true, properties: props },
-        { item: row.index },
+        { ...model, name, kind, supported: true, properties: props },
+        kind === 'textinput' ? { item: row.index, itemToken: row.itemToken } : { item: row.index },
       );
       if (child) rowElements.set(name, child);
     }
@@ -317,15 +322,12 @@
     }
   }
   function layoutGalleryRow(row, rowElements, models) {
+    if (!rowElements.size) return;
+    const controls = Object.entries(row.controls).map(([name, properties]) => ({ name, properties }));
     for (const [name, child] of rowElements) {
       const props = row.controls[name];
       if (props)
-        applyLayout(
-          child,
-          props,
-          Object.entries(row.controls).map(([name, properties]) => ({ name, properties })),
-          row.controlInfo?.[name] ?? models.find((model) => model.name === name),
-        );
+        applyLayout(child, props, controls, row.controlInfo?.[name] ?? models.find((model) => model.name === name));
     }
   }
   function makeGalleryControl(control, p) {
@@ -339,10 +341,12 @@
       );
       el.append(previous);
     }
+    const models = (source.tree?.screens || source.screens || []).flatMap((s) => s.controls || []);
     for (const row of control.items || []) {
       const rowEl = node('div');
       rowEl.className = 'canvas-row';
       rowEl.dataset.itemIndex = String(row.index);
+      rowEl.dataset.itemToken = row.itemToken;
       if (row.templateProperties?.TemplateFill)
         rowEl.style.backgroundColor = valueText(row.templateProperties.TemplateFill);
       rowEl.style.height = `${num(p.TemplateSize, 80)}px`;
@@ -352,7 +356,6 @@
         () => void act({ action: 'select', control: control.name, item: row.index }),
         true,
       );
-      const models = (source.tree?.screens || source.screens || []).flatMap((s) => s.controls || []);
       const rowElements = galleryRowElements(control, row, models);
       attachGalleryRow(control, row, rowEl, rowElements, models);
       layoutGalleryRow(row, rowElements, models);
@@ -628,37 +631,50 @@
     if (/FocusOut/.test(formula)) return 'focusout';
     return /Delayed/.test(formula) ? 'delayed' : 'keypress';
   }
+  // A redraw replaces input elements but keeps their delayed output and its original deadline.
+  const delayedText = new Map();
+  function cancelDelayedText(key) {
+    clearTimeout(delayedText.get(key)?.timer);
+    delayedText.delete(key);
+  }
+  function clearDelayedText() {
+    for (const key of delayedText.keys()) cancelDelayedText(key);
+  }
   function bindTextInputOutput(el, control, scope, p) {
     const formula =
       source.formulas?.find((row) => row.owner.endsWith(`.${control.name}`) && row.property === 'TriggerOutput')
         ?.text ?? '';
     const trigger = textInputTrigger(formula);
     const delay = p.DelayOutput === true || trigger === 'delayed' ? 500 : 0;
-    let timer = null;
+    const key = `${control.name}:${scope.itemToken ?? ''}`;
     // The text the app holds for this element: the value it was built with, then each value sent (dataset.sent, read by
     // prepareRenderStage). Typed text that equals it is already in the app, so a re-render keeps the app's value.
     el.dataset.sent = el.value;
     const sendText = () => {
-      timer = null;
       const value = el.value;
       el.dataset.sent = value;
       void act({ action: 'text', control: control.name, value, ...scope });
     };
+    const delayed = delayedText.get(key);
+    if (delayed) Object.assign(delayed, { input: el, sendText });
     el.addEventListener('input', () => {
       el.dataset.dirty = 'true';
+      cancelDelayedText(key);
       if (trigger === 'focusout') return;
-      clearTimeout(timer);
-      timer = null;
-      if (delay) timer = setTimeout(sendText, delay);
-      else sendText();
+      if (!delay) return sendText();
+      const entry = { input: el, sendText };
+      entry.timer = setTimeout(() => {
+        delayedText.delete(key);
+        entry.sendText();
+      }, delay);
+      delayedText.set(key, entry);
     });
     // A commit runs OnChange once for the typing since the last commit. The dirty mark is kept on the element and carried
     // to a re-rendered input (prepareRenderStage), because the app already holds the typed value by then.
     const commit = () => {
       if (el.dataset.rerendering || el.dataset.dirty !== 'true') return;
       el.dataset.dirty = '';
-      clearTimeout(timer);
-      timer = null;
+      cancelDelayedText(key);
       el.dataset.sent = el.value;
       void act({ action: 'input', control: control.name, value: el.value, ...scope });
     };
@@ -931,7 +947,7 @@
             sent: active.dataset.sent,
           }
         : null;
-    const item = active?.closest('[data-item-index]')?.dataset.itemIndex ?? null;
+    const item = active?.closest('[data-item-index]')?.dataset.itemToken ?? null;
     // Removing a focused input can fire its change event in some browsers; that is not a commit by the user.
     if (active) active.dataset.rerendering = 'true';
     const canMove = typeof stage.moveBefore === 'function';
@@ -1018,7 +1034,7 @@
     const candidate = [...stage.querySelectorAll('[data-control]')].find(
       (element) =>
         element.dataset.control === focus.focusedControl &&
-        (element.closest('[data-item-index]')?.dataset.itemIndex ?? null) === focus.item,
+        (element.closest('[data-item-index]')?.dataset.itemToken ?? null) === focus.item,
     );
     const target = focus.focusedSearch ? candidate?.querySelector('input[type="search"]') : candidate;
     if (target?.isConnected && !target.disabled) {
@@ -1189,7 +1205,7 @@
     surface.style.height = `${height}px`;
     fitStage();
   }
-  function render() {
+  function render(fresh = false) {
     globalThis.paqviloCanvasPcf?.begin();
     const focus = prepareRenderStage();
     restart.hidden = !(snapshot && snapshot.started !== false);
@@ -1225,7 +1241,7 @@
     globalThis.paqviloCanvasPcf?.end();
     applyScreenLayouts(screen, elements);
     appendCanvasDiagnostics(geometry);
-    restoreCanvasFocus(focus);
+    if (!fresh) restoreCanvasFocus(focus);
     fitStage();
     syncClock(
       screen?.controls.some((control) => control.kind === 'timer' && control.properties?.Running === true),
@@ -1251,11 +1267,13 @@
       return;
     }
     if (!clockOwned) {
-      if (clockAcquiring || timerClock) return;
-      clockAcquiring = true;
+      // Restart may replace the app while a previous instance's lock request is outstanding.
+      if (acquiringClock === key || timerClock) return;
+      acquiringClock = key;
       navigator.locks
         .request(`paqvilo-canvas-clock:${key}`, { ifAvailable: true }, async (lock) => {
-          clockAcquiring = false;
+          if (acquiringClock !== key) return;
+          acquiringClock = null;
           if (!clockWanted || key !== clockKey) return;
           if (!lock) {
             timerClock = setTimeout(() => {
@@ -1273,8 +1291,8 @@
           });
         })
         .catch(() => {
-          clockAcquiring = false;
-          status.textContent = 'Timer clock could not acquire browser ownership.';
+          if (acquiringClock === key) acquiringClock = null;
+          if (key === clockKey) status.textContent = 'Timer clock could not acquire browser ownership.';
         });
       return;
     }
@@ -1293,6 +1311,7 @@
   );
   // A running instance is reset first, so its OnStart runs again; start then launches it as a first start does.
   async function launch() {
+    clearDelayedText();
     const [width, height] = logicalViewport();
     if (snapshot && snapshot.started !== false) await act({ action: 'reset', viewport: { width, height } });
     await act({ action: 'start', viewport: { width, height } });
@@ -1385,6 +1404,7 @@
   });
   window.addEventListener('pagehide', () => {
     watchStopped = true;
+    clearDelayedText();
     clearTimeout(watchTimer);
     watchAbort?.abort();
     clearTimeout(timerClock);

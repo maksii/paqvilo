@@ -16,7 +16,7 @@
 // Mirage keeps routing in its own session bookkeeping (form-service.mjs createWebFormSessions); the row is the
 // Dataverse record the platform keeps for it.
 import { createHash } from 'node:crypto';
-import { portalRecordWrites } from './form-service.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { sessionByIdFetch } from './form-read-messages.mjs';
 import { WEB_FORM_SESSION } from './platform-tables.mjs';
 

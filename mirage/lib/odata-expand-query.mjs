@@ -1,9 +1,8 @@
 // The queries that the portal sends for the $expand of an OData read: which tables a query joins, and how often the filters of
 // their table permissions stand in it (recorded live 2026-12-24, two runs, unless another date is named).
-import { parseXmlDocument } from './fetchxml-engine.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
 import { serializeODataPermissionQuery } from './odata-permission-query.mjs';
 
-const parseFetchXml = (xml) => parseXmlDocument(xml, { root: 'fetch' });
 const own = (value, key) => value != null && Object.hasOwn(value, key);
 const entityOf = (fetch) => fetch.children.find((node) => node.name === 'entity');
 const filtersOf = (query) => entityOf(parseFetchXml(query.xml)).children.filter((node) => node.name === 'filter');

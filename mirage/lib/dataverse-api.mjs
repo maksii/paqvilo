@@ -7,7 +7,7 @@ import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
 import { reportOperationGap } from './dataverse-operation-gaps.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { entitySetMapping, entitySetOwner } from './dataverse-values.mjs';
 import { untrackedValues } from './state-tracking.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';

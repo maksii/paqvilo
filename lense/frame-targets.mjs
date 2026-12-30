@@ -114,12 +114,17 @@ function childSession(parent, sessionId, clock, unregister) {
 /**
  * Attaches to each out-of-process frame target below `session` (the tab's session or a child) and holds it until
  * `instrument(child, targetInfo)` settled, then lets it run; the same is asked of each child, recursively, by
- * `instrument` calling this function on it. Stopping disables auto-attach on this session only. Existing children
+ * `instrument` calling this function on it. On failure, `rollback(child)` runs after the frame resumes.
+ * Stopping disables auto-attach on this session only. Existing children
  * still receive replies until detached or the disable succeeds. If refused, their own release can still run.
  * @param {object} session a CDP session (send, on, off)
  * @param {(child: object, targetInfo: object) => Promise<void>} instrument
  */
-export async function watchFrameTargets(session, instrument, { clock = globalThis, onError = () => {} } = {}) {
+export async function watchFrameTargets(
+  session,
+  instrument,
+  { clock = globalThis, onError = () => {}, rollback, page, configure = session.send.bind(session) } = {},
+) {
   // Non-flat session IDs are local to the parent. Route each message once, even with many sibling frames.
   const children = new Map();
   const received = ({ sessionId, message }) => children.get(sessionId)?.received(message);
@@ -141,13 +146,16 @@ export async function watchFrameTargets(session, instrument, { clock = globalThi
       await child.detach();
       return;
     }
+    let failed = false;
     try {
       await instrument(child, targetInfo);
     } catch (error) {
-      onError(error);
+      failed = true;
+      if (!child.closed) onError(error);
     } finally {
       // Whatever the setup did, the frame is never left paused.
       if (waitingForDebugger) await child.send('Runtime.runIfWaitingForDebugger').catch(() => {});
+      if (failed && !child.closed) await rollback?.(child);
     }
   };
   const listener = (event) => {
@@ -165,18 +173,20 @@ export async function watchFrameTargets(session, instrument, { clock = globalThi
   const removeListeners = () => {
     session.off('Target.receivedMessageFromTarget', received);
     session.off('Target.detachedFromTarget', detached);
+    page?.off('crash', closed);
     session.off('close', closed);
     session.off('paqvilo.closed', closed);
   };
   session.on('Target.receivedMessageFromTarget', received);
   session.on('Target.detachedFromTarget', detached);
+  page?.on('crash', closed); // A tab can lose its renderer without closing the session.
   session.on('close', closed); // Playwright's tab session
   session.on('paqvilo.closed', closed); // A nested frame session
   session.on('Target.attachedToTarget', listener);
   // Frames only. A worker runs as soon as one attached client says so: if Lense attached to workers and let them go, one
   // could run before Playwright's session to it watches the network, and its requests would never be reported.
   try {
-    await session.send('Target.setAutoAttach', {
+    await configure('Target.setAutoAttach', {
       autoAttach: true,
       waitForDebuggerOnStart: true,
       flatten: false,

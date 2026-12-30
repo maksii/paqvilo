@@ -1,11 +1,87 @@
+// @test-kind contract: the persisted Solution cache reuses compatible entries and invalidates changed inputs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import os from 'node:os';
-import { SolutionFileCache } from '../lib/solution-cache.mjs';
+import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
 import { scanSolutionSources, buildSolutionSchema } from '../lib/solution-schema.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
+
+for (const delayed of ['parse', 'remember', 'read', 'parse of older bytes'])
+  test(`a delayed ${delayed} preserves a concurrent parser's cached result`, async (t) => {
+    settleFileTimes(t);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-concurrent-cache-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const source = path.join(root, 'source.xml');
+    const file = path.join(root, 'cache.json');
+    await fs.writeFile(source, 'original');
+    const cache = await SolutionFileCache.open(file);
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const pause = async (value) => {
+      started.resolve();
+      await finish.promise;
+      return value;
+    };
+    if (delayed === 'read') {
+      // The bytes match but the stamp needs refreshing after readFile.
+      await cache.parse(source, 'first', (text) => text, { stamp: 'earlier' });
+      const read = fs.readFile;
+      t.mock.method(fs, 'readFile', async (...args) => pause(await read(...args)), { times: 1 });
+    }
+    const remember = (target) => target.remember(source, 'first', 'key', () => pause('original'));
+    const first = delayed === 'remember' ? remember(cache) : cache.parse(source, 'first', pause);
+    await started.promise;
+    const changed = delayed === 'parse of older bytes';
+    if (changed) await fs.writeFile(source, 'new');
+    await cache.parse(source, 'second', (text) => text);
+    finish.resolve();
+    await first;
+    await cache.save();
+    const reopened = await SolutionFileCache.open(file);
+    const second = await reopened.parse(source, 'second', (text) => text);
+    assert.equal(second.cached, true);
+    assert.equal(second.value, changed ? 'new' : 'original');
+    if (delayed === 'remember') {
+      assert.equal(await remember(reopened), 'original');
+      assert.equal(reopened.stats.misses, 0);
+    } else {
+      const result = await reopened.parse(source, 'first', (text) => text);
+      assert.equal(result.cached, !changed);
+      assert.equal(result.value, second.value);
+    }
+  });
+
+test('a refreshed file stamp keeps shared results for other parsers of the same bytes', async (t) => {
+  const shared = shareSolutionParses();
+  t.after(() => shared.close());
+  const source = import.meta.filename;
+  for (const stamp of ['earlier', 'later']) {
+    const cache = new SolutionFileCache();
+    for (const id of ['first', 'second']) {
+      const result = await cache.parse(source, id, () => id, { stamp });
+      assert.equal(result.value, id);
+      assert.equal(result.cached, stamp === 'later');
+    }
+  }
+});
+
+test('refreshing an unchanged source never publishes edits to a local parse result', async (t) => {
+  const shared = shareSolutionParses();
+  t.after(() => shared.close());
+  const owner = new SolutionFileCache();
+  const parse = (cache, stamp) =>
+    cache.parse(import.meta.filename, 'fixture', () => ({ entity: { name: 'original' } }), { stamp });
+  const local = await parse(owner, 'earlier');
+  local.value.entity.name = 'local edit';
+  await parse(owner, 'later');
+  const peer = await parse(new SolutionFileCache(), 'later');
+  assert.equal(peer.cached, true);
+  assert.equal(peer.value.entity.name, 'original');
+});
 
 test('large parse caches round-trip without a complete document JSON string', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-stream-cache-'));
@@ -56,7 +132,7 @@ const entityXml = (column, label = 'Invented item') =>
 
 // One restart: a fresh cache object over the persisted file, a scan, the schema and a save. `observe` counts reads of
 // every scanned document's parsed facts, which only a schema compilation needs.
-async function restart(roots, cacheFile, lcid = 1033) {
+async function restart(roots, cacheFile, lcid = 1033, build = buildSolutionSchema) {
   const cache = await SolutionFileCache.open(cacheFile);
   const scan = await scanSolutionSources(roots, { cache });
   let reads = 0;
@@ -72,7 +148,7 @@ async function restart(roots, cacheFile, lcid = 1033) {
         },
       });
     }
-  const schema = buildSolutionSchema(scan, { lcid });
+  const schema = build(scan, { lcid });
   await cache.save();
   return { schema, reads };
 }
@@ -108,6 +184,35 @@ test('an unchanged scan reuses its stored schema across restarts and rebuilds fo
   assert.equal(again.reads, 0);
   assert.deepEqual(again.schema, changed.schema);
 });
+
+for (const helper of ['solution-documents.mjs', 'solution-fields.mjs', 'solution-managed-source.mjs'])
+  test(`a change to ${helper} invalidates the stored schema on restart`, async (t) => {
+    settleFileTimes(t);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-schema-builder-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const solution = path.join(root, 'solution');
+    const cacheFile = path.join(root, 'cache.json');
+    await fs.mkdir(path.join(solution, 'Other'), { recursive: true });
+    await fs.writeFile(path.join(solution, 'Other', 'Customizations.xml'), entityXml('x_name'));
+    await restart([solution], cacheFile);
+    assert.equal((await restart([solution], cacheFile)).reads, 0);
+
+    // A fresh module computes its own builder digest. Only the selected helper's bytes change.
+    const { buildSolutionSchema: upgraded } = await import(`../lib/solution-schema.mjs?upgrade=${helper}`);
+    const changedFile = new URL(`../lib/${helper}`, import.meta.url);
+    const read = syncFs.readFileSync;
+    const source = t.mock.method(syncFs, 'readFileSync', (file, ...args) =>
+      file?.href === changedFile.href ? Buffer.from('updated schema helper') : read(file, ...args),
+    );
+    syncBuiltinESMExports();
+    try {
+      const changed = await restart([solution], cacheFile, 1033, upgraded);
+      assert.ok(changed.reads > 0, 'A changed builder must recompile the schema');
+    } finally {
+      source.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
 
 test('the cache file holds one native JSON line per entry and ignores another format', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-cache-lines-'));

@@ -8,7 +8,8 @@ import { connectionSettings, createConnectorRuntime, CONNECTOR_PACK_EXPORTS } fr
 import { customConnectorsOf } from '../lib/custom-connector.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { compileDefinition, validateDefinition } from '../lib/connector-definition.mjs';
-import { closeProviders, codeAppConnectors, composeProviders } from '../lib/organization-host.mjs';
+import { codeAppConnectors } from '../lib/organization-host.mjs';
+import { closeProviders, composeProviders } from '../lib/organization-providers.mjs';
 import { inventoryEntry, mergeInventory } from '../lib/solution-inventory.mjs';
 import { inspectFlowDefinition } from '../lib/flow-runtime.mjs';
 import { validatePackExports } from '../lib/pack-exports.mjs';

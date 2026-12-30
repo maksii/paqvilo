@@ -1,16 +1,17 @@
-// Pack provider factories (organization-host.mjs composeProviders): pack storageProviders, messageProviders and
+// @test-kind contract: host-owned provider factories, readiness and the order of shutdown and retries.
+// Pack provider factories (organization-providers.mjs composeProviders): pack storageProviders, messageProviders and
 // outboxHandlers are instantiated once per host, closed with it, and a throwing factory fails composition naming the pack.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { composeOrganizationHost } from '../lib/organization-host.mjs';
 import {
   composeProviders,
-  composeOrganizationHost,
   closeProviders,
   settleProviders,
   providerRequirements,
-} from '../lib/organization-host.mjs';
+} from '../lib/organization-providers.mjs';
 import { createMemoryStorage } from '../lib/storage-memory.mjs';
 import { createLocalMessageBus } from '../lib/message-bus.mjs';
 import { messagingOf, serviceEndpointTarget } from '../lib/dataverse-webhooks.mjs';

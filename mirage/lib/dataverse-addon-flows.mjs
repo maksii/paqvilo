@@ -21,7 +21,8 @@ import {
   userTokenMissing,
 } from './dataverse-addon-common.mjs';
 import { idKey as key } from './dataverse-message-context.mjs';
-import { defaultSchedule, runJob, stageJob } from './dataverse-async.mjs';
+import { defaultSchedule } from './dataverse-async.mjs';
+import { runJob, stageJob } from './committed-work.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 
@@ -558,7 +559,7 @@ function operations(api) {
 
   // RunDesktopFlow: a session row (Running), then the pack's handler on a later tick, then Succeeded (4) or Failed (8).
   // registerAddon would answer the pack's raw result, so RunDesktopFlow is registered by runDesktopFlow below.
-  // Tracing: the run is a job span (dataverse-async.mjs runJob) staged by the RunDesktopFlow request, with the pack's result
+  // Tracing: the run is a job span (committed-work.mjs runJob) staged by the RunDesktopFlow request, with the pack's result
   // as output (or its failure) and the callback as an http-out span.
   const runSession = async (c, packed, workflow, sessionId, span = null) => {
     const args = argsOf(c);

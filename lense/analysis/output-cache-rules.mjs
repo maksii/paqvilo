@@ -119,7 +119,7 @@ function templateIndex(records, units) {
   return byRoot;
 }
 
-// The include lookup of the runtime (mirage/lib/liquid-source.mjs findWebTemplate): exact name, else trimmed and
+// The include lookup of the runtime (mirage/lib/portal-records.mjs webTemplateLookup): exact name, else trimmed and
 // case-insensitive.
 function templateNamed(templates, name) {
   return (

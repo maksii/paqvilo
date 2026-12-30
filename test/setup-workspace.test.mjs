@@ -1364,14 +1364,16 @@ test('a save that outlasts the old stale window keeps its lock against a second 
     throw Object.assign(new Error('exit 1'), { code: 1 });
   };
   // The first save waits inside the lock, at the replacement of its file, until the test lets it go on.
-  const rename = fs.rename;
-  t.mock.method(fs, 'rename', async (from, to) => {
-    if (path.basename(to) === 'paqvilo.config.local.yml') {
-      entered.resolve();
-      await release.promise;
-    }
-    return rename(from, to);
-  });
+  for (const method of ['link', 'rename']) {
+    const publish = fs[method];
+    t.mock.method(fs, method, async (from, to) => {
+      if (path.basename(to) === 'paqvilo.config.local.yml') {
+        entered.resolve();
+        await release.promise;
+      }
+      return publish(from, to);
+    });
+  }
   ownedFixture(t).add(() => release.resolve());
   // The live save started before it took the lock, so the second save, past the stale window, is refused.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

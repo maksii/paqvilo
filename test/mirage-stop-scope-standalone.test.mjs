@@ -54,6 +54,33 @@ test('hint preparation failure stops newly started single/group sessions and pre
   }
 });
 
+// @test-kind contract: failure to prepare a stop hint cannot roll back a different start that took over the PID.
+test('hint rollback leaves a replacement runtime with the same PID running', async (t) => {
+  const work = await workspace(t);
+  const paths = miragePaths({ stateDir: path.join(work.cwd, '.paqvilo') });
+  let replacement;
+  const host = {
+    ...work.host,
+    commandHint() {
+      const data = JSON.parse(fsSync.readFileSync(paths.ownershipFile, 'utf8'));
+      [replacement] = data.sessions;
+      replacement.processIdentity = 'replacement';
+      work.host.runtime(replacement.pid).identity = replacement.processIdentity;
+      fsSync.writeFileSync(paths.ownershipFile, JSON.stringify(data));
+      throw new Error('Invented hint preparation failure');
+    },
+  };
+  const result = await runMirage(
+    ['mirage', 'start', '--runtime', 'model-driven', '--port', '0', '--simulation', 'dry-run', '--json'],
+    { cwd: work.cwd, host },
+  );
+  assert.equal(result.status, 1);
+  assert.match(JSON.parse(result.stdout).error.message, /Invented hint preparation failure/);
+  assert.deepEqual(work.host.kills, []);
+  assert.deepEqual(JSON.parse(await fs.readFile(paths.ownershipFile, 'utf8')).sessions, [replacement]);
+  await alive(replacement);
+});
+
 // @test-kind contract: projectless standalone stop and init next preserve ownership cwd and runtime from another empty directory
 test('projectless standalone stop and init next preserve ownership cwd and runtime from another empty directory', async (t) => {
   const work = await workspace(t);

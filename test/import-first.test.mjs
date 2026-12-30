@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { trackModules } from '../mirage/test/module-loading.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,27 +25,33 @@ test('each entry loads as the first module of a process', async () => {
   );
 });
 
-/** The modules a module imports statically, directly or through others; `through` tells who asked for each. */
-function importedBy(file) {
-  const through = new Map([[file, null]]);
-  for (const from of through.keys())
-    for (const [, name] of fs
-      .readFileSync(from, 'utf8')
-      .matchAll(/^(?:import|export)\b[^;'"]*?['"](\.[^'"]+)['"]/gms)) {
-      const target = path.resolve(path.dirname(from), name);
-      if (!through.has(target) && fs.existsSync(target)) through.set(target, from);
-    }
-  return through;
-}
-
-// presets.mjs calls the registry while it loads. In a cycle it would do so before the registry is ready, in whichever
-// program happens to load the registry first: a data pack, for example.
-test('the preset registry does not import the presets that are built with it', () => {
-  const lib = path.join(root, 'mirage/lib');
-  const through = importedBy(path.join(lib, 'preset-registry.mjs'));
-  assert.ok(through.has(path.join(lib, 'exported-plugins.mjs')), 'imports are followed');
-  const chain = [];
-  for (let file = path.join(lib, 'presets.mjs'); through.has(file); file = through.get(file))
-    chain.unshift(path.basename(file));
-  assert.deepEqual(chain, []);
+test('data packs and acceptance evidence do not load the parity runner or its browser driver', async (t) => {
+  const loaded = trackModules(t, '.');
+  // CLI discovery loads the registry directly, before the public packs entry or the Dataverse providers.
+  const registry = await import('../mirage/lib/preset-registry.mjs');
+  const invalid = {
+    id: 'invalid',
+    name: 'Invalid',
+    description: 'Invalid rollup key',
+    matches: () => true,
+    presets: () => ({}),
+    rollups: { bad: () => 1 },
+  };
+  assert.throws(() => registry.validatePack(invalid), /rollups key 'bad'/);
+  const packs = await import('paqvilo/mirage/packs');
+  assert.equal(loaded('lib/dataverse-rollup'), false);
+  const first = { id: 'first', rollups: { 'Sample.Total': () => 1 } };
+  const second = { id: 'second', rollups: { 'sample.total': () => 2 } };
+  assert.deepEqual(packs.validatePackExports(first), []);
+  assert.throws(() => packs.validatePackExports({ id: 'invalid', rollups: { bad: {} } }), /rollups key 'bad'/);
+  assert.throws(
+    () => packs.collectPackExport([first, second], 'rollups'),
+    /Ambiguous rollups registration for sample.total/,
+  );
+  await import('../mirage/lib/acceptance-evidence.mjs');
+  for (const file of ['parity-suite', 'lib/browser-write-net']) assert.equal(loaded(file), false, file);
+  const suite = await import('../mirage/parity-suite.mjs');
+  assert.ok(loaded('parity-suite'));
+  for (const name of ['DENIED_ROUTE_PATTERNS', 'assertReadOnlyPath', 'validatePlan', 'activatePackDeniedRoutes'])
+    assert.equal(packs[name], suite[name], name);
 });

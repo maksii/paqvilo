@@ -3,13 +3,11 @@ import { DataError } from './data-error.mjs';
 import { cookieEncode, webApiPagingCookie } from './fetchxml-engine.mjs';
 import { dataverseReaderMessage } from './dataverse-reader-details.mjs';
 import { appendObservedDataverseErrorTemplate } from './dataverse-error-templates.mjs';
-import { annotationMatcher } from './webapi-handler.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { routingErrorBody } from './dataverse-query-names.mjs';
 import { METADATA_ENTITY_TYPE_CSDL } from './dataverse-metadata-contracts.mjs';
 
-export { annotationMatcher };
 export { missingKeyError } from './entity-reference.mjs';
 export { contextUrl } from './dataverse-url.mjs';
 export const BULK_ACTIONS = Object.freeze(['CreateMultiple', 'DeleteMultiple', 'UpdateMultiple', 'UpsertMultiple']);
@@ -469,7 +467,7 @@ export function parseDataverseRoute(pathname) {
 }
 
 /** Key text is echoed in headers (Location, OData-EntityId), so control characters are a 400. */
-export function assertKeyText(text) {
+function assertKeyText(text) {
   if (CONTROL_CHARACTER.test(String(text ?? ''))) {
     throw new DataError('Invalid URI: the key segment contains control characters.', 400, 'InvalidRequest', {
       innerCode: '0x80060888',
@@ -645,6 +643,22 @@ function preferMalformed(text) {
     else if (ch === ',' || ch === ';') start = i + 1;
   }
   return quote && { preference: quote.preference, position: quote.at, detail: 'the quoted-string is not terminated' };
+}
+
+/** OData include-annotations matcher: names, namespace.* patterns, * and -exclusions. */
+export function annotationMatcher(value) {
+  const patterns = String(value ?? '')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  const matches = (pattern, term) => {
+    const p = pattern.toLowerCase(),
+      t = term.toLowerCase();
+    return p === '*' || p === t || (p.endsWith('.*') && t.startsWith(p.slice(0, -1)));
+  };
+  return (term) =>
+    patterns.some((pattern) => !pattern.startsWith('-') && matches(pattern, term)) &&
+    !patterns.some((pattern) => pattern.startsWith('-') && matches(pattern.slice(1), term));
 }
 
 /** Prefer header (string or array; comma or semicolon separated). A malformed header gets prefer.malformed. */
@@ -893,6 +907,43 @@ export function skipTokenQueryValue(token) {
   return String(token ?? '').replace(/[%<>" ]/g, (ch) => QUERY_ESCAPES[ch]);
 }
 
+// The caller's query without paging tokens, followed by one token parameter.
+// A nextLink preserves the list separators in $select and $orderby. A deltaLink keeps the caller's $select raw.
+const applyLinkText = (text, native) => {
+  const kept = text.replaceAll('%2C', ',').replaceAll('%2F', '/');
+  return native ? kept.replaceAll('%3A', ':') : kept;
+};
+export function linkOf(c, base, name, token, { raw = false } = {}) {
+  const query = new URLSearchParams((c.written ?? c.url).searchParams);
+  // The first delta link of a table does not repeat its expansions (live open21 option.*).
+  if (name === '$deltatoken' && c.trackingStarts) query.delete('$expand');
+  query.delete('$skiptoken');
+  query.delete('$deltatoken');
+  const native = c.dataverseHttpReader && !c.portal;
+  const text = [...query]
+    .filter(([key, value]) => !(native && key === '$select' && value === ''))
+    .map(([key, value]) => {
+      // The SELECT is repeated as it was sent.
+      if (key === 'sql') {
+        const [, sent] = /[?&](sql=[^&]*)/.exec(c.url.search) ?? [];
+        if (sent) return sent.replaceAll('%27', "'");
+      }
+      const text = (raw ? value : encodeURIComponent(value)).replaceAll('%24', '$');
+      if (key.startsWith('@') && c.dataverseHttpReader && !c.portal) return `${key}=${text.replaceAll('%2C', ',')}`;
+      // A direct read's $apply keeps its colons as well (live cov13-odata-query apply.same.page1).
+      if (key === '$apply') return `${key}=${applyLinkText(text, native)}`;
+      if (key === '$expand' && native)
+        return `${key}=${text.replaceAll('%2C', ',').replaceAll('%3D', '=').replaceAll('%3B', ';')}`;
+      if (key === '$orderby' && native) return `${key}=${text.replaceAll('%2C', ',').replaceAll('%2F', '/')}`;
+      return `${key}=${key === '$select' || key === '$orderby' ? text.replaceAll('%2C', ',') : text}`;
+    })
+    .join('&');
+  return base + '?' + (text ? text + '&' : '') + name + '=' + token;
+}
+// The token is passed to skipTokenQueryValue after one decode: its inner pagingcookie stays percent-encoded.
+export const nextLinkOf = (c, base, token) =>
+  linkOf(c, base, '$skiptoken', skipTokenQueryValue(decodeURIComponent(token)));
+
 /**
  * The cookie of a page read with change tracking. It names row versions instead of a row: the one the whole read started at
  * (maxTimestamp) and the last row's own (lastSyncedTimestamp).
@@ -1004,11 +1055,6 @@ export function decodeQuerySkipToken(text) {
     .startsWith('<')
     ? decodeSkipToken(text)
     : null;
-}
-
-/** Value of @Microsoft.Dynamics.CRM.fetchxmlpagingcookie; pageNumber is the next page. */
-export function fetchXmlPagingCookie(state) {
-  return encodeSkipToken(state);
 }
 
 /** Prefer annotation names as annotationMatcher reads them (a name like ErrorDetails* never gets here: annotationPatternProblem). */

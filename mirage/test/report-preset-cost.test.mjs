@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
-import { preflight } from '../lib/capability-report.mjs';
+import { createPackRegistries, expressionOperator, runWithPackRegistries } from '../lib/extensions.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { boundedCommand } from '../../test/helpers/bounded-command.mjs';
 import { pluginFixture, pluginId } from './plugin-fixture.mjs';
 
@@ -140,8 +141,7 @@ test('a bootstrap report runs no factory of a pack, and preflight and inspect on
   }
 });
 
-test('a factory runs for a step whose handler nothing else names, and its rows decide the verdict', async (t) => {
-  const { solution, api, ran } = await fixture(t);
+async function pendingEndpoint(solution) {
   const id = pluginId(3);
   const file = path.join(solution, 'SdkMessageProcessingSteps', `${id}.xml`);
   await fs.writeFile(
@@ -149,6 +149,41 @@ test('a factory runs for a step whose handler nothing else names, and its rows d
     `<SdkMessageProcessingStep Name="fx_widget Create" SdkMessageProcessingStepId="{${id}}"><SdkMessageId>9ebdbb1b-ea3e-db11-86a7-000a3a5473e8</SdkMessageId>` +
       `<EventHandler>${ENDPOINT}</EventHandler><PrimaryEntity>fx_widget</PrimaryEntity><Mode>1</Mode><Rank>1</Rank><Stage>40</Stage><SupportedDeployment>0</SupportedDeployment><StateCode>0</StateCode></SdkMessageProcessingStep>`,
   );
+  return id;
+}
+
+test('concurrent inspections resolve pending handlers with their own pack operators', async (t) => {
+  const extensions = new URL('../lib/extensions.mjs', import.meta.url).href;
+  const inspect = async (name) => {
+    const { solution, dir, api, module } = await fixture(t);
+    const id = await pendingEndpoint(solution);
+    await fs.writeFile(
+      module,
+      `import { expressionOperator } from ${JSON.stringify(extensions)};
+export default {
+  id: 'pack', name: '${name}', description: 'Invented', matches: () => true,
+  expressionOperators: { endpointOwner: () => '${name}' },
+  presets: () => ({ loaded: { name: 'Loaded', load() {
+    if (expressionOperator('endpointOwner')?.() !== '${name}') throw new Error('Wrong endpoint owner');
+    return { tables: { serviceendpoint: [{ serviceendpointid: '${ENDPOINT}', name: 'x-hook', contract: 8, url: 'http://127.0.0.1:9/x' }] } };
+  } } }),
+};`,
+    );
+    const { status, stdout } = await run(dir, ['inspect', '--project', api, '--json']);
+    assert.equal(status, 0, stdout);
+    const { diagnostics } = JSON.parse(stdout);
+    return diagnostics.filter((item) => item.stepId === id || item.code === 'PLUGIN_STEP_HANDLERS_UNRESOLVED');
+  };
+  const caller = createPackRegistries([{ id: 'caller', expressionOperators: { endpointOwner: () => 'caller' } }]);
+  await runWithPackRegistries(caller, async () => {
+    assert.deepEqual(await Promise.all([inspect('first'), inspect('second')]), [[], []]);
+    assert.equal(expressionOperator('endpointOwner')(), 'caller');
+  });
+});
+
+test('a factory runs for a step whose handler nothing else names, and its rows decide the verdict', async (t) => {
+  const { solution, api, ran } = await fixture(t);
+  const id = await pendingEndpoint(solution);
   const verdict = async (project) => {
     const { pluginSteps } = await bootstrapReport(await resolveReportInputs({ project }), { noCache: true });
     return pluginSteps.find((step) => step.id === id).status;

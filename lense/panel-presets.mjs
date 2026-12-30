@@ -167,8 +167,9 @@ export async function applyPanelPreset(body, cfg, readStatus, request) {
   if (linked) options.applyConfiguration = true;
   const url = new URL('/_sim/api/presets/' + encodeURIComponent(body.id) + '/apply?summary=1', cfg.origin);
   if (modern) url.searchParams.set('receipt', '1');
+  let response;
   try {
-    const response = await request.fetch(url.href, {
+    response = await request.fetch(url.href, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-sim-csrf': status.csrf },
       data: JSON.stringify(options),
@@ -179,5 +180,7 @@ export async function applyPanelPreset(body, cfg, readStatus, request) {
     return await applyResult(response, body.id, linked ? item.configurationPreset : null, modern);
   } catch {
     return { ok: false, error: unknown };
+  } finally {
+    await response?.dispose?.().catch(() => {});
   }
 }

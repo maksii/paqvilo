@@ -1,7 +1,7 @@
 // The text and URLs acceptance evidence may hold: no credentials, and no query values of a live portal.
-import { stripAnsi } from './live.mjs';
+import { stripAnsi } from './text-scanning.mjs';
 import { auditQuery } from './audit-log.mjs';
-import { redactUrl } from '../parity-suite.mjs';
+import { redactUrl } from './parity-evidence.mjs';
 
 export const safeUrl = (value) => {
   try {

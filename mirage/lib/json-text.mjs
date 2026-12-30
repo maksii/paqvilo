@@ -23,11 +23,19 @@ export function createJsonTextCoalescer() {
   // strings (36 characters), independent of the number of restored rows.
   const text = pool(4096),
     guid = pool(65536);
+  // Consecutive rows often repeat a longer description. Reuse just the last one
+  // without hashing long strings or retaining an unbounded payload.
+  let previousLong;
   return (row) => {
     if (!row || typeof row !== 'object') return;
     for (const key of Object.keys(row)) {
       const value = row[key];
-      if (typeof value !== 'string' || value.length < 16 || value.length > 256) continue;
+      if (typeof value !== 'string' || value.length < 16 || value.length > 4096) continue;
+      if (value.length > 256) {
+        if (value === previousLong) row[key] = previousLong;
+        else previousLong = value;
+        continue;
+      }
       const identifier =
         value.length === 36 && value[8] === '-' && value[13] === '-' && value[18] === '-' && value[23] === '-';
       row[key] = identifier ? guid(value) : text(value);

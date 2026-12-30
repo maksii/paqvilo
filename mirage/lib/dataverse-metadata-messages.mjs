@@ -10,7 +10,7 @@ import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
 import { keepKeyFacts, keepTableLabel } from './dataverse-custom-columns.mjs';
-import { zipOf } from './dataverse-solutions.mjs';
+import { zipOf } from './zip-writer.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';

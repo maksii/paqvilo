@@ -58,6 +58,71 @@ async function overlappingSaves(first, second) {
   return other;
 }
 
+for (const action of ['create', 'edit', 'delete']) {
+  test(`a concurrent editor can ${action} the project file while Setup prepares its replacement`, async (t) => {
+    const { directory, at } = await workspace(t, action === 'create' ? {} : { 'api.yml': API });
+    const file = at('api.yml');
+    const store = new SetupStore({ directory, project: file, processEnv: {} });
+    const { revision } = await store.files();
+    const edited = API.replace('port: 1', 'port: 3');
+    const { writeFile } = fs;
+    let changed = false;
+    t.mock.method(fs, 'writeFile', async (target, ...args) => {
+      await writeFile(target, ...args);
+      if (!target.startsWith(file + '.') || !target.endsWith('.tmp')) return;
+      if (action === 'delete') await fs.unlink(file);
+      else await writeFile(file, edited);
+      changed = true;
+    });
+    await assert.rejects(
+      store.save({ revision, layer: 'shared', text: API.replace('port: 1', 'port: 2') }),
+      (error) => error.status === 409 && /changed while saving/.test(error.message),
+    );
+    assert.ok(changed);
+    if (action === 'delete') await assert.rejects(fs.access(file), { code: 'ENOENT' });
+    else assert.equal(await fs.readFile(file, 'utf8'), edited);
+    assert.deepEqual(
+      (await fs.readdir(directory)).filter((name) => /\.(tmp|lock)$/.test(name)),
+      [],
+    );
+  });
+}
+
+for (const [scenario, competing, unsupported] of [
+  ['competing create', true, false],
+  ['no hard links', false, true],
+  ['competing create without hard links', true, true],
+]) {
+  test(`Setup publishes a new project as a whole file: ${scenario}`, async (t) => {
+    const { directory, at } = await workspace(t, {});
+    const file = at('api.yml');
+    const store = new SetupStore({ directory, project: file, processEnv: {} });
+    const { revision } = await store.files();
+    const external = API.replace('port: 1', 'port: 3');
+    const attempts = [];
+    for (const method of ['link', 'rename']) {
+      const perform = fs[method];
+      t.mock.method(fs, method, async (from, to) => {
+        if (to === file) {
+          if (!attempts.length && competing) await fs.writeFile(file, external, { flag: 'wx' });
+          attempts.push(method);
+          if (method === 'link' && unsupported) throw Object.assign(new Error('No links'), { code: 'ENOTSUP' });
+        }
+        return perform(from, to);
+      });
+    }
+    const saveProject = store.save({ revision, layer: 'shared', text: API });
+    if (competing) await assert.rejects(saveProject, { status: 409 });
+    else await saveProject;
+    assert.deepEqual(attempts, competing ? ['link'] : ['link', 'rename']);
+    assert.equal(await fs.readFile(file, 'utf8'), competing ? external : API);
+    assert.deepEqual(
+      (await fs.readdir(directory)).filter((name) => /\.(tmp|lock)$/.test(name)),
+      [],
+    );
+  });
+}
+
 test('two catalogues of one folder do not overwrite each other in their personal file', async (t) => {
   const personal = 'paqvilo.config.local.yml';
   const { directory, at, read } = await workspace(t, {

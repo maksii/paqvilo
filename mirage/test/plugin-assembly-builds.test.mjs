@@ -288,7 +288,7 @@ test('an explicit plug-in source rejects a linked build directory outside the se
 
 test('explicit plug-in selection fails in both preflight and startup if the checked build disappears', async (t) => {
   const { fixture, buildFolder } = await sources(t, { exported: current(), builds: { [`${NAME}.dll`]: current() } });
-  const { preflight } = await import('../lib/capability-report.mjs');
+  const { preflight } = await import('../lib/preflight.mjs');
   const options = {
     solutionRoots: [fixture.solution],
     sourceDir: fixture.portal,
@@ -390,7 +390,7 @@ test('portal and standalone report imported DLL bytes across edits, rejected rel
 
 test('the running host and offline preflight agree on a step the local build supports', async (t) => {
   const { fixture, buildFolder } = await sources(t, { builds: { [`${NAME}.dll`]: current() } });
-  const { preflight } = await import('../lib/capability-report.mjs');
+  const { preflight } = await import('../lib/preflight.mjs');
   const requirement = async (settings) =>
     (await preflight({ sourceDir: fixture.portal, solutionRoots: [fixture.solution], ...settings })).requirements.find(
       (item) => item.id === STEP,

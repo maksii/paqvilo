@@ -17,7 +17,7 @@ import {
 } from '../../lib/amqp-client.mjs';
 import { connectionSettings } from '../../lib/connection-settings.mjs';
 import { DataStore, emptyState } from '../../lib/data.mjs';
-import { closeProviders, composeProviders } from '../../lib/organization-host.mjs';
+import { closeProviders, composeProviders } from '../../lib/organization-providers.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
 
 /** `Name=value;` pairs of a connection string; a value may contain `=`. */

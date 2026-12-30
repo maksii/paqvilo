@@ -1263,6 +1263,18 @@ function validateExpandOption(key, expression, dialect) {
   });
 }
 
+// One request reads the same expansion during validation, authorization and formatting. Keep
+// only the last syntax tree, never bound relationships or permissions. A translated URL can
+// replace or drop $expand, so compare its text at each use and parse at the original call site.
+export function createExpandParser(dialect) {
+  let previous;
+  return (text) => {
+    if (text == null || text === '') return [];
+    if (previous?.text !== text) previous = { text, items: parseExpand(text, 0, dialect) };
+    return previous.items;
+  };
+}
+
 /** $expand: nav($select=..;$filter=..;$orderby=..;$top=..;$expand=..) */
 export function parseExpand(text, depth = 0, dialect) {
   if (text == null || text === '') return [];

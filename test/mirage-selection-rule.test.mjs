@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { miragePaths, ownedSessions, stopOwnedSessions, updateOwnedSessions } from '../lense/commands/mirage.mjs';
 import { workspace, alive, stopped, portalProject } from './helpers/mirage-in-process.mjs';
 
 /** A folder holding a catalogue (site `first`) and an unmapped project file in a sub-folder, the commands run there. */
@@ -185,3 +186,116 @@ test('a site that maps a project in another folder finds and stops the runtime s
   assert.deepEqual(pidsOf(stop.stopped), [session.pid]);
   await stopped(session);
 });
+
+// A folder still records the PID of a runtime that has ended. Another catalogue in the working directory owns
+// the new process at that number. The selectors and the verified identity must belong to the same record.
+async function sharedPid(t, processIdentity) {
+  const work = await workspace(t);
+  const current = path.join(work.cwd, 'paqvilo.config.yml');
+  const earlier = path.join(work.directory, 'earlier', 'paqvilo.config.yml');
+  await work.writeCatalogue(current);
+  await work.writeCatalogue(earlier);
+  const started = await work.start(['--config', current, '--port', '0']);
+  const paths = (file) => miragePaths(null, { config: file });
+  const [record] = await ownedSessions(paths(current));
+  const scope = { ...record.identity.scope, configFile: earlier };
+  await updateOwnedSessions(paths(earlier), () => [
+    { ...record, processIdentity, identity: { ...record.identity, scope } },
+  ]);
+  const run = (action) => work.run(['mirage', action, '--config', earlier, '--site', 'first', '--json']);
+  return { work, started, run, previous: paths(earlier) };
+}
+
+test('status lists the verified owner of a recycled PID only outside the stale catalogue selection', async (t) => {
+  const { run, started, work } = await sharedPid(t, 'earlier process');
+  const status = json(await run('status'));
+  assert.deepEqual(status.sessions, []);
+  assert.deepEqual(pidsOf(status.others), [started.pid]);
+  const [other] = await work.replay(status.others[0].status);
+  assert.match(other.stdout, new RegExp(String(started.pid)));
+});
+
+test('a stale discovery with the same PID and port cannot hide a verified runtime in another folder', async (t) => {
+  const { run, started, previous } = await sharedPid(t, 'earlier process');
+  await fs.mkdir(previous.discoveryRoot, { recursive: true });
+  await fs.writeFile(
+    path.join(previous.discoveryRoot, `session-${started.pid}.json`),
+    JSON.stringify({ pid: started.pid, url: started.url }),
+  );
+  const status = json(await run('status'));
+  assert.deepEqual(status.sessions, []);
+  assert.deepEqual(pidsOf(status.others), [started.pid]);
+});
+
+for (const identity of ['earlier process', undefined])
+  test(`stop cannot borrow a different catalogue's owner for a PID recorded with ${identity ?? 'no identity'}`, async (t) => {
+    const { run, started, work } = await sharedPid(t, identity);
+    const result = await run('stop');
+    const report = JSON.parse(result.stdout);
+    assert.equal(result.status, identity ? 0 : 2, result.stdout + result.stderr);
+    assert.deepEqual(report.stopped, []);
+    assert.deepEqual(pidsOf(report.others), [started.pid]);
+    assert.deepEqual(pidsOf(identity ? report.pruned : report.unverified), [started.pid]);
+    assert.deepEqual(work.host.kills, []);
+    await alive(started);
+    await work.replay(started.stop);
+    await stopped(started);
+  });
+
+test('an unrelated unverified record with the selected PID does not turn a successful stop into a failure', async (t) => {
+  const { work, started, previous } = await sharedPid(t);
+  const current = miragePaths({ stateDir: path.join(work.cwd, '.paqvilo') });
+  const [unrelated] = await ownedSessions(previous);
+  await updateOwnedSessions(current, (entries) => [...entries, unrelated]);
+  const report = json(await work.run(['mirage', 'stop', '--site', 'first', '--json']));
+  assert.deepEqual(pidsOf(report.stopped), [started.pid]);
+  assert.deepEqual(pidsOf(report.unverified), [started.pid]);
+  assert.deepEqual(report.errors, []);
+  await stopped(started);
+});
+
+// @test-kind contract: stop must neither request shutdown of a replacement nor wait for that replacement to exit.
+for (const reuse of ['state', 'shutdown', 'SIGKILL'])
+  test(`stop follows the owner's identity when its PID is recycled at ${reuse}`, async (t) => {
+    const work = await workspace(t);
+    const paths = miragePaths({ stateDir: path.join(work.cwd, '.paqvilo') });
+    const pid = 2_000_000_000;
+    const processIdentity = 'selected runtime';
+    const url = reuse === 'SIGKILL' ? null : 'http://127.0.0.1:9/';
+    await updateOwnedSessions(paths, () => [{ pid, processIdentity, url }]);
+    const actions = [];
+    let recycled = false;
+    const act = (action) => {
+      actions.push(action);
+      if (action === reuse) recycled = true;
+    };
+    t.mock.method(globalThis, 'fetch', async (url) => {
+      const action = url.pathname.split('/').at(-1);
+      act(action);
+      return action === 'state' ? Response.json({ csrf: 'test' }) : new Response(null, { status: 202 });
+    });
+    // Let each liveness poll span a full identity check interval. Bound the old unending wait by poll count.
+    const guard = new AbortController();
+    let now = Date.now();
+    let polls = 0;
+    t.mock.method(Date, 'now', () => now);
+    const report = await stopOwnedSessions({
+      paths,
+      pids: [pid],
+      signal: guard.signal,
+      deadline: 0,
+      alive: () => {
+        now += 10_000;
+        if (recycled && ++polls > 6) guard.abort();
+        return true;
+      },
+      identityOf: async () => (recycled ? 'unrelated process' : processIdentity),
+      kill: (_, name) => act(name),
+    });
+    assert.equal(guard.signal.aborted, false, 'stop noticed the reused PID before the wait was interrupted');
+    assert.deepEqual(
+      actions,
+      reuse === 'SIGKILL' ? ['SIGTERM', 'SIGKILL'] : ['state', 'shutdown'].slice(0, reuse === 'state' ? 1 : 2),
+    );
+    assert.deepEqual(report.remaining, []);
+  });

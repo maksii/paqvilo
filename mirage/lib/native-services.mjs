@@ -7,16 +7,24 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { limitText, passesLinkLimit, unreportedFinding } from './permission-limit.mjs';
-import { DataError } from './data.mjs';
+import { DataError } from './data-error.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
-import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
+import { contextualViewFetchXml, xmlEscape, parseFetchTree, serializeFetchTree } from './native-view.mjs';
+import {
+  canonicalId as canonical,
+  scalarValue as scalar,
+  localizedText,
+  settingsJson,
+} from './native-component-settings.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { parseDateValue, choiceFieldOptions, fieldKind, formatNumber, formattedValue } from './dataverse-values.mjs';
 import { isTimeZoneName, zoneFormatter } from './portal-query-time-zone.mjs';
 import { baseCurrency } from './record-currency.mjs';
-import { normalizePortalPath, portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
 import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
@@ -25,13 +33,7 @@ import { sendPlatformError } from './portal-file-api.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
 import { isAnonymous } from './permission-query.mjs';
 import { respondedJson } from './private-site-challenge.mjs';
-import {
-  closeActivityValues,
-  notesFilter,
-  openRegardingActivities,
-  portalRecordWrites,
-  runFormMessageAction,
-} from './form-service.mjs';
+import { closeActivityValues, notesFilter, openRegardingActivities, runFormMessageAction } from './form-service.mjs';
 import {
   activityTables,
   displayAllActivitiesOnTimeline,
@@ -55,12 +57,11 @@ import {
   contentDisposition,
 } from './response-headers.mjs';
 import {
-  contextualViewFetchXml,
   hasTimelineMetadata,
   isTimelineCell,
   missingCommentRights,
   timelineCommentRules,
-} from './platform.mjs';
+} from './native-form-timeline.mjs';
 import {
   NATIVE_STATE_ACTIONS,
   assertActionSource,
@@ -120,10 +121,6 @@ import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
  */
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const canonical = (value) =>
-  String(value ?? '')
-    .replace(/[{}]/g, '')
-    .toLowerCase();
 const fail = (message, status = 400, code = 'InvalidRequest') => {
   throw new DataError(message, status, code);
 };
@@ -131,88 +128,7 @@ const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
   return no();
 };
-const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value) : value);
 const safeName = (value) => /^[a-z_][a-z0-9_]*$/i.test(String(value ?? ''));
-const xmlEscape = (value) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c],
-  );
-const xmlDecode = (value) =>
-  String(value ?? '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, entity) =>
-    chooseLazily(
-      () => entity[0] === '#',
-      () =>
-        String.fromCodePoint(
-          chooseLazily(
-            () => entity[1].toLowerCase() === 'x',
-            () => Number.parseInt(entity.slice(2), 16),
-            () => Number(entity.slice(1)),
-          ),
-        ),
-      () => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity.toLowerCase()],
-    ),
-  );
-
-/** Localised PAC values are either plain text or [{LCID, Value}] JSON. */
-export function localizedText(value, fallback = '', lcid = 1033) {
-  if (value == null || value === '') return fallback;
-  if (Array.isArray(value)) return (value.find((v) => Number(v?.LCID) === Number(lcid)) ?? value[0])?.Value || fallback;
-  if (typeof value === 'string' && /^\s*\[\s*\{/.test(value)) {
-    try {
-      return localizedText(JSON.parse(value), fallback, lcid);
-    } catch {
-      return value;
-    }
-  }
-  return typeof value === 'string' ? value : fallback;
-}
-
-// ---- Minimal FetchXML tree (parse, edit and serialize without guessing by regex).
-
-export function parseFetchTree(source) {
-  if (/<!DOCTYPE|<!ENTITY/i.test(source)) fail('FetchXML declarations are not supported', 400, 'UnsupportedQuery');
-  const root = { name: '#document', attrs: {}, children: [], text: '' };
-  const stack = [root];
-  for (const token of xmlTokens(source)) {
-    parseFetchToken(token, stack);
-  }
-  if (stack.length !== 1 || root.children.length !== 1)
-    fail('One complete FetchXML root is required', 400, 'UnsupportedQuery');
-  return root.children[0];
-}
-
-function parseFetchToken(token, stack) {
-  if (token.startsWith('<!--') || token.startsWith('<?')) return;
-  if (token.startsWith('</')) {
-    const name = token.slice(2, -1).trim();
-    if (stack.length === 1 || stack.pop().name !== name)
-      fail('Malformed FetchXML closing element', 400, 'UnsupportedQuery');
-    return;
-  }
-  if (!token.startsWith('<')) {
-    stack.at(-1).text += xmlDecode(token);
-    return;
-  }
-  const tag = xmlStartTag(token);
-  if (!tag) fail('Malformed FetchXML element', 400, 'UnsupportedQuery');
-  const attrs = {};
-  for (const [name, value] of xmlAttributes(tag.markup)) attrs[name] = xmlDecode(value);
-  const node = { name: tag.name, attrs, children: [], text: '' };
-  stack.at(-1).children.push(node);
-  if (!tag.selfClosing) stack.push(node);
-}
-
-export function serializeFetchTree(node) {
-  const attrs = Object.entries(node.attrs)
-    .filter(([, value]) => value != null)
-    .map(([key, value]) => ` ${key}="${xmlEscape(value)}"`)
-    .join('');
-  const text = node.text?.trim() ? xmlEscape(node.text.trim()) : '';
-  const inner = text + node.children.map(serializeFetchTree).join('');
-  return inner ? `<${node.name}${attrs}>${inner}</${node.name}>` : `<${node.name}${attrs}/>`;
-}
-
 const childNodes = (node, name) => (node?.children ?? []).filter((child) => child.name === name);
 const rootEntity = (fetch) => {
   const entity = childNodes(fetch, 'entity')[0];
@@ -304,16 +220,6 @@ for (const [name, [type]] of Object.entries(RECORD_ACTION_LINKS)) {
   ACTION_TYPES[`CrmEntityFormView-${name}`] = type;
 }
 const recordActionLink = (type) => Object.values(RECORD_ACTION_LINKS).find(([candidate]) => candidate === type);
-
-export function settingsJson(value, label = 'settings') {
-  if (value == null || value === '') return {};
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    fail(`Grid ${label} JSON is malformed`, 501, 'GRID_SETTINGS_INVALID');
-  }
-}
 
 function solutionView(metadata, viewId, entity) {
   const id = canonical(viewId);
@@ -3810,7 +3716,7 @@ async function runRecordActionService(key, body, context) {
   );
 }
 
-// A local portal write through the one portal write path (form-service.mjs portalRecordWrites) in its own store transaction.
+// A local portal write through the one portal write path (portal-record-writes.mjs) in its own store transaction.
 const portalWrite = (context, fn) =>
   context.store.transact(() => fn(portalRecordWrites(context.store)), { incremental: true });
 /**

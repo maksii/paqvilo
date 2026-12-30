@@ -924,6 +924,43 @@ test('dataverse help lists its register, plan and export commands', () => {
     assert.match(result.stdout, new RegExp(`^  ${command} +--`, 'm'));
 });
 
+test('failed journal writes leave neither a partial first file nor a replacement behind', async (t) => {
+  const directory = await tempDir('invented-dataverse-journal-');
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'journal.json');
+  const { writeFile } = fs;
+  const partial = t.mock.method(fs, 'writeFile', async (target, text, ...options) => {
+    await writeFile(target, text.slice(0, 5), ...options);
+    throw Object.assign(new Error('invented disk full'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(privateJson(file, { step: 1 }, true), { code: 'ENOSPC' });
+  assert.deepEqual(await fs.readdir(directory), []);
+  await writeFile(file, 'previous');
+  await assert.rejects(privateJson(file, { step: 2 }), { code: 'ENOSPC' });
+  assert.equal(await fs.readFile(file, 'utf8'), 'previous');
+  assert.deepEqual(await fs.readdir(directory), ['journal.json']);
+  partial.mock.restore();
+  await privateJson(file, { step: 3 });
+  assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).step, 3);
+});
+
+test('an exclusive journal has one winner even on filesystems without hard links', async (t) => {
+  const directory = await tempDir('invented-dataverse-journal-');
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'journal.json');
+  const link = t.mock.method(fs, 'link', async () => {
+    throw Object.assign(new Error('invented filesystem'), { code: 'ENOTSUP' });
+  });
+  const attempts = await Promise.allSettled([1, 2].map((step) => privateJson(file, { step }, true)));
+  assert.equal(link.mock.callCount(), 2);
+  const winner = attempts.findIndex((item) => item.status === 'fulfilled');
+  assert.notEqual(winner, -1);
+  assert.equal(attempts[1 - winner].reason?.code, 'EEXIST');
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { step: winner + 1 });
+  if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o077, 0);
+  assert.deepEqual(await fs.readdir(directory), ['journal.json']);
+});
+
 // @test-kind contract: journal replacement survives a transient filesystem lock without repeating remote work
 test('journal replacement survives a transient filesystem lock without repeating remote work', async () => {
   const directory = await tempDir('invented-dataverse-journal-'),

@@ -5,7 +5,7 @@ import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { validateLivePath } from './live.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { keepFolder } from './start-writes.mjs';
 import { waitOutSharingHold } from './record-file-lease.mjs';
 import {

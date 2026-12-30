@@ -978,6 +978,18 @@ function inspectActionMapConcurrency(map, prefix, inheritedSkip, steps, errors) 
     }
   return parallel;
 }
+
+/** Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included). */
+export const answersWithResponse = (actions) =>
+  Object.values(actions ?? {}).some(
+    (action) =>
+      action?.type === 'Response' ||
+      answersWithResponse(action?.actions) ||
+      answersWithResponse(action?.else?.actions) ||
+      answersWithResponse(action?.default?.actions) ||
+      Object.values(action?.cases ?? {}).some((branch) => answersWithResponse(branch?.actions)),
+  );
+
 export function inspectFlowDefinition(
   definition,
   steps = {},

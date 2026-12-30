@@ -3,7 +3,7 @@ import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission, portalWebsiteId } from './dataset-permissions.mjs';
 import { configuredRules } from './permission-source.mjs';
 import { applyLocalRoles } from './local-permission-roles.mjs';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey, lookupColumnValue } from './dataverse-values.mjs';

@@ -73,3 +73,14 @@ test('explicit close rejects pending calls, is idempotent and leaves no grace ti
   assert.deepEqual({ armed: timers.armed(), uncleared: timers.uncleared() }, { armed: 2, uncleared: 0 });
   await assert.rejects(client.initialize(), /client closed/);
 });
+
+test('a request that cannot be serialized never owns a pending timer', async (t) => {
+  const timers = clientTimers(t);
+  const client = startMcpServer({ command: process.execPath, args: ['-e', 'process.stdin.resume()'] });
+  try {
+    await assert.rejects(client.callTool('echo', { value: 1n }), TypeError);
+    assert.equal(timers.uncleared(), 0);
+  } finally {
+    await client.close();
+  }
+});

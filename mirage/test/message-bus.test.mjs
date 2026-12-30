@@ -11,8 +11,8 @@ import {
   messagingSettings,
   serviceBusEmulatorDescriptor,
   serviceBusEmulatorPreflight,
-  QUEUE_MESSAGE_TABLE,
 } from '../lib/message-bus.mjs';
+import { QUEUE_MESSAGE_TABLE } from '../lib/service-state.mjs';
 import { messagingTopology } from '../lib/messaging-topology.mjs';
 
 function fixedClock(start = Date.parse('2026-01-01T00:00:00Z')) {

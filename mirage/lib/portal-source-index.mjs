@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { componentIdentity, componentContent } from '../../lense/portal-model.mjs';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
 import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';

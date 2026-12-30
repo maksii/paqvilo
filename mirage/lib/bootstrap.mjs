@@ -1,6 +1,7 @@
+import { emptyState } from './state-import.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { portalField as field } from './importer.mjs';
+import { portalField as field } from './portal-field.mjs';
 import { applyPlatformConfig } from './platform-config.mjs';
 import { bootstrapPresetLibrary } from './presets.mjs';
 import { TABLE_NAME, activePermissions, addReferencedTables } from './referenced-tables.mjs';
@@ -93,9 +94,8 @@ export function initialState(
   { origin, packs, metadata, platform, ...unknown } = {},
 ) {
   assertKnownOptions('initialState(portal, options)', unknown, ['origin', 'packs', 'metadata', 'platform']);
-  const mappings = {};
-  const tables = {};
-  const permissions = [];
+  const state = emptyState();
+  const { mappings, tables, permissions } = state;
   const importDiagnostics = [];
   const roles = roleNames(portal);
   for (const record of activePermissions(portal))
@@ -104,25 +104,16 @@ export function initialState(
   const anonymous = portal.records
     .filter((r) => r.kind === 'webrole' && field(r, 'anonymoususersrole', false))
     .map((r) => r.name);
-  const state = {
-    version: 1,
-    mappings,
-    tables,
-    permissions,
-    plugins: [],
-    presets: {},
-    settings: { permissionMode: 'enforce' },
-    simulator: {
-      mode: 'local',
-      pageMode: 'local',
-      identity: { id: null, name: 'Anonymous', roles: anonymous },
-      live: { origin: origin || null, allowWrites: false },
-      endpoints: [],
-      componentSchemas: {},
-      externalAssets: false,
-      externalFrameOrigins: [],
-      importDiagnostics,
-    },
+  state.simulator = {
+    mode: 'local',
+    pageMode: 'local',
+    identity: { id: null, name: 'Anonymous', roles: anonymous },
+    live: { origin: origin || null, allowWrites: false },
+    endpoints: [],
+    componentSchemas: {},
+    externalAssets: false,
+    externalFrameOrigins: [],
+    importDiagnostics,
   };
   // Generic empty tables plus every matching data-pack preset (lazy bodies
   // layered over the imported mappings/tables); see lib/presets.mjs.

@@ -22,7 +22,14 @@ import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, attributeExists, dropColumn, schemaNameError } from './dataverse-metadata-tables.mjs';
+import {
+  SCHEMA_NAME,
+  attributeExists,
+  componentObjectId,
+  dropColumn,
+  logMetadataChange,
+  schemaNameError,
+} from './dataverse-metadata-writes.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import {
@@ -63,40 +70,6 @@ const globalSets = (api) => {
 function requiredText(value, name) {
   if (value == null || String(value).trim() === '') throw bad(`${name} is required.`);
   return String(value).trim();
-}
-
-// Appends one entry to state.dataverse.metadataLog, the change log the metadata reader consumes. Call it inside the
-// write's transaction, so a failed write logs nothing. logical is the table (or the option set name for a global set).
-export function logMetadataChange(api, op, kind, logical, name = null) {
-  const state = api.store.state;
-  let dataverse = state.dataverse;
-  if (dataverse == null) {
-    dataverse = {};
-    state.dataverse = dataverse;
-  }
-  let log = dataverse.metadataLog;
-  if (log == null) {
-    log = [];
-    dataverse.metadataLog = log;
-  }
-  const at = new Date(api.clock?.() ?? Date.now()).toISOString();
-  log.push({ seq: (log.at(-1)?.seq ?? 0) + 1, at, op, kind, logical, name });
-  if (op === 'delete') leaveSolutions(api, [{ kind, logical, name }]);
-}
-
-// Deleted components leave the solutions they were in.
-export function leaveSolutions(api, entries) {
-  const { tables, dataverse } = api.store.state;
-  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api), mappings(api))));
-  const members = dataverse?.solutionComponents ?? {};
-  for (const [solution, list] of Object.entries(members))
-    members[solution] = list.filter(
-      (item) =>
-        SOLUTION_COMPONENT_TYPE[item.kind] === undefined ||
-        !gone.has(componentObjectId(item, orgId(api), mappings(api))),
-    );
-  const rows = tables?.solutioncomponent ?? [];
-  for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
 }
 
 // Managed layer stacks. state.dataverse.managedLayers is keyed by the component's
@@ -291,15 +264,6 @@ export function withViewTables(api, entries) {
 // ponytail: the Default solution row is created on first use with no publisher; the bag above stays the export source.
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
-/** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
-export const componentObjectId = (entry, organizationId, mappings = null) =>
-  metadataComponentId(
-    organizationId,
-    entry.kind,
-    lower(entry.logical),
-    entry.name == null ? null : lower(entry.name),
-    mappings,
-  );
 export function solutionRowOf(store, uniquename, { create = false } = {}) {
   const rows = (store.state.tables.solution ??= []);
   let row = rows.find((s) => lower(s.uniquename) === lower(uniquename));

@@ -2,12 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import {
-  pluginCatalogue,
-  pluginPhaseRequiresCheckpoint,
-  pluginUnsupported,
-  runPluginPhase,
-} from '../lib/exported-plugins.mjs';
+import { pluginCatalogue, pluginPhaseRequiresCheckpoint, runPluginPhase } from '../lib/exported-plugins.mjs';
+import { pluginUnsupported } from '../lib/plugin-message-admission.mjs';
 import { solutionPluginRows } from '../lib/dataverse-plugin-registration.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 

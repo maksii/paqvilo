@@ -17,16 +17,10 @@ let readCatalogue, planData, applyData, compareData, runDataQueries;
 async function loadOperations() {
   ({ fileIdentity, sameFile } = await import('../file-identity.mjs'));
   ({ readInputJson } = await import('./input-file.mjs'));
-  ({
-    loadConnection,
-    environmentOrigin,
-    publicConnection,
-    registerApplication,
-    connectExistingApplication,
-    privateJson,
-    existingPathError,
-  } = await import('./connection.mjs'));
+  ({ loadConnection, environmentOrigin, publicConnection, registerApplication, privateJson, existingPathError } =
+    await import('./connection.mjs'));
   ({ connectedClient } = await import('./client.mjs'));
+  ({ connectExistingApplication } = await import('./connect.mjs'));
   ({ readManifest } = await import('./manifest.mjs'));
   ({
     planManifest,

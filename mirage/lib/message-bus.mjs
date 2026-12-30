@@ -21,40 +21,11 @@ import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
+import { QUEUE_MESSAGE_MAPPING, QUEUE_SEQUENCE_MAPPING } from './organization-tables.mjs';
 
-export { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
-const ID = 'paqvilo_queuemessageid';
-export const QUEUE_MESSAGE_MAPPING = Object.freeze({
-  logicalName: QUEUE_MESSAGE_TABLE,
-  idColumn: ID,
-  dataverseOnly: true,
-  // Internal bus state: no entity set, so neither the portal nor the Web API routes to it.
-  fields: {
-    [ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-    messageid: { dataverseType: 'nvarchar' },
-    sequencenumber: { dataverseType: 'bigint' },
-    enqueuedon: { dataverseType: 'datetime' },
-    visibleat: { dataverseType: 'bigint' },
-    deliverycount: { dataverseType: 'int' },
-    locktoken: { dataverseType: 'nvarchar' },
-    lockeduntil: { dataverseType: 'bigint' },
-  },
-  relationships: {},
-});
-// One counter row per entity. It outlives the messages it numbered, so a sequence number is never issued twice.
-const SEQUENCE_ID = 'paqvilo_queuesequenceid';
-export const QUEUE_SEQUENCE_MAPPING = Object.freeze({
-  logicalName: QUEUE_SEQUENCE_TABLE,
-  idColumn: SEQUENCE_ID,
-  dataverseOnly: true,
-  fields: {
-    [SEQUENCE_ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-    sequencenumber: { dataverseType: 'bigint' },
-  },
-  relationships: {},
-});
+export { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE } from './service-state.mjs';
+const ID = QUEUE_MESSAGE_MAPPING.idColumn;
+const SEQUENCE_ID = QUEUE_SEQUENCE_MAPPING.idColumn;
 const OPERATIONS = Object.freeze([
   'send',
   'receive',
@@ -304,7 +275,7 @@ export function createLocalMessageBus({
   // A row from before its queue was declared can have another spelling of the name. A spelling never changes the length.
   const belongs = (row, entity) =>
     row.entity === entity || (row.entity.length === entity.length && nameOf(row.entity) === entity);
-  // The organization composes the table at startup (dataverse-organization.mjs INTERNAL_TABLES); this insert-only seed
+  // The organization composes the table at startup (organization-tables.mjs INTERNAL_TABLES); this insert-only seed
   // inside each write covers a bus over a bare store and a replaced state.
   const seedTable = (mapping) => {
     store.state.mappings[mapping.logicalName] ??= structuredClone(mapping);

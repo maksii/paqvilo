@@ -1,7 +1,7 @@
 import { DataError } from './data-error.mjs';
 import { alternateKeyAttributes } from './alternate-key-values.mjs';
-import { recordToSdkEntity } from './plugin-clr.mjs';
-import { sdkValueToRecord } from './local-organization-service.mjs';
+import { recordToSdkEntity } from './plugin-sdk-entity.mjs';
+import { sdkValueToRecord } from './plugin-sdk-values.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { collectionName, pluginValueSource, rememberPluginValue } from './plugin-value-provenance.mjs';

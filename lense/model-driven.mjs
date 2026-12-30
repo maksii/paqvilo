@@ -5,7 +5,7 @@ import { hasSourceMap, withFileSourceMap, fileSourceMapEstimate } from './source
 import { importModelDrivenResources } from '../mirage/lib/model-driven-resources.mjs';
 import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
 import { importSolutionMetadata } from '../mirage/lib/solution-metadata.mjs';
-import { currentInventory } from '../mirage/lib/solution-inventory.mjs';
+import { currentInventory, inventoryCounts } from '../mirage/lib/solution-inventory.mjs';
 import { solutionApps } from '../mirage/lib/model-driven/catalogue.mjs';
 import { createModelDrivenMetadataIndex } from './model-driven-metadata.mjs';
 import { scriptSourceBody, scriptResourceProofFromSourceRefs } from './script-source-evidence.mjs';
@@ -242,16 +242,6 @@ export async function importModelDrivenProject(project) {
     inventory,
     inventoryCounts: inventoryCounts(inventory),
   };
-}
-
-/** `{ component: { level: count } }` for Solution inventory records. */
-export function inventoryCounts(records = []) {
-  const counts = {};
-  for (const record of records) {
-    const row = (counts[record.component] ??= {});
-    row[record.level] = (row[record.level] ?? 0) + 1;
-  }
-  return counts;
 }
 
 const DEBUG_MAP_LIMITS = { assetBytes: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 };

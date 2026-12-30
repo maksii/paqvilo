@@ -93,6 +93,21 @@ test('asking the command for help never starts or stops a scene', async (t) => {
   assert.equal(json.usage, help.stdout);
 });
 
+test('a malformed conditional start cannot become an unconditional write during JSON serialization', async (t) => {
+  const { origin, calls } = await runtime(t, [running], () => ({ scene: running }));
+  const client = await connectRuntime({ origin });
+  for (const invalid of [Number.NaN, () => 'first', Symbol('first'), { toJSON: () => undefined }, '  '])
+    await assert.rejects(async () => client.scenes.start('order', invalid), /expectedRunId/);
+  assert.deepEqual(calls, []);
+  for (const expectedRunId of [undefined, null, 'first']) await client.scenes.start('order', expectedRunId);
+  const route = '/_sim/api/scenes/order/start';
+  assert.deepEqual(calls, [
+    [route, {}],
+    [route, { expectedRunId: null }],
+    [route, { expectedRunId: 'first' }],
+  ]);
+});
+
 test('the testing client never replays a scene start after a lost response', async () => {
   let starts = 0;
   const client = await connectRuntime({

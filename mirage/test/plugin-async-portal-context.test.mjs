@@ -11,7 +11,7 @@ import v8 from 'node:v8';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { createScheduler, fixedClock } from '../lib/runtime-clock.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';

@@ -62,6 +62,12 @@ for (const persistentHost of [false, true])
           message: /invented startup failure/,
           stack: /broken-worker\.mjs:1/,
         },
+        {
+          entry,
+          source: 'import "./missing-worker-host.mjs";',
+          message: /missing-worker-host\.mjs/,
+          stack: /ERR_MODULE_NOT_FOUND|Cannot find module/,
+        },
         { entry, source: 'process.exit(7);', message: /exit code 7/ },
         { entry, source: 'process.exit(0);', message: /exit code 0/ },
         {

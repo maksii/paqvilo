@@ -7,12 +7,10 @@ import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { EXTENSION as REGISTRATION } from '../lib/dataverse-plugin-registration.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
-import {
-  importSolutionPlugins,
-  parsePluginDocument,
-  pluginCatalogue,
-  pluginUnsupported,
-} from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
+import { pluginCatalogue } from '../lib/exported-plugins.mjs';
+import { pluginUnsupported } from '../lib/plugin-message-admission.mjs';
 
 const ROLE = '60000000-0000-4000-8000-0000000000a1';
 const TYPE = '50000000-0000-4000-8000-0000000000a1';

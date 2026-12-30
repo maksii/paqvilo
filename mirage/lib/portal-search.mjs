@@ -38,7 +38,7 @@ import { siteSetting } from './redirects.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-search-query.mjs';
 import { knowledgeArticleAccess } from './content-access-levels.mjs';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { canPreviewUnpublished, visitorAccess } from './page-access.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 

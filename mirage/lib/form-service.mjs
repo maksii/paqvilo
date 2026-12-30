@@ -7,14 +7,15 @@ import {
   currentContactPartyDeepInsert,
 } from './native-form-association.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema } from './form-schema-fallback.mjs';
-import { DataError, savedLinkRefusal } from './data.mjs';
+import { DataError } from './data-error.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
+import { canonicalId as canonical, truthy, formText } from './native-component-settings.mjs';
 import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { activityTables } from './portal-timeline.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 import { denied, deniedMessage, isCoveredBySecurity } from './dataverse-fls.mjs';
 import { displayLabel } from './upsert-target.mjs';
-import { portalField } from './importer.mjs';
-import { formMetadataApplies } from './portal-field.mjs';
+import { formMetadataApplies, portalField } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 import {
@@ -29,10 +30,9 @@ import {
   nativeNumberFormatMessage,
   nativeDateOnly,
   dateFormatMessage,
-  resolveFormRecord,
-  shownLookupValue,
   formRichTextField,
-} from './platform.mjs';
+} from './native-form-fields.mjs';
+import { resolveFormRecord, shownLookupValue, sessionRecord } from './native-form-record.mjs';
 import { dateTimeBehavior, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
 import { visitorTimeToUtc } from './portal-visitor-zone.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -90,17 +90,12 @@ function pcfFieldValue(posted, fields, key) {
   }
 }
 
-const canonical = (value) =>
-  String(value ?? '')
-    .replace(/[{}]/g, '')
-    .toLowerCase();
 const fail = (message, status = 400, code = 'InvalidFormSubmission') => {
   throw new DataError(message, status, code);
 };
 const scalar = (value) => value?.id ?? value?.value ?? value;
 const empty = (value) =>
   value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length);
-const truthy = (value) => value === true || /^(true|1)$/i.test(String(value ?? ''));
 const falsy = (value) => value === false || /^(false|0)$/i.test(String(value ?? ''));
 
 // Required-field text uses lexical HTML handling, including
@@ -167,39 +162,6 @@ export function nativeFormSubmissionContext({
     if (value != null && typeof value !== 'string') fail('Resolved native form reference must be textual');
   if (typeof recordQueryName !== 'string') fail('Resolved record query name must be textual');
   return Object.freeze({ kind, formId, entity, mode, recordId, stepId, sessionId, recordQueryName });
-}
-
-/**
- * A localized form label or message: plain text, or [{LCID, Value}] (PAC exports) in the
- * request's selected website language, else the website's default language, else the first
- * value. `language` is { lcid, defaultLcid }.
- */
-export function formText(value, fallback = '', language = {}, onSelection = null) {
-  if (value == null || value === '') {
-    onSelection?.({ fallback: true });
-    return fallback;
-  }
-  let rows = value;
-  if (typeof value === 'string') {
-    if (!/^\s*\[\s*\{/.test(value)) {
-      onSelection?.({ fallback: false });
-      return value;
-    }
-    try {
-      rows = JSON.parse(value);
-    } catch {
-      onSelection?.({ fallback: false });
-      return value;
-    }
-  }
-  if (!Array.isArray(rows)) {
-    onSelection?.({ fallback: false });
-    return String(value);
-  }
-  const byLcid = (lcid) => (lcid ? rows.find((row) => Number(row?.LCID) === Number(lcid)) : undefined);
-  const selected = byLcid(language?.lcid) ?? byLcid(language?.defaultLcid) ?? rows[0];
-  onSelection?.({ lcid: Number(selected?.LCID), ordinal: rows.indexOf(selected), fallback: !selected?.Value });
-  return selected?.Value || fallback;
 }
 
 /**
@@ -793,17 +755,6 @@ export async function advancedFormAccess({
   }
   return { session: { ...previous, active: true, completed: false, current: canonical(initialStepId) } };
 }
-export function sessionRecord(session, stepId) {
-  return session?.history.find((entry) => canonical(entry.stepId) === canonical(stepId))?.recordId ?? null;
-}
-/** The record of the step saved before `stepId` (or the latest saved step) in this session. */
-export function previousSessionRecord(session, stepId) {
-  const history = session?.history ?? [];
-  const index = history.findIndex((entry) => canonical(entry.stepId) === canonical(stepId));
-  const earlier = index >= 0 ? history.slice(0, index) : history;
-  return [...earlier].reverse().find((entry) => entry.recordId)?.recordId ?? null;
-}
-
 // ---- Multistep condition expressions: "attr = value & (other != 2 | !flag)".
 
 export function evaluateStepCondition(expression, record) {
@@ -1379,123 +1330,6 @@ export function closeActivityValues(store, activity, entity, mapping, recordId) 
     ...(binding && mapping.entitySet
       ? { [`${binding[0]}@odata.bind`]: `/${mapping.entitySet}(${canonical(recordId)})` }
       : { [activity.lookup]: { id: canonical(recordId), logical_name: canonical(entity) } }),
-  };
-}
-
-/**
- * A portal form's record writes on a local store, inside the caller's store transaction: through the organization's
- * internal entries (dataverse-records.mjs, store.recordPipeline) when the store has an organization, so a form submission
- * runs the organization rules (state defaults, record hooks, audit and version columns, alternate-key answers) like any
- * other write; the form has authorized the write with its own permission checks. Without an organization the store writes.
- * options are the store write options of the caller (e.g. portalRequest); values are not coerced.
- * Every portal write outside the Web API (forms, list and subgrid actions, notes, server logic's Dataverse connector) uses
- * this one path, so enhanced authorization's principal (portal-authorization.mjs) and column security apply to all of them.
- */
-export function portalRecordWrites(store, options = {}) {
-  const records = store.recordPipeline;
-  const internal = (identity) => [
-    {
-      identity,
-      portal: true,
-      caller: null,
-      method: 'POST',
-      headers: {},
-      ...store.portalAuthorization?.principal(identity),
-    },
-    { authorized: true, writeOptions: { coerce: false, dataverseWebApi: false, ...options } },
-  ];
-  return {
-    create: (entity, values, identity) => {
-      if (!records) return store.createRecordAsync(entity, values, identity, options);
-      const [c, opts] = internal(identity);
-      // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
-      return records.createInternal(
-        c,
-        entity,
-        { ...values },
-        { ...opts, authorizeOwner: Boolean(c.user) && store.enforcesPermissions() },
-      );
-    },
-    update: (entity, id, values, identity) => {
-      if (!records) return store.updateRecordAsync(entity, id, values, identity, options);
-      const [c, opts] = internal(identity);
-      return records.updateInternal(c, entity, id, { ...values }, opts);
-    },
-    remove: (entity, id, identity) => {
-      if (!records) return store.removeRecordAsync(entity, id, identity, options);
-      const [c, opts] = internal(identity);
-      return records.removeInternal(c, entity, id, opts);
-    },
-    // The Associate that a form whose address names a parent sends for the row it has just created below `id`. The create
-    // has stored the lookup and carried the visitor's checks, which are asked again; the write only runs the steps of the
-    // message. Enhanced authorization was not recorded and sends none. A synchronous step that refuses the Update inside
-    // it undoes the Associate alone and is answered as { step, message }: the row stays (recorded 2026-12-24, two runs).
-    link: async (entity, id, navigation, targetId, identity) => {
-      if (!records || store.enhancedAuthorization()) return null;
-      const [c, { writeOptions }] = internal(identity);
-      const associate = () =>
-        records.associateInternal(c, entity, id, navigation, [targetId], {
-          authorized: true,
-          writeOptions: { ...writeOptions, savedLink: true },
-        });
-      try {
-        await store.sdkMutationAsync(associate, { joined: true });
-        return null;
-      } catch (error) {
-        const refusal = savedLinkRefusal(error);
-        if (!refusal) throw error;
-        return { ...refusal, name: store.pluginPipeline?.steps?.().find((step) => step.id === refusal.step)?.name };
-      }
-    },
-    // The Associate of a many-to-many parent: the visitor's rights first, then the message and its steps (recorded
-    // 2026-12-24, two runs, for a subgrid's create dialog). Enhanced authorization was not recorded and runs no step.
-    associate: async (entity, id, navigation, targetId, identity, { createdRow = false } = {}) => {
-      if (!records || store.enhancedAuthorization())
-        return store.changeAssociationRecord(entity, id, navigation, targetId, identity, true);
-      const [c, options] = internal(identity);
-      const writeOptions = { ...options.writeOptions, createdRow };
-      store.authorizedAssociation(entity, id, navigation, targetId, identity, writeOptions);
-      return records.associateInternal(c, entity, id, navigation, [targetId], { authorized: true, writeOptions });
-    },
-    // The column of a basic form's save that column security refuses the site's application user, or null.
-    refusedColumn: (entity, columns, operation, id, identity) =>
-      store.portalAuthorization?.refusedColumn(identity, entity, columns, operation, id) ?? null,
-    // The row whose file column holds this file, when the signed-in visitor has every right on it by table permissions; else
-    // null. Not recorded, and so closed: fewer rights, no permission check, and enhanced authorization.
-    rowOfFile: (entity, column, fileId, identity) => {
-      const signedIn = Boolean(identity?.contactId ?? identity?.id) && !identity.admin && !internal(identity)[0].user;
-      if (!fileId || !signedIn || store.state.settings.permissionMode === 'permissive') return null;
-      const mapping = store.resolveMapping(entity);
-      const row = store.tableRows(mapping.logicalName).find((item) => canonical(scalar(item[column])) === fileId);
-      const rights = ['read', 'create', 'update', 'delete', 'append', 'appendTo'];
-      return row && rights.every((right) => store.allowed(mapping.logicalName, right, row, identity))
-        ? canonical(row[mapping.idColumn])
-        : null;
-    },
-    // The content of a file or image column. It is stored before the row's own update (recorded 2026-12-24, two runs), so
-    // the table permission is checked here too. The recording could not show the file's own messages: they are those of the
-    // portal's file request. Enhanced authorization's user is held to its column security.
-    file: (entity, id, column, { operation, name, type, content }, identity) => {
-      const write = records?.organizationApi?.records?.fileContentSyncInternal;
-      if (!write) fail('File columns need an organization file store.', 501, 'FormFileColumnUnsupported');
-      const [c] = internal(identity);
-      if (store.assertAllowed) {
-        const mapping = store.resolveMapping(entity);
-        store.assertAllowed(mapping.logicalName, 'update', store.findByKey(mapping, id), identity);
-      }
-      return write(
-        { ...c, authorized: !c.user, sendsFileUpdates: true },
-        {
-          operation,
-          entity,
-          id,
-          column,
-          ...(operation === 'upload'
-            ? { fileName: name, contentType: type, bytes: Buffer.from(content, 'base64') }
-            : {}),
-        },
-      );
-    },
   };
 }
 

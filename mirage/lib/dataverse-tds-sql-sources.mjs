@@ -1,14 +1,11 @@
 // Row sources of the TDS evaluator that are not a query: the tables a name stands for, the functions that return rows and
 // the column names every source has before it runs. No rows of the store pass through here.
 import { systemView } from './dataverse-tds-catalog.mjs';
+import { fail } from './dataverse-tds-refusals.mjs';
 import { SQL_PLACE } from './dataverse-tds-sql-lexer.mjs';
 
 const lower = (value) => String(value).toLowerCase();
 const TEXT_LENGTH = 4000;
-
-export function fail(number, message, endpoint) {
-  throw { number, message, class: 16, state: 1, ...(endpoint && { endpoint }) }; // NOSONAR: thrown value is part of the error contract
-}
 
 // A refusal's endpoint text with the place its node starts at, when the parser noted one.
 export const placedText = (text, node) =>

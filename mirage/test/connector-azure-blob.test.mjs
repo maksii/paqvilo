@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { connectionSettings } from '../lib/connector-runtime.mjs';
 import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
-import { closeProviders, composeProviders } from '../lib/organization-host.mjs';
+import { closeProviders, composeProviders } from '../lib/organization-providers.mjs';
 import { startAzuriteFake } from '../testing/azurite-fake.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 

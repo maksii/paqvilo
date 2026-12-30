@@ -517,11 +517,12 @@ async function load() {
   if (firstRender) $('#content').innerHTML = '<div class="loading" role="status">Loading project configuration…</div>';
   try {
     // A successful load needs no banner: the status strip shows the result; errors and saves still report in #notice.
-    [state, [quick, discoveryError]] = await Promise.all([request('/_setup/api/status'), discoverQuick()]);
-    await pollPreview(true);
-    // This render shows the found preview, so the next poll repaints only when it starts or stops.
-    liveChanged();
-    await loadRuntimeInfo();
+    const loaded = await Promise.all([request('/_setup/api/status'), discoverQuick()]);
+    // The default project can change while both its old and new previews keep running.
+    const previous = previewKey();
+    [state, [quick, discoveryError]] = loaded;
+    resetIfPreviewChanged(previous);
+    await refreshPreview();
     for (const form of draftForms()) form.classList.remove('is-changed');
     // Links and summaries stay usable while loading; one being pressed keeps its click.
     await released();
@@ -543,22 +544,30 @@ async function load() {
   void pollDashboard();
 }
 // Refresh status rereads the running preview. A failed read keeps its startup settings read-only.
-const readRuntime = (url) =>
-  fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000) })
+let runtimeRead;
+const readRuntime = (url, signal = AbortSignal.timeout(5000)) =>
+  fetch(url, { headers: { accept: 'application/json' }, signal })
     .then((response) => (response.ok ? response.json() : null))
     .catch(() => null);
 async function loadRuntimeInfo() {
+  runtimeRead?.abort();
   const base = liveBase();
   if (!base) {
+    runtimeRead = null;
     runtimeInfo = {};
     return;
   }
   const query = liveQuery();
   const key = previewKey();
+  // Returning to a project can give an older, unanswered request the very same URL and preview key.
+  const read = (runtimeRead = new AbortController());
+  const signal = AbortSignal.any([read.signal, AbortSignal.timeout(5000)]);
   const [status, packs] = await Promise.all([
-    readRuntime(`${base}/status${query}`),
-    readRuntime(`${base}/packs${query}`),
+    readRuntime(`${base}/status${query}`, signal),
+    readRuntime(`${base}/packs${query}`, signal),
   ]);
+  if (read.signal.aborted) return;
+  runtimeRead = null;
   if (stillCurrent(base, query, key)) runtimeInfo = { status, packs };
 }
 // An edit of a part with a YAML anchor also changes what uses that anchor.
@@ -611,14 +620,20 @@ function previewSelection() {
   const choice = site?.sourceChoices?.rows.find((row) => row.active);
   return JSON.stringify([id, choice?.environment, choice?.current, choice?.error]);
 }
+// Refresh and a saved source change both need a fresh discovery before the caller repaints.
+async function refreshPreview() {
+  previewRead?.abort();
+  previewRead = null;
+  await pollPreview(true);
+  liveChanged();
+  await loadRuntimeInfo();
+}
 async function refreshSavedPreview(previous, sourceChoice) {
   if (state.runtime || (!sourceChoice && previous === previewSelection())) return;
   previewActionVersion++;
   preview = { ...preview, sessions: [] };
   resetRuntimeReadings();
-  await pollPreview(true);
-  liveChanged();
-  await loadRuntimeInfo();
+  await refreshPreview();
 }
 /** Saves through the validated configuration API; true when the save succeeded. */
 async function save(payload, form) {
@@ -1580,11 +1595,11 @@ function refreshSystem(force = false) {
 const systemBadge = () => (isLive() ? kit.badge('live', 'ok') : kit.badge('planned', 'info'));
 // One poll at a time, so responses never resolve out of order and previousActivity pairs consecutive feeds.
 // The map refreshes every 5 seconds while the tab is visible and the section is open (it opens first by default).
-let polling = false;
+let dashboardRead;
 async function pollDashboard() {
   // Both views read the running preview: Quick setup for its check and map, All settings for the verdict under Start & check.
   if (
-    polling ||
+    dashboardRead ||
     !state ||
     !liveBase() ||
     pending ||
@@ -1592,18 +1607,18 @@ async function pollDashboard() {
     (!quickSession()?.ready && !state.runtime)
   )
     return;
-  polling = true;
+  const read = (dashboardRead = new AbortController());
   const base = liveBase();
   const query = liveQuery();
   const key = previewKey();
   try {
     const response = await fetch(`${base}/dashboard${query}`, {
       headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.any([read.signal, AbortSignal.timeout(10_000)]),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const next = await response.json();
-    if (!stillCurrent(base, query, key)) return;
+    if (read.signal.aborted || !stillCurrent(base, query, key)) return;
     previousActivity = dashboard?.activity;
     if (previousActivity) {
       activityHistory.push(previousActivity);
@@ -1612,10 +1627,10 @@ async function pollDashboard() {
     dashboard = next;
     dashboardError = '';
   } catch (error) {
-    if (!stillCurrent(base, query, key)) return;
+    if (read.signal.aborted || !stillCurrent(base, query, key)) return;
     dashboardError = error.message;
   } finally {
-    polling = false;
+    if (dashboardRead === read) dashboardRead = null;
   }
   refreshSystem();
   refreshRun();
@@ -1636,7 +1651,7 @@ async function loadQuick() {
   [quick, discoveryError] = await discoverQuick();
 }
 let previewTimer = null,
-  previewPolling = false,
+  previewRead = null,
   previewWrite = false,
   previewActionVersion = 0;
 const PREVIEW_DONE = { start: 'started', restart: 'restarted with your saved settings', stop: 'stopped' };
@@ -1672,36 +1687,36 @@ function renderPreviewStatusChange() {
   if (!pending && !pressing && !$('#folder-picker').open && liveChanged()) renderPreservingContext();
 }
 async function pollPreview(silent = false) {
-  if (previewPolling || previewWrite || !state || document.visibilityState !== 'visible') return;
-  previewPolling = true;
+  if (previewRead || previewWrite || !state || document.visibilityState !== 'visible') return;
+  const read = (previewRead = new AbortController());
   const previous = previewKey();
   const before = preview?.operation?.state;
   const version = previewActionVersion;
+  const current = () => previewRead === read && version === previewActionVersion;
   try {
     const response = await fetch('/_setup/api/preview', {
       headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.any([read.signal, AbortSignal.timeout(15_000)]),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    if (version !== previewActionVersion) return;
+    if (!current()) return;
     preview = data;
     if (previewError === PREVIEW_UNREADABLE) previewError = '';
   } catch {
     // While the preview that serves this page restarts, nothing answers: keep the last state and try again.
-    if (version !== previewActionVersion) return;
+    if (!current()) return;
     handlePreviewReadFailure();
   } finally {
-    previewPolling = false;
+    if (previewRead === read) previewRead = null;
   }
   const now = preview?.operation?.state;
   clearTimeout(previewTimer);
   const transition = handlePreviewTransition(before, now);
   if (transition === 'reload') return location.reload();
   schedulePreviewPoll(now);
+  const changed = resetIfPreviewChanged(previous);
   if (silent) return;
-  const changed = previous !== previewKey();
-  if (changed) resetRuntimeReadings();
   if (transition === 'load-runtime' || (!pending && lastLive !== previewKey())) {
     await loadRuntimeInfo();
     // Polls can finish after editing or saving starts. Keep the live change
@@ -2020,7 +2035,16 @@ function refreshRun(force = false) {
   syncShell();
   syncRequirementCheck();
 }
+function resetIfPreviewChanged(previous) {
+  if (previous === previewKey()) return false;
+  resetRuntimeReadings();
+  return true;
+}
 function resetRuntimeReadings() {
+  runtimeRead?.abort();
+  runtimeRead = null;
+  dashboardRead?.abort();
+  dashboardRead = null;
   dashboard = null;
   dashboardError = '';
   previousActivity = undefined;
@@ -3047,7 +3071,7 @@ function syncRequirementCheck(force = false) {
   const available = Boolean(liveBase() && (quickSession()?.ready || state.runtime?.product === 'Mirage'));
   form.hidden = !available;
   $('#setup-check-unavailable').hidden = available;
-  if (available) form.querySelector('button').disabled = Boolean(requirementCheck.request);
+  if (available) form.querySelector('button[type=submit]').disabled = Boolean(requirementCheck.request);
   else if (requirementCheck.request || requirementCheck.report || requirementCheck.error) {
     requirementCheck.request?.abort();
     Object.assign(requirementCheck, { request: null, report: null, error: '' });

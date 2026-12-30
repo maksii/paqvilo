@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { miragePaths } from './lib/source-state.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
@@ -1907,7 +1908,7 @@ async function /* NOSONAR */ serveStage(resolved, context) {
       ready.discovery ?? null,
     );
     try {
-      const { mirageStatus, miragePaths } = await import('../lense/commands/mirage.mjs');
+      const { mirageStatus } = await import('../lense/mirage-status.mjs');
       const paths = miragePaths(null, { project: projectFile });
       // The child reported its portals after writing the discovery file with every runtime listening, so one status
       // lists them all. Its probes wait for each runtime's answer within this stage's own deadline, not the toolkit's
