@@ -112,7 +112,6 @@ test("a preset applied to a running site gets owner, creator and the Solution's 
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
     solutionRoots: [path.join(root, 'solution')],
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     port: 0,
     packs: [pack],

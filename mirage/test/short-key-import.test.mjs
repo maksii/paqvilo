@@ -265,7 +265,6 @@ test('serve treats a code site like any export, and discovered server logic enfo
   };
   const app = await createSimulator({
     sourceDir: PROJECT,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     requirePortalSource: true,
@@ -418,7 +417,6 @@ test('cloud flows import with their trigger, flow and roles; source operations d
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const app = await createSimulator({
     sourceDir: PROJECT,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
   });

@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { importSolutionData, applySolutionData } from '../lib/solution-data.mjs';
 import { emptyState } from '../lib/data.mjs';
@@ -15,6 +15,7 @@ import {
   solutionContentFingerprint,
   solutionContentPath,
   solutionLayerFiles,
+  solutionSideFileHashes,
 } from '../lib/solution-content-fingerprint.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { SolutionFileCache } from '../lib/solution-cache.mjs';
@@ -327,4 +328,57 @@ test('one bootstrap report walks each side folder once', async (t) => {
   const walked = observeSideWalks(t, solution, script);
   await bootstrapReport(await resolveReportInputs({ source: portal, 'solution-root': [solution] }), { noCache: true });
   assert.deepEqual(walked.sort(), ['WebResources', 'WebResources/x_'], 'each side folder is read once per load');
+});
+
+test('a further runtime of the process takes the side-file hashes it has, and a changed file is hashed again', async (t) => {
+  // Under the real clock the files written here are too recent for any stamp to be reused.
+  settleFileTimes(t);
+  const root = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'fingerprint-runtimes-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const solution = path.join(root, 'solution'),
+    script = path.join(solution, 'WebResources', 'x_', 'script.js'),
+    archive = path.join(root, 'invented.zip');
+  await fs.mkdir(path.dirname(script), { recursive: true });
+  await fs.writeFile(script, 'invented();');
+  await fs.writeFile(
+    archive,
+    writeSolutionAssetEntries([{ name: 'workflows/x_flow.json', data: Buffer.from('{"invented":1}') }]),
+  );
+  const layers = [
+    { type: 'directory', dir: solution, solution: { uniqueName: 'folder' } },
+    { type: 'zip', dir: archive, solution: { uniqueName: 'archive' } },
+  ];
+  // Every read of a side file or an archive opens it; a stamp comparison does not.
+  const opened = [];
+  const openSync = syncFs.openSync;
+  t.mock.method(syncFs, 'openSync', (file, ...rest) => {
+    opened.push(path.basename(String(file)));
+    return openSync(file, ...rest);
+  });
+  // Each runtime scans with a cache of its own, which knows nothing when the project keeps none.
+  const runtime = () => {
+    const cache = new SolutionFileCache();
+    return { cache, hashes: solutionSideFileHashes(layers, cache) };
+  };
+  const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+  const first = runtime();
+  assert.deepEqual(opened.splice(0).sort(), ['invented.zip', 'script.js']);
+  assert.deepEqual(first.hashes.get(solution), [['WebResources/x_/script.js', sha256('invented();')]]);
+  assert.deepEqual(first.hashes.get(archive), [['workflows/x_flow.json', sha256('{"invented":1}')]]);
+  const second = runtime();
+  assert.deepEqual(opened, [], 'the second runtime reads no side file the process has hashed');
+  assert.deepEqual(second.hashes, first.hashes);
+  // Its cache holds them as if it had hashed them, for the next start to load.
+  assert.equal(second.cache.entries.get(script).hash, sha256('invented();'));
+  assert.deepEqual(second.cache.entries.get(archive).results['side-files@2'], first.hashes.get(archive));
+  assert.deepEqual(solutionSideFileHashes(layers), first.hashes, 'as without a cache');
+  assert.deepEqual(opened, []);
+  // Another size: a stamp that differs whatever the resolution of the file times.
+  await fs.writeFile(script, 'invented(); // edited');
+  const third = runtime();
+  assert.deepEqual(opened.splice(0), ['script.js'], 'only the changed file is read');
+  assert.deepEqual(third.hashes.get(solution), [['WebResources/x_/script.js', sha256('invented(); // edited')]]);
+  assert.deepEqual(third.hashes.get(archive), first.hashes.get(archive));
+  assert.deepEqual(runtime().hashes, third.hashes);
+  assert.deepEqual(opened, []);
 });

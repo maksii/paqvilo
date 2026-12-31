@@ -118,8 +118,8 @@ or `tooling`. Definitions, syntax and evidence rules are in [docs/test-kinds.md]
 validation and CI run `scripts/check-test-tags.mjs` on changed test files.
 
 - `parity` assertions are replay cases: `scripts/parity-cases.mjs build` writes each case from two or more recorded
-  oracle captures, and `mirage/test/parity-replay.test.mjs` replays them. A failing replay case means the code is wrong:
-  fix the code.
+  oracle captures, and the `mirage/test/parity-replay*.test.mjs` runners replay them. A failing replay case means the
+  code is wrong: fix the code.
 - Never edit a case file by hand. A recorded case changes only through `build` with new captures and a revision
   (`--revise-change`, `--revise-evidence`) that appends a `history` entry. Never add a known gap for an already recorded
   case to make it pass: fix the code. Never retag or remove an existing parity test or case, except with an explicit

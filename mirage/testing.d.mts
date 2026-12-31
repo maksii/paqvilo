@@ -408,6 +408,8 @@ export function replayParityDirectory(options: {
   adapters: string | URL;
   /** Folder of the `<surface>.json` files that name known gaps. */
   knownGaps?: string | URL;
+  /** Called for each case file with the names of its path; only the files it answers `true` for are replayed. */
+  select?: (caseFile: { surface: string; suite: string }) => boolean;
   test?: TestFunction;
   after?: (run: () => unknown) => unknown;
 }): Promise<{ files: number; cases: number }>;

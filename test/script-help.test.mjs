@@ -210,6 +210,7 @@ const MODULES = new Map([
   ['consumer-tool-smoke.mjs', 'installed-tool checks imported by package-smoke.mjs'],
   ['dependency-risk-acceptance.mjs', 'risk acceptance data imported by audit-dependencies.mjs'],
   ['exit-code-reporter.mjs', 'test reporter that the test scripts of both packages load'],
+  ['locked-install.mjs', 'npm ci runs of CI preparation imported by ci.mjs'],
   ['npm-cli.mjs', 'npm CLI path helper imported by other scripts'],
   ['npm-pack.mjs', 'npm pack result reader imported by other scripts'],
   ['package-dependency-evidence.mjs', 'lockfile comparison imported by package-smoke.mjs'],
@@ -217,8 +218,12 @@ const MODULES = new Map([
   ['sdk-preparation.mjs', 'SDK fixture preparation imported by ci.mjs'],
   ['smoke-npm.mjs', 'npm runner imported by the smoke scripts'],
   ['smoke-process.mjs', 'child-process guard imported by the smoke scripts'],
+  ['test-group-alone.mjs', 'preload that test-groups.mjs loads with --import into a file it runs again alone'],
+  ['test-group-entry.mjs', 'runs the test files of one group process; the entries test-groups.mjs writes import it'],
+  ['test-groups-reporter.mjs', 'test reporter that test-groups.mjs loads to record what each group process ended'],
   ['trusted-git.mjs', 'Git executable resolver imported by other scripts'],
   ['verified-download.mjs', 'verified archive download imported by ci.mjs'],
+  ['work-folders.mjs', 'owned work folders imported by the smoke, cache primer, CodeQL and CI scripts'],
 ]);
 const entryPoints = fs
   .readdirSync(path.join(root, 'scripts'))

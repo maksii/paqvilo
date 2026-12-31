@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { signInContext } from '../testing/session.mjs';
 import { CONTACT, basicForm, formMetadata, rowId, ticketSite } from '../test/support/ticket-forms-site.mjs';
 import { wrappedRichText } from '../test/support/rich-text-value.mjs';
-import { sharedBrowser } from './shared-browser.mjs';
+import { fileScope, sharedBrowser } from './shared-browser.mjs';
 
 const browser = sharedBrowser({ headless: true });
 const RECORD = rowId('d', 1);
@@ -17,20 +17,37 @@ const RICH = {
   richText: { name: 'MscrmControls.RichTextEditor.RichTextEditorControl' },
 };
 
+// One portal for each form and set of options, closed with the file. The tests change the tickets only, and every
+// opening starts from its own: no tickets for the Insert form, the one row with its stored value for the Edit form.
+const portals = new Map();
+const shared = fileScope();
+function portal(form, options) {
+  const key = JSON.stringify([form, options]);
+  if (!portals.has(key))
+    portals.set(
+      key,
+      ticketSite(shared, {
+        liquid: `{% entityform name: "${form}" %}`,
+        files: {
+          [`${form}.basicform.yml`]: basicForm(form, form),
+          'rich.basicformmetadata.yml': formMetadata('rich', form, 'x_rich', 'adx_controlstyle: 756150001'),
+        },
+        schemas: { [form]: { entity: 'x_ticket', mode: form === 'edit' ? 100000001 : 100000000, fields: [RICH] } },
+        mutate: (initial) => {
+          initial.mappings.x_ticket.fields.x_rich = { dataverseType: 'memo', maxLength: 4000 };
+          initial.tables.x_ticket = [];
+        },
+        options: { richTextCompatibility: true, ...options },
+      }),
+    );
+  return portals.get(key);
+}
+
 /** Opens an Insert form, or the Edit form of a row that holds `stored`. */
 async function open(t, form, stored = null, options = {}) {
-  const site = await ticketSite(t, {
-    liquid: `{% entityform name: "${form}" %}`,
-    files: {
-      [`${form}.basicform.yml`]: basicForm(form, form),
-      'rich.basicformmetadata.yml': formMetadata('rich', form, 'x_rich', 'adx_controlstyle: 756150001'),
-    },
-    schemas: { [form]: { entity: 'x_ticket', mode: form === 'edit' ? 100000001 : 100000000, fields: [RICH] } },
-    mutate: (initial) => {
-      initial.mappings.x_ticket.fields.x_rich = { dataverseType: 'memo', maxLength: 4000 };
-      initial.tables.x_ticket = form === 'edit' ? [{ x_ticketid: RECORD, x_rich: stored }] : [];
-    },
-    options: { richTextCompatibility: true, ...options },
+  const site = await portal(form, options);
+  await site.app.store.transact(() => {
+    site.app.store.state.tables.x_ticket = form === 'edit' ? [{ x_ticketid: RECORD, x_rich: stored }] : [];
   });
   const page = await browser.page(t);
   await signInContext(page.context(), site.app, CONTACT, { roles: ['Member'] });

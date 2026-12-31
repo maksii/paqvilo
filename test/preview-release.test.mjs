@@ -389,7 +389,7 @@ test('release workflows gate preview metadata and publish only the tested archiv
         step.run?.startsWith('npm run ci:verify -- --suite ${{ matrix.suite }} ' + mode + ' --prepared'),
       );
       assert.ok(verify > prepare, name + ' must validate the prepared, stamped suite');
-      const lanes = name === 'browser' ? 'browsers' : 'units';
+      const lanes = { test: 'units_linux', windows: 'units_windows', browser: 'browsers' }[name];
       assert.equal(ci.jobs[name].strategy.matrix.include, `\${{ fromJSON(needs.changes.outputs.${lanes}) }}`);
     }
   }

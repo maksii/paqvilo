@@ -3,7 +3,7 @@
 // a connector call inside a formula neither repeats a write nor leaves an old answer behind.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 import { createCanvasApp } from '../lib/canvas-runtime.mjs';
 import { fixtureApp, organization } from './canvas-runtime-fixture.mjs';

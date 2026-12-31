@@ -1,6 +1,6 @@
 // Type declarations of `paqvilo/mirage/acceptance` (docs/public-api.md). test/public-types.test.mjs compares them with
 // the exports and the accepted option names.
-import type { BrowserContextLike, BrowserLaunchOptions, FrameLike, PageLike } from './browser-types.mjs';
+import type { BrowserContextLike, BrowserLaunchOptions, BrowserLike, FrameLike, PageLike } from './browser-types.mjs';
 import type { Diagnostic, JsonObject, Portal } from './api.mjs';
 import type { PortalSession } from './testing.mjs';
 
@@ -53,7 +53,7 @@ export interface AcceptanceResult extends JsonObject {
   evidenceDirectory: string;
   flows: JsonObject[];
 }
-/** Runs the flows in a browser of its own and writes the evidence. */
+/** Runs the flows in a browser of its own, or in a context of its own in `browser`, and writes the evidence. */
 export function runAcceptance(options: {
   localUrl: string;
   /** Origin of the reference site for a comparison. */
@@ -64,6 +64,8 @@ export function runAcceptance(options: {
   nativeNetworkBaseline?: JsonObject | null;
   nativeBrowserDiagnosticBaseline?: JsonObject | null;
   channel?: string;
+  /** A Chromium browser of Playwright that you launch and close; the local flows run in a context of their own in it. Not with `channel`. */
+  browser?: BrowserLike | null;
   timeout?: number;
   navigationCommitReserveMs?: number;
   /** Runs on the local browser context before the flows. Give the parameter the `BrowserContext` type of your Playwright. */
@@ -260,6 +262,10 @@ export function implementationEvidence(
   current: string,
 ): { loadedImplementationFingerprint: string; implementationFingerprint: string; implementationChanged: boolean };
 export function sourceFingerprint(sourceDir: string): Promise<string>;
+/**
+ * The hash of the files of a mirage folder that the package ships: the folders `test`, `test-browser`, `test-sdk`,
+ * `test-support` and `test-volume` of `sourceDir` are left out, so a checkout and an installed package agree.
+ */
 export function implementationSourceFingerprint(sourceDir: string): Promise<string>;
 export function cachedSourceFingerprint(sourceDir: string): Promise<string>;
 export function cachedImplementationSourceFingerprint(sourceDir: string): Promise<string>;

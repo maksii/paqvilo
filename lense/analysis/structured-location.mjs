@@ -1,6 +1,6 @@
 // Exact locations inside a JSON or YAML document that a rule reads as plain objects. The text is parsed again as a
 // syntax tree only when a finding needs a location; values always come from the rule's own parse.
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 
 const keyOf = (pair) => String(YAML.isScalar(pair.key) ? pair.key.value : pair.key);
 const loose = (key) => String(key).toLowerCase().replace(/^@/, '');

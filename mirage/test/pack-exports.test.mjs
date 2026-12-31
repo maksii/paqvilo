@@ -1,4 +1,5 @@
 // @test-kind contract: Paqvilo data pack design: pack exports are validated at load and refused in one line (mirage/docs/data-packs.md)
+// @test-process own: asserts which provider modules its process has not imported yet
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { connectRuntime } from '../mirage/testing/runtime.mjs';
 import { freePorts } from '../mirage/test/support/free-ports.mjs';
 import { inventedSecret } from '../mirage/test/support/signed-in-dataverse.mjs';
@@ -126,11 +127,15 @@ test(
     assert.equal(await whoAmI(sales, await again(sales)), 200);
     assert.equal(await whoAmI(service, await again(service)), 401);
     assert.deepEqual((await command('time')).differ, ['service']);
-    const { diagnostics } = await (await fetch(`${alone.origin}/_sim/api/diagnostics`)).json();
-    assert.ok(
-      diagnostics.some(({ code }) => code === 'AUTHORITY_TIME_DIFFERS'),
-      diagnostics.map(({ code }) => code).join(' '),
-    );
+    // The organization compares its clock with the authority's one look after the last change of its clock, so the
+    // finding shows a moment after the command answered. Read until it shows; the test's hang guard bounds the reads.
+    let diagnostics = [];
+    const differs = () => diagnostics.some(({ code }) => code === 'AUTHORITY_TIME_DIFFERS');
+    while (!differs()) {
+      ({ diagnostics } = await (await fetch(`${alone.origin}/_sim/api/diagnostics`)).json());
+      if (!differs()) await delay(50);
+    }
+    assert.ok(differs(), diagnostics.map(({ code }) => code).join(' '));
 
     assert.deepEqual((await command('time', 'reset')).differ, []);
     const now = await signIn(started.sales.dataverseAuthority, sales);

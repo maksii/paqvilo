@@ -20,7 +20,6 @@ test("a two-language site lists both languages in the client object's activeLang
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(dir, name), body);
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     initial: { version: 1, simulator: { mode: 'local', pageMode: 'local', live: { origin: null }, endpoints: [] } },
     watch: false,
   });

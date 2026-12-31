@@ -4,7 +4,7 @@ import { relationshipsOf } from './dataverse-standard.mjs';
 import { isElastic, samePartition } from './dataverse-elastic.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { countWork } from './work-counter.mjs';
-import { untrackedMember } from './state-tracking.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 import { decimalParts, decimalText, exactNumeric, isExactNumeric, roundNumeric, sumNumeric } from './exact-numeric.mjs';
 // Rollup columns (SourceType 2) in the Dataverse API: the state and date columns are maintained, the value is recalculated on demand.
 //
@@ -1003,19 +1003,75 @@ function indexRollupSource(store, state, memo, table, column, formula) {
 // The tables that are one of several targets of a child's many-to-one lookup column, read from the mappings alone
 // (no column metadata). Only such a table can be a competing target of a designer Count, so a row write to any other
 // table skips the membership check without resolving metadata. Memoised per store.tablesRevision([]): mappings change
-// only on a metadata, non-incremental or replacing commit, never on an incremental row write.
+// only on a metadata, non-incremental or replacing commit, never on an incremental row write. That key also moves with
+// every other commit that names no tables and with every change of the state object, which leave the mappings as they
+// are: the tables are then those of the same mappings read before (polymorphicTargetsOf).
 function polymorphicTargets(api, state) {
   const store = api.store;
   const key = store.tablesRevision([]);
   if (state.polymorphic?.key === key) return state.polymorphic.tables;
-  const tables = new Set();
-  // The other targets of each lookup a table is a target of: a parent of a competing source is one of them.
-  const partners = new Map();
-  for (const child of Object.keys(store.state.mappings ?? {}))
+  state.polymorphic = { key, ...polymorphicTargetsOf(store.state.mappings ?? {}) };
+  return state.polymorphic.tables;
+}
+
+// The polymorphic targets of mappings and, for each, the other targets of every lookup it is a target of (a parent of a
+// competing source is one of them), kept for the process by what they are read from (polymorphicKey). Every store of the
+// same tables reads the same ones, at each start and after each commit that names no tables. The kept sets are only
+// read, so the stores share them. The map is emptied when it reaches its bound.
+const polymorphicByMappings = new Map(),
+  POLYMORPHIC_KEPT = 32;
+function polymorphicTargetsOf(mappings) {
+  const key = polymorphicKey(mappings);
+  const known = key === null ? undefined : polymorphicByMappings.get(key);
+  if (known) return known;
+  const tables = new Set(),
+    partners = new Map();
+  // Mappings of their own, with the members as they are now: the standard navigations are then read for these tables,
+  // not for an earlier set of the same number that a cache by the store's own mappings may still hold.
+  const store = { state: { mappings: Object.fromEntries(untrackedEntries(mappings)) } };
+  for (const child of Object.keys(store.state.mappings))
     for (const entities of lookupTargets(store, child).values())
       if (entities.size > 1) addLookupPartners(tables, partners, entities);
-  state.polymorphic = { key, tables, partners };
-  return tables;
+  const found = { tables, partners };
+  if (key !== null) {
+    if (polymorphicByMappings.size >= POLYMORPHIC_KEPT) polymorphicByMappings.clear();
+    polymorphicByMappings.set(key, found);
+  }
+  return found;
+}
+
+// Everything polymorphicTargetsOf reads: the tables in their order and whether each has a mapping (a standard navigation
+// exists only to a mapped table), the links of each table's own relationships (lookupTargets reads the column and the
+// target of a many-to-one link, and a link of any kind takes the place of the standard navigation of its name), and what
+// makes Role and RoleTemplate name each other (relationshipsOf). null when a link is no object: nothing is kept then.
+// One flat list: each table with the number of its links, each link with its kind, so no two mappings share a key.
+function polymorphicKey(mappings) {
+  const parts = [
+    untrackedMember(mappings, 'roletemplate')?.idColumn === 'roletemplateid' &&
+      untrackedMember(mappings, 'role')?.idColumn === 'roleid',
+  ];
+  for (const [child, mapping] of untrackedEntries(mappings)) {
+    // relationshipsOf reads the relationships under the lower-case name.
+    const name = child.toLowerCase();
+    const own = (name === child ? mapping : untrackedMember(mappings, name))?.relationships;
+    parts.push(child, mapping ? 1 : 0);
+    if (!addOwnLinks(parts, own)) return null;
+  }
+  return JSON.stringify(parts);
+}
+// A column or target as lookupTargets reads it: a text stands for itself (its bare form follows from it), any other
+// value for its bare form, marked as such.
+const linkEnd = (value) => (typeof value === 'string' ? value : [bare(value)]);
+function addOwnLinks(parts, own) {
+  if (own !== null && own !== undefined && (typeof own !== 'object' || Array.isArray(own))) return false;
+  const links = Object.entries(own ?? {});
+  parts.push(links.length);
+  for (const [navigation, link] of links) {
+    if (link === null || typeof link !== 'object') return false;
+    if (link.many) parts.push(navigation, 1);
+    else parts.push(navigation, 0, linkEnd(link.from), linkEnd(link.entity));
+  }
+  return true;
 }
 
 function addLookupPartners(tables, partners, entities) {

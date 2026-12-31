@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
 import { field, scalar, ownMember, formattedAnnotation, lookupAnnotation } from './record-values.mjs';
-import { coerceValue, holdsSeveral } from './record-value-coercion.mjs';
+import { coerceValue, holdsSeveral, withColumnLimits } from './record-value-coercion.mjs';
 import { assertRelatedRecords } from './dataverse-payload-reader.mjs';
 import { clusteredRows } from './dataverse-aggregates.mjs';
 import fsSync from 'node:fs';
@@ -79,6 +79,7 @@ import {
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
 import { countWork, trackWork, workOf } from './work-counter.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
 import { StateStorage, assertStateVersion } from './state-storage.mjs';
 import {
   lockCompanion,
@@ -101,7 +102,7 @@ import {
   untrackedMember,
   untrackedValues,
 } from './state-tracking.mjs';
-import { jsonChunks, stateDigest } from './state-stream.mjs';
+import { differsFromFingerprint, jsonChunks, stateDigest, stateFingerprint } from './state-stream.mjs';
 import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { afterStart, isStarting } from './start-writes.mjs';
 import { StartupBaseline } from './startup-baseline.mjs';
@@ -218,6 +219,7 @@ import { isCoveredBySecurity } from './dataverse-fls.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
 import { sdkValueToRecord } from './local-organization-service.mjs';
 import { leadsToOneTable, withOwnerNavigation } from './reference-target.mjs';
+import { relationshipTables } from './relationship-tables.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
 import {
   assertPluginExecutionActive,
@@ -278,6 +280,7 @@ import {
   makeSortKey,
   compareSortKeys,
   statusReasonError,
+  entitySetOwners,
 } from './dataverse-values.mjs';
 
 // The {RANDSTRING:n} segment of an autonumber value: n characters, upper-case letters and digits in turn (live cov8-operations
@@ -366,6 +369,8 @@ const closeBackup = (backup) => {
   if (lazy instanceof LazyBackup) lazy.close();
 };
 const restoreOf = (backup) => (lazyBackup(backup) ? backup.restore() : cloneInternal(backup));
+// The fingerprint of a plain JSON file whose restored state was changed before any stage: one no state has.
+const NO_FINGERPRINT = Object.freeze({ digest: '', length: -1 });
 // As restoreOf, for a caller that never changes a whole copy.
 const restoredBase = (backup) => (lazyBackup(backup) ? backup.restore() : backup);
 const backupView = (backup) => (lazyBackup(backup) ? backup.view() : backup);
@@ -2086,33 +2091,6 @@ function runMutationObservers(store, event, details) {
   }
 }
 
-function addReferenceTableEntry(tables, owner, rel, only) {
-  if (!rel || rel.intersect || !rel.entity || !rel.from || !rel.to) return;
-  // A single-valued lookup references its target; a collection references its owner.
-  const single = rel.many === false,
-    logical = single ? rel.entity : owner;
-  if (only !== undefined && logical !== only) return;
-  const reference = single
-    ? { entity: owner, column: rel.from, targetColumn: rel.to, cascade: rel.cascade, schemaName: rel.schemaName }
-    : {
-        entity: rel.entity,
-        column: rel.to,
-        targetColumn: rel.from,
-        cascade: rel.cascade,
-        schemaName: rel.schemaName,
-      };
-  // A multi-table lookup (a regarding column): only a value naming this table references it.
-  if (rel.polymorphic === true) reference.polymorphic = true;
-  let found = tables.get(logical);
-  if (!found) {
-    found = new Map();
-    tables.set(logical, found);
-  }
-  const key = `${reference.entity}\u0000${reference.column}`;
-  const existing = found.get(key);
-  if (!existing || (!existing.cascade && reference.cascade)) found.set(key, reference);
-}
-
 function selectProjectionItem(selected, state, kind, name) {
   safeName(name);
   if (kind === 'sections') {
@@ -2488,7 +2466,7 @@ export class DataStore {
   async #saveRestored() {
     if (!this.unpublished) return this.save();
     this.#startupUnsaved = true;
-    if (!this.#startup) this.startupDigest = { file: this.file, digest: this.persistedDigest, value: '' };
+    if (!this.#startup) this.startupDigest = { file: this.file, digest: this.persistedDigest, value: NO_FINGERPRINT };
   }
   recordContext() {
     const now = (this.clock ?? systemClock).now();
@@ -2879,6 +2857,23 @@ export class DataStore {
     if (boundary.graph && boundary.graph !== this.state) return null;
     return backupView(boundary.persistenceBackup);
   }
+  // The state file whose folder this store made, and where the pages of its record tables belong (#recordDirectory).
+  #saveTarget = null;
+  /**
+   * Makes the folder of the state file and answers the real path of `<file>.records` beside it, once per file: every
+   * journaled commit asks. `again`: the folder was removed meanwhile.
+   */
+  async #recordDirectory({ again = false } = {}) {
+    const target = resolve(this.file);
+    if (!again && this.#saveTarget?.file === target) return this.#saveTarget.recordDirectory;
+    await mkdir(dirname(this.file), { recursive: true });
+    const intendedRecords = target + '.records';
+    const recordDirectory = fsSync.existsSync(intendedRecords)
+      ? fsSync.realpathSync.native(intendedRecords)
+      : join(fsSync.realpathSync.native(dirname(intendedRecords)), basename(intendedRecords));
+    this.#saveTarget = { file: target, recordDirectory };
+    return recordDirectory;
+  }
   /* `live` is the graph the store goes on with when `liveState` is a copy of it for the file. */
   /* NOSONAR */ async #saveState(
     liveState = this.state,
@@ -2899,11 +2894,7 @@ export class DataStore {
     if (!this.file) return;
     this.ensureStorage();
     const saveStarted = performance.now();
-    await mkdir(dirname(this.file), { recursive: true });
-    const intendedRecords = resolve(this.file) + '.records';
-    const recordDirectory = fsSync.existsSync(intendedRecords)
-      ? fsSync.realpathSync.native(intendedRecords)
-      : join(fsSync.realpathSync.native(dirname(intendedRecords)), basename(intendedRecords));
+    const recordDirectory = await this.#recordDirectory();
     // A store that created pages before a state file was bound (an in-memory
     // session) moves them next to the file on its first save.
     if (this.recordSession && this.recordSession.directory !== recordDirectory) {
@@ -2949,7 +2940,13 @@ export class DataStore {
     let cleanupFailure;
     try {
       await (async () => {
-        const taken = await takeWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
+        const takeLock = () => takeWriterLock(this.file, { onReclaim: (entry) => this.reportLockRecovery(entry) });
+        const taken = await takeLock().catch(async (error) => {
+          // The folder was removed since an earlier save made it: it is made again, as before every save, then the lock.
+          if (error.code !== 'ENOENT' || fsSync.existsSync(dirname(resolve(this.file)))) throw error;
+          await this.#recordDirectory({ again: true });
+          return takeLock();
+        });
         if (taken.busy) throw new DataError(writerLockBusyMessage(taken.busy), 409, 'StateConflict');
         lock = taken;
         // Named by the lock's owner, so a reclaim of this lock discards exactly this unpublished checkpoint.
@@ -3731,6 +3728,22 @@ export class DataStore {
     countWork(this, 'stateCopies', 1);
     return cloneInternal(state);
   }
+  /**
+   * Whether the transaction that commits, one that wrote the state where it is, leaves the mappings other than it found
+   * them. Its own code can change a mapping where it is and log no metadata write (a project on store.state.mappings),
+   * and the metadata version compares the members of the mappings by identity (metadata-version.mjs). A journaled or
+   * tracked transaction compares the mappings it took with the copies made then, or uses the comparison of its commit:
+   * `named`, the tracked commit found that only tables differ. A transaction that copied the whole state compares all
+   * mappings with that copy.
+   */
+  #mappingsEdited(boundary, rows, named) {
+    if (rows && !rows.promoted) return rows.mappingsChanged();
+    const backup = boundary.persistenceBackup,
+      mappings = this.state.mappings;
+    if (!backup) return false;
+    if (backup instanceof LazyBackup) return !named && !backup.sameMembers('mappings', mappings);
+    return !privateRecordEqual(mappings, backupView(backup).mappings);
+  }
   /** A rollback backup of the state as it is now: lazy while this transaction tracks the state, else a whole copy. */
   backupState() {
     const tracker = this.stateTracker;
@@ -3976,8 +3989,10 @@ export class DataStore {
       joins = nested || active?.working || (active && Object.is(joinedFrames.getStore(), active));
     if (!service && joins && active?.store === this && !active.closed)
       return (async () => {
-        // A read beside a transaction joins further reads; anything else needs the queue.
-        if (active.readOnly && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
+        // A read beside a transaction joins further reads; anything else needs the queue. A read operation that anything
+        // else joins may write from here on: its snapshot is taken first, so the commit saves the write, a failure rolls
+        // it back and isUnmodifiedRead answers false.
+        if ((active.readOnly || active.lazy) && !(skipSaveIfUnchanged && lazyReadSnapshot)) this.ensureReadSnapshot();
         if (checkpoint) this.#requireCheckpoint();
         const result = await fn();
         return cloneResult ? clone(result) : result;
@@ -4092,7 +4107,9 @@ export class DataStore {
             isolated = true;
             pluginVisible = false;
           };
-          if (!isolated && !privateInitialization) {
+          // The transaction writes the committed state where it is, also once it has left that state to others (detach).
+          const writesInPlace = !isolated && !privateInitialization;
+          if (writesInPlace) {
             const inContext = AsyncLocalStorage.snapshot();
             frame.detach = () => inContext(detach);
             this.#inPlace = frame;
@@ -4154,6 +4171,9 @@ export class DataStore {
                 changed = boundary.persistenceBackup.changedTables(this.state);
               else if (this.deltaTables) changed = this.deltaTables;
               this.deltaTables = null;
+              // A mapping that was changed where it is, with no metadata write logged, reads differently from here on.
+              if (writesInPlace && this.#mappingsEdited(boundary, rowTransaction, !rowTransaction && changed !== null))
+                mappingsChangedInPlace(this);
               followed = await this.#followedChanges();
               const onlyRows =
                 !isolated && rowTransaction?.changedOnlyRows((table) => this.#holdsCustomRows(table)) === true;
@@ -4338,7 +4358,7 @@ export class DataStore {
     if (!this.file || this.#startup) return null;
     const cached = this.startupDigest;
     if (cached?.file === this.file && cached.digest === this.persistedDigest) return cached.value;
-    return stateDigest(this.#keptState(this._state), { sortKeys: true });
+    return stateFingerprint(this.#keptState(this._state), { sortKeys: true });
   }
   /** Whether a stage has to save. A stage that leaves this to a later one only counts as a change of the state. */
   #startupChanged(digest, { deferSave }) {
@@ -4349,7 +4369,12 @@ export class DataStore {
       });
       return this.#startupDelta.length > 0;
     }
-    return digest === null || stateDigest(this.#keptState(this.state), { sortKeys: true }) !== digest;
+    if (digest === null) return true;
+    const state = this.#keptState(this.state);
+    // A stage that leaves the first checkpoint to a later one is not saved now, so its state is read whole here, as a
+    // save reads it. Any other is read no further than the text the digest was taken of: the save reads the rest.
+    if (this.#deferFirstCheckpoint) return stateDigest(state, { sortKeys: true }) !== digest.digest;
+    return differsFromFingerprint(state, digest, { sortKeys: true });
   }
   #startupStageEnded(digest, { deferSave }) {
     this.#startupDelta = null;
@@ -4481,7 +4506,7 @@ export class DataStore {
   // row index of that array (rowIndexes: rows -> Map<name, RowKeyIndex>) current.
   writeRow(table, rows, index, row) {
     validateRowIndex(rows, index);
-    this.stateTracker?.reach('tables', table);
+    this.stateTracker?.reach('tables', table, rows);
     const indexes = this.rowIndexes?.get(rows),
       previous = indexes?.size ? rows[index] : undefined;
     if (this.rowTransaction) this.rowTransaction.set(table, rows, index, row);
@@ -4494,7 +4519,7 @@ export class DataStore {
     validateRowIndex(rows, index);
     // A row operation hands its table out first: an open backup copies it before the write, also when the caller
     // holds `rows` from before the transaction.
-    this.stateTracker?.reach('tables', table);
+    this.stateTracker?.reach('tables', table, rows);
     const indexes = this.rowIndexes?.get(rows),
       keys = indexes?.size ? [...indexes].map(([name, entry]) => [name, entry, entry.keyOf(rows[index])]) : null;
     if (this.rowTransaction) this.rowTransaction.mutate(table, rows, index, values);
@@ -4504,7 +4529,7 @@ export class DataStore {
   }
   insertRow(table, rows, row) {
     assertPluginExecutionActive(this);
-    this.stateTracker?.reach('tables', table);
+    this.stateTracker?.reach('tables', table, rows);
     const complete = this.beforeRowMembershipChange?.(table, rows, row, rows.length);
     if (this.rowTransaction) this.rowTransaction.insert(table, rows, rows.length, row);
     else rows.push(row);
@@ -4552,7 +4577,7 @@ export class DataStore {
   removeRow(table, rows, index) {
     assertPluginExecutionActive(this);
     validateRowIndex(rows, index);
-    this.stateTracker?.reach('tables', table);
+    this.stateTracker?.reach('tables', table, rows);
     const indexes = this.rowIndexes?.get(rows),
       removed = rows[index];
     const complete = this.beforeRowMembershipChange?.(table, rows, removed);
@@ -4585,7 +4610,7 @@ export class DataStore {
   insertRowAt(table, rows, index, row) {
     if (index === rows.length) return this.insertRow(table, rows, row);
     assertPluginExecutionActive(this);
-    this.stateTracker?.reach('tables', table);
+    this.stateTracker?.reach('tables', table, rows);
     const complete = this.beforeRowMembershipChange?.(table, rows, row, index);
     if (this.rowTransaction) this.rowTransaction.insert(table, rows, index, row);
     else rows.splice(index, 0, row);
@@ -5778,7 +5803,11 @@ export class DataStore {
     if (!m) {
       // The scan reads every mapping; only the one it finds is handed out (state-tracking.mjs). Of tables sharing a set name
       // the last registered takes it (dataverse-values.mjs entitySetOwner).
-      const name = untrackedEntries(this.state.mappings).findLast(([, value]) => value.entitySet === entity)?.[0];
+      const kept = entitySetOwners(this.state.mappings);
+      const name =
+        kept && !kept.nullish
+          ? kept.owners.get(entity)
+          : untrackedEntries(this.state.mappings).findLast(([, value]) => value.entitySet === entity)?.[0];
       if (name) {
         logical = name;
         m = memberOf(this.state.mappings, name, readOnly);
@@ -6147,11 +6176,55 @@ export class DataStore {
   /** tracePermission for a filtering read: `rows` were considered, `allowed` of them are visible (admin and permissive record none). */
   traceFiltered(entity, identity, rows, allowed, memo) {
     if (!this.traces?.enabled || identity?.admin || this.state.settings.permissionMode === 'permissive') return;
-    this.tracePermission(entity, 'read', identity, memo, {
-      result: 'filtered',
-      rows: pagedRecordsOf(rows)?.present ?? rows.length,
-      allowed,
-    });
+    const facts = { result: 'filtered', rows: pagedRecordsOf(rows)?.present ?? rows.length, allowed };
+    // The one-row reads of a lookup that a list read follows row by row are one event of that read (lookupReads).
+    if (memo?.lookupReads?.add(entity, facts, memo)) return;
+    this.tracePermission(entity, 'read', identity, memo, facts);
+  }
+  /**
+   * The permission reads of the lookups one list read follows row by row (a $filter, $orderby or $expand over a
+   * navigation). Each source row reads the one row its lookup names, so an event for each would be an event per row of
+   * the list (tracing.md, decision 8). `report` gives one `filtered` event for each table instead: the rows read through
+   * the lookups, each one once, and how many of them the permission allowed. After it, a read is an event of its own again.
+   */
+  lookupReads(identity) {
+    if (!this.traces?.enabled || identity?.admin || this.state.settings.permissionMode === 'permissive') return null;
+    const tables = new Map();
+    let current = null,
+      open = true;
+    return {
+      /** Runs `read`, the read of the row that `value` names in `table`. */
+      of: (table, value, read) => {
+        const outer = current;
+        current = open ? { table, value } : null;
+        try {
+          return read();
+        } finally {
+          current = outer;
+        }
+      },
+      /** Takes the facts of the read in progress; false for any other read, which is an event of its own. */
+      add: (table, facts, memo) => {
+        if (current?.table !== table) return false;
+        let reads = tables.get(table);
+        if (!reads) {
+          reads = { values: new Set(), rows: 0, allowed: 0, memo };
+          tables.set(table, reads);
+        }
+        if (!reads.values.has(current.value)) {
+          reads.values.add(current.value);
+          reads.rows += facts.rows;
+          reads.allowed += facts.allowed;
+        }
+        return true;
+      },
+      report: () => {
+        open = false;
+        for (const [table, { rows, allowed, memo }] of tables)
+          this.tracePermission(table, 'read', identity, memo, { result: 'filtered', rows, allowed });
+        tables.clear();
+      },
+    };
   }
   /** `memo`: the permission memo of the query these rows belong to (queryContext), which may read many small subsets. */
   rows(entity, identity = {}, subset, memo = this.permissionMemo({ portalRead: true }), { borrow = false } = {}) {
@@ -6906,7 +6979,11 @@ export class DataStore {
     // tables of a Parent-scope permission again.
     const permissionMemos = new Map();
     const permissionMemo = (portalRead) => {
-      if (!permissionMemos.has(portalRead)) permissionMemos.set(portalRead, this.permissionMemo({ portalRead }));
+      if (!permissionMemos.has(portalRead)) {
+        const memo = this.permissionMemo({ portalRead });
+        if (options.lookupReads) memo.lookupReads = options.lookupReads;
+        permissionMemos.set(portalRead, memo);
+      }
       return permissionMemos.get(portalRead);
     };
     const visibleRows = (name, subset) => {
@@ -7000,6 +7077,50 @@ export class DataStore {
       }
       return indexes.get(cacheKey);
     };
+    // A lookup followed row by row reads the one row it names, and many rows name the same one. The answer for a key is
+    // kept for the query where it depends on the key alone: the stored rows that the store's own permission check
+    // allows. It is read each time where the host filters the rows, where the query takes copies of them (computed
+    // columns, row parts, masks) and where a subclass decides the permission. A kept answer reports its permission read
+    // like a read (traceFiltered); null when the table has no key index.
+    const lookupRows = new Map(),
+      keptLookups = new Map();
+    const keepsLookupRows = (name) => {
+      if (!keptLookups.has(name)) {
+        const copies =
+          readsComputed(name) &&
+          Boolean(this.computedColumns(name) || options.rowParts?.(this.resolveMapping(name)) || maskOf(name));
+        keptLookups.set(
+          name,
+          !options.backendRowsFilter &&
+            !copies &&
+            this.rows === DataStore.prototype.rows &&
+            this.permittedRows === DataStore.prototype.permittedRows &&
+            this.allowed === DataStore.prototype.allowed,
+        );
+      }
+      return keptLookups.get(name);
+    };
+    const readLookupTarget = (target, value) => {
+      const name = target.logicalName,
+        known = lookupRows.get(name)?.get(value);
+      if (known) {
+        if (!options.uncheckedRows)
+          this.traceFiltered(name, identity, known.subset, known.rows.length, permissionMemo(true));
+        return [...known.rows];
+      }
+      const subset = this.primaryKeySubset(target, [value], options);
+      if (!subset) return null;
+      const rows = readRows(name, undefined, subset);
+      if (keepsLookupRows(name)) {
+        if (!lookupRows.has(name)) lookupRows.set(name, new Map());
+        lookupRows.get(name).set(value, { subset, rows: [...rows] });
+      }
+      return rows;
+    };
+    const lookupTarget = (target, value) =>
+      options.lookupReads
+        ? options.lookupReads.of(target.logicalName, value, () => readLookupTarget(target, value))
+        : readLookupTarget(target, value);
     const related = (row, rel, sourceLogical) => {
       // The owner navigation is typed as the base of users and teams, which has the key only.
       if (rel.principal) {
@@ -7016,8 +7137,8 @@ export class DataStore {
       const value = key(columnValue(row, rel.from));
       if (value == null) return [];
       if (!rel.intersect && rel.to === target.idColumn && !isElastic(target)) {
-        const subset = this.primaryKeySubset(target, [value], options);
-        if (subset) return readRows(target.logicalName, undefined, subset);
+        const rows = lookupTarget(target, value);
+        if (rows) return rows;
       }
       const targets = indexBy(`t\u0000${target.logicalName}\u0000${rel.to}`, readRows(target.logicalName), rel.to);
       if (!rel.intersect) return navigationTargets(targets.get(value) ?? [], row, rel, target, sourceLogical);
@@ -7986,7 +8107,16 @@ export class DataStore {
     };
     // A row filter of the host reads whole rows.
     const columnReads = () => (options.backendRowFilter ? null : odataColumnReads(p, queryOptions));
-    const ctx = this.queryContext(identity, { ...options, dialect, columnReads });
+    // The lookups this read follows row by row report their permission reads once for each table (lookupReads).
+    const lookupReads = this.lookupReads(identity);
+    const ctx = this.queryContext(identity, { ...options, dialect, columnReads, lookupReads });
+    try {
+      return this.queryOrdered(m, p, queryOptions, ctx, { dialect, paging, options });
+    } finally {
+      lookupReads?.report();
+    }
+  }
+  queryOrdered(m, p, queryOptions, ctx, { dialect, paging, options }) {
     const rows = this.queryRows(m, p, queryOptions, ctx, options);
     const authoredOrder = parseOrderBy(p.$orderby, queryOptions);
     // Tracked paging supplies its own version and partition order. It is not a client query.
@@ -8603,7 +8733,7 @@ export class DataStore {
   }
   evaluateJoin(args) {
     if (!Array.isArray(args[0])) throw new DataError('Plugin join requires an array', 400, 'InvalidPlugin');
-    return args[0].map(scalar).join(args[1] ?? ', ');
+    return args[0].map((value) => scalar(value)).join(args[1] ?? ', ');
   }
   evaluateLength(args) {
     if (!Array.isArray(args[0])) throw new DataError('Plugin length requires an array', 400, 'InvalidPlugin');
@@ -9446,6 +9576,7 @@ export class DataStore {
   }
   /** The definition a written value is converted by: the options of a choice, the decimals of a money column. */
   writtenDefinition(definition, row, held) {
+    definition = withColumnLimits(definition);
     if (fieldKind(definition) !== 'money') return this.choiceDefinition(definition);
     // Rounded once, to the digits of the PrecisionSource: 2 has those of the row's currency (recorded 2026-12-24, two runs).
     const currency = () =>
@@ -10636,11 +10767,7 @@ export class DataStore {
   }
   deleteIntersectRows(mapping, row, identity, deleting) {
     const graph = this.relationshipGraph(deleting);
-    graph.intersects ??= untrackedEntries(this.state.mappings ?? {}).flatMap(([owner, ownerMapping]) =>
-      Object.values(this.relationshipsFor(ownerMapping ?? {}, identity))
-        .filter((rel) => rel?.intersect?.entity)
-        .map((rel) => [owner, rel]),
-    );
+    graph.intersects ??= relationshipTables(this, identity).intersects;
     for (const [owner, rel] of graph.intersects) this.deleteIntersectEdges(mapping, row, owner, rel, deleting);
   }
   deleteIntersectEdges(mapping, row, owner, relationship, deleting) {
@@ -10700,22 +10827,22 @@ export class DataStore {
     return references;
   }
   /**
-   * referencesTo of every table (or of `only`) from one pass over the relationships: Map logical -> references. The pass
-   * hands no mapping out (state-tracking.mjs), so a reference only reads what it shares with one (`cascade`).
+   * referencesTo of every table (or of `only`): Map logical -> references. The Map and its arrays are the caller's own (an
+   * extension or a project's test may sort or extend what the store gave it). The references in them are the store's kept
+   * ones (relationship-tables.mjs), read-only and shared with every caller; they are derived again once a relationship
+   * differs. A reference only reads what it shares with its mapping (`cascade`).
    */
   referencesByTable(identity = {}, only) {
-    const tables = new Map();
-    for (const [owner, ownerMapping] of untrackedEntries(this.state.mappings ?? {}))
-      for (const rel of Object.values(this.relationshipsFor(ownerMapping ?? {}, identity)))
-        addReferenceTableEntry(tables, owner, rel, only);
-    return new Map([...tables].map(([logical, found]) => [logical, [...found.values()]]));
+    const { references } = relationshipTables(this, identity);
+    if (only !== undefined) return new Map(references.has(only) ? [[only, [...references.get(only)]]] : []);
+    const own = new Map();
+    for (const [logical, kept] of references) own.set(logical, [...kept]);
+    return own;
   }
   /**
    * The relationship graph one delete operation walks: referencesTo per table and the
-   * many-to-many intersect list, memoised for the operation's `scope` (its cascade's
-   * `deleting` set), so a cascade tree walks the mappings once per table, not per row.
-   * ponytail: scoped to one operation because mappings have no revision counter; a
-   * store-wide cache needs one bumped by every metadata writer.
+   * many-to-many intersect list, kept for the operation's `scope` (its cascade's
+   * `deleting` set), so a cascade tree reads them as they were when it first asked.
    */
   relationshipGraph(scope) {
     this.relationshipGraphs ??= new WeakMap();

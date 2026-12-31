@@ -34,6 +34,16 @@ const MAX_SOURCE_ABORTS = 1000;
 const PROOF_INTERVAL_MS = 750;
 // How long a question to the page may take. A page whose script never ends does not answer at all.
 const ANSWER_MS = 5000;
+let answerMs = ANSWER_MS;
+/**
+ * For this package's tests of a page that never answers: the time such a page is given for one answer, in place of
+ * ANSWER_MS, until it is set to undefined again. No part of an API.
+ */
+export const __testing = {
+  set answerMs(ms) {
+    answerMs = ms ?? ANSWER_MS;
+  },
+};
 
 /** The request, response and error lists every page observation keeps. */
 export const observedLists = () => ({
@@ -507,7 +517,7 @@ async function quiet(state, deadline) {
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (!state.isLive && Date.now() - lastProofCheck > PROOF_INTERVAL_MS) {
         lastProofCheck = Date.now();
-        await reconcilePending(state);
+        await reconcilePending(state, deadline);
       }
     }
     if (Date.now() >= deadline) return !activeRequests(state).length;
@@ -534,9 +544,10 @@ const flattenFrameTree = (node) => [node.frame, ...(node.childFrames ?? []).flat
 
 /**
  * Reconciles the pending reads with the simulator's audit export and the page's frame tree. A failed export leaves
- * them as they are; the next check asks again.
+ * them as they are; the next check asks again. The page is given until `deadline` for its answer, and never longer than
+ * one answer may take: a wait with its own limit ends at that limit, also on a page that does not answer.
  */
-async function reconcilePending(state) {
+async function reconcilePending(state, deadline = Infinity) {
   const { cdp, observation, pending, proofInputs, cdpRecords, frameEvents } = state;
   const before = hostMonotonicMs();
   const audit = await state.readAudit();
@@ -548,7 +559,7 @@ async function reconcilePending(state) {
     if (!state.opened) throw error;
   });
   // The answer comes from the page, which may be busy: the next check asks again.
-  const { value: tree } = await answerBy(unlessCrashed(state, answer), Date.now() + ANSWER_MS);
+  const { value: tree } = await answerBy(unlessCrashed(state, answer), Math.min(deadline, Date.now() + answerMs));
   if (!tree) return;
   const currentFrames = flattenFrameTree(tree.frameTree);
   observation.finalFrameTree = currentFrames.map(({ id, parentId, loaderId }) => ({ id, parentId, loaderId }));
@@ -837,7 +848,7 @@ export function createPageObserver(
     activePending: () => pendingRequests(activeRequests(state)),
     quiet: (deadline) => quiet(state, deadline),
     loadQuiet: (timeout) => loadQuiet(state, timeout),
-    reconcilePending: () => reconcilePending(state),
+    reconcilePending: (deadline) => reconcilePending(state, deadline),
     /** Waits for the error bodies the page received; one that a stopped page never hands over is left out. */
     responsesRead: (deadline = Date.now() + ANSWER_MS) =>
       answerBy(Promise.allSettled(state.responseObservations), deadline),

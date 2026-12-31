@@ -14,6 +14,59 @@ import { fileURLToPath } from 'node:url';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
 const exec = promisify(execFile);
+const primer = fileURLToPath(new URL('../scripts/prime-package-cache.mjs', import.meta.url));
+
+test('primer batches every distinct package and archive in order and propagates a batch failure', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-cache-batches-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const names = Array.from({ length: 9 }, (_, i) => `test-${i}`);
+  const packages = Object.fromEntries(names.map((name) => [`node_modules/${name}`, { version: '1.0.0' }]));
+  await fs.writeFile(path.join(root, 'paqvilo-lock.json'), JSON.stringify({ packages }));
+  await fs.mkdir(path.join(root, 'examples', 'project'), { recursive: true });
+  await fs.writeFile(path.join(root, 'examples', 'project', 'package.json'), '{}');
+  const log = path.join(root, 'calls.jsonl');
+  const npm = path.join(root, 'npm.mjs');
+  const archives = Array.from({ length: 7 }, (_, i) => `https://registry.invalid/test-${i}.tgz`);
+  await fs.writeFile(
+    npm,
+    `import fs from 'node:fs';
+    const [cmd, ...args] = process.argv.slice(2);
+    if (cmd === 'cache') {
+      fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+      if (args.includes(process.env.FAIL_ITEM)) process.exit(1);
+    } else if (cmd === 'pack') {
+      console.log(JSON.stringify([{ filename: 'paqvilo.tgz' }]));
+    } else if (cmd === 'install') {
+      const packages = ${JSON.stringify([...archives, archives[0]])}.map(resolved => ({ resolved }));
+      fs.writeFileSync('package-lock.json', JSON.stringify({ packages }));
+    } else process.exit(2);`,
+  );
+  const run = (failure = '') =>
+    exec(process.execPath, [primer], {
+      cwd: root,
+      env: { ...process.env, npm_execpath: npm, FAIL_ITEM: failure },
+      windowsHide: true,
+    });
+  await run();
+  const calls = (await fs.readFile(log, 'utf8'))
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const specs = names.map((name) => name + '@1.0.0');
+  assert.deepEqual(
+    calls,
+    [
+      ['add', ...specs.slice(0, 4)],
+      ['add', ...specs.slice(4, 8)],
+      ['add', specs[8]],
+      ['add', ...archives.slice(0, 4), '--allow-remote=root'],
+      ['add', ...archives.slice(4), '--allow-remote=root'],
+    ],
+    'share npm startup across up to four items without mixing the locked and resolved requests',
+  );
+  await assert.rejects(run(specs[3]), /Cannot prepare offline package metadata/);
+  await assert.rejects(run(archives[1]), /Cannot prepare consumer cache/);
+});
 
 // Hang guard only: it serves and installs a package through a local registry; on a loaded slow host that is slow, not hung.
 test(
@@ -87,7 +140,6 @@ test(
       { devDependencies: { 'invented-sdk': '1.0.0', paqvilo: 'file:../..' } },
     );
     assert.deepEqual(specs, ['invented-sdk@1.0.0']);
-    const primer = fileURLToPath(new URL('../scripts/prime-package-cache.mjs', import.meta.url));
     const primerRoot = path.join(root, 'primer');
     await fs.mkdir(path.join(primerRoot, 'examples', 'project'), { recursive: true });
     await fs.writeFile(

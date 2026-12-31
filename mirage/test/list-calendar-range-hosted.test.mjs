@@ -132,11 +132,9 @@ test('the feed applies the predicate for a reversed range, with UserLocal days i
     permissions: [{ id: 'read-account', entity: 'account', scope: 'global', roles: ['Editor'], operations: ['read'] }],
     settings: { permissionMode: 'enforce' },
   };
-  let launched = 0;
   const titles = async (observed, query) => {
     const app = await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, `state-${++launched}.json`),
       initial,
       watch: false,
       ...(observed ? { observed } : {}),

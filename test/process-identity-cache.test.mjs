@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 
 async function identityFixture(t, execute, name) {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -46,4 +47,17 @@ test('a failed own-identity read is never cached as proof of absence', async (t)
   assert.equal(identity.processIdentity(process.pid), '12345');
   assert.equal(identity.processIdentity(process.pid), '12345');
   assert.equal(reads, 2);
+});
+
+// @test-kind contract: the host name in lock and runtime records is the machine's current one, also after a rename
+test('a machine renamed while a process runs: records under the new name are this host’s, and the earlier name is another’s', async (t) => {
+  const { lockHost, isForeignHost } = await import('../lense/process-identity.mjs');
+  const earlier = lockHost();
+  assert.equal(isForeignHost(earlier), false);
+  // macOS renames itself with its network; `hostname <name>` does it on Linux.
+  t.mock.method(os, 'hostname', () => 'invented-renamed-host');
+  const renamed = `${process.platform}/invented-renamed-host`;
+  assert.equal(lockHost(), renamed, 'the name is read when it is asked');
+  assert.equal(isForeignHost(renamed), false, 'a sibling process of this machine wrote it after the rename');
+  assert.equal(isForeignHost(earlier), true, 'the earlier name can be another machine’s by now');
 });

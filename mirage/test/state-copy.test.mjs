@@ -18,6 +18,7 @@ import { startIsolatedMirage } from '../parity-suite.mjs';
 import { lockHost } from '../../lense/process-identity.mjs';
 import { simulatorAdmin } from './support/simulator-admin.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { PROCESS_SLOTS } from './process-slots.mjs';
 
 const CHILD = fileURLToPath(new URL('support/state-copy-child.mjs', import.meta.url));
 const CONTACT = '55555555-5555-4555-8555-555555555555';
@@ -391,11 +392,11 @@ test('a copy killed at any step leaves no state or the whole one, and the next c
   const expected = (await readStateFile(stateFile)).tables;
   let killed = 0,
     copied = false;
-  for (let stop = 1; !copied; stop++) {
+  /** One step: a copy into a folder of its own, killed at file operation `stop`; true when the copy ended first. */
+  const step = async (stop) => {
     const target = path.join(dir, `copy-${stop}`, 'state.json');
     const { signal, stdout } = await run([CHILD, stateFile, target, String(stop)]);
-    copied = stdout === 'copied';
-    if (!copied) {
+    if (stdout !== 'copied') {
       killed++;
       if (process.platform !== 'win32') assert.equal(signal, 'SIGKILL');
     }
@@ -414,7 +415,14 @@ test('a copy killed at any step leaves no state or the whole one, and the next c
     assert.deepEqual((await readStateFile(target)).tables, expected, `step ${stop}`);
     for (const name of ['blobs/ab/file', 'azure-endpoints/keys.json', 'mirage-vault.key'])
       await fs.stat(path.join(path.dirname(target), name));
-  }
+    return stdout === 'copied';
+  };
+  // The steps share only the source, which none of them changes: as many as there are process slots run side by side,
+  // up to the first whose copy needs fewer file operations than its number. Later ones only copy.
+  for (let stop = 1; !copied; stop += PROCESS_SLOTS)
+    copied = (await Promise.all(Array.from({ length: PROCESS_SLOTS }, (_, index) => step(stop + index)))).includes(
+      true,
+    );
   assert.ok(killed > 10, `${killed} steps`);
   assert.deepEqual(await tree(path.join(dir, 'source')), source);
 });

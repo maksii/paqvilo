@@ -157,6 +157,14 @@ const hasBaseMappingMetadata = (base, mappings) =>
     const mapping = mappings?.[name];
     return Boolean(mapping) && (Boolean(mapping.dataverseMetadata) || mappingFieldFacts(base, name, mapping));
   });
+// Object spread already detached scalar fields. Preserve native cloning for nested values, symbols and functions.
+function needsClone(field) {
+  for (const name of Object.keys(field)) {
+    const value = field[name];
+    if (value !== null && ['object', 'symbol', 'function'].includes(typeof value)) return true;
+  }
+  return Object.getOwnPropertySymbols(field).length > 0;
+}
 // The columns of a table only a mapping declares: each field that carries column facts or a type.
 const mappedFields = (mapping, lcid) => {
   const fields = {};
@@ -164,12 +172,13 @@ const mappedFields = (mapping, lcid) => {
     const facts = mappingFacts(field, undefined);
     if (!facts) continue;
     const { type: metadataType, ...properties } = facts; // NOSONAR: binding is excluded from the rest object or is a placeholder
-    fields[attribute] = structuredClone({
+    const projected = {
       ...field,
       ...properties,
       name: attribute,
       label: pickLabel(properties.labels, lcid) ?? field.label ?? attribute,
-    });
+    };
+    fields[attribute] = needsClone(projected) ? structuredClone(projected) : projected;
   }
   return fields;
 };
@@ -185,35 +194,78 @@ function withMappedTables(metadata, mappings) {
   );
   return { ...metadata, entities: { ...metadata.entities, ...entities } };
 }
-// A mapping field's snapshot: the field object, then each own key and its value in order, because mappedFields spreads
-// the whole field. A writer that replaces the field or changes any of its keys in place makes the snapshot differ.
-const fieldSnapshot = (field) =>
-  field && typeof field === 'object' ? [field, ...Object.entries(field).flat()] : [field];
-const fieldReads = (mapping) =>
-  Object.fromEntries(
-    Object.entries(mapping?.fields ?? {}).map(([attribute, field]) => [attribute, fieldSnapshot(field)]),
-  );
-// Whether a field still reads as its snapshot: the comparison of fieldSnapshot(field) with the snapshot, without
-// building the new snapshot. An unchanged state is the common case and is compared on every metadata read of a write.
-const fieldReadsAs = (snapshot, field) => {
-  if (!Array.isArray(snapshot) || !Object.is(snapshot[0], field)) return false;
-  if (!field || typeof field !== 'object') return snapshot.length === 1;
-  const keys = Object.keys(field);
-  if (snapshot.length !== 1 + 2 * keys.length) return false;
-  for (let index = 0; index < keys.length; index++)
-    if (snapshot[1 + 2 * index] !== keys[index] || !Object.is(snapshot[2 + 2 * index], field[keys[index]]))
-      return false;
+// Ends the keys of one field in the field reads of a mapping; no attribute or key is this value.
+const FIELD_END = Symbol('field end');
+// The field reads of a mapping, in one list: per field its name, the field object, each own key and its value in order
+// (mappedFields spreads the whole field), then FIELD_END. A writer that adds, removes, replaces or reorders a field, or
+// changes any of its keys in place, makes the reads differ.
+const fieldReads = (mapping) => {
+  const reads = [];
+  for (const [attribute, field] of Object.entries(mapping?.fields ?? {})) {
+    reads.push(attribute, field);
+    if (field && typeof field === 'object') for (const [key, value] of Object.entries(field)) reads.push(key, value);
+    reads.push(FIELD_END);
+  }
+  return reads;
+};
+// Whether `for in` names exactly the own enumerable keys of a value, in the order of Object.keys: a plain object.
+const plainObject = (value) => {
+  if (value === null || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+};
+// Whether a field still reads as recorded from `at` on (after its name): the index after its FIELD_END, or -1. The
+// comparison builds nothing: an unchanged state is the common case and is compared on every metadata read of a write.
+function fieldReadsAt(reads, at, field) {
+  if (!Object.is(reads[at++], field)) return -1;
+  if (plainObject(field)) {
+    for (const key in field) {
+      if (reads[at] !== key || !Object.is(reads[at + 1], field[key])) return -1;
+      at += 2;
+    }
+  } else if (field && typeof field === 'object')
+    for (const key of Object.keys(field)) {
+      if (reads[at] !== key || !Object.is(reads[at + 1], field[key])) return -1;
+      at += 2;
+    }
+  return reads[at] === FIELD_END ? at + 1 : -1;
+}
+// Whether a field still reads as recorded from `at` on, its name first: the index after its FIELD_END, or -1.
+const namedFieldReadsAt = (reads, at, attribute, field) =>
+  reads[at] === attribute ? fieldReadsAt(reads, at + 1, field) : -1;
+// Whether one mapping still has the recorded field reads (fieldReads).
+const mappingReadsAs = (reads, mapping) => {
+  if (!reads) return false;
+  const fields = mapping?.fields ?? {};
+  let at = 0;
+  if (plainObject(fields)) {
+    for (const attribute in fields) {
+      at = namedFieldReadsAt(reads, at, attribute, fields[attribute]);
+      if (at < 0) return false;
+    }
+  } else
+    for (const attribute of Object.keys(fields)) {
+      at = namedFieldReadsAt(reads, at, attribute, fields[attribute]);
+      if (at < 0) return false;
+    }
+  return at === reads.length;
+};
+// Whether two values that are deeply equal also list their keys in the same order, at every depth. isDeepStrictEqual
+// does not compare it, and the mapped tables keep the order of the columns and of each column's members.
+const sameKeyOrder = (one, other) => {
+  if (one === null || typeof one !== 'object' || other === null || typeof other !== 'object') return true;
+  const keys = Object.keys(one),
+    others = Object.keys(other);
+  if (keys.length !== others.length) return false;
+  for (let at = 0; at < keys.length; at++)
+    if (keys[at] !== others[at] || !sameKeyOrder(one[keys[at]], other[keys[at]])) return false;
   return true;
 };
-// Whether one mapping still has the recorded field reads (fieldReads).
-const mappingReadsAs = (previous, mapping) => {
-  if (!previous) return false;
-  const fields = mapping?.fields ?? {},
-    attributes = Object.keys(fields);
-  return (
-    attributes.length === Object.keys(previous).length &&
-    attributes.every((attribute) => fieldReadsAs(previous[attribute], fields[attribute]))
-  );
+// Whether the mappings are named in the order of the memo's own (`names`): the mapped tables are listed in it.
+const sameNames = (names, kept) => {
+  if (names.length !== kept.length) return false;
+  for (let at = 0; at < names.length; at++) if (names[at] !== kept[at]) return false;
+  return true;
 };
 // Whether the memo's value still holds for one mapping. A transaction with a private working copy (a changeset) replaces a
 // mapping it takes by an equal copy: the memo then goes on with the copy instead of building every table again.
@@ -224,7 +276,8 @@ const mappingUnchanged = (last, metadata, name, mapping) => {
   if (!declared && !mappingReadsAs(last.tables[name], previous)) return false;
   if (previous === mapping) return true;
   if (!declared) {
-    if (!isDeepStrictEqual(previous.fields, mapping.fields)) return false;
+    if (!isDeepStrictEqual(previous.fields, mapping.fields) || !sameKeyOrder(previous.fields, mapping.fields))
+      return false;
     last.tables[name] = fieldReads(mapping);
   }
   last.mappings[name] = mapping;
@@ -232,10 +285,7 @@ const mappingUnchanged = (last, metadata, name, mapping) => {
 };
 const mappingsUnchanged = (last, metadata, mappings) => {
   const names = Object.keys(mappings ?? {});
-  return (
-    names.length === Object.keys(last.mappings).length &&
-    names.every((name) => mappingUnchanged(last, metadata, name, mappings[name]))
-  );
+  return sameNames(names, last.names) && names.every((name) => mappingUnchanged(last, metadata, name, mappings[name]));
 };
 // The field reads of each table only a mapping declares, keyed by table name.
 const mappedTableReads = (metadata, mappings) =>
@@ -248,7 +298,8 @@ const mappedTableReads = (metadata, mappings) =>
  * One memo of withMappedTables. While the revision function returns a value that is unchanged, and the metadata and the
  * state are the objects of the previous call, the previous value is returned without reading any mapping. Otherwise the
  * memo compares the mappings, the fields the mapped tables read and the metadata log, and rebuilds only when one
- * differs. A null revision means the store cannot vouch for its content, so every call takes the comparison, except
+ * differs, also when only the order of the mappings, of the fields or of a field's members does. A null revision
+ * means the store cannot vouch for its content, so every call takes the comparison, except
  * inside one read epoch of the overlay (readEpoch, the overlay's readEpochToken): the overlay retains its first
  * projection for the whole epoch, and so does this memo, so a bulk reader inside a transaction (an extension install
  * that reads the columns of every table) compares the mappings once, not once per table. The metadata is the overlay's
@@ -271,6 +322,8 @@ export function createMappedTables({ revision, readEpoch, tracker } = {}) {
       if (last?.metadata !== metadata || last.seq !== seq) return false;
       const reached = reachedSince(tracking, last.tracked, state)('mappings');
       if (!reached) return mappingsUnchanged(last, metadata, untracked(state.mappings));
+      // A mapping that was removed and added again is a reached one that reads as before, at another place.
+      if (reached.size && !sameNames(Object.keys(state.mappings), last.names)) return false;
       return [...reached].every((name) =>
         mappingUnchanged(last, metadata, name, untrackedMember(state.mappings, name)),
       );
@@ -281,6 +334,7 @@ export function createMappedTables({ revision, readEpoch, tracker } = {}) {
         metadata,
         seq,
         mappings: { ...mappings },
+        names: Object.keys(mappings ?? {}),
         tables: mappedTableReads(metadata, mappings),
         value: withMappedTables(metadata, mappings),
       };

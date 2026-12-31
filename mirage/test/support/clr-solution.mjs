@@ -73,6 +73,8 @@ export async function clrProject(t, { source, types, steps, files = {}, referenc
     options: {
       sourceDir: path.join(dir, 'portal'),
       solutionRoots: [path.join(dir, 'solution')],
+      // The project folder: the uploaded assemblies run from its .paqvilo/plugin-assemblies, not from the checkout's.
+      projectRoot: dir,
       stateFile: path.join(dir, 'state.json'),
       port: 0,
       watch: false,

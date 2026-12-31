@@ -182,7 +182,9 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
       { action: 'value', selector: '#details', value: JSON.stringify(detailValues[index]) },
     );
   }
+  // In a context of its own in the file's browser; the run of the other test keeps the browser runAcceptance launches.
   const result = await runAcceptance({
+    browser: browser.browser,
     timeout: ACTION_BUDGET_MS,
     localUrl: app.url,
     outputDir: path.join(root, 'report'),

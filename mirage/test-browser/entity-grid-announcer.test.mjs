@@ -1,10 +1,10 @@
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { eventLog, loopbackServer } from './shared-browser.mjs';
+import { eventLog, loopbackServer, sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 // Bootstrap 5 page: a subgrid and a deferred dialog grid (as in an associate
 // dialog) with search. Live evidence: the page holds one SearchCountTextundefined announcer, which
@@ -59,9 +59,7 @@ const NOTE_PAGE = {
 };
 /** Opens the server's /page in a browser the test owns, collecting page errors and the paths in the order the page asks for them. */
 async function openPage(t, server) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const requested = [];

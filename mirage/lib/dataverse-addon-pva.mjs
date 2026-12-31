@@ -5,7 +5,7 @@
 // Guesses, not confirmed natively: the sharing role mapping (1 is Read, Write and Share, else Read), the ShareOrUnshare value,
 // the bot list format, the snapshot id, and the shared workspace response.
 // Bot publishing and the chat service require trusted pack handlers.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import {
   argsOf,
@@ -18,6 +18,7 @@ import {
 import { contextUrl } from './dataverse-odata.mjs';
 import { ACCESS_RIGHTS, grantAccess, revokeAccess } from './dataverse-security.mjs';
 import { featureControlSettings } from './dataverse-addon-featurecontrol.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 // Lookup columns hold { id, logical_name } references; ids compare without case.
 const key = (value) => String((value !== null && typeof value === 'object' ? value.id : value) ?? '').toLowerCase();
@@ -285,7 +286,7 @@ function operations(api) {
       let row = tableOf('sharedworkspace').find((item) => key(item.name) === key(name));
       if (!row) {
         requireAccess(c, 'sharedworkspace', 'create');
-        row = { sharedworkspaceid: randomUUID(), name, statecode: 0, statuscode: 1 };
+        row = { sharedworkspaceid: idsOf(api).uuid(), name, statecode: 0, statuscode: 1 };
         await write(() => tableOf('sharedworkspace').push(row));
       }
       requireAccess(c, 'sharedworkspace', 'read', row);

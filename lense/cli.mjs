@@ -263,6 +263,9 @@ const commands = {
   mirage: { load: () => import('./commands/mirage.mjs'), needsSite: true },
 };
 
+// The commands that report on the sources as they are and end.
+const REPORTS = ['list', 'doctor', 'analyze', 'audit', 'resources'];
+
 if (!Object.hasOwn(commands, command)) {
   // One line naming the command and the valid ones; full help only for --help.
   const { paqviloCommand } = await import('./command-hint.mjs');
@@ -411,36 +414,51 @@ try {
     if (!existsSync(values.config))
       throw (await configuration()).catalogueNotFound(resolve(values.config), { explicit: true });
   }
-  let cfg = null;
-  const pick = async (selection) => {
-    const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
-    const { catalogueOptions, loadCatalogue } = await configuration();
-    const catalogue = loadCatalogue(catalogueOptions(selection));
-    const current = {
-      site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
-      env: catalogue.settings.values.PAQVILO_ENV,
+  const configuredRun = async () => {
+    let cfg = null;
+    const pick = async (selection) => {
+      const { pickSiteAndEnv, pickSourceProfile } = await import('./prompt.mjs');
+      const { catalogueOptions, loadCatalogue } = await configuration();
+      const catalogue = loadCatalogue(catalogueOptions(selection));
+      const current = {
+        site: catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite,
+        env: catalogue.settings.values.PAQVILO_ENV,
+      };
+      const target = await pickSiteAndEnv(catalogue, selection, current, { allowStandalone: command === 'mirage' });
+      Object.assign(selection, target);
+      await pickSourceProfile(catalogue, selection);
     };
-    const target = await pickSiteAndEnv(catalogue, selection, current, { allowStandalone: command === 'mirage' });
-    Object.assign(selection, target);
-    await pickSourceProfile(catalogue, selection);
+    // A Mirage command resolves a standalone runtime's configuration or the catalogue site's (commands/mirage.mjs).
+    if (command === 'mirage')
+      cfg = await (
+        await import('./commands/mirage.mjs')
+      ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
+    else if (needsSite) {
+      if (values.pick) await pick(values);
+      const { catalogueOptions, loadConfig } = await configuration();
+      if (command === 'dev') {
+        const { loadDevTargets } = await import('./dev-targets.mjs');
+        values.devSelection = await loadDevTargets(catalogueOptions(values));
+        cfg = values.devSelection.initial;
+      } else cfg = await loadConfig(catalogueOptions(values), process.env, { checkSource: true });
+    }
+    const { default: run } = await load();
+    phase = 'execution';
+    return run(cfg, values, positionals.slice(1));
   };
-  // A Mirage command resolves a standalone runtime's configuration or the catalogue site's (commands/mirage.mjs).
-  if (command === 'mirage')
-    cfg = await (
-      await import('./commands/mirage.mjs')
-    ).mirageCommandConfiguration(values, positionals[1] ?? 'status', { pick });
-  else if (needsSite) {
-    if (values.pick) await pick(values);
-    const { catalogueOptions, loadConfig } = await configuration();
-    if (command === 'dev') {
-      const { loadDevTargets } = await import('./dev-targets.mjs');
-      values.devSelection = await loadDevTargets(catalogueOptions(values));
-      cfg = values.devSelection.initial;
-    } else cfg = await loadConfig(catalogueOptions(values), process.env, { checkSource: true });
-  }
-  const { default: run } = await load();
-  phase = 'execution';
-  const code = await run(cfg, values, positionals.slice(1));
+  // A report reads its catalogue files once and asks Git once per checkout, however many sites it covers (config.mjs
+  // withCatalogueReads, git.mjs withRepositoryAnswers), and a Mirage command that ends reads its catalogue once. A
+  // command that keeps running reads anew. Each of these commands loads the modules named here anyway.
+  let code;
+  if (REPORTS.includes(command)) {
+    const [{ withCatalogueReads }, { withRepositoryAnswers }] = await Promise.all([
+      configuration(),
+      import('./git.mjs'),
+    ]);
+    code = await withCatalogueReads(() => withRepositoryAnswers(configuredRun));
+  } else if (command === 'mirage')
+    code = await (await import('./commands/mirage.mjs')).asOneMirageCommand(positionals[1] ?? 'status', configuredRun);
+  else code = await configuredRun();
   // Let large JSON reports drain to piped stdout before exiting.
   if (typeof code === 'number') process.exitCode = commandExitCode(code, process.exitCode);
 } catch (err) {

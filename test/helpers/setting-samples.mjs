@@ -195,6 +195,7 @@ const dataverse = {
   currencyCode: 'EUR',
   currencySymbol: '€',
   localeId: 1033,
+  languagePacks: [1036],
   tds: { enabled: true, port: 0 },
   gitRemoteDirectory: './remote',
   maxUploadSessions: 32,

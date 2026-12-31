@@ -671,6 +671,7 @@ test('module handlers answer true synchronously while their request runs', async
     submitter: {},
     target: { closest: (selector) => (selector === '[data-cap-preflight-form]' ? form : null) },
   };
+  const formData = globalThis.FormData;
   globalThis.FormData = class {
     constructor() {
       this.values = new Map([['requires', 'table:*']]);
@@ -682,7 +683,7 @@ test('module handlers answer true synchronously while their request runs', async
   try {
     assert.equal(capabilities.handle(ctx, event), true);
   } finally {
-    delete globalThis.FormData;
+    globalThis.FormData = formData;
   }
   await new Promise((resolve) => setTimeout(resolve));
   assert.deepEqual(pending, [[true, false]]);
@@ -788,7 +789,8 @@ const refused = (status, error) => Object.assign(new Error(error.message), { sta
 /** Installs fake history, FormData and document.getElementById (recording focus) for the duration of `run`. */
 async function withDom(run, rows = []) {
   const hashes = [],
-    focused = [];
+    focused = [],
+    formData = globalThis.FormData;
   globalThis.history = { replaceState: (state, title, url) => hashes.push(url) };
   globalThis.FormData = FakeFormData;
   globalThis.document = {
@@ -799,7 +801,7 @@ async function withDom(run, rows = []) {
     await run({ hashes, focused });
   } finally {
     delete globalThis.history;
-    delete globalThis.FormData;
+    globalThis.FormData = formData;
     delete globalThis.document;
   }
 }
@@ -861,7 +863,9 @@ class FakeEventSource {
 }
 /** Runs `run` with a fake EventSource (and fetch answering `status`), restoring both after. */
 async function withStreams(run, status = 404) {
-  const saved = { EventSource: globalThis.EventSource, fetch: globalThis.fetch };
+  // Node has no EventSource of its own unless it is asked for: one that was absent is removed again.
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'EventSource'),
+    realFetch = globalThis.fetch;
   const fetched = [];
   FakeEventSource.made = [];
   globalThis.EventSource = FakeEventSource;
@@ -872,7 +876,9 @@ async function withStreams(run, status = 404) {
   try {
     await run({ sources: FakeEventSource.made, fetched });
   } finally {
-    Object.assign(globalThis, saved);
+    globalThis.fetch = realFetch;
+    if (saved) Object.defineProperty(globalThis, 'EventSource', saved);
+    else delete globalThis.EventSource;
   }
 }
 

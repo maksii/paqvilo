@@ -444,10 +444,11 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
 /** The record is only ever replaced whole. Windows can refuse to open it at the moment of the replacement. */
-async function operationRecord(file, platform) {
+async function operationText(file, platform) {
   const target = operationFile(file);
-  return JSON.parse(await waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform));
+  return waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform);
 }
+const operationRecord = async (file, platform) => JSON.parse(await operationText(file, platform));
 const savedAt = (file) =>
   fs.stat(file).then(
     (stat) => stat.mtimeMs,
@@ -492,7 +493,8 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
  */
 export async function previewOperation(file, configuration = null, system = {}) {
   try {
-    const value = await operationRecord(file, system.platform);
+    const text = await operationText(file, system.platform);
+    const value = JSON.parse(text);
     // The page needs neither the digests nor the identity of the runner.
     const { process: runner, configuration: owner, ...shown } = value;
     for (const key of ['identity', 'revision', 'began']) delete shown[key];
@@ -503,6 +505,9 @@ export async function previewOperation(file, configuration = null, system = {}) 
         : { ...shown, configuration: owner, cancellable: false };
     if (!own) return null;
     if (value.state === 'running') {
+      // A runner writes its last record and then ends. The record read above is older than the look at its process: a
+      // runner that is gone may have written its last record in between, and the record as it is now says how it ended.
+      if ((await operationText(file, system.platform)) !== text) return previewOperation(file, configuration, system);
       // A runner that died without a final record failed.
       shown.state = 'failed';
       shown.message ??= 'The preview operation stopped unexpectedly.';

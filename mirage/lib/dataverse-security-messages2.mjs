@@ -946,7 +946,7 @@ export function install(api) {
         need(c, 'prvCreateTeam', 'team');
         // The argument is an entity body. A missing authorization is created; its team is created with it.
         const entity = body(c).delegatedauthorization ?? {};
-        const daId = refId(entity.delegatedauthorizationid) ?? randomUUID();
+        const daId = refId(entity.delegatedauthorizationid) ?? store.ids.uuid();
         let team;
         await write(() => {
           insertDelegation(daId, entity.name ?? 'Delegation');
@@ -1031,7 +1031,7 @@ export function install(api) {
           })),
         );
         if (missing.length) throw roleUpdateDenied(c.user, 'AddPrivileges', missing);
-        const roleId = randomUUID();
+        const roleId = store.ids.uuid();
         await write(() => {
           tableOf(store, 'role').push({
             roleid: roleId,

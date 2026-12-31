@@ -430,7 +430,7 @@ export function createExternalSignIn({
     const mapping = store.ensurePlatformTable(IDENTITY_TABLE);
     const contact = contactById(contactId);
     const row = await createRow(IDENTITY_TABLE, {
-      [mapping.idColumn]: randomUUID(),
+      [mapping.idColumn]: store.ids.uuid(),
       adx_username: subject,
       adx_identityprovidername: provider.id,
       adx_contactid: { id: key(contactId), logical_name: 'contact', name: contactName(contact) ?? '' },
@@ -470,7 +470,7 @@ export function createExternalSignIn({
           claims.sub ??
           claims[CLAIM_TYPES.nameIdentifier],
       ).trim();
-    const contactId = randomUUID();
+    const contactId = store.ids.uuid();
     await createRow(mapping.logicalName, {
       [mapping.idColumn]: contactId,
       ...fields,
@@ -1540,7 +1540,7 @@ export function createExternalSignIn({
     });
     const redemption = store.ensurePlatformTable(REDEMPTION_TABLE);
     await createRow(redemption.logicalName, {
-      [redemption.idColumn]: randomUUID(),
+      [redemption.idColumn]: store.ids.uuid(),
       subject: String(subject ?? contactName(contactById(contactId)) ?? ''),
       regardingobjectid: { id: invitation.id, logical_name: invitation.mapping.logicalName },
     });

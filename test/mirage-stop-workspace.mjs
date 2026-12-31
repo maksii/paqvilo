@@ -81,6 +81,9 @@ export async function workspace(t) {
   owner.add(dispose);
   owner.remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const fixture = portal;
+  // A hint is written for the project the command runs in, which is the nearest folder above it with a package.json:
+  // the workspace has its own, so no folder above the temporary one (a user profile) decides how a hint begins.
+  await fs.writeFile(path.join(directory, 'package.json'), '{}\n');
   const defaults = path.join(directory, 'default checkout');
   const alternate = path.join(directory, 'alternate checkout');
   await fs.cp(fixture.dir, path.join(defaults, 'portal'), { recursive: true });

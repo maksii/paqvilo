@@ -55,7 +55,6 @@ test('enhanced site: /_sim counts the signed-in visitor through its mapping, bef
   };
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial,

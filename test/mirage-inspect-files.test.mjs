@@ -6,7 +6,7 @@ import { smallPortal } from './helpers/small-portal.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
 test('inspect names the project file and its personal file', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
-  const { file, write, run } = smallPortal(t);
+  const { file, write, hosted: run } = smallPortal(t);
   const inspected = async (content) => {
     const configFile = write('mirage.project.yml', content);
     const { status, stdout, stderr } = await run('mirage', 'inspect', '--project', 'mirage.project.yml', '--json');

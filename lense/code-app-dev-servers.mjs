@@ -345,7 +345,9 @@ function startupError(error, signal, failure, kind) {
 // The start-up hang guard; a configured timeoutMs overrides it. It stops only a wait for a server that never
 // answers: readiness, a child failure and cancellation end the wait first, so elapsed time alone never fails a start.
 const CODE_APP_START_HANG_GUARD_MS = 120_000;
-const READINESS_POLL_MS = 100;
+// The pauses between two readiness probes: a server that is up at once is seen at once, and one that takes longer is
+// probed ten times a second. The hang guard is a time, not a count of probes.
+const READINESS_POLLS_MS = [10, 20, 40, 80, 100];
 
 const scheduleTimer = (callback, ms) => {
   const timer = setTimeout(callback, ms);
@@ -399,11 +401,13 @@ async function startOwnedApp(app, url, state, watch) {
   const capture = state.captureStderr?.(app, child.stderr);
   if (capture) state.captures.set(app, capture);
   const probing = probeSignal(state.signal, watch.abort.signal);
+  let probes = 0;
   while (!(await ready(url, state.probe, probing))) {
     throwIfStartupFailed(getFailure);
     throwIfStartupAborted(state.signal);
     throwIfGuardExpired(watch, app, url, state.report);
-    await state.sleep(READINESS_POLL_MS);
+    await state.sleep(READINESS_POLLS_MS[Math.min(probes, READINESS_POLLS_MS.length - 1)]);
+    probes += 1;
   }
   throwIfStartupFailed(getFailure);
   state.output?.(`[code app ${app.name}] ready at ${url.origin}\n`);

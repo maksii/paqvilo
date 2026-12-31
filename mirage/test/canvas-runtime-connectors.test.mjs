@@ -3,7 +3,7 @@
 // API keeps every digit of an exact decimal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 import { createCanvasApp, createCanvasRuntime } from '../lib/canvas-runtime.mjs';
 import { createCanvasHandler } from '../lib/canvas-http.mjs';

@@ -11,12 +11,17 @@ import { fileURLToPath } from 'node:url';
 const CLI_HANG_GUARD_MS = 170_000;
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Any network call and any read of a connection file fails loudly, so a probe that slipped past argument validation
-// can neither reach an environment nor read a connection. PROBE_OPTIONS prints the options the script hands to
-// parseArgs instead of parsing them.
+// can neither reach an environment nor read a connection. Argument-only probes of the code app must also finish
+// before loading Mirage. PROBE_OPTIONS prints the options the script hands to parseArgs instead of parsing them.
 const trap = [
   "import fs from 'node:fs';",
   "import util from 'node:util';",
-  "import { syncBuiltinESMExports } from 'node:module';",
+  "import { registerHooks, syncBuiltinESMExports } from 'node:module';",
+  'registerHooks({ resolve(specifier, context, next) {',
+  "  if (specifier === 'paqvilo/mirage' && context.parentURL?.endsWith('/code-app/mirage.mjs'))",
+  "    throw new Error('MIRAGE LOADED BEFORE ARGUMENT VALIDATION');",
+  '  return next(specifier, context);',
+  '} });',
   "const blocked = (file) => String(file?.href ?? file).endsWith('connection.json');",
   'const guard = (fn) => function (file, ...rest) {',
   "  if (blocked(file)) throw new Error('CONNECTION READ BLOCKED');",

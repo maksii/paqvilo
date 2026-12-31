@@ -227,11 +227,41 @@ export async function readLocalFile(file, { root, maxBytes = 32 * 1024 * 1024, e
   }
 }
 
+// The roots the running admission resolved, by the spelling a reader names them with; null outside an admission.
+let admittedRoots = null;
+
+/**
+ * One admission of source roots. `work` runs synchronously, and the readLocalFileSync calls inside it resolve each
+ * `root` once instead of once for every file: a pass over a folder reads hundreds of files below one root. The real
+ * path of a root is trusted for that admission only. The next admission, a nested one and whatever an asynchronous
+ * `work` does after its first await resolve the root again, and a root that could not be resolved is not kept. Each
+ * read still checks its own file: the real path before opening, before the bytes and after them, and the identity.
+ */
+export function withRootAdmission(work) {
+  const outer = admittedRoots;
+  admittedRoots = new Map();
+  try {
+    return work();
+  } finally {
+    admittedRoots = outer;
+  }
+}
+
+function realRootPath(root) {
+  if (!admittedRoots) return realLocalPath(root);
+  let real = admittedRoots.get(root);
+  if (real === undefined) {
+    real = realLocalPath(root);
+    admittedRoots.set(root, real);
+  }
+  return real;
+}
+
 export function readLocalFileSync(file, { root, maxBytes = 32 * 1024 * 1024, encoding, expectedRealPath } = {}) {
   const real = realLocalPath(file);
   // An opt-in caller validation boundary also refuses a link inserted before this reader's first realpath.
   if (expectedRealPath !== undefined && real !== expectedRealPath) throw new Error('Local file changed before reading');
-  if (root && !inside(realLocalPath(root), real)) throw new Error('Local file is outside its source root');
+  if (root && !inside(realRootPath(root), real)) throw new Error('Local file is outside its source root');
   const descriptor = fs.openSync(real, READ_FLAGS, OWNER_ONLY);
   try {
     const before = fs.fstatSync(descriptor, { bigint: true });

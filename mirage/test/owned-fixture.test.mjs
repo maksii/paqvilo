@@ -9,7 +9,13 @@ import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import readline from 'node:readline';
-import { ownedFixture, ownedClose, removeFixtureDirectory, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import {
+  ownedFixture,
+  ownedClose,
+  releaseOwnedFixture,
+  removeFixtureDirectory,
+  makeTemporaryDirectory,
+} from '../testing/owned-fixture.mjs';
 import { assertListenerClosed } from './support/closed-listener.mjs';
 
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
@@ -23,10 +29,143 @@ test('drained fixture removal retains errors after its bounded asynchronous retr
     throw failure;
   });
   await assert.rejects(removeFixtureDirectory('invented-owned-directory'), (error) => error === failure);
-  assert.deepEqual(calls, [
-    ['invented-owned-directory', { recursive: true, force: true, maxRetries: 25, retryDelay: 100 }],
-  ]);
+  // One whole removal that does not retry by itself: a refusal that is not a held file ends it at once.
+  assert.deepEqual(calls, [['invented-owned-directory', { recursive: true, force: true }]]);
 });
+
+// A removal that names `held` as refused while `state.held`, counted; a real removal once it is released.
+function heldRemoval(held, state, code = 'EPERM') {
+  return async (directory, options) => {
+    state.calls.push([directory, options]);
+    if (!state.held) return fs.rm(directory, options);
+    throw Object.assign(new Error(`${code}: operation not permitted, unlink '${held}'`), {
+      code,
+      syscall: 'unlink',
+      path: held,
+    });
+  };
+}
+
+test('a file that stays held costs the same attempts at every depth and the failure names it', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-held-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const attempts = [];
+  for (const depth of [1, 2, 3]) {
+    const directory = path.join(root, `depth-${depth}`);
+    const folder = path.join(directory, ...Array.from({ length: depth - 1 }, (_, level) => `level-${level + 1}`));
+    await fs.mkdir(folder, { recursive: true });
+    const held = path.join(folder, 'held.bin');
+    await fs.writeFile(held, 'invented bytes');
+    const state = { held: true, calls: [] },
+      waits = [];
+    await assert.rejects(
+      removeFixtureDirectory(directory, {
+        retries: 4,
+        retryDelay: 20,
+        rm: heldRemoval(held, state),
+        wait: async (milliseconds) => void waits.push(milliseconds),
+      }),
+      (error) => {
+        assert.equal(error.code, 'EPERM');
+        assert.equal(error.path, held);
+        assert.equal(error.cause.syscall, 'unlink');
+        assert.ok(error.message.includes(held), error.message);
+        assert.ok(error.message.includes(directory), error.message);
+        return true;
+      },
+    );
+    // No attempt retries by itself, so nothing multiplies with the folder levels above the held file.
+    for (const call of state.calls) assert.deepEqual(call, [directory, { recursive: true, force: true }]);
+    assert.deepEqual(waits, [20, 40, 60, 80]);
+    attempts.push(state.calls.length);
+  }
+  assert.deepEqual(attempts, [5, 5, 5]);
+});
+
+test('a removal succeeds when the held file is released between two attempts', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-released-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, 'fixture'),
+    folder = path.join(directory, 'level-1', 'level-2'),
+    held = path.join(folder, 'held.bin');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.writeFile(held, 'invented bytes');
+  for (const code of ['EBUSY', 'EPERM', 'ENOTEMPTY']) {
+    const state = { held: true, calls: [] },
+      waits = [];
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(held, 'invented bytes');
+    await removeFixtureDirectory(directory, {
+      rm: heldRemoval(held, state, code),
+      wait: async (milliseconds) => {
+        waits.push(milliseconds);
+        if (waits.length === 2) state.held = false;
+      },
+    });
+    assert.equal(state.calls.length, 3, code);
+    assert.deepEqual(waits, [100, 200], code);
+    await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
+  }
+});
+
+test('the default allowance of a held fixture is 25 further attempts over about 32 s', async () => {
+  const state = { held: true, calls: [] },
+    waits = [];
+  await assert.rejects(
+    removeFixtureDirectory('invented-held-directory', {
+      rm: heldRemoval('invented-held-directory', state, 'EBUSY'),
+      wait: async (milliseconds) => void waits.push(milliseconds),
+    }),
+    { code: 'EBUSY', attempts: 26 },
+  );
+  assert.equal(state.calls.length, 26);
+  assert.equal(
+    waits.reduce((total, milliseconds) => total + milliseconds, 0),
+    32_500,
+  );
+});
+
+test(
+  'a Windows file held three folders down fails the removal within its allowance and is named',
+  { skip: process.platform !== 'win32' && 'Windows exclusive file handles prevent deletion' },
+  async (t) => {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-deep-'));
+    const folder = path.join(directory, 'level-1', 'level-2'),
+      held = path.join(folder, 'held.log');
+    await fs.mkdir(folder, { recursive: true });
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '$stream = [System.IO.File]::Open($env:PAQVILO_FIXTURE_LOG, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None); try { [Console]::WriteLine("holding-log"); [Console]::In.ReadLine() | Out-Null } finally { $stream.Dispose() }',
+      ],
+      { env: { ...process.env, PAQVILO_FIXTURE_LOG: held }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    );
+    const { lines } = watchHeldFixture(t, child, directory);
+    assert.equal((await once(lines, 'line', { signal: t.signal }))[0], 'holding-log');
+    let attempts = 0;
+    await assert.rejects(
+      removeFixtureDirectory(directory, {
+        retries: 3,
+        retryDelay: 10,
+        rm: (...args) => {
+          attempts += 1;
+          return fs.rm(...args);
+        },
+      }),
+      (error) => {
+        assert.ok(['EBUSY', 'EPERM'].includes(error.code), error.code);
+        assert.equal(error.path, held);
+        assert.ok(error.message.includes(held), error.message);
+        return true;
+      },
+    );
+    assert.equal(attempts, 4);
+    await fs.stat(held);
+  },
+);
 
 test('a resource registered after cleanup ran is released in order and the registration fails', async (t) => {
   const hooks = [],
@@ -112,6 +251,21 @@ test('a resource registered after its test ended is closed and stops the abandon
   assert.deepEqual(closed, { first: 1, second: 1 });
 });
 
+/** Runs the test file `fixture` in a test process of its own; resolves to its exit code and all it wrote. */
+async function fixtureRun(t, fixture) {
+  const child = spawn(process.execPath, ['--test', fixture], {
+    windowsHide: true,
+    signal: t.signal,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT')),
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const [code] = await once(child, 'close');
+  return { code, output };
+}
+
 test('a listener started by a body that outlived its timeout is closed and the test process ends', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-late-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
@@ -136,21 +290,116 @@ test('a listener started by a body that outlived its timeout is closed and the t
     });
   `,
   );
-  const child = spawn(process.execPath, ['--test', fixture], {
-    windowsHide: true,
-    signal: t.signal,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT')),
-  });
-  let output = '';
-  child.stdout.on('data', (chunk) => (output += chunk));
-  child.stderr.on('data', (chunk) => (output += chunk));
-  const [code] = await once(child, 'close');
+  const { code, output } = await fixtureRun(t, fixture);
   assert.equal(code, 1, output);
   assert.match(output, /test timed out after 1ms/);
   assert.match(output, /late-listener-started/);
   assert.match(output, /late-listener-closed/);
   assert.doesNotMatch(output, /UNEXPECTED_BODY_CONTINUED/);
+});
+
+test('a failed test whose after hook the runner skipped is released when its signal aborts', async (t) => {
+  const hooks = [],
+    events = [],
+    controller = new AbortController(),
+    failure = new Error('Invented close failure');
+  // As node:test gives it: `error` is null until the test fails, and the signal aborts when the test is over.
+  const context = { after: (hook) => hooks.push(hook), signal: controller.signal, error: null };
+  const owner = ownedFixture(context);
+  owner.add(() => {
+    events.push('close-first');
+    throw failure;
+  });
+  owner.add(async () => events.push('close-second'));
+  owner.remove(() => events.push('remove'));
+  const warnings = [];
+  t.mock.method(process, 'emitWarning', (warning) => warnings.push(warning));
+  // A hook registered before the owner's failed: the runner fails the test and ends it without the hooks after that one.
+  context.error = new Error('Invented failure of an earlier after hook');
+  controller.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  // Every closer ran; the directory of a failed close is kept, and nobody but the process is left to tell.
+  assert.deepEqual(events, ['close-first', 'close-second']);
+  assert.deepEqual(warnings, [failure]);
+  assert.throws(() => owner.add(() => events.push('close-late')), /cleanup has already started/);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['close-first', 'close-second', 'close-late']);
+  // The hook of a cancelled test still runs after its signal aborted: it reports the same cleanup and closes nothing twice.
+  await assert.rejects(hooks[0](), (error) => error === failure);
+  assert.deepEqual(events, ['close-first', 'close-second', 'close-late']);
+});
+
+test('a test that has not failed is released by its after hook and not by its signal', async () => {
+  const hooks = [],
+    events = [],
+    controller = new AbortController();
+  const owner = ownedFixture({ after: (hook) => hooks.push(hook), signal: controller.signal, error: null });
+  owner.add(() => events.push('close'));
+  controller.abort();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, []);
+  await hooks[0]();
+  assert.deepEqual(events, ['close']);
+});
+
+test("a hook the runner starts before the owner's gets the owned resources released first, and only once", async () => {
+  const hooks = [],
+    events = [],
+    failure = new Error('Invented removal failure');
+  const context = { after: (hook) => hooks.push(hook) },
+    owner = ownedFixture(context);
+  owner.add(async () => events.push('close'));
+  owner.remove(() => {
+    events.push('remove');
+    throw failure;
+  });
+  // It resolves although the cleanup failed: the owner's own hook reports that.
+  assert.equal(await releaseOwnedFixture(context), undefined);
+  assert.deepEqual(events, ['close', 'remove']);
+  assert.throws(() => owner.add(() => events.push('close-late')), /cleanup has already started/);
+  await assert.rejects(hooks[0](), (error) => error === failure);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events, ['close', 'remove', 'close-late']);
+  // A context without an owner has nothing to release and gets no owner by the question.
+  const unowned = { after: () => assert.fail('no owner is made for a context that has none') };
+  assert.equal(await releaseOwnedFixture(unowned), undefined);
+});
+
+test("an after hook that fails before the owner's leaves no listener open and the test process ends", async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'owned-fixture-skipped-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const fixture = path.join(root, 'skipped.test.mjs');
+  const helperUrl = new URL('../testing/owned-fixture.mjs', import.meta.url).href;
+  // In each test a hook registered before the owner's fails, so the runner never starts the owner's hook: after a test
+  // that passed, after one that failed, and after one that was cancelled. An open listener keeps its process running.
+  await fs.writeFile(
+    fixture,
+    `
+    import test from 'node:test';
+    import http from 'node:http';
+    import { ownedFixture } from ${JSON.stringify(helperUrl)};
+    async function listener(t, name) {
+      t.after(() => { throw new Error('INVENTED_HOOK_FAILURE ' + name); });
+      const server = http.createServer();
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const owner = ownedFixture(t);
+      owner.remove(() => console.log(name + '-removed'));
+      owner.add(() => new Promise(resolve => server.close(() => { console.log(name + '-closed'); resolve(); })));
+    }
+    test('passes', async t => { await listener(t, 'passed'); });
+    test('fails', async t => { await listener(t, 'failed'); throw new Error('INVENTED_BODY_FAILURE'); });
+    test('is cancelled', { timeout: 200 }, async t => { await listener(t, 'cancelled'); await new Promise(() => {}); });
+  `,
+  );
+  const { code, output } = await fixtureRun(t, fixture);
+  assert.equal(code, 1, output);
+  assert.match(output, /INVENTED_HOOK_FAILURE passed/);
+  assert.match(output, /INVENTED_BODY_FAILURE/);
+  assert.match(output, /test timed out after 200ms/);
+  for (const name of ['passed', 'failed', 'cancelled']) {
+    assert.match(output, new RegExp(`${name}-closed`));
+    assert.match(output, new RegExp(`${name}-removed`));
+  }
 });
 
 function watchHeldFixture(t, child, directory) {
@@ -348,6 +597,51 @@ test('cleanup awaits accepted asynchronous work before removing its state direct
     await cleanup.catch(() => {});
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('a drained owner lets go of the resources it closed and the directories it removed', () => {
+  const helperUrl = new URL('../testing/owned-fixture.mjs', import.meta.url).href;
+  // The context keeps its hook, as the test runner does until the process ends. A collection is asked for after the
+  // job that last used an object has ended; the number of rounds only bounds a failure.
+  const source = `
+    import { ownedFixture } from ${JSON.stringify(helperUrl)};
+    const hooks = [], events = [];
+    const context = { after: (hook) => hooks.push(hook) };
+    const owner = ownedFixture(context);
+    const held = (register, name) => {
+      const resource = { name, bytes: new Array(1000).fill(name) };
+      register(() => events.push(resource.name));
+      return new WeakRef(resource);
+    };
+    const kept = [held(owner.add, 'closed'), held(owner.remove, 'removed')];
+    const collected = async () => {
+      for (let round = 0; round < 20 && kept.some((ref) => ref.deref()); round++) {
+        await new Promise((resolve) => setImmediate(resolve));
+        globalThis.gc();
+      }
+      return kept.map((ref) => ref.deref() === undefined);
+    };
+    const before = await collected();
+    await hooks[0]();
+    const after = await collected();
+    let late;
+    try { owner.add(() => events.push('late')); } catch (error) { late = error.message; }
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify({ before, after, events, late, hooks: hooks.length }));
+  `;
+  const result = spawnSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', source], {
+    encoding: 'utf8',
+    timeout: CLI_HANG_GUARD_MS,
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    before: [false, false],
+    after: [true, true],
+    events: ['closed', 'removed', 'late'],
+    late: 'Fixture cleanup has already started; the late resource is being released.',
+    hooks: 1,
+  });
 });
 
 test('independent contexts remain isolated when one context cannot drain', async () => {

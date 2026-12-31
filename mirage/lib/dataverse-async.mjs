@@ -12,7 +12,7 @@
 // scheduler inherited, under a `job` span parented by the remembered span (staged-by link; the staging span gets a triggered
 // link), else a new root. Callbacks are http-out spans (tracedFetch). A bulk delete's per-row deletes run under one `bulk`
 // span and end in one `rows` event, never one span per row.
-import { METHODS } from 'node:http';
+import { METHODS } from './node-builtins.mjs';
 import { DataError } from './data-error.mjs';
 import { nextOccurrence, parseBulkDeleteRecurrence, parseRecurrence } from './dataverse-job-recurrence.mjs';
 import { fromBulkDeleteJson, toFetchXml } from './dataverse-soap-query.mjs';

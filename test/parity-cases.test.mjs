@@ -1128,6 +1128,55 @@ test('replayParityDirectory: a stateless default-export adapter runs every case'
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#list`), null);
 });
 
+test('replayParityDirectory: select names the case files to replay; no other file is read and no other adapter imported', async (t) => {
+  const root = tempDir(t);
+  writeCaseFile(root, validFile({ suite: 'kept-suite' }));
+  writeCaseFile(root, validFile({ suite: 'left-suite' }));
+  // Left out: reading this file or importing the adapter of its surface, which does not exist, would fail the call.
+  const unread = writeCaseFile(root, validFile({ surface: 'left-surface' }));
+  fs.writeFileSync(unread, 'not a case file');
+  writeAdapter(root, SURFACE, STATELESS_ADAPTER);
+  const asked = [];
+  const collector = collectHooks();
+  const registered = await replayParityDirectory({
+    ...directoryOptions(root, collector),
+    select: (caseFile) => {
+      asked.push([Object.isFrozen(caseFile), { ...caseFile }]);
+      return caseFile.surface === SURFACE && caseFile.suite === 'kept-suite';
+    },
+  });
+  assert.deepEqual(registered, { files: 1, cases: 2 });
+  assert.deepEqual(asked, [
+    [true, { surface: SURFACE, suite: 'kept-suite' }],
+    [true, { surface: SURFACE, suite: 'left-suite' }],
+    [true, { surface: 'left-surface', suite: SUITE }],
+  ]);
+  assert.deepEqual(
+    collector.tests.map(({ name }) => name),
+    [`${SURFACE}/kept-suite known gaps name recorded cases`, `${SURFACE}/kept-suite#add`, `${SURFACE}/kept-suite#list`],
+  );
+  const outcomes = await collector.runAll();
+  assert.deepEqual([...outcomes.values()], [null, null, null]);
+});
+
+test('replayParityDirectory: a select that is no function, or answers no boolean, is refused', async (t) => {
+  const root = tempDir(t);
+  writeCaseFile(root, validFile());
+  writeAdapter(root, SURFACE, STATELESS_ADAPTER);
+  const collector = collectHooks();
+  await assert.rejects(replayParityDirectory({ ...directoryOptions(root, collector), select: 'all' }), {
+    name: 'TypeError',
+    message: 'replayParityDirectory({ select }) must be a function',
+  });
+  // A part number read as "no" would leave the file out of the replay without a word.
+  for (const answer of [1, 0, undefined, Promise.resolve(true)])
+    await assert.rejects(replayParityDirectory({ ...directoryOptions(root, collector), select: () => answer }), {
+      name: 'TypeError',
+      message: `replayParityDirectory({ select }) must answer true or false for ${SURFACE}/${SUITE}`,
+    });
+  assert.deepEqual(collector.tests, []);
+});
+
 test('replayParityDirectory: a stateful adapter is opened once per file, shared by its cases, then closed', async (t) => {
   globalThis.parityTestLog = [];
   t.after(() => {
@@ -1145,6 +1194,88 @@ test('replayParityDirectory: a stateful adapter is opened once per file, shared 
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#add`), null);
   assert.equal(outcomes.get(`${SURFACE}/${SUITE}#list`), null);
   assert.deepEqual(globalThis.parityTestLog, [['open', SURFACE], ['run', '1+2'], ['run', 'list'], ['close']]);
+});
+
+test('replayParityDirectory: a session is closed when the cases of its file have ended, before the next file opens one', async (t) => {
+  globalThis.parityTestLog = [];
+  t.after(() => {
+    delete globalThis.parityTestLog;
+  });
+  const root = tempDir(t);
+  writeCaseFile(root, validFile({ suite: 'first-suite' }));
+  writeCaseFile(root, validFile({ suite: 'second-suite' }));
+  // Closing takes a turn of the event loop, as closing a site does.
+  writeAdapter(
+    root,
+    SURFACE,
+    `export async function open(context) {
+  const log = (step) => globalThis.parityTestLog.push(step + ' ' + context.suite);
+  log('open');
+  return {
+    run(input) {
+      log('run');
+      return input.expression === 'list' ? { items: [{ id: 'a', n: 1 }, { id: 'b', n: 2 }] } : { kind: 'number', value: 3 };
+    },
+    async close() {
+      log('closing');
+      await new Promise(setImmediate);
+      log('closed');
+    },
+  };
+}
+`,
+  );
+  // As node:test: one test after the other, each answering a promise that ends with the test.
+  let last = Promise.resolve();
+  const hooks = [];
+  await replayParityDirectory({
+    ...directoryOptions(root, collectHooks()),
+    test: (name, fn) => (last = last.then(fn)),
+    after: (fn) => hooks.push(fn),
+  });
+  await last;
+  // No hook has run: a replay of many files does not hold the sessions of the files it has finished.
+  assert.deepEqual(globalThis.parityTestLog.slice(0, 8), [
+    'open first-suite',
+    'run first-suite',
+    'run first-suite',
+    'closing first-suite',
+    'closed first-suite',
+    'open second-suite',
+    'run second-suite',
+    'run second-suite',
+  ]);
+  for (const hook of hooks) await hook();
+  // The hooks wait for the close and do not close a second time.
+  assert.deepEqual(globalThis.parityTestLog.slice(8), ['closing second-suite', 'closed second-suite']);
+});
+
+test('replayParityDirectory: a session whose close fails is reported by the hook of its file', async (t) => {
+  const root = tempDir(t);
+  writeCaseFile(root, validFile());
+  writeAdapter(
+    root,
+    SURFACE,
+    `export async function open() {
+  return {
+    run: (input) => (input.expression === 'list' ? { items: [{ id: 'a', n: 1 }, { id: 'b', n: 2 }] } : { kind: 'number', value: 3 }),
+    close() {
+      throw new Error('close failed');
+    },
+  };
+}
+`,
+  );
+  let last = Promise.resolve();
+  const hooks = [];
+  await replayParityDirectory({
+    ...directoryOptions(root, collectHooks()),
+    test: (name, fn) => (last = last.then(fn)),
+    after: (fn) => hooks.push(fn),
+  });
+  await last;
+  assert.equal(hooks.length, 1);
+  await assert.rejects(hooks[0](), { message: 'close failed' });
 });
 
 test('replayParityDirectory: a name filter that skips the other cases still closes the opened session', (t) => {

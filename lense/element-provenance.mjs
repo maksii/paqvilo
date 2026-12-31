@@ -1,4 +1,4 @@
-import { Parser, defaultTreeAdapter } from 'parse5';
+import { Parser, defaultTreeAdapter } from '../mirage/lib/parse5.mjs';
 import { replaceDelimitedAlternatives } from '../mirage/lib/text-scanning.mjs';
 
 // parse5's parseFragment moves each top-level node with detachNode(firstChild), which is quadratic in the number of

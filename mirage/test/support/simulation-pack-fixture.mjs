@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createSimulator } from '../../api.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { profileFixture } from '../fixtures/deployment-profiles.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
 
@@ -17,17 +18,19 @@ export async function startPackSimulator(t, files, options = {}) {
     await fs.mkdir(path.dirname(path.join(fixture.root, name)), { recursive: true });
     await fs.writeFile(path.join(fixture.root, name), text);
   }
-  const sim = await createSimulator({
-    sourceDir: fixture.sourceDir,
-    solutionRoots: fixture.solutionRoots,
-    projectRoot: fixture.root,
-    deploymentProfiles: fixture.deploymentProfiles,
-    stateFile: fixture.stateFile,
-    port: 0,
-    watch: false,
-    packs: [path.join(fixture.root, 'pack', 'pack.mjs')],
-    ...options,
-  });
+  const sim = await createSimulator(
+    withTestSigningKey({
+      sourceDir: fixture.sourceDir,
+      solutionRoots: fixture.solutionRoots,
+      projectRoot: fixture.root,
+      deploymentProfiles: fixture.deploymentProfiles,
+      stateFile: fixture.stateFile,
+      port: 0,
+      watch: false,
+      packs: [path.join(fixture.root, 'pack', 'pack.mjs')],
+      ...options,
+    }),
+  );
   ownedFixture(t).add(() => sim.close());
   return { sim, fixture };
 }

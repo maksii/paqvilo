@@ -13,7 +13,7 @@
 // values, URLs, headers or bodies.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { DataError } from './data-error.mjs';
 import { compileDefinition, markConnectorDataverseSpan, validateDefinition } from './connector-definition.mjs';
@@ -28,7 +28,7 @@ import { isElastic, samePartition } from './dataverse-elastic.mjs';
 import { scalar } from './dataverse-values.mjs';
 import { createWebApiFormatter, shapeOwnerAnnotations } from './webapi-format.mjs';
 import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
 import { registerPackExport } from './pack-exports.mjs';
 import { createScheduler, MAX_TIMER_DELAY, stampMs, storeScheduler } from './runtime-clock.mjs';

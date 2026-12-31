@@ -10,6 +10,9 @@ import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.m
 import { ACCEPTANCE_HANG_GUARD_MS, loopbackServer, sharedBrowser } from './shared-browser.mjs';
 
 const browser = sharedBrowser({ headless: true });
+// The first run of each test keeps the browser runAcceptance launches itself; the later ones share the file's browser,
+// each in a context of its own that runAcceptance opens and closes.
+const runBrowser = (dir, launched) => (dir === launched ? null : browser.browser);
 const MESSAGE = 'Permissions policy violation: unload is not allowed in this document.';
 const SCRIPT =
   "window.addEventListener('unload', () => {}); if (window.logAuthoredDiagnostic) console.error('Permissions policy violation: unload is not allowed in this document.');";
@@ -170,6 +173,7 @@ test('a mapped captured script preserves native unload evidence across independe
   const baseline = { referenceOrigin, report, capturedAssets };
   const run = (dir, flows, nativeBrowserDiagnosticBaseline = baseline) =>
     runAcceptance({
+      browser: runBrowser(dir, 'mapped'),
       localUrl,
       outputDir: path.join(outputRoot, dir),
       flows,
@@ -311,6 +315,7 @@ test('acceptance compares browser diagnostics to an independent page and retains
   const baseline = { referenceOrigin, report: JSON.parse(JSON.stringify(report)) };
   const run = (dir, flows, nativeBrowserDiagnosticBaseline) =>
     runAcceptance({
+      browser: runBrowser(dir, 'compared'),
       localUrl,
       outputDir: path.join(outputRoot, dir),
       flows,

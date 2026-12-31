@@ -65,10 +65,31 @@ const RUNTIME_MODULES = [
   'mirage/lib/organization-host',
 ];
 // The toolkit modules (lense/ and mirage/ source files) a process may load to import lense/config.mjs and resolve
-// catalogue settings. It counts module files, not time: 62 on the day of writing (the configuration reader, the settings
+// catalogue settings. It counts module files, not time: 80 on the day of writing (the configuration reader, the settings
 // table and one validation module per setting), against 217 while the same import registered the parsers by loading the
-// provider runtimes. The headroom allows new settings modules; a runtime graph is several times larger.
-const CONFIG_MODULE_BOUND = 80;
+// provider runtimes. The headroom allows a few new settings modules; a runtime graph is several times larger.
+const CONFIG_MODULE_BOUND = 84;
+// The provider runtimes that register a setting parser when they load, and the keys in the order of registration when
+// they are imported in this order: a runtime registers at the end of its module, so after the runtimes it imports (the
+// connector runtime imports the message bus and the secret resolver).
+const REGISTERING_RUNTIMES = [
+  'storage-provider',
+  'connector-runtime',
+  'message-bus',
+  'local-services',
+  'outbox',
+  'secret-resolver',
+  'code-apps-config',
+];
+const REGISTERED_KEYS = [
+  'providers.storage',
+  'providers.messaging',
+  'secrets',
+  'connections',
+  'localServices',
+  'providers.outbox',
+  'codeApps',
+];
 
 // The Markdown files under `folder` (relative to `root`). Installed packages (node_modules, whose paqvilo entry links
 // back to this checkout), dot folders (.paqvilo, .git, .vscode: local state other tests create and remove) and links
@@ -289,7 +310,13 @@ process.on('exit', () => writeFileSync(process.env.PAQ_TEST_LOADED_MODULES, JSON
     .map((url) => path.relative(ROOT, fileURLToPath(url)).replaceAll('\\', '/'))
     .filter((name) => /^(?:lense|mirage)\//.test(name) && !name.includes('node_modules/'))
     .map((name) => name.replace(/\.mjs$/, ''));
-  return { ...result, modules };
+  // The installed packages the process loaded a file of, by name.
+  const packages = [
+    ...new Set(
+      urls.map((url) => /\/node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*\/node_modules\/)/.exec(url)?.[1]).filter(Boolean),
+    ),
+  ];
+  return { ...result, modules, packages };
 }
 
 async function workspace(t) {
@@ -391,6 +418,57 @@ test('the settings contracts resolve every settings sample as the provider runti
     light.modules.length <= CONFIG_MODULE_BOUND,
     `lense/config.mjs and catalogue resolution loaded ${light.modules.length} toolkit modules (bound ${CONFIG_MODULE_BOUND}): ${light.modules.join(', ')}`,
   );
+  // Nor the HTML parser (the checks of compat, head and localResources are apart from the code that rewrites a document)
+  // or the YAML library, which loads with the first file that is parsed: the corpus is resolved from values.
+  assert.deepEqual(
+    light.packages.filter((name) => ['parse5', 'yaml'].includes(name)),
+    [],
+  );
+});
+
+// @test-kind contract: a provider runtime registers its setting parser without loading the settings table, and the table reads what was registered.
+test('a provider runtime registers its setting parser without loading the settings table', async (t) => {
+  const directory = await workspace(t);
+  const script = path.join(directory, 'register.mjs');
+  const library = (name) => pathToFileURL(path.join(ROOT, 'mirage', 'lib', `${name}.mjs`)).href;
+  const runtimes = JSON.stringify(REGISTERING_RUNTIMES.map(library));
+  await fs.writeFile(
+    script,
+    `for (const runtime of ${runtimes}) await import(runtime);
+const { settingParsers } = await import(${JSON.stringify(library('setting-parser-registry'))});
+process.stdout.write(JSON.stringify([...settingParsers.keys()]));
+`,
+  );
+  const loaded = await recorded(t, directory, script, []);
+  assert.equal(loaded.code, 0, loaded.stderr);
+  assert.deepEqual(JSON.parse(loaded.stdout), REGISTERED_KEYS);
+  for (const name of REGISTERING_RUNTIMES) assert.ok(loaded.modules.includes(`mirage/lib/${name}`), name);
+  assert.ok(loaded.modules.includes('mirage/lib/setting-parser-registry'));
+  assert.deepEqual(
+    loaded.modules.filter((name) => ['mirage/lib/config-keys', 'mirage/lib/settings-contracts'].includes(name)),
+    [],
+  );
+
+  // The table, loaded after the runtimes, parses with what they registered: only the canvas reader, which none of them
+  // loads, is missing. The HTML parser is loaded to show that the recorder sees a package.
+  const table = path.join(directory, 'table.mjs');
+  await fs.writeFile(
+    table,
+    `for (const runtime of ${runtimes}) await import(runtime);
+const { pendingSettingParsers, registerSettingParser } = await import(${JSON.stringify(library('config-keys'))});
+const registry = await import(${JSON.stringify(library('setting-parser-registry'))});
+await import(${JSON.stringify(library('parse5'))});
+process.stdout.write(JSON.stringify({
+  pending: pendingSettingParsers(),
+  same: registerSettingParser === registry.registerSettingParser,
+}));
+`,
+  );
+  const read = await recorded(t, directory, table, []);
+  assert.equal(read.code, 0, read.stderr);
+  assert.deepEqual(JSON.parse(read.stdout), { pending: ['canvas'], same: true });
+  assert.ok(read.modules.includes('mirage/lib/config-keys'));
+  assert.ok(read.packages.includes('parse5'), 'the recorder sees a package that is loaded');
 });
 
 // @test-kind tooling: invalid CLI options are refused before loading the catalogue or Mirage lifecycle.

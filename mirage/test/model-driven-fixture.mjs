@@ -7,9 +7,10 @@ import { ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.m
 /**
  * Writes the invented model-driven project and starts its simulator. `defer: true` only writes the project, for
  * tests that edit sources before the first start. Every simulator started through `start` closes before the
- * project directory is removed.
+ * project directory is removed. `stateFile: false` keeps the state in memory, for a test that neither starts the project
+ * again nor reads the file; the browser suites keep the file.
  */
-export async function modelDrivenFixture(t, { defer = false, ...options } = {}) {
+export async function modelDrivenFixture(t, { defer = false, stateFile: persisted = true, ...options } = {}) {
   // Persistence refuses declared files below a symbolic link (lib/transactional-files.mjs), and a runner's temporary
   // directory may be one (a symlinked TMPDIR, macOS /var): start from its real path.
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-app-')));
@@ -61,12 +62,12 @@ export async function modelDrivenFixture(t, { defer = false, ...options } = {}) 
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, content);
   }
-  const stateFile = path.join(root, 'state.json');
+  const stateFile = persisted ? path.join(root, 'state.json') : null;
   const start = async (extra) => {
     const started = await createSimulator({
       sourceDir,
       solutionRoots: [solutionDir],
-      stateFile,
+      ...(stateFile ? { stateFile } : {}),
       watch: false,
       initial: {
         version: 1,

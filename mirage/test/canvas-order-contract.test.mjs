@@ -30,19 +30,6 @@ function responseGate() {
   };
   return { response, events, close, closed };
 }
-async function bounded(promise) {
-  let timer;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('gate timed out')), 2000);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 async function exercise({ active }) {
   const gate = responseGate();
   const source = {
@@ -65,7 +52,8 @@ async function exercise({ active }) {
   });
   const req = { method: 'GET', url: '/_apps/canvas/sample?view=inspect', headers: {} };
   assert.equal(handler(req, gate.response), true);
-  await bounded(gate.closed);
+  // No limit of this test: a close that never comes is ended by the runner's --test-timeout.
+  await gate.closed;
   // Let any continuation queued by the same close finish before inspecting delivery.
   await Promise.resolve();
   await Promise.resolve();

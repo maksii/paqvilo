@@ -77,7 +77,6 @@ async function startPortal(t, root) {
   const sim = await createSimulator({
     ...options(root),
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'state.json'),
     initial: {
       version: 1,
       mappings: {},

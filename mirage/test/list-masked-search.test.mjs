@@ -52,7 +52,6 @@ async function grid(t, enhanced) {
   );
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 's.json'),
     port: 0,
     watch: false,
     initial: {

@@ -10,8 +10,8 @@ import { spawn } from 'node:child_process';
 import {
   discoveryOwner,
   discoveryOwnerGone,
+  prepareOwnedDiscovery,
   sweepStaleDiscovery,
-  writeOwnedDiscovery,
 } from '../lense/agent-discovery.mjs';
 import { startAgentServer } from '../lense/agent-server.mjs';
 import { listAgentSessions, readDiscovery } from '../lense/commands/agent.mjs';
@@ -44,9 +44,9 @@ const discovery = (extra = {}) => ({
 // A process that owns one discovery file and then ends the way `mode` says. 'wait' reports that the file is written
 // and stays alive until it is ended from outside.
 const OWNER = `
-import { discoveryOwner, writeOwnedDiscovery } from ${JSON.stringify(MODULE)};
+import { discoveryOwner, prepareOwnedDiscovery } from ${JSON.stringify(MODULE)};
 const [file, mode] = process.argv.slice(1);
-writeOwnedDiscovery(file, {
+await prepareOwnedDiscovery(file).write({
   schemaVersion: 1,
   id: 'owner',
   token: ${JSON.stringify(TOKEN)},
@@ -111,7 +111,7 @@ test('a signal that ends the owner removes its file first; an end the owner cann
   );
 });
 
-test('with another listener for the signal, the stop is left to it and the file stays until the agent closes', (t) => {
+test('with another listener for the signal, the stop is left to it and the file stays until the agent closes', async (t) => {
   const dir = stateDir(t);
   const file = path.join(dir, 'agents', 'listened.json');
   let stops = 0;
@@ -119,7 +119,8 @@ test('with another listener for the signal, the stop is left to it and the file 
   process.on('SIGINT', stop);
   t.after(() => process.off('SIGINT', stop));
   const before = process.listenerCount('SIGINT');
-  const release = writeOwnedDiscovery(file, discovery());
+  const { write, release } = prepareOwnedDiscovery(file);
+  await write(discovery());
   assert.equal(process.listenerCount('SIGINT'), before + 1);
   process.emit('SIGINT');
   assert.equal(stops, 1);
@@ -201,8 +202,9 @@ test('an agent start sweeps the stale discovery files of its state folder and ke
   write('broken.json', 'not json');
   write('notes.txt', 'kept');
   write('large.json', JSON.stringify({ ...discovery({ pid: NO_PROCESS }), pad: 'x'.repeat(65 * 1024) }));
-  const release = writeOwnedDiscovery(path.join(agents, 'owned.json'), discovery());
-  t.after(release);
+  const owned = prepareOwnedDiscovery(path.join(agents, 'owned.json'));
+  t.after(() => owned.release());
+  await owned.write(discovery());
   const context = Object.assign(new EventEmitter(), { pages: () => [] });
   const session = Object.assign(new EventEmitter(), {
     cfg: { stateDir: dir, origin: 'https://portal.example', siteName: 'fixture', envName: 'local', sourceDir: dir },

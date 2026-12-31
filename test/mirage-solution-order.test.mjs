@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
-import { createFixture, tempDirSync } from './fixture.mjs';
+import { createFixture, emptyRepository, tempDirSync } from './fixture.mjs';
 import { loadConfig } from '../lense/config.mjs';
 import { mirageSettings } from '../lense/config-schema.mjs';
 import { discoverSolutionRoots } from '../mirage/lib/solution-roots.mjs';
@@ -139,7 +139,7 @@ test('Solution roots found beside the portal, and Solutions in one root, are ord
     names,
   );
   const portal = path.join(work, 'portal');
-  fs.mkdirSync(path.join(portal, '.git'), { recursive: true });
+  emptyRepository(portal);
   const readdir = fsPromises.readdir;
   for (const listed of [(entries) => entries, (entries) => entries.reverse()]) {
     t.mock.method(fsPromises, 'readdir', async (...args) => listed(await readdir(...args)));

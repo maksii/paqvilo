@@ -4,7 +4,7 @@
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { serviceBusEmulatorPreflight } from './message-bus.mjs';
 import { requestBound } from './storage-provider.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { localServiceSettings, localServicesSettingParser } from './local-service-settings.mjs';
 
 // Origin and path only: a query can carry a SAS or a function key.

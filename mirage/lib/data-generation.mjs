@@ -852,8 +852,8 @@ export function validateDataCommand(subcommands, args) {
   return action;
 }
 
-/** CLI adapter: `paqvilo mirage data generate --pack ID ...` (parsed args). */
-export async function runDataCommand(subcommands, args) {
+/** Use the same project that selected the source, or load it here for callers supplying only parsed arguments. */
+export async function runDataCommand(subcommands, args, project = undefined) {
   const action = validateDataCommand(subcommands, args);
   if (action === 'scaffold')
     return scaffoldDataCommand({
@@ -870,8 +870,7 @@ export async function runDataCommand(subcommands, args) {
   // A bare file name is a path here too, so a missing one is refused with the option that named it.
   const packModules = (args['pack-module'] ?? []).map((module) => path.resolve(module));
   assertPathOptions({ 'pack-module': packModules }, { 'pack-module': 'module' });
-  let project;
-  if (args.project) {
+  if (args.project && !project) {
     const { loadProjectConfig } = await import('./project-config.mjs');
     project = await loadProjectConfig(args.project);
   }

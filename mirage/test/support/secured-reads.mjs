@@ -5,6 +5,7 @@ import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { createOrganizationRuntime } from '../../lib/dataverse-organization.mjs';
 import { sourceOrganizationExtensions } from '../../lib/source-organization-extensions.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { envelope, NS } from '../../lib/dataverse-soap-xml.mjs';
 
 export const APPS = {
@@ -89,7 +90,7 @@ export async function startSecuredOrganization({ envPrefix, apps, tls, mappings 
     extensions: await sourceOrganizationExtensions({}),
     settings: dataverseSettings({ enabled: true, applications }),
   });
-  const transport = await startDataverseApi({ organization, tls });
+  const transport = await startDataverseApi({ organization, tls, signingKey: testSigningKey() });
   const tokens = {};
   for (const [name, app] of Object.entries(apps))
     tokens[name] = await tokenFor(transport, app.appId, `invented-${name}-secret`);

@@ -3,10 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { ensureSecurityModel, createPrincipals } from '../lib/dataverse-security.mjs';
-import { createRecordHandlers } from '../lib/dataverse-records.mjs';
-import { createChangeLog } from '../lib/dataverse-changes.mjs';
-import { parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
+import { adminRecordSender } from './support/admin-record-sender.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 const VERSION = 'v9.2';
@@ -68,33 +65,7 @@ function fixtureState() {
 
 async function setup() {
   const store = new DataStore({ state: fixtureState() });
-  await ensureSecurityModel(store, SETTINGS);
-  const principals = createPrincipals(store, SETTINGS);
-  const handlers = createRecordHandlers({
-    store,
-    change: (fn) => fn(),
-    principals,
-    metadataFields: () => undefined,
-    changes: createChangeLog(store),
-  });
-  const admin = principals.byObjectId(ADMIN_OID);
-  const send = async (method, path, body) => {
-    const url = new URL(path, ORIGIN);
-    return handlers.handle({
-      method,
-      route: parseDataverseRoute(url.pathname),
-      url,
-      origin: ORIGIN,
-      version: VERSION,
-      prefer: parsePrefer(undefined),
-      headers: {},
-      body,
-      user: admin,
-      caller: admin,
-      identity: { admin: true, id: admin.systemuserid, systemUserId: admin.systemuserid },
-      requestId: 'test',
-    });
-  };
+  const send = await adminRecordSender(store, SETTINGS, ADMIN_OID, { origin: ORIGIN, version: VERSION });
   return { store, send };
 }
 

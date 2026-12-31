@@ -177,7 +177,7 @@ test('the uninstall of one of two managed Solutions leaves what was changed sinc
 test('the uninstall of a managed Solution over a Solution source leaves what was changed since', async (t) => {
   const [first, second] = await zips(t, [false, true]);
   const sources = [Buffer.from(first, 'base64')];
-  const org = await organization(t, sources);
+  const org = await organization(t, sources, { stateFile: true });
   const product = named(second, 'Product');
   // Without the variables: a source writes its own again whenever it is read.
   const parts = ['view', 'script', 'flow'];
@@ -203,6 +203,6 @@ test('the uninstall of a managed Solution over a Solution source leaves what was
   const view = org.sim.store.tableRows('savedquery').find((row) => row.savedqueryid === VIEW);
   assert.notEqual(view.ismanaged, true);
   await org.sim.close();
-  const restarted = await organization(t, sources, { dir: org.dir });
+  const restarted = await organization(t, sources, { dir: org.dir, stateFile: true });
   assert.deepEqual(await partsOf(restarted), ['mine', 'mine', 'mine']);
 });

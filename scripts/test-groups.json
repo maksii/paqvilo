@@ -1,0 +1,16 @@
+{
+  "mirage": {
+    "files": 16,
+    "seconds": 60,
+    "isolated": {
+      "test/clr-sweep-start-reads.test.mjs": "once a process knows its own start time it never reads it again, so after another file no test can tell whether a start reads it",
+      "test/pack-exports.test.mjs": "asserts which provider modules its process has not imported yet",
+      "test/parity-replay*.test.mjs": "a replay runner keeps the process it has always had"
+    },
+    "moduleGlobals": {
+      "ComponentFramework": "the PCF runtime of a model-driven page (lib/model-driven/pcf-runtime.mjs) installs its control registry there once, as a page has it",
+      "__zod_*": "zod keeps its configuration and its registry of schemas there for every copy of itself in a process",
+      "__{extends,assign,rest,decorate,param,esDecorate,runInitializers,propKey,setFunctionName,metadata,awaiter,generator,exportStar,createBinding,values,read,spread,spreadArrays,spreadArray,await,asyncGenerator,asyncDelegator,asyncValues,makeTemplateObject,importStar,importDefault,classPrivateFieldGet,classPrivateFieldSet,classPrivateFieldIn,addDisposableResource,disposeResources,rewriteRelativeImportExtension}": "tslib publishes its helpers there when it is first loaded, as the tedious client of mirage/test-sdk/tds loads it"
+    }
+  }
+}

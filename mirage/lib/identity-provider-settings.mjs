@@ -1,4 +1,4 @@
-import { validateLocalOverrides, resolveLocalOverrides } from './local-overrides.mjs';
+import { validateLocalOverrides, resolveLocalOverrides } from './local-override-settings.mjs';
 import { expectedKeys } from './close-matches.mjs';
 
 function validateAppearance(value) {

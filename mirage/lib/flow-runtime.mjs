@@ -2,7 +2,7 @@ import { assertKnownOptions } from './known-options.mjs';
 import { DataError } from './data-error.mjs';
 import { logicAppsCall, logicAppsInputs, logicAppsParameters } from './flow-logic-apps.mjs';
 import { randomUUID, createHash } from 'node:crypto';
-import { STATUS_CODES } from 'node:http';
+import { STATUS_CODES } from './node-builtins.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import {
   createConnectorRuntime,

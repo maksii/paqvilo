@@ -3,18 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { signInContext } from '../mirage/testing.mjs';
 import { canvasPlayerFixture } from '../mirage/test/canvas-player-fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 for (const format of ['directory', 'archive']) {
   test(`canvas player runs configured ${format} source in the simulator`, async (t) => {
     const sim = await canvasPlayerFixture(t, format);
-    const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-    ownedFixture(t).add(() => browser.close());
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const context = await browser.context(t, { viewport: { width: 1280, height: 900 } });
     await signInContext(context, sim, 'alex');
     const page = await context.newPage();
     const consoleErrors = [];
@@ -148,9 +148,7 @@ test('player reports source gaps and serializes actions, including a refused act
     await page?.unrouteAll({ behavior: 'wait' });
   });
   const sim = await canvasPlayerFixture(t, 'directory', { gaps: true });
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, sim, 'alex');
   page = await context.newPage();
   await page.goto(`${sim.url}/_apps/canvas/invented`);
@@ -232,9 +230,7 @@ test('player reports source gaps and serializes actions, including a refused act
 });
 test('Start on a reopened player runs OnStart again, and Restart does the same', async (t) => {
   const sim = await canvasPlayerFixture(t, 'directory');
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const context = await browser.context(t, { viewport: { width: 1280, height: 900 } });
   await signInContext(context, sim, 'alex');
   const page = await context.newPage();
   const control = (name) => page.locator(`[data-control="${name}"]`);

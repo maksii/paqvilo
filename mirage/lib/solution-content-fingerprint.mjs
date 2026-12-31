@@ -117,21 +117,25 @@ const cachedHash = (key, stamp, compute) => {
 const SIDE_LISTING = 'side-files@2';
 
 /** [relative name, byte hash] of the side files of one scanned layer; unchanged files reuse their hash by stat
- * stamp, across restarts through the scan's solution cache (a SolutionFileCache) when there is one. */
+ * stamp, across restarts through the scan's solution cache (a SolutionFileCache) when there is one. What that cache
+ * does not know, a new one of a further runtime, comes from the hashes of this process under the same stamp rule. */
 function sideFileHashes(layer, cache) {
   if (!layer.type || !layer.dir) return [];
   try {
     if (layer.type === 'zip') {
       const listing = () => solutionLayerFiles(layer).map((file) => [file.name, sha256(file.read())]),
         stamp = stampOf(layer.dir);
-      return cache ? cache.knownResult(layer.dir, stamp, SIDE_LISTING, listing) : cachedHash(layer.dir, stamp, listing);
+      // Not the key of a file hash: an archive can lie in a side folder of another layer.
+      const hashed = () => cachedHash(`${SIDE_LISTING}\0${layer.dir}`, stamp, listing);
+      return cache ? cache.knownResult(layer.dir, stamp, SIDE_LISTING, hashed) : hashed();
     }
     return directoryFiles(layer.dir, SOLUTION_SIDE_FOLDERS).map(({ name, file }) => {
       try {
         const bytes = () =>
             sha256(readLocalFileSync(file, { root: layer.dir, maxBytes: SOLUTION_ASSET_LIMITS.entryBytes })),
           stamp = stampOf(file);
-        return [name, cache ? cache.knownHash(file, stamp, bytes) : cachedHash(file, stamp, bytes)];
+        const hashed = () => cachedHash(file, stamp, bytes);
+        return [name, cache ? cache.knownHash(file, stamp, hashed) : hashed()];
       } catch {
         return [name, 'unreadable'];
       }

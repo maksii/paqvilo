@@ -10,7 +10,7 @@
 // (SOLUTION_YAML_COMPONENT_NOT_IMPORTED) instead of guessed. Mixed text and attributes on one element ('#text') follow the common XML→YAML convention.
 // The file layout of modernflows/ (Power Automate cloud flows, YAML format only) is not described on Learn, so a
 // modern flow stays an inventory record (solution-inventory.mjs, MODERNFLOW_YAML_NOT_IMPORTED) that strict preflight blocks on.
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { child, descendants, systemForms } from './solution-xml.mjs';
 
 const YAML_FILE = /\.ya?ml$/i;

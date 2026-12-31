@@ -68,9 +68,10 @@ function formulaColumnsOf(api, logical) {
   return derivedColumnsOf(api, logical, FORMULA);
 }
 
+// Every formula column as [table, column, formula text], each table's columns read once.
 function allFormulaColumns(api) {
   return Object.keys(api.store.state.mappings ?? {}).flatMap((table) =>
-    Object.keys(formulaColumnsOf(api, table)).map((column) => [table, column]),
+    Object.entries(formulaColumnsOf(api, table)).map(([column, formula]) => [table, column, formula]),
   );
 }
 
@@ -395,8 +396,8 @@ function securedInputs(api, table, formula) {
   return [...found].sort(/* NOSONAR: preserve default string coercion */);
 }
 function reportSecuredInputs(api, state) {
-  for (const [table, column] of allFormulaColumns(api)) {
-    const columns = securedInputs(api, table, formulaColumnsOf(api, table)[column]);
+  for (const [table, column, formula] of allFormulaColumns(api)) {
+    const columns = securedInputs(api, table, formula);
     if (columns.length)
       report(state, {
         code: 'FORMULA_COLUMN_OVER_SECURED_COLUMN',

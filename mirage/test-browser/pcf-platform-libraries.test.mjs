@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
 import { pcfSettings } from '../lib/pcf-sources.mjs';
 import { ownedFixture, drainFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { writeFixtureFiles } from '../test/support/pcf-fixture-files.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const control = (constructor, type, libraries, body, top = '') => ({
   [`Controls/inv_Invented.${constructor}/ControlManifest.xml`]: `<manifest><control namespace="Invented" constructor="${constructor}" control-type="${type}"><property name="value" of-type="SingleLine.Text" usage="input"/><resources><code path="bundle.js" order="1"/>${libraries}</resources></control></manifest>`,
@@ -19,6 +21,8 @@ const control = (constructor, type, libraries, body, top = '') => ({
 const REACT = '<platform-library name="React" version="16.14.0"/>';
 
 async function portalWith(t, copy, pcf, before) {
+  // The page is owned first, so its context closes before the runtime it is connected to.
+  const page = await browser.page(t);
   const dir = await fs.realpath(await makeTemporaryDirectory(path.join(os.tmpdir(), 'pcf-platform-')));
   await writeFixtureFiles(path.join(dir, 'solution'), {
     ...control(
@@ -68,12 +72,7 @@ async function portalWith(t, copy, pcf, before) {
     watch: false,
     port: 0,
   });
-  let browser;
-  ownedFixture(t).add(() =>
-    drainFixture([() => browser?.close(), () => runtime.close(), () => fs.rm(dir, { recursive: true, force: true })]),
-  );
-  browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  const page = await browser.newPage();
+  ownedFixture(t).add(() => drainFixture([() => runtime.close(), () => fs.rm(dir, { recursive: true, force: true })]));
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await before?.(page);

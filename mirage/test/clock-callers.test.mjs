@@ -179,6 +179,7 @@ const DIRECT = {
     'mirage/lib/asset-cache.mjs',
     'mirage/lib/audit-log.mjs',
     'mirage/lib/evidence.mjs',
+    'mirage/lib/fingerprint-store.mjs', // the age of stored digests and of what interrupted writes left
     'mirage/lib/footer-capture.mjs',
     'mirage/lib/header-notification-capture.mjs',
     'mirage/lib/observed-pagecopy-layout.mjs',

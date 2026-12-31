@@ -28,7 +28,9 @@ export const PERSONA_TRANSLITERATIONS = Object.freeze({
   ł: 'l',
   þ: 'th',
 });
-const displayCollator = new Intl.Collator('en', { sensitivity: 'base' });
+// Built with the first sort: the first collator of a process costs some milliseconds, and most importers never sort.
+let collator;
+const displayCollator = () => (collator ??= new Intl.Collator('en', { sensitivity: 'base' }));
 const transliterations = PERSONA_TRANSLITERATIONS;
 export const foldPersonaText = (value) =>
   String(value ?? '')
@@ -70,7 +72,7 @@ export function indexPersonaCatalog(report, work = null) {
     (a.subgroup ? (subgroupOrder.get(a.group)?.get(a.subgroup) ?? 1000) : -1) -
       (b.subgroup ? (subgroupOrder.get(b.group)?.get(b.subgroup) ?? 1000) : -1) ||
     (a.order ?? 1000) - (b.order ?? 1000) ||
-    displayCollator.compare(String(a.label ?? a.name ?? a.key), String(b.label ?? b.name ?? b.key)) ||
+    displayCollator().compare(String(a.label ?? a.name ?? a.key), String(b.label ?? b.name ?? b.key)) ||
     personaRowKey(a).localeCompare(personaRowKey(b));
   const order = work
     ? (a, b) => {

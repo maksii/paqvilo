@@ -1,4 +1,4 @@
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { parseSolutionXml } from '../../mirage/lib/solution-xml.mjs';
 import { structuredLocator } from './structured-location.mjs';
 import { classifyYamlPath, yamlNode, YAML_ROOTS } from '../../mirage/lib/solution-yaml.mjs';

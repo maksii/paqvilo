@@ -17,7 +17,6 @@ test('a portal write names a missing verification token apart from one that is n
   );
   const sim = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     port: 0,
     watch: false,
   });

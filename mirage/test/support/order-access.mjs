@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { createScheduler } from '../../lib/runtime-clock.mjs';
 
 const SECRET_VAR = 'PAQVILO_ROW_ACCESS_SECRET';
@@ -43,6 +44,7 @@ export async function startOrderAccess(applications, tables = {}, { tls, mapping
     settings: dataverseSettings({ enabled: true, applications }),
     ...(tls ? { tls } : {}),
     log: () => {},
+    signingKey: testSigningKey(),
   });
   const tokens = {};
   for (const { appId, displayName } of applications) {

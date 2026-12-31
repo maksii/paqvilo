@@ -2,7 +2,7 @@
 // view-all-activities-in-portal-timeline). The service shapes and selection rules not stated by Learn follow the
 // open-sourced portal code (xRM Portals Community Edition: ActivityDataAdapter, ViewDataAdapter,
 // FormXmlCellMetadata, EntityActivityController) and are local models; mirage/docs/forms-lists-parity.md lists them.
-import sanitizeHtml from 'sanitize-html';
+import { htmlSanitizer } from './html-sanitizer.mjs';
 import { siteSetting } from './redirects.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
@@ -28,38 +28,46 @@ export const notesRichTextEnabled = (portal) => settingTrue(portal ?? {}, TIMELI
 export const displayAllActivitiesOnTimeline = (portal) => settingTrue(portal ?? {}, TIMELINE_ALL_ACTIVITIES_SETTING);
 
 const LINK_SCHEMES = ['http', 'https', 'mailto', 'tel'];
-const BASE_OPTIONS = {
-  allowedSchemes: LINK_SCHEMES,
-  allowProtocolRelative: false,
-  disallowedTagsMode: 'discard',
-  transformTags: { a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer' }) },
-};
-const NOTE_OPTIONS = {
-  ...BASE_OPTIONS,
-  allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img'],
-  allowedAttributes: {
-    a: ['href', 'name', 'target', 'rel'],
-    img: ['src', 'alt', 'title', 'width', 'height'],
-    td: ['colspan', 'rowspan'],
-    th: ['colspan', 'rowspan'],
-  },
-  allowedSchemesByTag: { img: ['http', 'https', 'data'] },
-};
-// Learn: the website timeline doesn't show inline images (for example images embedded within emails).
-const ACTIVITY_OPTIONS = {
-  ...BASE_OPTIONS,
-  allowedTags: sanitizeHtml.defaults.allowedTags.filter((tag) => tag !== 'img'),
-  allowedAttributes: { a: ['href', 'name', 'target', 'rel'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan'] },
-};
+let sanitizeOptions;
+/** The options of both sanitizers. They use the defaults of the sanitizer, which loads with the first HTML to clean. */
+function timelineOptions() {
+  if (sanitizeOptions) return sanitizeOptions;
+  const sanitizeHtml = htmlSanitizer();
+  const base = {
+    allowedSchemes: LINK_SCHEMES,
+    allowProtocolRelative: false,
+    disallowedTagsMode: 'discard',
+    transformTags: { a: sanitizeHtml.simpleTransform('a', { rel: 'noopener noreferrer' }) },
+  };
+  const note = {
+    ...base,
+    allowedTags: [...sanitizeHtml.defaults.allowedTags, 'img'],
+    allowedAttributes: {
+      a: ['href', 'name', 'target', 'rel'],
+      img: ['src', 'alt', 'title', 'width', 'height'],
+      td: ['colspan', 'rowspan'],
+      th: ['colspan', 'rowspan'],
+    },
+    allowedSchemesByTag: { img: ['http', 'https', 'data'] },
+  };
+  // Learn: the website timeline doesn't show inline images (for example images embedded within emails).
+  const activity = {
+    ...base,
+    allowedTags: sanitizeHtml.defaults.allowedTags.filter((tag) => tag !== 'img'),
+    allowedAttributes: { a: ['href', 'name', 'target', 'rel'], td: ['colspan', 'rowspan'], th: ['colspan', 'rowspan'] },
+  };
+  sanitizeOptions = { note, activity };
+  return sanitizeOptions;
+}
 
 /** Rich note HTML with scripts, event handlers, styles and unsafe URLs removed. */
-export const sanitizeNoteHtml = (html) => sanitizeHtml(String(html ?? ''), NOTE_OPTIONS);
+export const sanitizeNoteHtml = (html) => htmlSanitizer()(String(html ?? ''), timelineOptions().note);
 /** Activity description HTML for the timeline: sanitized, without inline images. */
-export const sanitizeActivityHtml = (html) => sanitizeHtml(String(html ?? ''), ACTIVITY_OPTIONS);
+export const sanitizeActivityHtml = (html) => htmlSanitizer()(String(html ?? ''), timelineOptions().activity);
 /** Rich HTML without visible text or an image, for the required-note check. */
 export const richTextIsEmpty = (html) =>
   !/<img\b/i.test(sanitizeNoteHtml(html)) &&
-  !sanitizeHtml(String(html ?? ''), { allowedTags: [], allowedAttributes: {} })
+  !htmlSanitizer()(String(html ?? ''), { allowedTags: [], allowedAttributes: {} })
     .replaceAll('&nbsp;', ' ')
     .trim();
 

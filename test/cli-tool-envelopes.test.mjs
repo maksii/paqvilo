@@ -60,7 +60,7 @@ function lastDocument(stdout) {
 }
 
 test('the report of every offline tool has the envelope, and ok says what the exit status says', async (t) => {
-  const { run, write, file } = smallPortal(t, { catalogue: contosoCatalogue({ port: 0 }) });
+  const { hosted: run, write, file } = smallPortal(t, { catalogue: contosoCatalogue({ port: 0 }) });
   for (const [name, content] of Object.entries(FILES)) write(name, content);
   for (const name of ['website.yml', 'web-pages/home/Home.webpage.yml'])
     for (const copy of ['broken', 'unreadable'])

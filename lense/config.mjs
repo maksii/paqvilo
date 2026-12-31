@@ -11,16 +11,18 @@ import { identityProviderSettings, identityProviderAssets } from '../mirage/lib/
 //   command line options
 //
 // Later ones win. Nothing in lense/ needs to change to add a portal or an environment.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
-import YAML from 'yaml';
-import { resolveLocalOverrides } from '../mirage/lib/local-overrides.mjs';
+import YAML from './yaml-lazy.mjs';
+import { resolveLocalOverrides } from '../mirage/lib/local-override-settings.mjs';
 import { detectFormat, portalSourceDir, unsupportedSourceLayout } from './portal-model.mjs';
 import { savedText } from './local-file.mjs';
 import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
+import { recordedStamp } from './file-cache.mjs';
 import { fileProblem } from './file-failure.mjs';
 import { selectProfile, sourceProfileName } from './source-profiles.mjs';
 export { sourceProfileName } from './source-profiles.mjs';
@@ -195,6 +197,96 @@ function shownFile(file, cwd) {
 
 const MISSING = new Set(['ENOENT', 'ENOTDIR']);
 
+// One command reads its catalogue from several places: its configuration, the sites that map a project, the runtimes
+// recorded for it, the scope of a hint. Within a command (withCatalogueReads) a configuration file is read once for as
+// long as it is the same file with the same size and times, the same text is parsed once, and the stored spelling of a
+// path is looked up once. A file that is missing, or is no file, is read as without a command.
+//
+// Nothing is kept outside a command or after it: a process that keeps running (a dev session, a served runtime, the
+// setup workspace) reads anew, and so does what a command started and left running.
+const commandReads = new AsyncLocalStorage();
+const NO_FILE = Symbol('no file');
+
+/**
+ * Runs `work` as one command and resolves to its result. A command inside another shares what the outer one read.
+ *
+ * With `firstAnswers` the command also keeps the first answer to what it asks again and never changes itself: it
+ * selects and reports with the configuration it began with. What is kept, and what is not:
+ * - The catalogue as loaded (its file, the personal file, .env and the environment given): once for each working
+ *   directory, options and environment; every caller gets a copy of its own (loadCatalogue).
+ * - What a path is on disk (its real path, and whether two existing paths are one): once for each existing path
+ *   (command-answers.mjs). A path that does not exist is looked at every time.
+ * - Whatever else a caller keeps under a name of its own (firstAnswersOf), by the same rule: only what the command does
+ *   not write, and never what it is asked to report as it is now. Ownership records, discovery files, running
+ *   processes and answers of runtimes are read every time.
+ * What another program changes while the command runs is seen by the next command.
+ * @template T
+ * @param {() => T | Promise<T>} work
+ * @param {{firstAnswers?: boolean}} [kept]
+ * @returns {Promise<T>}
+ */
+export async function withCatalogueReads(work, { firstAnswers = false } = {}) {
+  if (commandReads.getStore()?.open) return work();
+  const command = { open: true, reads: new Map(), spellings: new Map(), answers: firstAnswers ? new Map() : null };
+  try {
+    return await commandReads.run(command, work);
+  } finally {
+    command.open = false;
+  }
+}
+function catalogueMemo(part) {
+  const command = commandReads.getStore();
+  return command?.open ? command[part] : null;
+}
+/**
+ * The first answers the command keeps under `name`, by what was asked; null outside a command that keeps them
+ * (withCatalogueReads).
+ * @param {string} name
+ * @returns {Map<unknown, any> | null}
+ */
+export function firstAnswersOf(name) {
+  const answers = catalogueMemo('answers');
+  if (!answers) return null;
+  let kept = answers.get(name);
+  if (!kept) {
+    kept = new Map();
+    answers.set(name, kept);
+  }
+  return kept;
+}
+
+/**
+ * The read of `file` this command remembers, for the file as it is now; null outside a command or for what is no file,
+ * and NO_FILE when nothing has that name (a read would find nothing either).
+ */
+function readOfThisCommand(file) {
+  const reads = catalogueMemo('reads');
+  if (!reads) return null;
+  let stat = null;
+  try {
+    stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  } catch {
+    // What cannot be looked at is read, and refused, as without a command.
+  }
+  if (!stat?.isFile()) {
+    reads.delete(file);
+    return stat === undefined ? NO_FILE : null;
+  }
+  // A file written a moment ago can be written again without a change of its size or times: its stamp then equals no
+  // other, and it is read every time (file-cache.mjs).
+  const stamp = recordedStamp(stat, `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`);
+  let read = reads.get(file);
+  if (!read) {
+    read = {};
+    reads.set(file, read);
+  }
+  if (read.stamp !== stamp) {
+    read.stamp = stamp;
+    read.text = undefined;
+  }
+  return read;
+}
+
 /**
  * The text of a configuration file, or null when it does not exist. A project may supply a bounded reader (`readText`),
  * whose size and identity refusals pass unchanged. A folder is told by its kind, after the read failed: Windows refuses
@@ -202,8 +294,13 @@ const MISSING = new Set(['ENOENT', 'ENOTDIR']);
  */
 function readConfigurationText(file, readText, cwd) {
   const refused = (code) => configurationError(`${shownFile(file, cwd)} ${fileProblem(code)}.`);
+  const read = readText ? null : readOfThisCommand(file);
+  if (read === NO_FILE) return null;
+  if (read?.text !== undefined) return read.text;
   try {
-    return readText?.(file) ?? fs.readFileSync(file, 'utf8');
+    const text = readText?.(file) ?? fs.readFileSync(file, 'utf8');
+    if (read) read.text = text;
+    return text;
   } catch (error) {
     let folder;
     try {
@@ -220,8 +317,12 @@ function readConfigurationText(file, readText, cwd) {
 function readYamlFile(file, readText, cwd) {
   const text = readConfigurationText(file, readText, cwd);
   if (text === null) return null;
+  // The same text has the same document, whenever it was read; every caller gets a document of its own.
+  const read = readText ? null : catalogueMemo('reads')?.get(file);
+  if (read?.parsed === text) return structuredClone(read.document);
+  let document;
   try {
-    return YAML.parse(text, { merge: true }) ?? {};
+    document = YAML.parse(text, { merge: true }) ?? {};
   } catch (err) {
     // YAML errors quote file contents (a value may be a token), so only the reason code and position are exposed, as
     // for a Mirage project file (mirage/lib/project-settings.mjs), and the cause is not chained.
@@ -231,6 +332,15 @@ function readYamlFile(file, readText, cwd) {
       .join(' ');
     throw configurationError(`${shownFile(file, cwd)} is not valid YAML (${where}). Fix the file.`);
   }
+  if (read)
+    try {
+      read.document = structuredClone(document);
+      read.parsed = text;
+    } catch {
+      // A value that cannot be copied is parsed for each caller.
+      read.parsed = undefined;
+    }
+  return document;
 }
 
 // Set by the toolkit for the processes it starts (preStart commands, companion services, dev servers, guarded .NET and
@@ -481,6 +591,9 @@ export function catalogueNotFound(file, { explicit = false, alternatives = '--co
  */
 function storedCase(file) {
   if (process.platform === 'linux') return file;
+  const spellings = catalogueMemo('spellings');
+  const known = spellings?.get(file);
+  if (known !== undefined && fs.existsSync(known)) return known;
   const { root } = path.parse(file);
   let stored = root;
   for (const name of file.slice(root.length).split(path.sep)) {
@@ -492,7 +605,10 @@ function storedCase(file) {
     }
     stored = path.join(stored, real.toLowerCase() === name.toLowerCase() ? real : name);
   }
-  return fs.existsSync(stored) ? stored : file;
+  if (!fs.existsSync(stored)) return file;
+  // Only an existing path is remembered: one that is created later gets the spelling it is stored with.
+  spellings?.set(file, stored);
+  return stored;
 }
 
 /**
@@ -504,6 +620,15 @@ function storedCase(file) {
  */
 export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
   assertKnownOptions('loadCatalogue(options)', opts, CATALOGUE_OPTIONS);
+  // A command that keeps its first answers loads a catalogue once; a reader of the caller's own is asked every time.
+  const kept = readText ? null : firstAnswersOf('catalogues');
+  if (!kept) return readCatalogue(opts, processEnv, readText);
+  const asked = JSON.stringify([process.cwd(), opts, processEnv]);
+  if (!kept.has(asked)) kept.set(asked, readCatalogue(opts, processEnv));
+  return structuredClone(kept.get(asked));
+}
+
+function readCatalogue(opts, processEnv, readText) {
   const cwd = path.resolve(opts.cwd ?? process.cwd());
   // Without a catalogue only a --source or Mirage --project run (no --site) borrows the sample's site defaults; anything
   // else is refused.

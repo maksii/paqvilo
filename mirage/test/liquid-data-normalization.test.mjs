@@ -230,7 +230,6 @@ test('actual HTTP PATCH keeps scalar API values and renders updated Liquid entit
     t,
     await createSimulator({
       sourceDir: path.join(dir, 'portal'),
-      stateFile: path.join(dir, 'state.json'),
       solutionRoots: [path.join(dir, 'solution')],
       watch: false,
       // The change field list is the wildcard, which hosted sites reject unless exempt.
@@ -295,7 +294,6 @@ test('custom mapping choice metadata remains available without an imported solut
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       solutionRoots: [],
       watch: false,
       // The change field list is the wildcard, which hosted sites reject unless exempt.

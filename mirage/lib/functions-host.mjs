@@ -2,7 +2,7 @@
 // process speaks the Functions host's side of the worker protocol, listens for HTTP triggers, runs timers on request or at
 // an interval, and dispatches Service Bus triggers and outputs.
 import fs from 'node:fs';
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';

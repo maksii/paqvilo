@@ -1,5 +1,5 @@
 // @test-kind observation: recorded live 2026-12-22, two equal runs, and hosted session F1 liquid-top-2 and webapi-top-2: Liquid fetchxml and /_api fetchXml drop a valid top, keep count, and return a column named only in the order unless the query is distinct or the order stands in a link
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
 
@@ -144,6 +144,17 @@ async function start(t) {
   };
 }
 
+// The tests that start no site of their own only read, as one signed-in visitor: they share this site, which is
+// started for the file and closed after it.
+const closers = [];
+let shared;
+before(async () => {
+  shared = await start({ after: (close) => closers.push(close) });
+});
+after(async () => {
+  for (const close of closers) await close();
+});
+
 const EXPECTED = {
   plain: ['N2:A::', 'N1:B::', 'N3:C::'],
   top: ['N2:A::', 'N1:B::', 'N3:C::'],
@@ -155,8 +166,8 @@ const EXPECTED = {
 };
 const cells = (row) => [row.x_name, row.x_code, row.code, row.n].map((value) => value ?? '').join(':');
 
-test('Liquid and the Web API answer every row of a query with top and the column it orders by', async (t) => {
-  const { liquid, sent, api } = await start(t);
+test('Liquid and the Web API answer every row of a query with top and the column it orders by', async () => {
+  const { liquid, sent, api } = shared;
   for (const [name, rows] of Object.entries(EXPECTED)) {
     assert.deepEqual(liquid(name), rows, `Liquid ${name}`);
     const { status, json } = await api(name);
@@ -167,8 +178,8 @@ test('Liquid and the Web API answer every row of a query with top and the column
 });
 
 // @test-kind observation: recorded live 2026-12-23, two equal runs: Liquid ignores every whole number in top and fails on another text, the Web API refuses each top that Dataverse refuses, and count, page and count="0" apply on both
-test('each value of top and count answers as recorded in Liquid and on the Web API', async (t) => {
-  const { liquid, sent, failed, api } = await start(t);
+test('each value of top and count answers as recorded in Liquid and on the Web API', async () => {
+  const { liquid, sent, failed, api } = shared;
   const rows = ['N2:A::', 'N1:B::', 'N3:C::'];
   for (const [name, [attributes, webApi, template, paging = 'count="5000" page="1"']] of Object.entries(PAGING)) {
     const skipped = attributes.includes('page="2"') ? 2 : 0;
@@ -190,23 +201,23 @@ test('each value of top and count answers as recorded in Liquid and on the Web A
 });
 
 // @test-kind observation: recorded live 2026-12-23, two equal runs: a grouping without an order returns every group, sorted by its value, in Liquid and on the Web API
-test('groups without an order come back sorted by their value', async (t) => {
-  const { liquid, api } = await start(t);
+test('groups without an order come back sorted by their value', async () => {
+  const { liquid, api } = shared;
   const groups = ['::A:1', '::B:1', '::C:1'];
   assert.deepEqual(liquid('grouped'), groups);
   assert.deepEqual((await api('grouped')).json.value.map(cells), groups);
 });
 
-test('an aggregate that orders by a column fails', async (t) => {
-  const { failed, api } = await start(t);
+test('an aggregate that orders by a column fails', async () => {
+  const { failed, api } = shared;
   assert.match(failed('attribute'), /^Liquid error: /);
   const { status, json } = await api('attribute');
   assert.deepEqual([status, json.error.code], [500, '9004010A']);
 });
 
 // @test-kind observation: recorded live 2026-12-23, two runs: Liquid reads the permission on the table before the order that names a column
-test('an aggregate over a table that the visitor may not read is empty, whatever its order names', async (t) => {
-  const { failed, liquid } = await start(t);
+test('an aggregate over a table that the visitor may not read is empty, whatever its order names', async () => {
+  const { failed, liquid } = shared;
   assert.equal(failed('denied'), '');
   for (const name of ['denied', 'deniedAlias']) assert.deepEqual(liquid(name), [], name);
 });

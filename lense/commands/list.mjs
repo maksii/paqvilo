@@ -1,7 +1,7 @@
 // `paqvilo list`: the sites and environments that can be chosen, and what is in effect now.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import {
   loadCatalogue,
   resolveConfig,
@@ -17,7 +17,7 @@ import { hasSourceProfiles, sourceSelectionText, selectedPluginBuilds } from '..
 import { printable } from '../printable.mjs';
 import { detectFormat } from '../portal-model.mjs';
 import { browserProfileInfo, validateBrowserProfile } from '../browser-profile.mjs';
-import { catalogueReport } from '../resolved-catalogue.mjs';
+import { catalogueReport, siteSolutionRoots } from '../resolved-catalogue.mjs';
 import { scanSolutionSources } from '../../mirage/lib/solution-schema.mjs';
 import { currentInventory, inventoryCounts } from '../../mirage/lib/solution-inventory.mjs';
 import { miragePaths } from '../../mirage/lib/source-state.mjs';
@@ -55,30 +55,69 @@ function displayLocation(value) {
   return value.slice(0, end) + (query >= 0 && (fragment < 0 || query < fragment) ? '?[redacted]' : '');
 }
 
+const TOPLEVEL = ['rev-parse', '--show-toplevel'];
+const toplevelOptions = (startDir) => ({
+  cwd: startDir,
+  // The variables a Git hook sets would name another repository. The ceiling stays: it is the user's own limit on how
+  // far up Git looks, and the Solution discovery and the baseline follow it too (git.mjs).
+  env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_(?!CEILING_DIRECTORIES$)/i.test(key))),
+  encoding: 'utf8',
+  stdio: ['ignore', 'pipe', 'ignore'],
+  windowsHide: true,
+  timeout: GIT_HANG_GUARD_MS,
+});
+/**
+ * The folder to look below when Git gave no repository root. Git answered that this is no repository: look below the
+ * start folder only. Without an answer the repository root is unknown, and searching a different root would list
+ * different extracts.
+ */
+function withoutToplevel(startDir, error) {
+  if (gitMissing(error)) throw new Error(GIT_MISSING_MESSAGE, { cause: error });
+  if (!gitAnswered(error))
+    throw new Error(`Git did not answer where the repository of ${startDir} starts (${error.code ?? error.signal})`, {
+      cause: error,
+    });
+  return startDir;
+}
+
 /** Portal extracts in the repository, whether configured or not. */
 export function discoverExtracts(startDir) {
   // A checkout folder that does not exist (not cloned yet, or a mistyped path) holds no extracts.
   if (!fs.existsSync(startDir)) return [];
-  let root = startDir;
+  let root;
   try {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
-    /* NOSONAR */ root = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: startDir,
-      env,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      windowsHide: true,
-      timeout: GIT_HANG_GUARD_MS,
-    }).trim();
+    /* NOSONAR */ root = execFileSync('git', TOPLEVEL, toplevelOptions(startDir)).trim();
   } catch (error) {
-    // Git answered that this is no repository: look below the start folder only. Without an answer the
-    // repository root is unknown, and searching a different root would list different extracts.
-    if (gitMissing(error)) throw new Error(GIT_MISSING_MESSAGE, { cause: error });
-    if (!gitAnswered(error))
-      throw new Error(`Git did not answer where the repository of ${startDir} starts (${error.code ?? error.signal})`, {
-        cause: error,
-      });
+    root = withoutToplevel(startDir, error);
   }
+  return extractsBelow(root);
+}
+
+/**
+ * Where the repository of `startDir` starts, as discoverExtracts asks Git, without holding the listing until Git has
+ * answered: the question is put when the command begins and its answer is read where the extracts are listed. Null for
+ * a folder that does not exist.
+ */
+function repositoryStart(startDir) {
+  if (!fs.existsSync(startDir)) return Promise.resolve(null);
+  const asked = new Promise((resolve, reject) => {
+    /* NOSONAR */ execFile('git', TOPLEVEL, toplevelOptions(startDir), (error, stdout) => {
+      if (!error) return resolve(stdout.trim());
+      // A command that outlasted its guard was ended: the synchronous question names the guard.
+      if (error.killed && error.code == null) error.code = 'ETIMEDOUT';
+      try {
+        resolve(withoutToplevel(startDir, error));
+      } catch (refusalError) {
+        reject(refusalError);
+      }
+    });
+  });
+  // A listing that fails before it reads the answer leaves no unhandled rejection.
+  asked.catch(() => {});
+  return asked;
+}
+
+function extractsBelow(root) {
   const found = [];
   const walk = (dir, depth) => {
     if (depth > 4) return;
@@ -194,6 +233,27 @@ async function describeSiteSources(catalogue, site, context) {
   for (const env of site.environments) await describeEnvironment(catalogue, site, env, env === active, context);
   // A custom URL is a target, but not an entry in the catalogue.
   if (initial && !active) await describeEnvironment(catalogue, site, null, true, context);
+}
+
+/**
+ * The Solution roots a start reads, for every site whose settings list none: the ones found beside its checkout, as the
+ * paths section reports them (siteSolutionRoots). The selection in effect gets the roots of its own checkout. A
+ * discovery that fails leaves the settings as they are; the paths section reports its error.
+ */
+async function describeSolutionRoots(sites, inEffect, found) {
+  const withRoots = async (sourceDir, mirageConfig) => {
+    if (!sourceDir || !mirageConfig || mirageConfig.project) return mirageConfig;
+    try {
+      const { roots, source } = await siteSolutionRoots({ sourceDir, mirageConfig }, found);
+      return source === 'discovered' ? { ...mirageConfig, solutionRoots: roots } : mirageConfig;
+    } catch {
+      return mirageConfig;
+    }
+  };
+  for (const site of sites)
+    if (!site.sourceError) site.mirage.resolved = await withRoots(site.source, site.mirage.resolved);
+  // The selection in effect stays the object it is: the coverage section finds its target by it.
+  if (inEffect) inEffect.mirageConfig = await withRoots(inEffect.sourceDir, inEffect.mirageConfig);
 }
 
 async function scanSiteInventories(sites, cacheFile, writesFiles) {
@@ -622,14 +682,15 @@ function printInEffect(inEffect, profileInfo, mirageText) {
   console.log(`         ${dev}     (this run only)`);
 }
 
-function unconfiguredExtracts(catalogue, sites) {
+async function unconfiguredExtracts(catalogue, sites, repository) {
   // Git answers with real paths, whatever drive or link the project was opened through: compare real paths, and name an
   // extract below the catalogue folder as that folder is spelled.
   const configured = new Set();
   for (const { source } of sites.flatMap((site) => [site, ...site.environments]))
     if (source) configured.add(canonicalPath(source));
   const realConfigDir = nearestRealPath(catalogue.configDir);
-  return discoverExtracts(catalogue.sourceRoot)
+  const root = await repository;
+  return (root === null ? [] : extractsBelow(root))
     .filter((dir) => !configured.has(canonicalPath(dir)))
     .map((dir) => {
       const spelled = path.resolve(catalogue.configDir, path.relative(realConfigDir, dir));
@@ -672,6 +733,7 @@ async function setMirageOnlyPorts(sites) {
 
 export default async function list(_cfg, args) {
   const catalogue = { ...loadCatalogue(catalogueOptions(args)), worktrees: new Map() };
+  const repository = repositoryStart(catalogue.sourceRoot);
   let inEffect = null;
   let targets = [];
   let problem = null;
@@ -690,6 +752,9 @@ export default async function list(_cfg, args) {
     problem = sourceError;
     problemCode = 'configuration_error';
   }
+  // One look beside each checkout serves the sites, the selection in effect and the paths section.
+  const found = new Map();
+  await describeSolutionRoots(sites, inEffect, found);
   const showMirageText = (resolved, options) => mirageText(resolved, rel, options);
   // A Mirage-only selected site is a valid catalogue choice, not a broken one: list reports it and succeeds.
   const usable = !sourceError && (Boolean(inEffect) || problemCode === 'mirage_only_site');
@@ -701,7 +766,7 @@ export default async function list(_cfg, args) {
   );
   const writesFiles = new Set();
   await scanSiteInventories(sites, cacheFile, writesFiles);
-  const unconfigured = unconfiguredExtracts(catalogue, sites);
+  const unconfigured = await unconfiguredExtracts(catalogue, sites, repository);
   const coverage = listCoverage(inEffect, targets, sites, args, catalogue, problem);
   const profileInfo = inEffect ? listedProfileInfo(inEffect) : null;
   const settings = safeSettings(catalogue);
@@ -716,7 +781,7 @@ export default async function list(_cfg, args) {
   if (args.json) {
     let resolved;
     try {
-      resolved = await catalogueReport(catalogue, args, checked);
+      resolved = await catalogueReport(catalogue, args, checked, found);
     } catch (error) {
       resolved = { error: error.message };
     }

@@ -10,6 +10,7 @@ import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-solution-assets.mjs';
 import { codeComponentGuid, PCF_RESOURCE_LIMIT } from './pcf-sources.mjs';
 import { webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import {
   attributeMetadata,
   attributeTypeDisplayName,
@@ -2163,6 +2164,24 @@ function addColumnFacts(datasets, columnFacts) {
   for (const { columns = [], views = [] } of datasets)
     for (const column of [...columns, ...views.flatMap((view) => view.columns)])
       if (column.attributes) column.attributes = withColumnFacts(column.attributes, columnFacts);
+}
+
+/**
+ * The `mappings` of renderCodeComponent from the state's table mappings: for each table, a new object of the members a
+ * code component reads (the entity set, the id column and the name column), in the state's order. A render copies neither
+ * the columns nor the relationships of every table, and reads the state without handing a table out to a running
+ * transaction (state-tracking.mjs), as a snapshot does. Without mappings there are none.
+ */
+export function codeComponentMappings(mappings) {
+  if (mappings === null || typeof mappings !== 'object') return undefined;
+  return Object.fromEntries(
+    untrackedEntries(mappings).map(([name, mapping]) => [
+      name,
+      mapping !== null && typeof mapping === 'object'
+        ? { entitySet: mapping.entitySet, idColumn: mapping.idColumn, nameColumn: mapping.nameColumn }
+        : mapping,
+    ]),
+  );
 }
 
 export function renderCodeComponent({

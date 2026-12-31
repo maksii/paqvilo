@@ -1,16 +1,8 @@
-import { holdShutdownSignals, registerRuntimeShutdown, shutdownRequest } from './lib/runtime-shutdown.mjs';
-import { holdStartToken, lockHost } from '../lense/process-identity.mjs';
-import { startChannelReporter } from '../lense/start-channel.mjs';
 import fs from 'node:fs/promises';
 import { createWriteStream } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { assertPortalSource } from './lib/source-dialect.mjs';
-import { SolutionFileCache, shareSolutionParses } from './lib/solution-cache.mjs';
-import { assertSigningKeyFiles } from './lib/auth-token.mjs';
-import { catalogueStateFile, sourceBinding, selectedPluginSettings } from './lib/source-state.mjs';
-import { additionalPortalOptions, portalEntryOptions } from './lib/shared-organization.mjs';
 import { runtimePort } from './lib/runtime-port.mjs';
 import { configEvidenceFindings } from './lib/config-evidence.mjs';
 import { runtimeSettings } from './lib/runtime-config.mjs';
@@ -34,10 +26,7 @@ import {
   parseMirageOptions,
 } from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
-import { readJsonOption } from './lib/path-options.mjs';
-import { RUNNING } from './lib/running-summary.mjs';
 import { nodeHeapOption, setupLaunchFlags } from './lib/launch-settings.mjs';
-import { OWN_STATE_FOLDER } from './lib/state-file-claim.mjs';
 import {
   failureCode,
   helpText,
@@ -62,6 +51,34 @@ const unknownCommandError = (command) =>
       )
     : unknownMirageCommand(command);
 
+// What a command runs with, loaded once its arguments are accepted: help, an unknown command and a refused command line
+// answer without it (test/mirage-command-loading.test.mjs).
+let holdShutdownSignals, registerRuntimeShutdown, shutdownRequest, lockHost;
+let assertPortalSource, SolutionFileCache, shareSolutionParses, assertSigningKeyFiles;
+let catalogueStateFile, sourceBinding, selectedPluginSettings, additionalPortalOptions, portalEntryOptions;
+let readJsonOption, RUNNING, OWN_STATE_FOLDER;
+// These modules are part of this command line, as when it imported them with itself: one that does not load is a
+// broken installation and ends the process with the loader's error, not a command refused for what it was given.
+const brokenInstallation = new WeakSet();
+const loadCommandRuntime = () =>
+  importCommandRuntime().catch((error) => {
+    // Remembered beside the error, which Node.js prints with every property it has.
+    if (Object(error) === error) brokenInstallation.add(error);
+    throw error;
+  });
+const importCommandRuntime = async () => {
+  ({ holdShutdownSignals, registerRuntimeShutdown, shutdownRequest } = await import('./lib/runtime-shutdown.mjs'));
+  ({ lockHost } = await import('../lense/process-identity.mjs'));
+  ({ assertPortalSource } = await import('./lib/source-dialect.mjs'));
+  ({ SolutionFileCache, shareSolutionParses } = await import('./lib/solution-cache.mjs'));
+  ({ assertSigningKeyFiles } = await import('./lib/auth-token.mjs'));
+  ({ catalogueStateFile, sourceBinding, selectedPluginSettings } = await import('./lib/source-state.mjs'));
+  ({ additionalPortalOptions, portalEntryOptions } = await import('./lib/shared-organization.mjs'));
+  ({ readJsonOption } = await import('./lib/path-options.mjs'));
+  ({ RUNNING } = await import('./lib/running-summary.mjs'));
+  ({ OWN_STATE_FOLDER } = await import('./lib/state-file-claim.mjs'));
+};
+
 // Loaded on first use: the server's module graph takes seconds to load, and data, verify and help never start it.
 const createSimulator = async (options) => {
   const started = performance.now();
@@ -76,22 +93,17 @@ const stateFolderOption = (project, portalId, stateFile) => ({
 });
 // The administration entry /_sim/ on the runtime's admin origin: the Power Pages handle reports it as /__sim/.
 const adminEntryOf = (simulator) => new URL('/_sim/', simulator.adminUrl).href;
-// The command modules load after the invocation has been parsed and checked: their module graph is most of this
-// process's start-up, and an invocation refused for its options or its command never needs it.
-let createPortalRenderer, builtinPresets, presetDescriptor, loadOrganizationSources;
-let assertSolutionOrder, resolveSolutionRoots;
-let bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary;
+// Validate settings before importing a command's runtime. project-settings registers the setting parsers,
+// while project-config also loads the Solution importer and registers providers for pack discovery.
+let resolveSolutionRoots;
+let loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary;
 let resolveDeploymentProfiles, deploymentProfilesSummary;
 let runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset;
 let settingsWithoutEffect;
-const loadPresets = async () => ({ builtinPresets, presetDescriptor } = await import('./lib/presets.mjs'));
-const loadCommandModules = async () => {
-  await loadPresets();
-  ({ createPortalRenderer } = await import('./lib/liquid.mjs'));
-  ({ assertSolutionOrder, resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
-  ({ loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs'));
-  ({ bootstrapProject, loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary } =
-    await import('./lib/project-config.mjs'));
+const loadCommandSettings = async () => {
+  ({ resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
+  ({ loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary } =
+    await import('./lib/project-settings.mjs'));
   ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
   ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset } =
     await import('./lib/config-keys.mjs'));
@@ -841,6 +853,7 @@ async function sharedPersonaSources(site, args, cwd) {
 
 /** One portal and its Solutions as a project portal is loaded: what inspect reports for --source and a catalogue site. */
 async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...source }) {
+  const { bootstrapProject } = await import('./lib/project-config.mjs');
   const { roots, order } = await resolveSolutionRoots({
     sourceDir,
     explicitRoots: args['solution-root'],
@@ -944,11 +957,12 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   let phase = 'arguments';
   // Start-up progress goes to the start-up log (stderr) and, when a toolkit command started this runtime and waits for
   // it, to that command (lense/start-channel.mjs).
-  const announceStartup = processEntry ? startChannelReporter() : () => {};
+  const announceStartup = processEntry ? (await import('../lense/start-channel.mjs')).startChannelReporter() : () => {};
   let heldSignals = null;
   // Open while an inspect reads its sources (shareStoredParses).
   let parses = null;
-  const shutdown = shutdownRequest();
+  // The shutdown request of a serve (lib/runtime-shutdown.mjs), made once the arguments are accepted.
+  let shutdown;
   const reportStartup = (event) => {
     // From here on an interrupted start would leave companion services behind.
     if (command === 'serve' && event.phase === 'companion-services') heldSignals ??= holdShutdownSignals();
@@ -996,7 +1010,8 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
       value.startsWith('./') || value.startsWith('../') ? path.resolve(cwd, value) : value,
     );
   // Held until this process ends: it shows the launcher's record of this runtime to be about a running process.
-  if (processEntry) holdStartToken(args['start-token']);
+  if (processEntry && args['start-token'] !== undefined)
+    (await import('../lense/process-identity.mjs')).holdStartToken(args['start-token']);
   let statePath = args['state-dir'];
   if (statePath == null) {
     let base;
@@ -1009,7 +1024,8 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   const command = positionals[0] ?? 'serve';
   // A served runtime survives the two faults of project code that would otherwise take it down without a word
   // (lib/project-code-watch.mjs): an error thrown outside a request, and a step handler that never returns.
-  if (processEntry && command === 'serve') {
+  // Help serves nothing.
+  if (processEntry && command === 'serve' && !args.help) {
     const { guardProjectCodeFaults, watchProjectCode } = await import('./lib/project-code-watch.mjs');
     guardProjectCodeFaults();
     watchProjectCode();
@@ -1043,7 +1059,7 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
     return 0;
   }
   if (args.help || command === 'help') {
-    await loadPresets();
+    const { builtinPresets, presetDescriptor } = await import('./lib/presets.mjs');
     const overview = `Power Pages local mirage
 
 Commands: ${MIRAGE_COMMANDS.join(', ')}
@@ -1104,11 +1120,19 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
     if (command === 'render' && (!args.path.startsWith('/') || args.path.startsWith('//') || args.path.includes('\\')))
       throw new Error('Render path must be portal-relative.');
-    await loadCommandModules();
-    if (command === 'data') {
-      const { runDataCommand, validateDataCommand } = await import('./lib/data-generation.mjs');
-      validateDataCommand(positionals.slice(1), args);
-      assertInputPaths(args);
+    const data = command === 'data' ? await import('./lib/data-generation.mjs') : null;
+    if (data) data.validateDataCommand(positionals.slice(1), args);
+    else if (args['solution-order'] !== undefined) {
+      const { assertSolutionOrder } = await import('./lib/solution-roots.mjs');
+      assertSolutionOrder(args['solution-order'], args.project);
+    }
+    assertInputPaths(args);
+    await loadCommandRuntime();
+    shutdown = shutdownRequest();
+    await loadCommandSettings();
+    if (data) {
+      // Unlike inspect and serve, data loads its packs without composing an organization.
+      await import('./lib/provider-modules.mjs');
       // data scaffold resolves its portal like serve: a project file and portal,
       // an explicit --source (solution roots discovered unless --solution-root),
       // or the toolkit catalogue site/environment (--site/--env/--repo).
@@ -1116,20 +1140,18 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       // A project names its own packs: there --site is only checked, as serve checks it.
       const site = await catalogueSiteMirage(args, cwd, args.project);
       const siteMirage = args.project ? undefined : site;
-      const resolved =
+      const { projectConfig, ...resolved } =
         positionals[1] === 'scaffold' || args['materialize-persona-memberships']
           ? await resolveDataSource(args, cwd)
           : await resolveGenerationSource(args, cwd, siteMirage?.mirageConfig);
       printReport(
-        await runDataCommand(positionals.slice(1), {
-          ...args,
-          ...resolved,
-          catalogueDataPacks: siteMirage?.mirageConfig?.dataPacks ?? [],
-        }),
+        await data.runDataCommand(
+          positionals.slice(1),
+          { ...args, ...resolved, catalogueDataPacks: siteMirage?.mirageConfig?.dataPacks ?? [] },
+          projectConfig,
+        ),
       );
     } else {
-      assertSolutionOrder(args['solution-order'], args.project);
-      assertInputPaths(args);
       phase = 'configuration';
       // Preflight reports a missing Solution folder as a blocking requirement.
       const project = args.project
@@ -1167,6 +1189,9 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         out,
       };
       phase = 'execution';
+      let createPortalRenderer;
+      if (command === 'inspect' && runtime.kind === 'power-pages')
+        ({ createPortalRenderer } = await import('./lib/liquid.mjs'));
       if (command === 'preflight') exitCode = await runPreflight(args, context);
       else if (runtime.kind !== 'power-pages') {
         if (!['serve', 'inspect'].includes(command)) throw new Error(`${command} requires a Power Pages runtime.`);
@@ -1184,6 +1209,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           const { standaloneDataverseSettings } = await import('./lib/dataverse-settings.mjs');
           standaloneDataverseSettings(runtime.kind, runtimeOptions({ project, catalogue: profileMirage }).dataverse);
           const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
+          const { loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs');
           const source = await loadOrganizationSources({
             analysisLimits: project?.analysisLimits ?? profileMirage?.analysisLimits,
             solutionRoots: roots,
@@ -1339,6 +1365,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       } else if (project && command === 'inspect') {
         parses = await shareStoredParses(args, context);
         const personaWarnings = await checkInspected(args, context);
+        const { bootstrapProject } = await import('./lib/project-config.mjs');
         const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;
         const bootstrapped = await bootstrapProject({ ...project, portals: selected });
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
@@ -1921,6 +1948,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       }
     }
   } catch (error) {
+    if (brokenInstallation.has(error)) throw error;
     heldSignals?.release();
     invocationError(error);
     exitCode = command === 'preflight' ? 2 : 1;
@@ -1951,8 +1979,13 @@ async function resolveDataSource(options, cwd) {
 async function resolveGenerationSource(options, cwd, siteMirage) {
   if (options.project) {
     const project = await loadProjectConfig(options.project);
-    if (project.portals.length) return projectDataSource(options);
-    return { 'solution-root': project.solutionRoots, solutionOrder: project.solutionOrder, lcid: project.lcid };
+    if (project.portals.length) return projectDataSource(options, project);
+    return {
+      projectConfig: project,
+      'solution-root': project.solutionRoots,
+      solutionOrder: project.solutionOrder,
+      lcid: project.lcid,
+    };
   }
   if ((siteMirage?.runtime?.kind ?? 'power-pages') !== 'power-pages' && !options.source)
     return {
@@ -2014,16 +2047,17 @@ async function catalogueSiteMirage(args, cwd, project) {
 }
 
 /** A data command's portal from --project [--portal]. */
-async function projectDataSource(options) {
+async function projectDataSource(options, loaded) {
   if (options.source) throw new Error('Use either --project or --source, not both.');
   if (options['solution-root']?.length) throw new Error('--solution-root is supplied by the project configuration.');
   if (options['data-model'])
     throw new Error("--data-model is supplied by the project configuration (the portal's dataModel).");
-  const project = await loadProjectConfig(options.project);
+  const project = loaded ?? (await loadProjectConfig(options.project));
   const portalId = options.portal ?? project.defaultPortal;
   const portal = project.portals.find((candidate) => candidate.id === portalId);
   if (!portal) throw unknownPortal(project, portalId);
   return {
+    projectConfig: project,
     source: portal.sourceDir,
     dataModel: portal.dataModel ?? undefined,
     'solution-root': portal.solutionRoots,

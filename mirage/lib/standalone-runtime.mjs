@@ -8,7 +8,7 @@ import { onProjectCodeFault } from './project-code-watch.mjs';
 import { createRecordCapabilitiesSummary } from './record-capabilities-summary.mjs';
 import { statusResponseChunks } from './status-response.mjs';
 // Solution-only composition. Power Pages imports, contact sessions and live bridges are absent.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -90,6 +90,7 @@ import {
   modelDrivenAppsOf,
   appTraceSurface,
   staffActor,
+  TOKEN_SIGNING_KEY,
 } from './organization-host.mjs';
 import { providerDescriptors } from './organization-providers.mjs';
 import { observedConfig } from './project-config.mjs';
@@ -136,7 +137,7 @@ import { dateResponses } from './server-clock.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
-import { copyReportData, handleMethods, traceMethods } from './simulator-handle.mjs';
+import { copyReportData, handleMethods, sourceSettlement, traceMethods } from './simulator-handle.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import {
   STANDALONE_ROUTES,
@@ -502,6 +503,14 @@ function profileDefaultLocation({ setup, project }) {
   let releaseProjectCodeFaults, releasePackFiles;
   // Files the watcher reported and no reload has read yet.
   const changedFiles = new Set();
+  // What simulator.sourcesSettled() waits for: no change that the watcher reported waits for its reload, no reload is
+  // under way, and none that failed is tried again.
+  let reloadDue = false,
+    reloadsUnderWay = 0;
+  const sourcesSettlement = sourceSettlement({
+    idle: () => !reloadDue && !reloadsUnderWay && !sourceRetry.pending,
+    ended: () => (closing ? fail('The local runtime is shutting down.', 503, 'HostEnded') : null),
+  });
   // The last failed reload with its finding, null once a reload succeeds.
   let failedReload = null;
   const reloadRecovered = () => {
@@ -823,6 +832,7 @@ function profileDefaultLocation({ setup, project }) {
     startup.stop();
     releaseProjectCodeFaults?.();
     const packFilesStopped = cleanup(() => releasePackFiles?.());
+    sourcesSettlement.close();
     sourceRetry.close();
     guardStalledBodies(requests, shutdownBodyIdleMs);
     // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
@@ -1594,6 +1604,7 @@ function profileDefaultLocation({ setup, project }) {
         managedIdentities: managedIdentityList,
         managedIdentityMode: settings.managedIdentity?.mode ?? 'appservice',
         secretDirectory: path.join(projectRoot, '.paqvilo', 'mirage'),
+        signingKey: options[TOKEN_SIGNING_KEY] ?? null,
       });
       managedIdentity = organizationHost.managedIdentity;
     }
@@ -1603,40 +1614,63 @@ function profileDefaultLocation({ setup, project }) {
     // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     const reload = async ({ settle = true } = {}) => {
       if (closing) return undefined;
-      if (settle) await backend?.settle();
-      return change(async () => {
-        if (closing) return;
-        sourceRetry.started();
-        const taken = [...changedFiles];
-        changedFiles.clear();
-        heldNow = [];
-        try {
-          heldNow = await heldFiles(taken);
-          if (heldNow.length && sourceRetry.waits) throw heldFileError(heldNow);
-          await reloadSources();
-        } catch (error) {
-          for (const file of taken) changedFiles.add(file);
-          throw error;
-        }
-        reloadRecovered();
-        for (const { file } of heldNow) changedFiles.add(file);
-        if (heldNow.length) void sourceRetry.failed(heldNow);
-        else sourceRetry.succeeded();
-      });
+      reloadsUnderWay++;
+      // The files the watcher had reported for this pass; a pass that ends before it reads them had none.
+      let taken = [],
+        failure = null;
+      try {
+        if (settle) await backend?.settle();
+        return await change(async () => {
+          if (closing) return;
+          sourceRetry.started();
+          taken = [...changedFiles];
+          changedFiles.clear();
+          heldNow = [];
+          try {
+            heldNow = await heldFiles(taken);
+            if (heldNow.length && sourceRetry.waits) throw heldFileError(heldNow);
+            await reloadSources();
+          } catch (error) {
+            for (const file of taken) changedFiles.add(file);
+            throw error;
+          }
+          reloadRecovered();
+          for (const { file } of heldNow) changedFiles.add(file);
+          if (heldNow.length) void sourceRetry.failed(heldNow);
+          else sourceRetry.succeeded();
+        });
+      } catch (error) {
+        failure = error;
+        throw error;
+      } finally {
+        reloadsUnderWay--;
+        sourcesSettlement.passEnded(
+          taken.toSorted((a, b) => Number(a > b) - Number(a < b)),
+          failure,
+        );
+        sourcesSettlement.check();
+      }
     };
     // Letting go of a locked file raises no file event, so what the watcher reported is asked for again.
     reloadWatched = () => {
-      void reload().catch((error) => {
-        // The same failure of a further attempt is one finding.
-        if (failedReload?.finding.message !== error.message) {
-          reloadRecovered();
-          failedReload = {
-            finding: diagnostic({ code: 'RELOAD_FAILED', message: error.message }),
-            at: new Date().toISOString(),
-          };
-        }
-        if (!closing) void sourceRetry.failed(heldNow);
-      });
+      // Counted until its next attempt is asked for: what waits for the sources waits for that too.
+      reloadsUnderWay++;
+      void reload()
+        .catch(async (error) => {
+          // The same failure of a further attempt is one finding.
+          if (failedReload?.finding.message !== error.message) {
+            reloadRecovered();
+            failedReload = {
+              finding: diagnostic({ code: 'RELOAD_FAILED', message: error.message }),
+              at: new Date().toISOString(),
+            };
+          }
+          if (!closing) await sourceRetry.failed(heldNow);
+        })
+        .finally(() => {
+          reloadsUnderWay--;
+          sourcesSettlement.check();
+        });
     };
     async function reloadSources() {
       sourcesReadAt = Date.now();
@@ -1723,7 +1757,11 @@ function profileDefaultLocation({ setup, project }) {
         if (closing || isOutput.parentFolder(event, file ?? '')) return;
         if (file) changedFiles.add(file);
         clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(reloadWatched, 100);
+        reloadDue = true;
+        reloadTimer = setTimeout(() => {
+          reloadDue = false;
+          reloadWatched();
+        }, 100);
       });
       watched.on('error', (error) => diagnostic({ code: 'WATCH_ERROR', message: error.message }));
       const stop = watched.close.bind(watched);
@@ -1853,6 +1891,7 @@ function profileDefaultLocation({ setup, project }) {
         },
         preflight: (request) => organizationHost.run(() => preflight(request)),
         reload,
+        sourcesSettled: sourcesSettlement.settled,
       }),
       // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
       time: timeMethods(serverTime),

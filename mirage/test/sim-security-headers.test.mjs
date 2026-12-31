@@ -105,7 +105,6 @@ test('Power Pages /_sim/ sends the admin CSP and nosniff; assets resolve by patt
   });
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial: {

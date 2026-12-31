@@ -2,10 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { signInContext } from '../testing/session.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
 import { ticketSite, basicForm, rowId, CONTACT } from '../test/support/ticket-forms-site.mjs';
 
 const NAME = { name: 'x_name', type: 'text', label: 'Name' };
@@ -18,12 +16,11 @@ const PNG = Buffer.from(
 );
 const text = (name, size = 10) => ({ name, mimeType: 'text/plain', buffer: Buffer.alloc(size, 'x') });
 
+const browser = sharedBrowser({ headless: true });
+
 async function visitor(t, site) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
-  await signInContext(context, site.app, CONTACT, { roles: ['Member'] });
-  const page = await context.newPage();
+  const page = await browser.page(t);
+  await signInContext(page.context(), site.app, CONTACT, { roles: ['Member'] });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { page, errors };

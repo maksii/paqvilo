@@ -622,10 +622,90 @@ public static class PaqviloPluginHost {
  // The number formats of a new instance come from ICU or Windows every time, which the host cannot change. A culture the
  // local data lacks stays unknown; one whose default calendar differs keeps its local date formats.
  // A culture takes the sandbox's values when it is first looked up: building all of them takes seconds.
- sealed class CultureTable {public string[] Properties,Values;public Dictionary<string,object> Cultures;
-  public CultureTable(){var table=Map(Json.DeserializeObject(File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"paqvilo-sandbox-cultures.json"),System.Text.Encoding.UTF8)));Properties=((IEnumerable)table["properties"]).Cast<string>().ToArray();Values=((IEnumerable)table["values"]).Cast<string>().ToArray();Cultures=new Dictionary<string,object>(Map(table["cultures"]),StringComparer.OrdinalIgnoreCase);}
+ // A host uses a few of the 858 cultures, so the table is read on demand. The constructor goes through the file once and
+ // notes where `properties`, each value and each culture's row begin and end; it builds no value. The serializer then reads
+ // `properties` and, when a culture is looked up, its row and the values that row names, so a value reads as before.
+ // The serializer needs 22 to 35 ms to build the whole table, which every host start would pay.
+ sealed class CultureTable {readonly string text;readonly string[] Properties,decoded;readonly long[] values;readonly Dictionary<string,long> rows;
+  public CultureTable(){
+   text=File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"paqvilo-sandbox-cultures.json"),System.Text.Encoding.UTF8);
+   long properties=-1;List<long> found=null;Dictionary<string,long> names=null;int at=0,start;char c;
+   // An empty file and another root than an object have no sections, as an object without them.
+   while(at<text.Length&&Blank(text[at]))at++;
+   if(at==text.Length){}else if(text[at]!='{')Skip(ref at,0);
+   else{at++;if(Peek(ref at)=='}')at++;else for(;;){
+    var key=Name(ref at);start=at;
+    if(key=="properties"){Skip(ref at,1);properties=Span(start,at);}
+    else if(key=="values"){
+     found=new List<long>(4096);
+     // Another value than a list is refused as it was: by the cast of what the serializer reads.
+     if(text[at]!='['){Skip(ref at,1);((IEnumerable)Json.DeserializeObject(text.Substring(start,at-start))).Cast<string>().ToArray();}
+     else{at++;if(Peek(ref at)==']')at++;else for(;;){
+      c=Peek(ref at);start=at;Skip(ref at,2);
+      if(c!='"'&&!(at-start==4&&String.CompareOrdinal(text,start,"null",0,4)==0))throw new InvalidCastException("A value of the sandbox culture table is not a string.");
+      found.Add(Span(start,at));c=Peek(ref at);at++;if(c==']')break;if(c!=',')throw Malformed(at-1);
+     }}
+    }else if(key=="cultures"){
+     // As for the root: another value than an object has no cultures.
+     names=new Dictionary<string,long>();
+     if(text[at]!='{')Skip(ref at,1);
+     else{at++;if(Peek(ref at)=='}')at++;else for(;;){
+      var name=Name(ref at);start=at;Skip(ref at,2);names[name]=Span(start,at);
+      c=Peek(ref at);at++;if(c=='}')break;if(c!=',')throw Malformed(at-1);
+     }}
+    }else Skip(ref at,1);
+    c=Peek(ref at);at++;if(c=='}')break;if(c!=',')throw Malformed(at-1);
+   }}
+   for(;at<text.Length;at++)if(!Blank(text[at]))throw Malformed(at);
+   if(properties<0||found==null||names==null)throw new KeyNotFoundException("The sandbox culture table lacks "+(properties<0?"properties":found==null?"values":"cultures")+".");
+   Properties=((IEnumerable)Json.DeserializeObject(Slice(properties))).Cast<string>().ToArray();values=found.ToArray();decoded=new string[values.Length];
+   rows=new Dictionary<string,long>(names,StringComparer.OrdinalIgnoreCase);
+  }
+  // Where a value begins and ends in the text.
+  static long Span(int start,int end){return ((long)start<<32)|(uint)end;}
+  string Slice(long span){var start=(int)(span>>32);return text.Substring(start,(int)span-start);}
+  static bool Blank(char c){return c==' '||c=='\n'||c=='\r'||c=='\t';}
+  Exception Malformed(int at){return new ArgumentException("The sandbox culture table (paqvilo-sandbox-cultures.json) is not valid JSON at character "+at+".");}
+  // The next character that is not white space.
+  char Peek(ref int at){for(;at<text.Length;at++)if(!Blank(text[at]))return text[at];throw Malformed(at);}
+  // Goes past a value without building it. It checks the nesting, the separators and where strings end; the serializer
+  // checks the rest of a value when it reads it. White space and the order of the members do not matter.
+  void Skip(ref int at,int depth){
+   var c=Peek(ref at);
+   // A string ends at the first quote that an even number of backslashes precedes.
+   if(c=='"'){for(;;){at=text.IndexOf('"',at+1);if(at<0)throw Malformed(text.Length);var escapes=0;while(text[at-1-escapes]=='\\')escapes++;at++;if((escapes&1)==0)return;at--;}}
+   if(c=='['||c=='{'){
+    if(depth>=64)throw Malformed(at);
+    // A culture's row, whole numbers with a comma between each two, ends at its first bracket.
+    if(c=='['){var end=text.IndexOf(']',at+1);if(end>0&&Numbers(at+1,end)){at=end+1;return;}}
+    var close=c=='['?']':'}';at++;if(Peek(ref at)==close){at++;return;}
+    for(;;){
+     if(close=='}'){if(Peek(ref at)!='"')throw Malformed(at);Skip(ref at,depth+1);if(Peek(ref at)!=':')throw Malformed(at);at++;}
+     Skip(ref at,depth+1);c=Peek(ref at);at++;if(c==close)return;if(c!=',')throw Malformed(at-1);
+    }
+   }
+   var start=at;while(at<text.Length&&(Char.IsLetterOrDigit(text[at])||text[at]=='-'||text[at]=='+'||text[at]=='.'))at++;if(at==start)throw Malformed(at);
+  }
+  // Whether the text from..to is whole numbers with one comma between each two.
+  bool Numbers(int from,int to){
+   bool expected=true,inside=false;
+   for(;from<to;from++){
+    var c=text[from];
+    if(c>='0'&&c<='9'){if(!inside){if(!expected)return false;inside=true;expected=false;}}
+    else if(c==','){if(expected)return false;expected=true;inside=false;}
+    else if(Blank(c))inside=false;
+    else return false;
+   }
+   return !expected;
+  }
+  // A string as the serializer reads it; one without an escape is its own text.
+  string Text(int start,int end){return text.IndexOf('\\',start,end-start)<0?text.Substring(start+1,end-start-2):(string)Json.DeserializeObject(text.Substring(start,end-start));}
+  // The name of a member and its colon; `at` is then at the member's value.
+  string Name(ref int at){if(Peek(ref at)!='"')throw Malformed(at);var start=at;Skip(ref at,0);var name=Text(start,at);if(Peek(ref at)!=':')throw Malformed(at);at++;Peek(ref at);return name;}
+  // A value is read when a culture first names it. Two threads may read one value at once: both get the same text.
+  string Value(int index){var known=decoded[index];if(known!=null)return known;var span=values[index];var start=(int)(span>>32);return text[start]=='"'?decoded[index]=Text(start,(int)span):null;}
   // The recorded values of a culture, or null; `dates` tells whether the local culture has the same default calendar.
-  public Dictionary<string,string> Data(CultureInfo local,out bool dates){dates=false;object entry;if(!Cultures.TryGetValue(local.Name,out entry))return null;var row=((IEnumerable)entry).Cast<object>().Select(Convert.ToInt32).ToArray();dates=local.Calendar.GetType().Name==Values[row[1]];var data=new Dictionary<string,string>();for(int i=0;i<Properties.Length;i++)data[Properties[i]]=Values[row[i+2]];return data;}
+  public Dictionary<string,string> Data(CultureInfo local,out bool dates){dates=false;long entry;if(!rows.TryGetValue(local.Name,out entry))return null;var row=((IEnumerable)Json.DeserializeObject(Slice(entry))).Cast<object>().Select(Convert.ToInt32).ToArray();dates=local.Calendar.GetType().Name==Value(row[1]);var data=new Dictionary<string,string>();for(int i=0;i<Properties.Length;i++)data[Properties[i]]=Value(row[i+2]);return data;}
  }
  static CultureTable Cultures;
  // The cultures looked up so far.

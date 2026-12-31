@@ -256,23 +256,30 @@ test('rejects mismatched scanner reports and dirty candidate checks', async (t) 
 import { readFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 
-test('workflow runs full branch and PR analyses from one head and all ten physical jobs for six logical lanes', async () => {
+test('workflow runs full branch and PR analyses from one head and every physical job of the six logical lanes', async () => {
   const workflow = parse(await readFile(new URL('../.github/workflows/sonarqube.yml', import.meta.url), 'utf8'));
-  const analysis = workflow.jobs.analysis;
+  // The full-source branch analysis and the pull request analysis are two jobs on the same head and coverage.
+  const { analysis, 'full-source': fullSource } = workflow.jobs;
   assert.equal(analysis.name, 'SonarQube analysis and quality gate');
-  assert.deepEqual(analysis.needs, ['changes', 'coverage']);
+  assert.equal(fullSource.name, 'SonarQube full-source branch analysis');
   const jobs = workflow.jobs.coverage.strategy.matrix.include;
-  assert.equal(jobs.length, 10);
-  assert.equal(new Set(jobs.map((job) => job.artifact)).size, 10);
+  assert.equal(jobs.length, 13);
+  assert.equal(new Set(jobs.map((job) => job.artifact)).size, 13);
   assert.deepEqual(
     new Set(jobs.map((job) => `${job.suite}/${job.lane}`)),
     new Set(['lense/unit', 'lense/browser', 'mirage/unit', 'mirage/browser', 'examples/unit', 'examples/browser']),
   );
-  const checkout = analysis.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
-  assert.match(checkout.with.ref, /github\.event\.pull_request\.head\.sha/);
-  const scanners = analysis.steps.filter((step) => step.uses?.startsWith('SonarSource/sonarqube-scan-action@'));
-  assert.equal(scanners.length, 2);
   const reportPaths = jobs.map((job) => `coverage/sonar-coverage-${job.artifact}/lcov.info`).sort();
+  const scanners = [fullSource, analysis].map((job) => {
+    assert.deepEqual(job.needs, ['changes', 'coverage']);
+    const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+    assert.equal(checkout.with.ref, '${{ github.event.pull_request.head.sha || github.sha }}');
+    assert.equal(checkout.with['fetch-depth'], 0);
+    const found = job.steps.filter((step) => step.uses?.startsWith('SonarSource/sonarqube-scan-action@'));
+    assert.equal(found.length, 1);
+    return found[0];
+  });
+  assert.equal(scanners[0].uses, scanners[1].uses, 'both analyses use one scanner version');
   for (const scanner of scanners) {
     assert.deepEqual(
       scanner.with.args
@@ -285,8 +292,18 @@ test('workflow runs full branch and PR analyses from one head and all ten physic
   }
   assert.match(scanners[0].with.args, /sonar\.branch\.name=.*github\.head_ref/);
   assert.match(scanners[0].with.args, /sonar\.scm\.revision=.*pull_request\.head\.sha/);
-  const gate = analysis.steps.findIndex((step) => step.run === 'node scripts/verify-sonar-branch.mjs');
-  assert.ok(gate > analysis.steps.indexOf(scanners[0]) && gate < analysis.steps.indexOf(scanners[1]));
+  // The candidate checkout is verified before its scan, and the branch gate reads the analysis right after it.
+  const scan = fullSource.steps.indexOf(scanners[0]);
+  assert.equal(fullSource.steps[scan - 1].name, 'Verify the full-source candidate checkout');
+  assert.match(fullSource.steps[scan - 1].run, /git rev-parse HEAD.*EXPECTED_REVISION/);
+  assert.match(fullSource.steps[scan - 1].run, /git status --porcelain --untracked-files=all/);
+  const gate = fullSource.steps[scan + 1];
+  assert.equal(gate.run, 'node scripts/verify-sonar-branch.mjs');
+  assert.equal(gate.env.SONAR_FULL_BRANCH, '${{ github.head_ref }}');
+  assert.equal(gate.env.SONAR_EXPECTED_REVISION, '${{ github.event.pull_request.head.sha }}');
+  assert.ok(!analysis.steps.some((step) => step.run === 'node scripts/verify-sonar-branch.mjs'));
+  // The required gate waits for both analyses.
+  assert.ok(['full-source', 'analysis'].every((job) => workflow.jobs.gate.needs.includes(job)));
 });
 
 import { spawnSync } from 'node:child_process';

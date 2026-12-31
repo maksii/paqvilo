@@ -12,7 +12,10 @@ const derivedIds = new Map(),
   DERIVED_IDS = 131_072;
 /** RFC 4122 version 5 (SHA-1, name-based) GUID, lowercase. */
 export function uuidV5(namespace, name) {
-  if (typeof namespace !== 'string') return deriveUuidV5(namespace, name);
+  // Only a namespace of the usual 36 characters is looked up: with one length the two texts of a key cannot be divided
+  // another way, so a malformed namespace never finds the id of another pair and is refused below. Other spellings
+  // (braces, no dashes) are derived every time.
+  if (typeof namespace !== 'string' || namespace.length !== 36) return deriveUuidV5(namespace, name);
   const key = `${namespace}\n${name}`;
   let id = derivedIds.get(key);
   if (id === undefined) {

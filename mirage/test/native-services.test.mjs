@@ -329,7 +329,7 @@ async function fixture(t, { roles = ['Editor'], siteSettings = '', accountList =
     },
   };
   extend?.(initial);
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   // Portal requests are signed in explicitly (paqvilo-mirage-auth session) as the persona.
   const session = signInHeaders(app, CONTACT, { roles });

@@ -322,7 +322,7 @@ export async function formAttachmentCount(readProvider, _identity, entity, recor
   if (!recordId || typeof readProvider?.fetchXml !== 'function') return 0;
   const xml = `<fetch><entity name="annotation"><attribute name="annotationid"/><attribute name="filename"/><attribute name="objectid"/><attribute name="objecttypecode"/><filter type="and"><condition attribute="objectid" operator="eq" value="${xmlEscapeAttribute(canonical(recordId))}"/></filter></entity></fetch>`;
   const result = await readProvider.fetchXml(xml, SYSTEM_READ);
-  const skipped = new Set(exclude.map(canonical));
+  const skipped = new Set(exclude.map((id) => canonical(id)));
   return (result.entities ?? result.value ?? []).filter((note) => {
     const regarding = canonical(note.objectid?.logical_name ?? note.objecttypecode?.value ?? note.objecttypecode);
     return (
@@ -616,7 +616,7 @@ export function createWebFormSessions({ limit = 1000, store = null } = {}) {
     list,
     create(webformId, owner, startNew = false) {
       const session = {
-        id: randomUUID(),
+        id: store?.ids?.uuid() ?? randomUUID(),
         webformId: canonical(webformId),
         owner,
         history: [],
@@ -2473,7 +2473,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         requiredByForm: [
           portalField(metadata ?? {}, 'fieldisrequired', portalField(metadata ?? {}, 'requiredfield')),
           portalField(componentMetadata, 'forceallfieldsrequired'),
-        ].some(truthy),
+        ].some((value) => truthy(value)),
         readOnly: immutable || portalField(metadata ?? {}, 'readonly', field.readOnly),
         prepopulateType: Number(portalField(metadata ?? {}, 'prepopulatetype')),
         pattern: portalField(metadata ?? {}, 'validationregularexpression') || field.pattern || null,

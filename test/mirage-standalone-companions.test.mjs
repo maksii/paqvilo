@@ -205,6 +205,7 @@ test(
       t,
       await createSimulator({
         runtime: { kind: 'model-driven' },
+        projectRoot: dir,
         solutionRoots: [solution],
         watch: false,
         port: 0,

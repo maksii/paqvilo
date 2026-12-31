@@ -5,7 +5,7 @@
 // The lifecycle commands run in this process against runtime doubles (test/helpers/mirage-in-process.mjs): how many
 // runtimes a command starts, on which ports, what it reports and which it stops is decided inside the command. What a
 // real portal runtime publishes and reports is test/mirage-process-boundary.test.mjs.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -96,15 +96,26 @@ test('portals=all reaches every catalogue site for dev and start; init and stop 
   assert.equal(severalPortals(all, {}, 'status'), false);
 });
 
+// The classic source of every portals=all catalogue below, and the project files that `mirage init` wrote for the
+// first of them. The commands of these tests only read the source, and what they write (runtime records, state) lies
+// beside the catalogue file, so each catalogue keeps a folder of its own and they share the source.
+let initialised = null;
+after(() => initialised?.classic.cleanup());
+
 // A portals=all catalogue of two sites, each with its project file. Each test below starts at most one group of
 // runtimes, so the per-test limit covers a bounded number of CLI processes.
+//
+// `mirage init` runs for the first catalogue of the file. A project file names its source relative to itself, or
+// absolute on another drive, so for the same sources init writes the same bytes into every folder that has the same
+// parent: later catalogues get those bytes, and a folder with another parent gets an init of its own.
 async function allPortalsCatalogue(t) {
   const { host, run } = lifecycle(t);
-  const classic = isolatedFixture();
+  const classic = initialised?.classic ?? isolatedFixture();
   const work = tempDirSync('paqvilo-mirage-portals-');
-  // Removed after the runtimes the test started have been ended.
+  // Removed after the runtimes the test started have been ended; the source too, unless later catalogues share it.
+  let shared = classic === initialised?.classic;
   ownedFixture(t).remove(() => {
-    classic.cleanup();
+    if (!shared) classic.cleanup();
     fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const config = path.join(work, 'paqvilo.config.yml');
@@ -134,6 +145,10 @@ async function allPortalsCatalogue(t) {
       2,
     ),
   );
+  if (initialised?.parent === path.dirname(work)) {
+    for (const [site, written] of Object.entries(initialised.projects)) fs.writeFileSync(project(site), written);
+    return { work, config, host, run };
+  }
   const init = await run('mirage', 'init', '--config', config, '--json');
   assert.equal(init.status, 0, init.stdout + init.stderr);
   assert.deepEqual(
@@ -144,6 +159,11 @@ async function allPortalsCatalogue(t) {
     ],
   );
   assert.ok(fs.existsSync(project('classic')) && fs.existsSync(project('enhanced')));
+  if (!initialised) {
+    const projects = Object.fromEntries(['classic', 'enhanced'].map((site) => [site, fs.readFileSync(project(site))]));
+    initialised = { classic, parent: path.dirname(work), projects };
+    shared = true;
+  }
   return { work, config, host, run };
 }
 

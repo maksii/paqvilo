@@ -8,7 +8,7 @@
 // (default, round, ceil, floor, concat, where). Parameter handling follows DotLiquid's
 // Strainer: IConvertible arguments are converted with Convert.ChangeType and other
 // mismatches raise the .NET exception that renders as "Liquid error: ...".
-import sanitize from 'sanitize-html';
+import { htmlSanitizer } from './html-sanitizer.mjs';
 import { parseFragment, serializeOuter } from 'parse5';
 import { formatNetNumber, numberCulture } from './liquid-number-format.mjs';
 import { baseCurrencyText } from './record-currency.mjs';
@@ -369,7 +369,7 @@ function compareForOrder(a, b) {
   if (b == null) return 1;
   if (isNumber(a) && isNumber(b)) return Math.sign(toNumber(a) - toNumber(b));
   if (isDate(a) && isDate(b)) return Math.sign(a.getTime() - b.getTime());
-  if (typeof a === 'string' && typeof b === 'string') return Math.sign(COLLATOR.compare(a, b));
+  if (typeof a === 'string' && typeof b === 'string') return Math.sign(COLLATOR().compare(a, b));
   if (typeof a === 'boolean' && typeof b === 'boolean') return compareBooleans(a, b);
   if (typeof a === typeof b) return 0;
   throw new LiquidError('Failed to compare two elements in the array.', 'System.InvalidOperationException');
@@ -378,7 +378,9 @@ function compareBooleans(a, b) {
   if (a === b) return 0;
   return a ? 1 : -1;
 }
-const COLLATOR = new Intl.Collator('en-US', { sensitivity: 'variant' });
+// Built with the first comparison of two strings (the first collator of a process costs some milliseconds).
+let collator;
+const COLLATOR = () => (collator ??= new Intl.Collator('en-US', { sensitivity: 'variant' }));
 /**
  * StandardFilters.Sort/SortNatural at DotLiquid20: StringComparer.OrdinalIgnoreCase.Compare(object,
  * object) inside List.Sort. Strings compare ignoring case, characters ordinally, and values that are
@@ -580,6 +582,7 @@ function fileSize(value, precision) {
 }
 // ---- html_safe_escape: closest local equivalent of the managed HTML sanitizer.
 function sanitizeHtml(input, { htmlSafeInput } = {}) {
+  const sanitize = htmlSanitizer();
   return sanitize(String(input), {
     allowedTags: [...sanitize.defaults.allowedTags, 'img', ...(htmlSafeInput === 'observed' ? ['input'] : [])],
     allowedEmptyAttributes: [

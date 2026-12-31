@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { validateMatrix, scenarioDir, captureMatrix, __testing as baselineSuite } from '../baseline-suite.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { repositoryFiles } from './support/repository-files.mjs';
 
 // The CLI refuses within about a second; this bound only stops a hung child (a stopped child fails on its signal).
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
@@ -204,7 +205,7 @@ test('a catalogue Mirage side keeps its solution cache and state under --work-di
   const files = {
     'paqvilo.config.yml':
       'sourceRoot: .\ndefaultSite: lab\nsites:\n  lab:\n    source: repo/portal\n    environments:\n      dev: { url: "https://lab.example.invalid" }\n    mirage: {}\n',
-    'repo/.git/HEAD': 'ref: refs/heads/main\n',
+    ...repositoryFiles('repo'),
     'repo/portal/website.yml': 'adx_websiteid: invented\nadx_name: Invented fixture\n',
     'repo/portal/web-pages/.keep': '',
     ...Object.fromEntries(

@@ -2733,7 +2733,7 @@ export async function startIsolatedMirage({
     if (preset) await app.applyPreset(preset);
     const response = await fetch(app.url + '/__sim/api/config', {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.state().csrf },
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
       body: JSON.stringify({ mode: 'local', pageMode: 'local', live: { allowWrites: false } }),
     });
     if (!response.ok) throw new Error(`Local runtime configuration failed (${response.status}).`);

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
+import { testSigningKey } from './support/signed-in-dataverse.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { EXTENSION as routing } from '../lib/dataverse-storage-routing.mjs';
 import { createStorageRouter } from '../lib/storage-provider.mjs';
@@ -121,6 +122,7 @@ export async function routingApi(
     settings,
     log: () => {},
     extensions: routedExtensions(router, diagnostics),
+    signingKey: testSigningKey(),
   });
   const token = await fetch(`${server.origin}/${server.tenantId}/oauth2/v2.0/token`, {
     method: 'POST',

@@ -2,7 +2,7 @@
 // type stands only in the metadata beside it: <name>.webfile.yml, or powerpagecomponent.xml above filecontent/.
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { readLocalFileSync, stripByteOrderMark } from '../local-file.mjs';
 import { componentPayload, mimeFor } from '../portal-model.mjs';
 

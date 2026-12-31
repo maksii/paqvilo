@@ -1,11 +1,11 @@
 // Authenticated, loopback-only control of the browser owned by `paqvilo dev`.
 // This deliberately exposes bounded inspections, never arbitrary JavaScript or form actions.
 import path from 'node:path';
-import http from 'node:http';
+import http from '../mirage/lib/node-builtins.mjs';
 import crypto from 'node:crypto';
 import { refreshUrl } from './navigation.mjs';
 import { consoleLocation } from './console-location.mjs';
-import { discoveryOwner, sweepStaleDiscovery, writeOwnedDiscovery } from './agent-discovery.mjs';
+import { discoveryOwner, prepareOwnedDiscovery, sweepStaleDiscovery } from './agent-discovery.mjs';
 import { piercedSnapshot, SNAPSHOT_ATTRIBUTES, SNAPSHOT_PANEL_IDS, SNAPSHOT_TEXT_BLOCKED } from './dom-pierce.mjs';
 import { identitySummary } from './mirage-identity.mjs';
 import { expectedKeys } from '../mirage/lib/close-matches.mjs';
@@ -1131,6 +1131,10 @@ export async function startAgentServer({
       if (removalFailure) throw removalFailure;
     })());
   try {
+    // Owns the discovery name, and on Windows starts restricting its still empty file to the current user. That takes
+    // a Windows PowerShell start and runs beside the rest of this start instead of stopping the process for it.
+    const ownedDiscovery = prepareOwnedDiscovery(discoveryFile);
+    releaseDiscovery = ownedDiscovery.release;
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
@@ -1162,10 +1166,12 @@ export async function startAgentServer({
     };
     // A process that was ended without notice could not remove its file: the next start in the state folder does.
     sweepStaleDiscovery(directory);
-    releaseDiscovery = writeOwnedDiscovery(discoveryFile, discovery);
+    // Before the wait below, so a context that closes meanwhile still closes this server (the write then rejects).
     on(context, 'close', () => {
       close().catch(() => {});
     });
+    // The token is written only once the file is restricted, and the start answers (and is announced) only after it.
+    await ownedDiscovery.write(discovery);
     return { discoveryFile, endpoint: discovery.endpoint, close, setInspector };
   } catch (error) {
     await close();

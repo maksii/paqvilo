@@ -19,9 +19,8 @@
 // persist in bounded, per-solution transport layers; metadata rows share the record store and export retains current edits.
 // Error messages and statuses the platform does not document are guesses.
 import { bindOrganizationHook } from './store-hooks.mjs';
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { idsOf, stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { errorNumber, whenJobSettled } from './dataverse-async.mjs';
 import { solutionAssetDocuments } from './solution-documents.mjs';
@@ -1948,7 +1947,7 @@ function upsertPublisher(store, info) {
   const publisherRows = store.state.tables.publisher;
   let publisher = publisherRows.find((p) => lower(p.uniquename) === lower(info.publisher.uniqueName));
   if (!publisher && info.publisher.uniqueName) {
-    publisherRows.push({ publisherid: randomUUID(), uniquename: info.publisher.uniqueName });
+    publisherRows.push({ publisherid: store.ids.uuid(), uniquename: info.publisher.uniqueName });
     // The stored row, which the values below go to: a paged table keeps a copy of what it takes.
     publisher = publisherRows.at(-1);
   }
@@ -1977,7 +1976,11 @@ function recordSolution(api, archive, members) {
   const solutions = store.state.tables.solution;
   let row = solutions.find((s) => lower(s.uniquename) === lower(info.uniqueName));
   if (!row) {
-    solutions.push({ solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) });
+    solutions.push({
+      solutionid: idsOf(api).uuid(),
+      uniquename: info.uniqueName,
+      installedon: stamp(api),
+    });
     row = solutions.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
@@ -2151,6 +2154,7 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
             entityId: (logical) => metadataIdOf(api, 'entity', logical),
             takes: archive.solution.managed === true ? rowOwners(api) : undefined,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
+            ids: idsOf(api),
           });
           addStepMessages(api, plugins);
           writeJob(api, { jobId, archive, log, progress: 100 });

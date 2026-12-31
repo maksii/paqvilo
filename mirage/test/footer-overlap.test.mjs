@@ -30,7 +30,6 @@ async function site(t, options = {}) {
   }
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     ...options,
   });

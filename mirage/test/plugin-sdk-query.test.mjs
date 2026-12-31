@@ -3,12 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { DataStore } from '../lib/data.mjs';
-import { dispatchSdkCall, recordToSdkEntity, prepareClrRuntime, sdkQueryParameters } from '../lib/plugin-clr.mjs';
+import { dispatchSdkCall, recordToSdkEntity, sdkQueryParameters } from '../lib/plugin-clr.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
-import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { clrWorkspace } from './support/clr-workspace.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from '../lib/plugin-sdk-query.mjs';
 import { convertSdkQuery } from '../lib/plugin-query-conversion.mjs';
 import { sdkFault } from '../lib/plugin-sdk-messages.mjs';
@@ -369,8 +368,8 @@ test(
   'Original CLR QueryExpression count controls survive both SDK codec directions and provider metadata',
   { skip: CLR_SKIP },
   async (t) => {
-    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-sdk-count-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    // The folder goes after every runtime of the test has closed (support/clr-workspace.mjs).
+    const { root, prepare } = await clrWorkspace(t, 'paq-sdk-count-');
     const sdk = clrSdk(),
       source = path.join(root, 'Count.cs'),
       assembly = path.join(root, 'Count.dll');
@@ -403,8 +402,8 @@ test(
           operationCreatedOnEvidence: 'Invented explicit framework timestamp fixture',
         },
       };
-    const caller = await prepareClrRuntime({ ...descriptor, typeName: 'Invented.Caller' }),
-      observer = await prepareClrRuntime({ ...descriptor, typeName: 'Invented.Observer' }),
+    const caller = await prepare({ ...descriptor, typeName: 'Invented.Caller' }),
+      observer = await prepare({ ...descriptor, typeName: 'Invented.Observer' }),
       steps = [
         { id: rootId, entity: 'trigger', message: 'Create', stage: 20, typeName: 'Invented.Caller' },
         { id: childId, entity: 'sample', message: 'RetrieveMultiple', stage: 40, typeName: 'Invented.Observer' },

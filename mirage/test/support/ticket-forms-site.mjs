@@ -192,7 +192,7 @@ export async function ticketSite(
   for (const [name, body] of Object.entries(sources)) await fs.writeFile(path.join(root, name), body);
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
+    projectRoot: root,
     initial,
     watch: false,
     ...options,
@@ -237,7 +237,8 @@ export async function ticketSite(
     const text = await response.text();
     return { status: response.status, text, json: text.startsWith('{') ? JSON.parse(text) : null };
   };
-  const rows = (table) => app.store.snapshot().tables[table];
+  // A copy of the one table: a snapshot of the whole state would copy every table of the organization for each read.
+  const rows = (table) => app.store.snapshot({ tables: [table] }).tables[table];
   const ticket = (name) => rows('x_ticket').find((row) => row.x_name === name);
   return { app, headers, page, submit, api, rows, ticket };
 }

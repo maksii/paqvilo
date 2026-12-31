@@ -28,22 +28,64 @@ function boundText(value, kind, lexeme) {
 }
 /** A limit as the platform prints it: 1E-12 (recorded for the exchange rate of a currency). */
 const limitText = (limit) => String(limit ?? '').replace('e', 'E');
+// The range of a float, decimal or currency column whose definition states no bound: the range that the platform supports
+// for the type, which no column of the type exceeds (Microsoft.Xrm.Sdk.Metadata.DoubleAttributeMetadata,
+// DecimalAttributeMetadata and MoneyAttributeMetadata, MinSupportedValue and MaxSupportedValue). The supported range of a
+// whole number and of a big integer is that of Edm.Int32 and Edm.Int64, which the conversion of the value refuses.
+const SUPPORTED_RANGE = {
+  double: [-100000000000, 100000000000],
+  decimal: [-100000000000, 100000000000],
+  money: [-922337203685477, 922337203685477],
+};
+// A currency value is outside the supported range from the next whole unit on: the service takes 922337203685477.5807 and
+// stores 922337203685477.63, above the limit the type documents (live December 2026, exact-json-bodies.test.mjs).
+const MONEY_FIRST_OUTSIDE = ['-922337203685478', '922337203685478'];
+// The first number beyond System.Decimal: no decimal or currency value is as large.
+const BEYOND_DECIMAL = 2 ** 96;
+const boundsOf = (definition, kind) => {
+  const supported = SUPPORTED_RANGE[kind];
+  return supported
+    ? [definition.minValue ?? supported[0], definition.maxValue ?? supported[1]]
+    : [definition.minValue, definition.maxValue];
+};
+const COLUMN_LIMITS = ['minValue', 'maxValue', 'maxLength', 'precision'];
+/** The definition with the limits a write is checked by. A column that the metadata API made or changed keeps its range,
+ * length and decimals in its column facts (dataverse-metadata-tables.mjs columnFrom and updateColumnLimits). */
+export function withColumnLimits(definition) {
+  const facts = definition?.columnMetadata;
+  if (facts?.isManaged !== false || facts.isCustomizable !== true) return definition;
+  const limits = COLUMN_LIMITS.filter((name) => facts[name] != null && facts[name] !== definition[name]);
+  if (!limits.length) return definition;
+  return { ...definition, ...Object.fromEntries(limits.map((name) => [name, facts[name]])) };
+}
 function assertBounds(value, definition, code, innerCode, { entity, attribute, kind, options }) {
-  const min = Number(definition.minValue),
-    max = Number(definition.maxValue);
+  const [minValue, maxValue] = boundsOf(definition, kind);
+  const min = Number(minValue),
+    max = Number(maxValue);
+  // A float is compared as the double it is: one outside the exact-number representation (1e200) still has an order.
+  const double = kind === 'double' && typeof value === 'number';
+  // The supported range of a currency bounds its whole units (MONEY_FIRST_OUTSIDE); a declared bound is exact.
+  const below = (limit) =>
+    kind === 'money' && definition.minValue == null
+      ? compareNumeric(value, MONEY_FIRST_OUTSIDE[0]) <= 0
+      : compareNumeric(value, limit) < 0;
+  const above = (limit) =>
+    kind === 'money' && definition.maxValue == null
+      ? compareNumeric(value, MONEY_FIRST_OUTSIDE[1]) >= 0
+      : compareNumeric(value, limit) > 0;
   if (
-    (definition.minValue != null && Number.isFinite(min) && compareNumeric(value, definition.minValue) < 0) ||
-    (definition.maxValue != null && Number.isFinite(max) && compareNumeric(value, definition.maxValue) > 0)
+    (minValue != null && Number.isFinite(min) && (double ? value < min : below(minValue))) ||
+    (maxValue != null && Number.isFinite(max) && (double ? value > max : above(maxValue)))
   ) {
     const text = boundText(value, kind, options?.dataverseHttpReader?.numberLexemeFor?.(attribute, value));
     const message =
       kind === 'integer'
-        ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${definition.minValue ?? ''}, Maximum value: ${definition.maxValue ?? ''}`
-        : `A validation error occurred for ${entity}.${attribute}. The value ${text} of type ${numericTypeName(kind)} is outside the valid range(${limitText(definition.minValue)} to ${limitText(definition.maxValue)}).`;
+        ? `A validation error occurred. The value ${text} of '${attribute}' on record of type '${entity}' is outside the valid range. Minimum Value: ${minValue ?? ''}, Maximum value: ${maxValue ?? ''}`
+        : `A validation error occurred for ${entity}.${attribute}. The value ${text} of type ${numericTypeName(kind)} is outside the valid range(${limitText(minValue)} to ${limitText(maxValue)}).`;
     throw new DataError(message, 400, code, {
       innerCode,
-      minValue: definition.minValue ?? null,
-      maxValue: definition.maxValue ?? null,
+      minValue: minValue ?? null,
+      maxValue: maxValue ?? null,
     });
   }
 }
@@ -249,7 +291,7 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
   if (isExactNumeric(value) && kind === 'double' && value.numericType === 'Literal') value = Number(value.value);
   if (kind === 'double' && options.dataverseWebApi && (value === 'Infinity' || value === '-Infinity'))
     throw new DataError(
-      `A validation error occurred for ${entity}.${attribute}. The value ${value === 'Infinity' ? '∞' : '-∞'} of type System.Double is outside the valid range(${definition.minValue ?? ''} to ${definition.maxValue ?? ''}).`,
+      `A validation error occurred for ${entity}.${attribute}. The value ${value === 'Infinity' ? '∞' : '-∞'} of type System.Double is outside the valid range(${boundsOf(definition, kind).join(' to ')}).`,
       400,
       'DecimalValueOutOfRange',
       { innerCode: '0x80044330' },
@@ -263,6 +305,8 @@ function coerceInteger(entity, attribute, value, definition, kind, conversion) {
     value = Number(value.trim());
   if (typeof value !== 'number' || !Number.isFinite(value))
     throw conversion(kind === 'double' ? 'Edm.Double' : 'Edm.Decimal');
+  // A number that no System.Decimal holds does not convert, as the exact number of the same size does not.
+  if (kind !== 'double' && Math.abs(value) >= BEYOND_DECIMAL) throw conversion('Edm.Decimal');
   let precision = 2;
   if (Number.isInteger(definition.precision)) precision = definition.precision;
   else if (kind === 'double') precision = null;

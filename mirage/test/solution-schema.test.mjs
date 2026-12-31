@@ -20,6 +20,7 @@ import { discoverSolutionRoots, resolveSolutionRoots, solutionWatchFilter } from
 import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { schemaFieldIndex } from '../lib/schema-validation.mjs';
+import { repositoryFiles } from './support/repository-files.mjs';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -867,7 +868,7 @@ test('unbalanced XML is recovered with a diagnostic instead of dropping the laye
 
 test('solution repositories are discovered next to the portal repository without name conventions', async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'zz-core/Core/Other/Solution.xml': solution('Core'),
     'zz-core/Core/Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
@@ -887,7 +888,7 @@ test('solution repositories are discovered next to the portal repository without
 });
 
 test('a neighbouring Solution folder that cannot be read is left out of the discovery with its finding', async (t) => {
-  const site = { 'portal-repo/.git/HEAD': 'ref: refs/heads/main', 'portal-repo/site/website.yml': 'adx_name: Site' };
+  const site = { ...repositoryFiles('portal-repo'), 'portal-repo/site/website.yml': 'adx_name: Site' };
   const broken = { 'aa-broken/Other/Solution.xml': 'not xml <<<' };
   const core = { 'zz-core/Other/Solution.xml': solution('Core') };
   for (const [files, expected] of [
@@ -955,7 +956,7 @@ test('the watch filter matches layers whose root was given in another spelling (
 
 test("the portal's own repository is not a sibling solution root when reached through another spelling", async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'portal-repo/Portal/Other/Solution.xml': solution('Portal'),
     'zz-core/Core/Other/Solution.xml': solution('Core'),
@@ -1167,7 +1168,7 @@ test('documented built-in relationships join partial exports with Microsoft Lear
 
 test('solution roots resolve alike for serve and bootstrap-report: CLI, catalogue, then discovery; derived unless explicit', async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'zz-core/Core/Other/Solution.xml': solution('Core'),
     'zz-core/Core/Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),

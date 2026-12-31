@@ -292,21 +292,57 @@ async function place(to, parts, durable) {
   if (durable) syncDirectory(folder);
 }
 
-/** Lets one copy at a time into `folder`, whose data has one name for all its state files. */
-async function claimFolder(folder) {
-  const until = Date.now() + FOLDER_WAIT_MS;
+// The copies of this process into one folder, by its path: each waits here for the one before it.
+const folderTurns = new Map();
+const stillCopied = (folder) =>
+  failure(`Another state is still being copied into ${folder}. Copy into another folder.`, 'StateFileInUse');
+
+/** Returns when the copy `ahead` of this process has given the folder back, and throws when that takes too long. */
+async function awaitTurn(ahead, folder, until) {
+  const waiting = new AbortController();
+  const late = delay(Math.max(until - Date.now(), 0), true, { signal: waiting.signal }).catch(() => false);
+  const expired = await Promise.race([ahead, late]);
+  waiting.abort();
+  if (expired === true) throw stillCopied(folder);
+}
+
+/** Claims the folder from the copies of other processes, which are known by their claim only: asked until it is free. */
+async function claimFromOthers(folder, until) {
   for (;;) {
     try {
       return await claimStateFile(path.join(folder, FOLDER_CLAIM));
     } catch (error) {
       if (error.code !== 'StateFileInUse') throw error;
-      if (Date.now() > until)
-        throw failure(
-          `Another state is still being copied into ${folder}. Copy into another folder.`,
-          'StateFileInUse',
-        );
+      if (Date.now() > until) throw stillCopied(folder);
     }
     await delay(100);
+  }
+}
+
+/**
+ * Lets one copy at a time into `folder`, whose data has one name for all its state files. A copy of this process goes on
+ * as soon as the one before it has released the folder.
+ */
+async function claimFolder(folder) {
+  const until = Date.now() + FOLDER_WAIT_MS,
+    key = path.resolve(folder),
+    ahead = folderTurns.get(key);
+  let leave;
+  const turn = new Promise((resolve) => {
+    leave = resolve;
+  });
+  folderTurns.set(key, turn);
+  const ended = () => {
+    if (folderTurns.get(key) === turn) folderTurns.delete(key);
+    leave();
+  };
+  try {
+    if (ahead) await awaitTurn(ahead, folder, until);
+    const claim = await claimFromOthers(folder, until);
+    return { release: () => claim.release().finally(ended) };
+  } catch (error) {
+    ended();
+    throw error;
   }
 }
 

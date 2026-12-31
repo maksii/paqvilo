@@ -82,6 +82,12 @@ export async function mapLimit(items, limit, mapper) {
   return orderedMap(list, workers, mapper);
 }
 
+/** A look at the disk for each call: the stat that a stamp is made from, and the bytes. */
+const fileReads = {
+  stat: (file) => fs.stat(file, { bigint: true }),
+  bytes: (file) => fs.readFile(file),
+};
+
 const DIGEST_SKIP = new Set(['.git', '.portalconfig', 'node_modules', '.paqvilo']);
 const digestCache = new Map();
 
@@ -94,24 +100,25 @@ const digestCache = new Map();
  * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
  * needs far fewer turns for that than for many small asynchronous reads. `bytes` (a SourceBytes)
  * keeps the small files for the next digest, which then opens only the ones that changed. When it follows a file
- * watcher, the next digest also lists no folder and checks only the reported files.
+ * watcher, the next digest also lists no folder and checks only the reported files. `reads` (a SourceStartReads) is
+ * what the import before this digest saw of the files, which the digest then does not look at again.
  */
-export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null } = {}) {
+export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null, reads = fileReads } = {}) {
   const pass = bytes?.begin();
   let digest = null;
   try {
-    digest = await digestPass(path.resolve(dir), pass, inSteps);
+    digest = await digestPass(path.resolve(dir), pass, inSteps, reads);
   } finally {
     if (digest === null) pass?.fail();
   }
   return digest;
 }
 
-async function digestPass(root, pass, inSteps) {
+async function digestPass(root, pass, inSteps, reads) {
   const listed = pass?.listed(root);
   const files = listed?.files ?? (await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 }));
   const stampOf = async (file) => {
-    const stat = await fs.stat(file, { bigint: true });
+    const stat = await reads.stat(file);
     return recordedStamp(
       stat,
       `${path.relative(root, file)}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}\0${stat.ino}`,
@@ -128,7 +135,7 @@ async function digestPass(root, pass, inSteps) {
   }
   const digest = inSteps
     ? await runInSteps(digestSteps(root, files, stamps, pass))
-    : await digestFiles(root, files, stamps, pass);
+    : await digestFiles(root, files, stamps, pass, reads);
   pass?.finish();
   digestCache.set(root, { signature, digest });
   return digest;
@@ -138,6 +145,63 @@ async function digestPass(root, pass, inSteps) {
 const DIGEST_BLOCK = 128;
 const KEPT_FILE_BYTES = 64 * 1024;
 const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
+const readText = (file) => fs.readFile(file, 'utf8');
+/**
+ * What the first portal import of a start saw of each file, for the digest that follows it: one stat and one read of a
+ * file for both. The import asks while this is `open`: its stat and its text are kept, the text read as the import
+ * always reads it. After `seal()` nothing more is kept and the import looks at the disk for itself again; the digest
+ * then gets the kept stat of a file, which was taken before its text was read, so the stamp it makes from it is one it
+ * could have taken itself, and the bytes of that text. Text that holds U+FFFD may stand for bytes that were no UTF-8:
+ * those bytes, like every file the import did not read, the digest reads itself. `end()` forgets everything.
+ */
+export class SourceStartReads {
+  #stats = new Map();
+  #texts = new Map();
+  #open = true;
+
+  /** True while the import of the start may still ask. */
+  get open() {
+    return this.#open;
+  }
+
+  #kept(kept, file, look) {
+    let found = kept.get(file);
+    if (!found && this.#open) {
+      found = look(file);
+      kept.set(file, found);
+      // A look that failed is forgotten: the next reader looks for itself.
+      found.catch(() => kept.get(file) === found && kept.delete(file));
+    }
+    return found ?? look(file);
+  }
+
+  stat(file) {
+    return this.#kept(this.#stats, file, fileReads.stat);
+  }
+
+  /** For the import, after its stat of the file. */
+  text(file) {
+    return this.#open ? this.#kept(this.#texts, file, readText) : readText(file);
+  }
+
+  /** For the digest, after its stat of the file. */
+  async bytes(file) {
+    const text = await this.#texts.get(file)?.catch(() => undefined);
+    if (text === undefined || text.includes('\uFFFD')) return fileReads.bytes(file);
+    return Buffer.from(text, 'utf8');
+  }
+
+  seal() {
+    this.#open = false;
+  }
+
+  end() {
+    this.seal();
+    this.#stats.clear();
+    this.#texts.clear();
+  }
+}
+
 /**
  * The bytes of the small files of one source folder, kept between the digests of one runtime. An export has thousands
  * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same. Digests
@@ -246,12 +310,12 @@ function* digestSteps(root, files, stamps, bytes) {
   return hash.digest('hex');
 }
 
-async function digestFiles(root, files, stamps, bytes) {
+async function digestFiles(root, files, stamps, bytes, reads) {
   const hash = createHash('sha256');
   const window = 256;
   for (let start = 0; start < files.length; start += window) {
     const slice = files.slice(start, start + window);
-    const contents = await mapLimit(slice, 32, (file) => fs.readFile(file));
+    const contents = await mapLimit(slice, 32, (file) => reads.bytes(file));
     slice.forEach((file, index) => {
       bytes?.keep(file, stamps[start + index], contents[index]);
       digestFile(hash, root, file, contents[index]);
@@ -302,8 +366,8 @@ function shareEntry(file, entry, parserId) {
  * File identity used to reuse parsed results: size, modification/change time and inode. A file
  * changed too recently for its stat to prove it unchanged gets a stamp that matches nothing.
  */
-export async function fileStamp(file) {
-  const stat = await fs.stat(file, { bigint: true });
+export async function fileStamp(file, reads = fileReads) {
+  const stat = await reads.stat(file);
   return {
     stamp: recordedStamp(stat, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`),
     size: Number(stat.size),

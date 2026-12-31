@@ -16,12 +16,17 @@ const step = workflow.jobs.gate.steps.find((row) => row.name === 'Require no ope
 test('security gate checks findings with read-only permissions after applicable analysis jobs', () => {
   assert.deepEqual(workflow.jobs.gate.permissions, { contents: 'read', 'security-events': 'read' });
   assert.ok(workflow.jobs.gate.needs.includes('codeql'));
-  assert.equal(
-    workflow.jobs.codeql.steps.find((row) => row.uses?.startsWith('github/codeql-action/analyze@')).with[
-      'wait-for-processing'
-    ],
-    true,
-  );
+  assert.ok(workflow.jobs.gate.needs.includes('codeql-javascript'));
+  // Each upload waits until code scanning has processed it: the analysis of a language, and the JavaScript results
+  // of the two query jobs, uploaded as one analysis.
+  for (const action of ['analyze', 'upload-sarif'])
+    assert.equal(
+      workflow.jobs.codeql.steps.find((row) => row.uses?.startsWith(`github/codeql-action/${action}@`)).with[
+        'wait-for-processing'
+      ],
+      true,
+      action,
+    );
   assert.equal(step.if, "needs.changes.outputs.codeql == 'true'");
   assert.equal(step.env.GH_TOKEN, '${{ github.token }}');
   assert.equal(

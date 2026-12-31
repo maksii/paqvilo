@@ -7,6 +7,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { stripVTControlCharacters } from 'node:util';
 import { makeTemporaryDirectorySync, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 
 const script = fileURLToPath(new URL('../scripts/sonar-rules.mjs', import.meta.url));
@@ -37,9 +38,14 @@ function gitFixture(t) {
     git('add', '.');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message);
   };
-  // Runs the script in the fixture repository; each run is its own process, as validation runs it.
-  const reported = async (base, files) => {
-    const child = spawn(process.execPath, [script, '--base', base], { cwd: repository, env, windowsHide: true });
+  // Runs the script in the fixture repository; each run is its own process, as validation runs it. `settings` are
+  // extra environment variables; the run's debug report (NODE_DEBUG=paqvilo-sonar-rules) is returned as `work`.
+  const scanned = async (base, files, settings = {}) => {
+    const child = spawn(process.execPath, [script, '--base', base], {
+      cwd: repository,
+      env: { ...env, NODE_DEBUG: 'paqvilo-sonar-rules', ...settings },
+      windowsHide: true,
+    });
     let stdout = '',
       stderr = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -50,10 +56,17 @@ function gitFixture(t) {
     assert.match(lines[summary] ?? '', new RegExp(String.raw`^${files} changed JavaScript file\(s\)`), stdout + stderr);
     const findings = lines.slice(0, summary).map((line) => line.split(' ').slice(0, 2).join(' '));
     assert.equal(status, findings.length ? 1 : 0, stderr);
-    return findings;
+    // Without colour: Node colours the process number of a debug line where FORCE_COLOR is set, as it is in CI.
+    const work = [
+      ...stripVTControlCharacters(stderr).matchAll(
+        /PAQVILO-SONAR-RULES \d+: (\w+: \d+ \w+ versions kept, \d+ linted on \d+ thread)/g,
+      ),
+    ];
+    return { findings, report: lines.slice(0, summary), work: work.map((match) => match[1]) };
   };
+  const reported = async (base, files) => (await scanned(base, files)).findings;
   git('init', '-q');
-  return { git, write, commit, reported };
+  return { git, write, commit, reported, scanned, repository, env };
 }
 
 test('only findings the working tree adds are reported, NOSONAR lines excepted, new files whole', async (t) => {
@@ -123,13 +136,14 @@ test('test files get only test-scope sonarjs rules, sources the main ones, and a
     ].join('\n'),
   );
 
-  // The unchanged rename is not counted. sonar-project.properties ignores the empty-test-file rule on this one
-  // file only.
+  // The unchanged rename is not counted. sonar-project.properties ignores the empty-test-file rule on the replay
+  // runners only.
   const empty = "import test from 'node:test';\nexport const none = test;\n";
   write('mirage/test/parity-replay.test.mjs', empty);
+  write('mirage/test/parity-replay-2.test.mjs', empty);
   write('test/empty.test.mjs', empty);
 
-  assert.deepEqual(await reported('HEAD', 4), [
+  assert.deepEqual(await reported('HEAD', 5), [
     'lib/tangled.mjs:1 sonarjs/cognitive-complexity',
     'test/empty.test.mjs:0 sonarjs/no-empty-test-file',
     'test/scope.test.mjs:9 sonarjs/no-duplicate-test-title',
@@ -188,6 +202,42 @@ test('sources are checked by the sonarjs rules that need type information by the
     'lib/typed.mjs:1 sonarjs/reduce-initial-value',
     'lib/typed.mjs:3 max-params',
     'lib/typed.mjs:7 no-lonely-if',
+  ]);
+});
+
+// @test-kind tooling: a function passed by name to an array method is reported where SonarQube S7727 reports it
+test('an imported function or one of several parameters passed by name to an array method is reported; other receivers and callbacks are not', async (t) => {
+  const { write, commit, reported } = gitFixture(t);
+  write('README.md', 'Fixture\n');
+  commit('base');
+  write('lib/keys.mjs', ['export const recordKey = (entry) => `${entry.pid} ${entry.identity}`;', ''].join('\n'));
+  write(
+    'lib/sessions.mjs',
+    [
+      "import { recordKey as canonical, recordKey } from './keys.mjs';",
+      'const pid = (entry) => entry.pid;',
+      'const numbered = (entry, index) => `${index} ${entry.pid}`;',
+      'export function sessionKeys(recorded, changedAttributes = []) {',
+      '  const mine = [...recorded];',
+      '  return [',
+      '    mine.map(recordKey),',
+      '    changedAttributes.map(canonical),',
+      '    mine.map(numbered),',
+      '    mine.map(pid),',
+      '    mine.map((entry) => recordKey(entry)),',
+      '    mine.filter(Boolean),',
+      '    recorded.map(recordKey),',
+      '    mine.map(recordKey), // NOSONAR: invented exception',
+      '  ];',
+      '}',
+      '',
+    ].join('\n'),
+  );
+
+  assert.deepEqual(await reported('HEAD', 2), [
+    'lib/sessions.mjs:7 paqvilo/no-array-callback-reference',
+    'lib/sessions.mjs:8 paqvilo/no-array-callback-reference',
+    'lib/sessions.mjs:9 paqvilo/no-array-callback-reference',
   ]);
 });
 
@@ -263,4 +313,237 @@ test('a nested declaration that needs nothing of its scope, an object default, f
     'lib/scopes.mjs:15 @typescript-eslint/prefer-string-starts-ends-with',
     'lib/scopes.mjs:16 unicorn/no-thenable',
   ]);
+});
+
+// @test-kind tooling: the kept findings of the file-local profiles, on an invented Git repository fixture
+test('findings of the test and main profiles are kept by text and path, and a kept run reports the same', async (t) => {
+  const { write, commit, scanned, repository } = gitFixture(t);
+  const record = path.join(repository, '.paqvilo/sonar-rules/findings.json');
+  const title = "test('asserts', () => assert.equal(1, 1));";
+  const tests = ["import assert from 'node:assert/strict';", "import test from 'node:test';", title, title];
+  write('.gitignore', '.paqvilo/\n');
+  write('package.json', '{ "name": "fixture", "type": "module" }\n');
+  write('lib/numbers.mjs', 'export const kept = isNaN(1);\n');
+  write('test/numbers.test.mjs', [...tests, ''].join('\n'));
+  commit('one');
+  write('lib/numbers.mjs', 'export const kept = isNaN(1);\nexport const second = isNaN(2);\n');
+  commit('two');
+  write(
+    'lib/numbers.mjs',
+    'export const kept = isNaN(1);\nexport const second = isNaN(2);\nexport const added = isNaN(3);\n',
+  );
+  write('test/numbers.test.mjs', [...tests, "test('asserts', () => assert.equal(2, 2));", ''].join('\n'));
+  const added = [
+    'lib/numbers.mjs:3 unicorn/prefer-number-properties',
+    'test/numbers.test.mjs:5 sonarjs/no-duplicate-test-title',
+  ];
+  // What each file-local profile took from the record and linted itself: its current version, then its base version.
+  const versions = ({ work }) =>
+    work.filter((line) => !line.startsWith('typed')).map((line) => line.replace(/ on \d+ thread$/, ''));
+  const linted = (profile) => ['current', 'base'].map((kind) => `${profile}: 0 ${kind} versions kept, 1 linted`);
+  const kept = (profile) => ['current', 'base'].map((kind) => `${profile}: 1 ${kind} versions kept, 0 linted`);
+
+  const cold = await scanned('HEAD', 2);
+  assert.deepEqual(cold.findings, added);
+  assert.deepEqual(versions(cold), [...linted('tests'), ...linted('main')]);
+  const first = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.match(first.rules, /^[0-9a-f]{64}$/);
+  assert.equal(Object.keys(first.entries).length, 4);
+
+  // A kept run, and one against the older base: the same path has another text there, the test file the same text.
+  const [warm, older] = await Promise.all([scanned('HEAD', 2), scanned('HEAD~1', 2)]);
+  assert.deepEqual(warm.report, cold.report, 'kept findings give the report of a run that linted them');
+  assert.deepEqual(versions(warm), [...kept('tests'), ...kept('main')]);
+  assert.deepEqual(older.findings, ['lib/numbers.mjs:2 unicorn/prefer-number-properties', ...added]);
+  assert.deepEqual(versions(older), [...kept('tests'), kept('main')[0], linted('main')[1]]);
+});
+
+// @test-kind tooling: the record of kept findings, on an invented Git repository fixture
+test('a kept finding is read only for the same profile, path, text, manifests above it and rule set', async (t) => {
+  const { findingCache } = await import('../scripts/sonar-rules.mjs');
+  const { write, repository, env } = gitFixture(t);
+  // The record asks Git in this process: give it the fixture's Git settings, as the script's own runs have them.
+  const mine = Object.entries(process.env).filter(([name]) => name.startsWith('GIT_'));
+  const clear = () => {
+    for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+  };
+  t.after(() => {
+    clear();
+    Object.assign(process.env, Object.fromEntries(mine));
+  });
+  clear();
+  Object.assign(process.env, Object.fromEntries(Object.entries(env).filter(([name]) => name.startsWith('GIT_'))));
+  const record = path.join(repository, '.paqvilo/sonar-rules/findings.json');
+  const item = {
+    file: 'lib/a.mjs',
+    absolute: path.join(repository, 'lib/a.mjs'),
+    text: 'export const a = isNaN(1);\n',
+  };
+  const findings = [{ ruleId: 'unicorn/prefer-number-properties', line: 1, message: 'Prefer `Number.isNaN`.' }];
+  write('lib/a.mjs', item.text);
+  const keep = () => {
+    const cache = findingCache(repository);
+    cache.set('main', item, findings);
+    cache.save();
+  };
+
+  // Git does not ignore .paqvilo here: nothing is written and nothing is read.
+  keep();
+  assert.equal(fs.existsSync(path.join(repository, '.paqvilo')), false);
+  write('.gitignore', '.paqvilo/\n');
+  assert.equal(findingCache(repository).get('main', item), undefined, 'no record yet');
+  keep();
+  const kept = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.deepEqual(Object.values(kept.entries), [findings]);
+  assert.deepEqual(fs.readdirSync(path.dirname(record)), ['findings.json'], 'the temporary file is gone');
+
+  const read = (changes = {}, profile = 'main') => findingCache(repository).get(profile, { ...item, ...changes });
+  assert.deepEqual(read(), findings);
+  assert.equal(read({}, 'tests'), undefined);
+  assert.equal(read({ text: `${item.text}\n` }), undefined);
+  assert.equal(read({ file: 'lib/b.mjs', absolute: path.join(repository, 'lib/b.mjs') }), undefined);
+  // Rules read the dependency manifests above a file: one that appears or changes there is a miss.
+  write('lib/package.json', '{ "type": "module" }\n');
+  assert.equal(read(), undefined);
+  fs.rmSync(path.join(repository, 'lib/package.json'));
+  assert.deepEqual(read(), findings);
+
+  // An unreadable record, one of another rule set, and an entry that is not a list of findings hold nothing.
+  for (const damaged of [
+    '{"rules":',
+    JSON.stringify({ ...kept, rules: 'another rule set' }),
+    JSON.stringify({ ...kept, entries: [] }),
+    JSON.stringify({
+      ...kept,
+      entries: Object.fromEntries(Object.keys(kept.entries).map((key) => [key, [{ line: 'x' }]])),
+    }),
+  ]) {
+    fs.writeFileSync(record, damaged);
+    assert.equal(read(), undefined, damaged);
+  }
+  keep();
+  assert.deepEqual(JSON.parse(fs.readFileSync(record, 'utf8')).rules, kept.rules);
+  assert.deepEqual(read(), findings);
+});
+
+// @test-kind tooling: every input of the rule set key of the kept findings changes it, so an older record is not read
+test('the rule set of kept findings names the script, lockfile, linter packages, Node.js and the cached rule sets', async () => {
+  const { ruleSetKey } = await import('../scripts/sonar-rules.mjs');
+  const files = [];
+  ruleSetKey({
+    read: (file) => {
+      files.push(file);
+      return '';
+    },
+  });
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  assert.deepEqual(
+    files.map((file) => path.relative(root, file).replaceAll('\\', '/')),
+    [
+      'scripts/sonar-rules.mjs',
+      'package-lock.json',
+      ...['eslint', 'espree', 'eslint-plugin-sonarjs', 'eslint-plugin-unicorn', 'typescript-eslint'].map(
+        (name) => `node_modules/${name}/package.json`,
+      ),
+    ],
+  );
+  const runtime = ['v26.15.1', 'win32', 'x64'];
+  const ruleSets = (name, level = 'error') => [
+    { files: [`${name}/**`], linterOptions: {}, languageOptions: { ecmaVersion: 2026 }, rules: { invented: level } },
+  ];
+  const key = (changes = {}) => ruleSetKey({ read: (file) => `text of ${file}`, runtime, ruleSets, ...changes });
+  const keys = [
+    key(),
+    // Each file by itself: another text, and a file that is not there.
+    ...files.map((changed) => key({ read: (file) => (file === changed ? 'another text' : `text of ${file}`) })),
+    key({ read: () => 'absent' }),
+    key({ runtime: ['v26.16.0', 'win32', 'x64'] }),
+    key({ runtime: ['v26.15.1', 'linux', 'x64'] }),
+    key({ runtime: ['v26.15.1', 'win32', 'arm64'] }),
+    key({ ruleSets: (name) => ruleSets(name, name === 'main' ? 'off' : 'error') }),
+    key({ ruleSets: (name) => ruleSets(name, name === 'tests' ? 'off' : 'error') }),
+    key({ ruleSets: (name) => ruleSets(name).map((entry) => ({ ...entry, languageOptions: { ecmaVersion: 2025 } })) }),
+    key({ ruleSets: (name) => ruleSets(name).map((entry) => ({ ...entry, files: ['other/**'] })) }),
+  ];
+  assert.equal(new Set(keys).size, keys.length, 'every changed input gives another key');
+  assert.equal(key(), keys[0]);
+  // This process's key is the one the record carries: its own Node.js is among the inputs.
+  assert.notEqual(ruleSetKey(), ruleSetKey({ runtime: ['another Node.js', process.platform, process.arch] }));
+  assert.equal(ruleSetKey(), ruleSetKey());
+});
+
+// @test-kind tooling: lint threads against one thread, on an invented Git repository fixture
+test('lint threads report what one thread reports, a typed base version checked against the base versions before it', async (t) => {
+  const { write, commit, scanned, repository } = gitFixture(t);
+  const names = Array.from({ length: 26 }, (_, index) => `lib/f${String(index).padStart(2, '0')}.mjs`);
+  for (const name of names) write(name, 'export const kept = isNaN(1);\nPromise.resolve(1);\n');
+  write('lib/a-work.mjs', 'export function work() {\n  return 1;\n}\nPromise.resolve(0);\n');
+  const user = "import { work } from './a-work.mjs';\nexport function run() {\n  work();\n}\nPromise.resolve(0);\n";
+  write('lib/z-user.mjs', user);
+  commit('base');
+  for (const name of names)
+    write(
+      name,
+      'export const kept = isNaN(1);\nPromise.resolve(1);\nexport const added = isNaN(2);\nPromise.resolve(2);\n',
+    );
+  // Now asynchronous: the unchanged call in z-user.mjs floats, and did not against the base version of a-work.mjs,
+  // which is the first base version of the sequence while z-user.mjs is the last: another thread lints it.
+  write('lib/a-work.mjs', 'export async function work() {\n  return 1;\n}\nPromise.resolve(0);\n');
+  write('lib/z-user.mjs', `${user}export const more = 1;\n`);
+
+  // Both scans only read the fixture repository, so they run concurrently.
+  const [single, pooled] = await Promise.all([
+    scanned('HEAD', 28, { PAQ_SONAR_RULES_THREADS: '1' }),
+    scanned('HEAD', 28, { PAQ_SONAR_RULES_THREADS: '4' }),
+  ]);
+  assert.deepEqual(single.work, [
+    'main: 0 current versions kept, 28 linted on 1 thread',
+    'main: 0 base versions kept, 26 linted on 1 thread',
+    'typed: 0 base versions kept, 28 linted on 1 thread',
+  ]);
+  assert.deepEqual(pooled.work, [
+    'main: 0 current versions kept, 28 linted on 2 thread',
+    'main: 0 base versions kept, 26 linted on 2 thread',
+    'typed: 0 base versions kept, 28 linted on 3 thread',
+  ]);
+  assert.deepEqual(pooled.report, single.report);
+  assert.deepEqual(single.findings, [
+    ...names.flatMap((name) => [
+      `${name}:3 unicorn/prefer-number-properties`,
+      `${name}:4 @typescript-eslint/no-floating-promises`,
+    ]),
+    'lib/z-user.mjs:3 @typescript-eslint/no-floating-promises',
+  ]);
+  assert.equal(
+    fs.existsSync(path.join(repository, '.paqvilo')),
+    false,
+    'a repository that does not ignore .paqvilo gets no record',
+  );
+});
+
+// @test-kind tooling: the thread budget of the local SonarQube rule approximation
+test('lint threads follow the CPUs a validation step is given, eight at most, and a thread needs enough files', async () => {
+  const { threadBudget, threadCount, typedBaseEnds } = await import('../scripts/sonar-rules.mjs');
+  assert.equal(threadBudget({}, 20), 8);
+  assert.equal(threadBudget({}, 2), 2);
+  assert.equal(threadBudget({ PAQ_TEST_PROCESS_SLOTS: '1' }, 20), 4);
+  assert.equal(threadBudget({ PAQ_TEST_PROCESS_SLOTS: '1' }, 2), 2);
+  assert.equal(threadBudget({ PAQ_TEST_PROCESS_SLOTS: '5' }, 20), 8);
+  assert.equal(threadBudget({ PAQ_SONAR_RULES_THREADS: '12', PAQ_TEST_PROCESS_SLOTS: '1' }, 4), 12);
+  for (const value of ['0', '', 'auto', '1.5'])
+    assert.throws(() => threadBudget({ PAQ_SONAR_RULES_THREADS: value }, 4), /PAQ_SONAR_RULES_THREADS/);
+  assert.deepEqual(
+    [0, 50, 51, 101, 451].map((files) => threadCount(files, 50, 4)),
+    [0, 0, 2, 3, 4],
+  );
+  assert.deepEqual(
+    [8, 9, 18, 164].map((files) => threadCount(files, 8, 4)),
+    [0, 2, 3, 4],
+  );
+  assert.equal(threadCount(451, 50, 1), 0);
+  // A typed base thread opens every base version before its own, so each later thread lints fewer.
+  assert.deepEqual(typedBaseEnds(76, 3), [46, 67, 76]);
+  assert.deepEqual(typedBaseEnds(28, 3), [17, 25, 28]);
+  assert.deepEqual(typedBaseEnds(9, 2), [6, 9]);
+  assert.deepEqual(typedBaseEnds(3, 3), [1, 2, 3]);
 });

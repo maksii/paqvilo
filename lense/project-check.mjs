@@ -10,7 +10,7 @@ import {
   resolveSiteSources,
 } from './config.mjs';
 import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';

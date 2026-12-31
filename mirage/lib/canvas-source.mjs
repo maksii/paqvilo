@@ -13,7 +13,7 @@
 // - Canvas apps in Solutions: https://learn.microsoft.com/power-platform/alm/solution-packager-tool
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { LineCounter, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import YAML, { isMap, isScalar, isSeq, parseDocument } from '../../lense/yaml-lazy.mjs';
 import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-solution-assets.mjs';
 import { readLocalFile } from '../../lense/local-file.mjs';
 import { unsupportedControls } from './canvas-controls.mjs';
@@ -327,7 +327,7 @@ function processCanvasYamlSource({
   unknownVersion,
   diagnostic,
 }) {
-  const counter = new LineCounter();
+  const counter = new YAML.LineCounter();
   const document = parseDocument(content, { lineCounter: counter, uniqueKeys: true });
   if (document.errors.length) {
     const [error] = document.errors;
@@ -787,7 +787,7 @@ function processLegacyDataSource(entry, result, enums, ambiguousEnums, file, dia
     componentNames = new Set();
   for (const file of files.filter((item) => SRC.test(item.name) && FX_YAML.test(item.name))) {
     const source = file.name,
-      counter = new LineCounter();
+      counter = new YAML.LineCounter();
     const document = parseDocument(await file.read(), { lineCounter: counter, uniqueKeys: true });
     if (document.errors.length) {
       const [error] = document.errors;

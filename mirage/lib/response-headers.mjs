@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { validateHeaderValue } from 'node:http';
+import { validateHeaderValue } from './node-builtins.mjs';
 import { siteSetting } from './redirects.mjs';
 import path from 'node:path';
 import { corsPageDiagnostics } from './page-cors.mjs';

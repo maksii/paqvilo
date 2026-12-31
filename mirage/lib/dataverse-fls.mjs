@@ -140,6 +140,20 @@ export function isSecuredField(field) {
       field?.isSecured,
   );
 }
+/**
+ * The keys of a column definition that the masked names of a projection depend on: what unreadableField, isSecuredField
+ * and companionsOf (fieldKind) read of it.
+ */
+export const MASKING_FIELD_KEYS = Object.freeze([
+  'validForRead',
+  'dataverseMetadata',
+  'columnMetadata',
+  'dataverseType',
+  'type',
+  'options',
+  'isSecured',
+]);
+const ownEnumerable = Object.prototype.propertyIsEnumerable;
 const BASE_AMOUNT = '_base';
 /**
  * Whether column security covers a column: its own setting, or that of the money column whose base amount it is. The base
@@ -288,6 +302,19 @@ function createFieldSecurity({
     ...mapping?.fieldMetadata?.[name],
     ...mapping?.fields?.[name],
   });
+  // What mappingField holds under the keys that masking reads (MASKING_FIELD_KEYS), without the copy of the three
+  // definitions: the value of the last of them that has the key, as a spread leaves it, also where that value is undefined.
+  const maskingField = (mapping, name, source) => {
+    const layers = [mapping?.fields?.[name], mapping?.fieldMetadata?.[name], source?.[name]];
+    const field = {};
+    for (const key of MASKING_FIELD_KEYS)
+      for (const layer of layers)
+        if (layer != null && ownEnumerable.call(layer, key)) {
+          field[key] = layer[key];
+          break;
+        }
+    return field;
+  };
   // The column whose security governs a column: the file, image, money or lookup column of a companion, else the column
   // itself. A base amount that a definition secures by itself keeps its own.
   const governingColumn = (mapping, name, source) => {
@@ -320,14 +347,32 @@ function createFieldSecurity({
   const hiddenNames = (user, mapping, source = metadataFields(mapping.logicalName) ?? null) => {
     return namedFields(mapping, source).filter((name) => hiddenKind(user, mapping.logicalName, name, source) !== null);
   };
-  // The column names a projection masks, resolved once per projection and shared by every row of it.
+  // The column names a projection masks, resolved once per projection and shared by every row of it: what hiddenNames,
+  // securedNames and the companions of their columns answer, from one look at each column (maskingField) instead of a
+  // merged copy of its definitions for each of the three.
   const fieldNames = (user, mapping) => {
     const source = metadataFields(mapping.logicalName) ?? null,
-      hidden = hiddenNames(user, mapping, source),
-      secured = securedNames(mapping, source);
-    const companions = new Map(
-      [...hidden, ...secured].map((name) => [name, companionsOf(mappingField(mapping, name, source), name)]),
-    );
+      // hiddenKind reads the stored mapping of the name, and that mapping's own definitions when the name has none.
+      stored = mappingOf(mapping.logicalName),
+      storedSource = stored ? (source ?? metadataFields(stored.logicalName) ?? null) : null,
+      shared =
+        stored?.fields === mapping.fields && stored?.fieldMetadata === mapping.fieldMetadata && storedSource === source,
+      administratorOnly = stored ? ADMIN_READ_COLUMNS[stored.logicalName] : null;
+    const hidden = [],
+      secured = [],
+      fields = new Map();
+    for (const name of namedFields(mapping, source)) {
+      const field = maskingField(mapping, name, source);
+      const isHidden =
+        Boolean(stored) &&
+        (unreadableField(shared ? field : maskingField(stored, name, storedSource)) ||
+          (administratorOnly?.includes(name) === true && !isAdmin(user)));
+      const isSecured = isSecuredField(field);
+      if (isHidden) hidden.push(name);
+      if (isSecured) secured.push(name);
+      if (isHidden || isSecured) fields.set(name, field);
+    }
+    const companions = new Map([...hidden, ...secured].map((name) => [name, companionsOf(fields.get(name), name)]));
     return { hidden, secured, companions };
   };
   // The refusal a hidden column answers as an operand: the unknown-property refusal for validForRead false, 0x80041155 for an

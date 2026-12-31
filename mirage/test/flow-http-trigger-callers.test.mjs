@@ -42,7 +42,8 @@ const save = async (inputs, actions = { Reply: reply() }) => {
   );
   await app?.reload();
 };
-const SECRET = `PAQVILO_FLOW_CALLERS_${process.pid}`;
+// Not a PAQVILO_ name: it is set for the whole file, and the toolkit refuses unknown PAQVILO_ settings in a spawned CLI.
+const SECRET = `PAQ_TEST_FLOW_CALLERS_${process.pid}`;
 before(async () => {
   directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-flow-callers-'));
   await fs.mkdir(path.join(directory, 'Workflows'), { recursive: true });

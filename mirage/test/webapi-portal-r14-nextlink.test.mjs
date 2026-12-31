@@ -42,7 +42,6 @@ async function cupSite(t, observed = {}, cups = [1, 2, 3, 4, 5, 6, 7].map(cup)) 
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       observed: { ...OBSERVED, ...observed },
       initial: {

@@ -134,14 +134,33 @@ test('explains a hotspot refusal in plain words and keeps other hotspot failures
   assert.equal(lines.at(-1), '  (could not read api/hotspots/search: HTTP 500)');
 });
 
-test('the workflow runs the gate report as the last step of its job and only after a failure', async () => {
+test('the workflow runs the gate report as the last step of each analysing job and only after a failure', async () => {
   const workflow = parse(await readFile(new URL('../.github/workflows/sonarqube.yml', import.meta.url), 'utf8'));
-  const reporting = Object.values(workflow.jobs).map((job) => {
+  const reporting = Object.entries(workflow.jobs).map(([name, job]) => {
     const index = job.steps.findIndex((step) => step.run === 'node scripts/sonar-gate-report.mjs');
-    return { index, steps: job.steps, step: job.steps[index] };
+    const scans = job.steps.some((step) => step.uses?.startsWith('SonarSource/sonarqube-scan-action@'));
+    return { name, index, scans, steps: job.steps, step: job.steps[index] };
   });
+  // The source branch and the pull request are analysed by one job each; each reports on what it analysed.
   const found = reporting.filter((entry) => entry.index >= 0);
-  assert.equal(found.length, 1);
-  assert.equal(found[0].step.if, 'failure()');
-  assert.equal(found[0].index, found[0].steps.length - 1);
+  assert.deepEqual(
+    found.map((entry) => entry.name),
+    reporting.filter((entry) => entry.scans).map((entry) => entry.name),
+  );
+  assert.equal(found.length, 2);
+  for (const entry of found) {
+    assert.equal(entry.step.if, 'failure()', entry.name);
+    assert.equal(entry.index, entry.steps.length - 1, entry.name);
+    assert.equal(entry.steps.filter((step) => step.run === 'node scripts/sonar-gate-report.mjs').length, 1, entry.name);
+  }
+  const scope = (name) => {
+    const { SONAR_BRANCH = '', SONAR_PULL_REQUEST = '' } = found.find((entry) => entry.name === name).step.env;
+    return [SONAR_BRANCH, SONAR_PULL_REQUEST];
+  };
+  assert.deepEqual(scope('full-source'), ['${{ github.head_ref }}', '']);
+  // Exactly one of the two is set: the pushed branch, or the pull request whose new code was analysed.
+  assert.deepEqual(scope('analysis'), [
+    "${{ github.event_name != 'pull_request' && github.ref_name || '' }}",
+    "${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}",
+  ]);
 });

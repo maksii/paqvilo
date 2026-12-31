@@ -5,6 +5,7 @@
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { EXTENSIONS } from '../../lib/dataverse-extensions.mjs';
 import { overlayRegisteredSteps } from '../../lib/dataverse-plugin-registration.mjs';
 import { createAsyncPluginRunner } from '../../lib/plugin-async.mjs';
@@ -66,6 +67,7 @@ export async function widgetApi(prefix) {
     settings: dataverseSettings({ enabled: true }),
     log: () => {},
     extensions: [...EXTENSIONS],
+    signingKey: testSigningKey(),
   });
   const messageId = store.tableRows('sdkmessage').find((row) => row.name === 'Create').sdkmessageid;
   const filterId = store

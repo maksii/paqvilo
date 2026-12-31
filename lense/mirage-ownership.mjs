@@ -258,6 +258,33 @@ async function lockOwnership(
  */
 const reuseAsked = new Map();
 const REUSE_ASKED_AGAIN_MS = 30_000;
+/**
+ * The start time last read for each PID, and when it was read, for each reader of start times. A process keeps the time
+ * it was created with, and a runner rewrites its record under one PID. Only the start is remembered, for as long as an
+ * answer about one record stands (REUSE_ASKED_AGAIN_MS), and each record is compared with it by its own time. It
+ * answers without a new read only where a new read could not answer otherwise:
+ * - It is later than the record allows: a program that got the PID since started later still.
+ * - It is not later, and the record is so new that no program can have started later than it allows yet.
+ * For any other record the PID is read anew: the process that was read may have ended, and another program may have
+ * its PID. A start that could not be read is not remembered.
+ */
+const startsRead = new WeakMap();
+const STARTS_REMEMBERED = 256;
+function startsOf(reader) {
+  let starts = startsRead.get(reader);
+  if (!starts) {
+    starts = new Map();
+    startsRead.set(reader, starts);
+  }
+  return starts;
+}
+function rememberStart(starts, pid, read) {
+  starts.delete(pid);
+  if (!Number.isFinite(read.started)) return;
+  if (starts.size >= STARTS_REMEMBERED)
+    for (const [id, { asked }] of starts) if (read.asked - asked >= REUSE_ASKED_AGAIN_MS) starts.delete(id);
+  if (starts.size < STARTS_REMEMBERED) starts.set(pid, read);
+}
 /** Whether the process with this PID started later than `at`. A start time that cannot be read is no proof. */
 export async function startedLater(
   pid,
@@ -266,9 +293,22 @@ export async function startedLater(
 ) {
   const key = `${pid} ${at}`;
   const last = reuseAsked.get(key);
-  if (last && (last.reused || Date.now() - last.asked < REUSE_ASKED_AGAIN_MS)) return last.reused;
-  const reused = (await lockOwnership({ pid, at }, { startTimeOf, platform, signal })) === 'reused';
-  reuseAsked.set(key, { reused, asked: Date.now() });
+  if (last?.reused) return true;
+  const starts = startsOf(startTimeOf);
+  const known = starts.get(pid);
+  const now = Date.now();
+  if (known && now - known.asked < REUSE_ASKED_AGAIN_MS && Number.isFinite(at)) {
+    if (known.started > at + REUSED_AFTER_MS) {
+      reuseAsked.set(key, { reused: true, asked: known.asked });
+      return true;
+    }
+    if (now <= at + REUSED_AFTER_MS) return false;
+  }
+  if (last && now - last.asked < REUSE_ASKED_AGAIN_MS) return last.reused;
+  const read = { started: await startTimeOf(pid, { signal }), asked: Date.now() };
+  rememberStart(starts, pid, read);
+  const reused = (await lockOwnership({ pid, at }, { startTimeOf: () => read.started, platform, signal })) === 'reused';
+  reuseAsked.set(key, { reused, asked: read.asked });
   return reused;
 }
 /**

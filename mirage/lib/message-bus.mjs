@@ -5,13 +5,13 @@
 // A write commits on its own, also while a store transaction runs (DataStore#serviceTransact). A caller whose message
 // belongs to its transaction passes `{ nested: true }`, so send, receive, complete, abandon and deadLetter join it.
 import { randomUUID } from 'node:crypto';
-import dns from 'node:dns';
+import { dns } from './node-builtins.mjs';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { isLoopbackUrl, loopbackAddresses, loopbackFetch } from './dataverse-webhooks.mjs';
 import { ProviderError, requestBound } from './storage-provider.mjs';
 import { CODE, connectAmqp, decodeMessage, described, encodeMessage, sym } from './amqp-client.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { DEFAULT_RETRY, MESSAGING_ENTITY as ENTITY, messagingSettings } from './messaging-settings.mjs';
 import { messagingTopology } from './messaging-topology.mjs';
 import { propertyList } from './service-bus-message.mjs';
@@ -1040,7 +1040,7 @@ export function createServiceBusEmulatorBus({
   env = process.env,
   timeoutMs = 5000,
   now = Date.now,
-  lookup = dns.promises.lookup,
+  lookup = dns().promises.lookup,
 } = {}) {
   const variable = /^env:([A-Za-z_]\w*)$/.exec(settings.connectionString ?? '')?.[1];
   if (!variable) throw new TypeError('createServiceBusEmulatorBus requires settings.connectionString as env:NAME');

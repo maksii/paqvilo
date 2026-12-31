@@ -276,6 +276,16 @@ export class RowTransaction {
   sectionBefore(key) {
     return key === 'mappings' && this.mappingsPart ? partContainer(this.mappingsPart, null) : this.metadata[key];
   }
+  /**
+   * Whether the mappings differ from those the transaction began on: what the comparison of the commit found, or, when
+   * the commit made none (a store without a journal), the mappings the transaction took compared with their copies.
+   */
+  mappingsChanged() {
+    if (this.compared) return this.changedSections.has('mappings');
+    const mappings = this.state.mappings;
+    if (this.mappingsPart) return !partEquals(this.mappingsPart, mappings, sectionEqual);
+    return !sectionEqual(mappings, this.metadata.mappings);
+  }
   /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
   close() {
     this.mappingsPart?.tracked.parts.delete(this.mappingsPart);

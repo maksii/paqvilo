@@ -10,7 +10,7 @@ import { observedText } from '../../mirage/admin/observed-text.mjs';
 import { stripByteOrderMark } from '../local-file.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
 import { scaffoldWarning } from '../project-check.mjs';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { jsonErrorLocation } from '../json-diagnostics.mjs';
 import { validateAnalysisPolicy } from '../analysis/index.mjs';
 import {

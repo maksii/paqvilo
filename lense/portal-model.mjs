@@ -4,7 +4,7 @@ import { recordedStamp } from './file-cache.mjs';
 // overridden locally: web files (URL -> file) and inline sources (page/form/list JS & CSS, templates).
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { portalLanguage } from '../mirage/lib/portal-languages.mjs';
 import { stripTrailingCharacter, nestedElementText } from '../mirage/lib/text-scanning.mjs';
 import { assertSingleEnhancedSite, enhancedPortalRecords, enhancedSiteLookup } from '../mirage/lib/portal-solution.mjs';

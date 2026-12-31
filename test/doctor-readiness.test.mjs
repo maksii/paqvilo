@@ -179,7 +179,8 @@ test(
           sample: {
             source: '.',
             environments: { local: 'http://127.0.0.1:8787' },
-            mirage: { project: 'missing-project.yml' },
+            // Port 0: doctor then takes no port of this machine to see whether the default one is free.
+            mirage: { port: 0, project: 'missing-project.yml' },
           },
         },
       }),

@@ -42,7 +42,7 @@ export function emptyLocalState() {
 export async function startLocalSimulator(t, dir, initial, { clock, identityProvider } = {}) {
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
+    projectRoot: dir,
     port: 0,
     watch: false,
     initial,

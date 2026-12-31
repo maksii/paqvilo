@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { requiredArgument } from './required-argument.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { createHash } from 'node:crypto';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { isSolutionRoot, SOLUTION_ROOT_KINDS } from '../solution-root-path.mjs';
 import { OBSERVED_CHOICES } from './observed-choices.mjs';
 import { configEvidenceFindings } from './config-evidence.mjs';

@@ -537,6 +537,7 @@ test('Mirage serves setup independently from simulation identity/state and repor
   await fs.writeFile(filename, YAML.stringify({ ...minimal, sourceRoot: fixture.dir }));
   const simulator = await createSimulator({
     sourceDir: fixture.dir,
+    projectRoot: directory,
     watch: false,
     setup: { config: filename, processEnv: {} },
   });

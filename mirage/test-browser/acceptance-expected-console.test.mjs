@@ -6,7 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { runAcceptance } from '../acceptance.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { ACCEPTANCE_HANG_GUARD_MS, answerAcceptanceStateStub, loopbackServer } from './shared-browser.mjs';
+import {
+  ACCEPTANCE_HANG_GUARD_MS,
+  answerAcceptanceStateStub,
+  loopbackServer,
+  sharedBrowser,
+} from './shared-browser.mjs';
+
+// The runs share the file's browser, each in a context of its own that runAcceptance opens and closes; a run without
+// `browser` keeps the browser runAcceptance launches itself.
+const shared = sharedBrowser({ headless: true });
 
 // /legacy includes a script the server answers 200 with an empty body and no content type under nosniff, which the
 // browser refuses on the console; /extra also logs an unrelated console error. /throws runs a script that reads a
@@ -53,6 +62,7 @@ test('expectedConsole entries classify their exact message, other errors still f
   const entry = { id: 'legacy-widget', message: refusal(origin), evidence: 'reference capture of the same refusal' };
   const run = (paths, expectedConsole) =>
     runAcceptance({
+      browser: shared.browser,
       localUrl: origin,
       outputDir: root,
       timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -111,6 +121,7 @@ test('expectedPageErrors entries classify their exact message, script and page; 
   };
   const run = (paths, expectedPageErrors) =>
     runAcceptance({
+      browser: shared.browser,
       localUrl: origin,
       outputDir: root,
       timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -155,7 +166,8 @@ test('expectedPageErrors entries classify their exact message, script and page; 
   assert.equal(stale.passed, false, 'an entry no flow matched fails the run');
   assert.deepEqual(stale.unmatchedExpectedPageErrors, ['missing-footer']);
 
-  // A flow-scoped entry covers only the flow of that name: the same error in another flow still fails it.
+  // A flow-scoped entry covers only the flow of that name: the same error in another flow still fails it. This run
+  // keeps the browser runAcceptance launches itself.
   const scoped = await runAcceptance({
     localUrl: origin,
     outputDir: root,

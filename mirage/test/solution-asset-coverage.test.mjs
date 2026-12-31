@@ -35,7 +35,7 @@ const scriptOf = async ({ call }, key = SCRIPT) =>
 const layersOf = ({ sim }) => sim.store.state.dataverse.solutionAssets.layers;
 
 test('an organization that a former version filled with 256 imports takes the next one', async (t) => {
-  const org = await organization(t);
+  const org = await organization(t, [], { stateFile: true });
   await importZip(org, filesOf(1));
   const [{ ownerSolutionId: owner }] = layersOf(org);
   org.sim.store.transact(() => {
@@ -43,13 +43,13 @@ test('an organization that a former version filled with 256 imports takes the ne
       appendSolutionAssetLayer(org.sim.store.state, owner, filesOf(version), { uniqueName: 'Tools' });
   });
   await org.sim.close();
-  const full = await organization(t, [], { dir: org.dir });
+  const full = await organization(t, [], { dir: org.dir, stateFile: true });
   assert.equal(layersOf(full).length, 256);
   await importZip(full, filesOf(257));
   assert.equal(layersOf(full).length, 1);
   assert.equal(await scriptOf(full), '// xx_main.js 257');
   await full.sim.close();
-  const restarted = await organization(t, [], { dir: org.dir });
+  const restarted = await organization(t, [], { dir: org.dir, stateFile: true });
   assert.equal(await scriptOf(restarted), '// xx_main.js 257');
 });
 

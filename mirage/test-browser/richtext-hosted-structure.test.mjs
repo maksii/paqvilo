@@ -5,8 +5,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { statefulSimulatorPage } from './shared-browser.mjs';
+import { sharedBrowser, statefulSimulatorPage } from './shared-browser.mjs';
 import { authoredRichText } from '../test/support/rich-text-value.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const ROW = '11111111-1111-4111-8111-111111111111';
 const CONTROL = '1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f809';
@@ -54,7 +57,7 @@ async function fixture(
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, value);
   }
-  const { app, page, errors } = await statefulSimulatorPage(t, {
+  const { app, page, errors } = await statefulSimulatorPage(t, browser, {
     root,
     state: {
       tables: { x_note: [{ x_noteid: ROW, x_body: body }], msdyn_richtextfile: [] },

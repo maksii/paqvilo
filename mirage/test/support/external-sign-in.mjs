@@ -141,8 +141,9 @@ export async function simulator(
   t,
   settings = LOCAL_PROVIDER,
   state = initialState(),
-  // files: extra or replaced source files of the invented site (name -> body).
-  { fixturePack, files = {}, ...options } = {},
+  // files: extra or replaced source files of the invented site (name -> body). stateFile: true keeps the state in a file
+  // beside the site, for a test that restarts the simulator or reads the file; a path names the file.
+  { fixturePack, files = {}, stateFile = false, ...options } = {},
 ) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'pp-external-')));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
@@ -155,7 +156,7 @@ export async function simulator(
   const app = await createSimulator({
     sourceDir: dir,
     ...(fixturePack ? { projectRoot: dir, dataPacks: [{ module }] } : {}),
-    stateFile: path.join(dir, 'state.json'),
+    ...(stateFile ? { stateFile: stateFile === true ? path.join(dir, 'state.json') : stateFile } : {}),
     port: 0,
     watch: false,
     initial: state,

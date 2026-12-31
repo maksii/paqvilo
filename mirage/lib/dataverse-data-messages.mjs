@@ -3,10 +3,9 @@ import { cloneStateData } from './state-clone.mjs';
 // Dataverse data messages: the recycle bin (the delete record hook, Restore, EmptyRecycleBin) and the classic import job
 // (ParseImport, TransformImport, ImportRecordsImport). Assumptions: undocumented error codes and message texts, the
 // privilege names, and the asyncoperation operationtype values chosen below.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { unsupportedTable } from './dataverse-operation-signatures.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { idsOf, stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { fieldKind, guidKey } from './dataverse-values.mjs';
 import { parseNumericLiteral } from './exact-numeric.mjs';
@@ -68,10 +67,10 @@ function writeReference(store, entries, identity) {
   const mapping = store.resolveMapping(root.logicalName),
     snapshot = root.row,
     id = snapshot[mapping.idColumn];
-  const refId = randomUUID();
+  const refId = store.ids.uuid();
   const name = `${mapping.logicalName}.json`;
   const data = Buffer.from(JSON.stringify(entries));
-  const fileId = randomUUID();
+  const fileId = store.ids.uuid();
   store.state.dataverse ??= {};
   store.state.dataverse.files ??= {};
   store.state.dataverse.files[fileId] = {
@@ -439,7 +438,7 @@ const mapOf = (store, file) => {
 const logFailure = (store, file, phase, line, message) => {
   store.state.tables.importlog ??= [];
   return store.insertRow('importlog', store.state.tables.importlog, {
-    importlogid: randomUUID(),
+    importlogid: store.ids.uuid(),
     importfileid: file.importfileid,
     linenumber: line,
     logphasecode: phase,
@@ -794,7 +793,7 @@ function importMappings(api) {
     const map = parseXmlDocument(MappingsXml, { root: 'Map' });
     authorize(api, c, 'importmap', 'create');
     const id = (node, attribute) =>
-      ReplaceIds === false && guidKey(node.attrs[attribute]) ? guidKey(node.attrs[attribute]) : randomUUID();
+      ReplaceIds === false && guidKey(node.attrs[attribute]) ? guidKey(node.attrs[attribute]) : idsOf(api).uuid();
     const mapId = id(map, 'ImportMapId'),
       row = {
         importmapid: mapId,
@@ -972,7 +971,7 @@ function installImportMessages(api) {
                 targets[name]?.dataverseType === definition.dataverseType
               )
                 api.store.insertRow('attributemap', rows, {
-                  attributemapid: randomUUID(),
+                  attributemapid: idsOf(api).uuid(),
                   entitymapid: map.entitymapid,
                   sourceattributename: name,
                   targetattributename: name,
@@ -1146,7 +1145,7 @@ function installRetentionMessages(api) {
         .join('');
       const workbook = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Retained data"><Table>${headerRow}${dataRows}</Table></Worksheet></Workbook>`;
       authorize(api, c, 'retaineddataexcel', 'create');
-      const id = randomUUID();
+      const id = idsOf(api).uuid();
       await api.change(() =>
         api.store.transact(
           () => {

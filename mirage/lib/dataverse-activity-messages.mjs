@@ -9,7 +9,6 @@ import { idKey as idText, readMessageRecords, writeMessageRecord } from './datav
 // IssueSend false, queued for IssueSend true until BackgroundSendEmail returns the email and marks the entry delivered.
 // Queue membership is the queuemembership intersect table (queue to systemuser), one row per member; a team is expanded to its
 // users when it is added. Email attachments are activitymimeattachment rows of the email.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './entity-reference.mjs';
 import { belongsToActivity, callerParties } from './dataverse-activity-parties.mjs';
@@ -22,6 +21,7 @@ import { createThroughPipeline } from './dataverse-files.mjs';
 import { partyListMasks, standardPartyLists, standardTableDef } from './dataverse-standard.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
 import { reportDeferredEffects } from './local-organization-service.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 // Email statuscode values from the standard option set (Draft 1 ... Pending Send 6, Sent 3).
 const DRAFT = 1,
@@ -294,7 +294,7 @@ async function appendRelatedParty(api, ctx) {
   authorize(api, ctx, party.mapping.logicalName, 'appendto', rowOf(api, ctx, party));
   await write(api, () =>
     created(api, ctx, 'activityparty', {
-      activitypartyid: randomUUID(),
+      activitypartyid: idsOf(api).uuid(),
       activityid: ref(activity.mapping.logicalName, activity.id),
       partyid: ref(party.mapping.logicalName, party.id),
       participationtypemask: PARTICIPATION_RELATED,
@@ -431,7 +431,7 @@ function attachmentsOf(api, ctx, value) {
 async function storeAttachments(api, ctx, emailId, list) {
   for (const [i, a] of list.entries()) {
     await createThroughPipeline(api, ctx, 'activitymimeattachment', {
-      activitymimeattachmentid: randomUUID(),
+      activitymimeattachmentid: idsOf(api).uuid(),
       objectid: ref('email', emailId),
       objecttypecode: 'email',
       activityid: ref('email', emailId),
@@ -948,7 +948,7 @@ function* queueItemWrites(api, ctx, { target, source, extra }, options) {
     yield api.records.updateInternal(ctx, 'queueitem', item.queueitemid, moved, options);
     return item.queueitemid;
   }
-  const id = randomUUID();
+  const id = idsOf(api).uuid();
   // objecttypecode is platform-set (IsValidForCreate false) from the object's table, and the exported option set lists
   // only some queue-enabled tables: the platform-built row is stored as built, without request value coercion.
   yield api.records.createInternal(

@@ -68,7 +68,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import YAML from 'yaml';
+import YAML from '../lense/yaml-lazy.mjs';
 import { printable, printableText } from '../lense/printable.mjs';
 
 const MIRAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -1297,7 +1297,8 @@ async function sweepStage(target, context) {
 }
 
 async function api(simulator, route, { method = 'GET', body } = {}) {
-  const csrf = simulator.state({ summary: true }).csrf;
+  // A runtime made by target.createRuntime may name no token on its handle: its state does.
+  const csrf = simulator.csrf ?? simulator.state({ summary: true }).csrf;
   const response = await fetch(`${simulator.url}/__sim/api${route}`, {
     method,
     headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },

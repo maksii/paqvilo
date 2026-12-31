@@ -19,8 +19,9 @@ export async function publicHandles(t) {
     path.join(dir, 'portal/website.yml'),
     'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
   );
+  // Their project folder is the empty one: the folder a test runs from is a checkout, with the developer's own .env.
   const start = async (options) => {
-    const simulator = await createSimulator({ watch: false, port: 0, ...options });
+    const simulator = await createSimulator({ watch: false, port: 0, projectRoot: dir, ...options });
     ownedFixture(t).add(() => simulator.close());
     return simulator;
   };

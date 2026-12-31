@@ -43,7 +43,6 @@ async function setup(t) {
   const fields = [{ name: 'title', label: 'Title' }];
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state', 'state.json'),
     watch: false,
     initial: {
       mappings: {

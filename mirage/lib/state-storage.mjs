@@ -54,6 +54,8 @@ const STATE_KEYS = new Set([
 // commit, and a larger one would pay for its size (its table definitions, mostly) with every created row.
 const DEFAULT_JOURNAL_THRESHOLD = 1024 * 1024;
 const DEFAULT_COMPACTION_IDLE_MS = 2000;
+// The characters an append collects before it writes them (state-stream.mjs WRITE_CHARACTERS).
+const APPEND_CHARACTERS = 512 * 1024;
 const REPLAY_BUFFER_ENTRIES = 4096;
 const REPLAY_BUFFER_BYTES = 8 * 1024 * 1024;
 const ROW_OPERATIONS = new Set(['table', 'insert', 'set', 'delete']);
@@ -309,20 +311,32 @@ async function append(
   { header = false, recordReferences = false, recordStorage, limit = Infinity, signal } = {},
 ) {
   let bytes = start,
-    buffer = '';
+    buffer = '',
+    counted = 0;
+  // The hash and the byte count take the collected text at once, not line by line. Every line is well-formed text
+  // (JSON.stringify escapes a lone surrogate), so the bytes of the lines together are the bytes of each line in turn.
+  const count = () => {
+    if (counted === buffer.length) return;
+    const text = counted ? buffer.slice(counted) : buffer;
+    hash.update(text);
+    bytes += Buffer.byteLength(text);
+    counted = buffer.length;
+  };
   const flush = async () => {
+    count();
     signal?.throwIfAborted();
     if (bytes >= limit) throw overLimit;
     if (buffer) {
-      await handle.writeFile(buffer);
+      const text = buffer;
       buffer = '';
+      counted = 0;
+      await handle.writeFile(text);
     }
   };
-  const write = async (value) => {
-    hash.update(value);
-    bytes += Buffer.byteLength(value);
+  // Every write waits for the thread pool and the event loop, so the lines are collected first (writeJsonStream).
+  const write = (value) => {
     buffer += value;
-    if (buffer.length >= 65536) await flush();
+    return buffer.length >= APPEND_CHARACTERS ? flush() : undefined;
   };
   if (header) await write(magicOf(FORMAT));
   await write('{"op":"begin"}\n');
@@ -341,6 +355,7 @@ async function append(
       await write('{"op":"end-fragments"}\n');
     }
   }
+  count();
   await write(JSON.stringify({ op: 'commit', digest: hash.copy().digest('hex') }) + '\n');
   await flush();
   await handle.sync();

@@ -268,7 +268,17 @@ test('a stop whose selection names a live session it could not verify keeps it, 
   ]);
   const output = [];
   t.mock.method(console, 'log', (value) => output.push(value));
-  assert.equal(await mirage(cfg, { json: true }, ['stop']), 2);
+  // Run from its own folder: a stop reads the catalogue and the .env of the folder it runs in, and the folder of the
+  // test process is a checkout with the developer's own.
+  const checkout = process.cwd();
+  process.chdir(directory);
+  let status;
+  try {
+    status = await mirage(cfg, { json: true }, ['stop']);
+  } finally {
+    process.chdir(checkout);
+  }
+  assert.equal(status, 2);
   const report = JSON.parse(output[0]);
   assert.equal(report.unverified.length, 1);
   assert.equal(report.unverified[0].pid, process.pid);

@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { inspectProjectBoundary } from '../scripts/project-boundary.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
+import { privateProjectRoot } from './fixture.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/paqvilo.mjs');
@@ -115,6 +116,8 @@ test('default Mirage discovery has no project packs and embedded registration is
   await store.applyPreset('example-demo', { generatedPresets: presetLibrary({ packs }) });
   const simulator = await createSimulator({
     sourceDir: path.join(root, 'examples/project/portal'),
+    // The sources are this checkout's example; the project folder is not the checkout.
+    projectRoot: privateProjectRoot(t),
     initial: store.snapshot(),
     dataPacks: [{ module }],
     watch: false,

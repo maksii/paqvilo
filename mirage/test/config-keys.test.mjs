@@ -31,7 +31,7 @@ import { personaContextSettings } from '../lib/persona-context-settings.mjs';
 import { identityProviderSettings } from '../lib/identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from '../lib/deployment-profiles.mjs';
 import { contentPolicyDefaults } from '../lib/content-policy-defaults.mjs';
-import { validateLocalOverrides } from '../lib/local-overrides.mjs';
+import { validateLocalOverrides } from '../lib/local-override-settings.mjs';
 import { validateCatalogue } from '../../lense/config-schema.mjs';
 import { resolveMirageConfig } from '../../lense/config.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';

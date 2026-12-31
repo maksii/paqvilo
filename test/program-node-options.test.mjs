@@ -29,6 +29,8 @@ test('preloads and limits reach the program; inspector and watch options stay wi
 
 // NODE_DEBUG=child_process prints the --import argument, including the word "preloaded". Only a complete record
 // emitted by the hook counts. Diagnostics can include environment values and the inspector URL, so never log stderr.
+// `mirage demo` is a program the launcher starts in a process of its own (it owns the runtime it starts); most commands
+// run in the launcher's process (test/launcher-in-process.test.mjs).
 async function inspectLauncher(t, debug = false) {
   const preload =
     'data:text/javascript,' +
@@ -46,7 +48,7 @@ async function inspectLauncher(t, debug = false) {
       preload,
       path.join(import.meta.dirname, '../bin/paqvilo.mjs'),
       'mirage',
-      'serve',
+      'demo',
       '--help',
     ],
     debug ? { env: { NODE_DEBUG: 'child_process' } } : {},
@@ -54,7 +56,7 @@ async function inspectLauncher(t, debug = false) {
   assert.equal(result.status, 0);
   assert.equal(result.stderr.match(/Debugger listening/g)?.length, 1, 'only the launcher opens an inspector');
   assert.ok(!result.stderr.includes('address already in use'), 'the inspector port stays with the launcher');
-  assert.match(result.stdout, /mirage serve/);
+  assert.match(result.stdout, /mirage demo/);
   const lines = result.stderr.split(/\r?\n/);
   if (debug)
     assert.ok(
@@ -66,7 +68,7 @@ async function inspectLauncher(t, debug = false) {
     .map((line) => JSON.parse(line.slice('preloaded:'.length)));
   assert.equal(records.length, 2, 'the preload runs exactly once in each process');
   const [launcher, program] = records;
-  assert.deepEqual([launcher.entry, program.entry], ['paqvilo.mjs', 'cli.mjs']);
+  assert.deepEqual([launcher.entry, program.entry], ['paqvilo.mjs', 'demo.mjs']);
   assert.equal(launcher.ppid, process.pid);
   assert.equal(program.ppid, launcher.pid);
   assert.notEqual(program.pid, launcher.pid);

@@ -1,17 +1,16 @@
 // @test-kind contract: provenance traversal keeps using indexed array access when pages override prototype methods.
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { installPortalProvenanceRegistry } from '../lense/portal-element-provider.mjs';
 import { installDomProvenance } from '../lense/dom-provenance.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 // @test-kind contract: page reassignment of globalThis cannot redirect the captured-native provenance capabilities.
 test('provenance initializers retain the browser WindowProxy when globalThis is reassigned', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   await page.setContent('<main>Invented</main>');
   await page.exposeBinding('__inventedAliasBinding', () => {});
   const result = await page.evaluate(
@@ -42,9 +41,7 @@ test('provenance initializers retain the browser WindowProxy when globalThis is 
 });
 
 test('DOM provenance cloning does not invoke a page override of Array.prototype.at', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   await page.setContent('<main><section><span>Invented</span></section></main>');
   await page.exposeBinding('__inventedProvenanceBinding', () => {});
   await page.evaluate(installDomProvenance, {
@@ -71,9 +68,7 @@ test('DOM provenance cloning does not invoke a page override of Array.prototype.
 });
 
 test('portal provenance mutation records do not invoke a page override of the array iterator', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   await page.setContent('<main>Invented</main>');
   await page.evaluate(installPortalProvenanceRegistry, {
     slot: '__inventedPortalProvenance',

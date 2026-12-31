@@ -43,8 +43,16 @@ async function workspace(t, mirage, defaults) {
   const environments = { local: 'http://127.0.0.1:8787' };
   const sites = { contoso: { source: 'portal', defaultEnv: 'local', environments, mirage } };
   await fs.writeFile(config, JSON.stringify({ sites, ...(defaults && { defaults: { mirage: defaults } }) }));
+  // Its project folder is the workspace: the folder a test runs from (a checkout, with the developer's .env) is not read.
   const start = async (profile, options = {}) => {
-    const simulator = await createSimulator({ config, site: 'contoso', profile, watch: false, ...options });
+    const simulator = await createSimulator({
+      config,
+      site: 'contoso',
+      profile,
+      watch: false,
+      projectRoot: root,
+      ...options,
+    });
     owned.add(() => simulator.close());
     return simulator;
   };
@@ -242,7 +250,7 @@ test('a resolved startupProfile applies its providers, and providers passed besi
   const { root, config, start } = await workspace(t, {
     profiles: { functions: { providers: { azureEndpoints: true } } },
   });
-  const direct = { sourceDir: path.join(root, 'portal'), port: 0, watch: false };
+  const direct = { sourceDir: path.join(root, 'portal'), port: 0, watch: false, projectRoot: root };
   const body = { name: 'functions', providers: { azureEndpoints: { storage: false } } };
   const simulator = await createSimulator({ ...direct, startupProfile: body });
   ownedFixture(t).add(() => simulator.close());

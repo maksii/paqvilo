@@ -29,6 +29,9 @@ import { announceStoppingRuntimes } from './stop-progress.mjs';
 // A kept record can share the selected PID with a different owner. It is still reported, but not a failed stop.
 export const OUTSIDE_SELECTION = Symbol('outside selection');
 const STOP_DEADLINE = 5000;
+// How long the wait for a process to exit pauses between two looks: most runtimes exit moments after they answered, and
+// one that takes longer is looked at ten times a second. The limits of the wait are times, not counts of looks.
+const EXIT_POLLS_MS = [10, 20, 40, 80, 100];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const anySignal = (...signals) => {
   const list = signals.filter(Boolean);
@@ -212,11 +215,12 @@ function requestSignal(signal, interrupt, graceMs) {
     // A process can exit and its PID be reassigned between polls. Only a verified change ends the wait;
     // a missing identity can be temporary. Avoid repeated identity reads during a normal quick shutdown.
     let checkAt = Date.now() + 1000;
+    let looks = 0;
     while (!foreign.has(entry) && !waitingSignal.aborted && alive(entry.pid) && keepWaiting()) {
       if (Date.now() >= checkAt) {
         await stillOwned(entry, waitingSignal);
         checkAt = Date.now() + 1000;
-      } else await sleep(100);
+      } else await sleep(EXIT_POLLS_MS[Math.min(looks++, EXIT_POLLS_MS.length - 1)]);
     }
   };
   const stopOne = async (entry) => {

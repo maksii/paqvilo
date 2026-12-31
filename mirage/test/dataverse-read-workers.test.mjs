@@ -35,12 +35,11 @@ process.on('worker', (worker) => {
   worker.once('exit', () => threads.delete(worker));
 });
 
-const until = async (check, what) => {
-  const end = Date.now() + 30_000;
-  while (!(await check())) {
-    assert.ok(Date.now() < end, `Timed out: ${what}`);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
+// The pool announces none of these states, so they are read until they show: the pause only paces the reads. A second
+// argument names the state for the reader. A state that never comes is ended by the runner's --test-timeout, not by a
+// limit of this test.
+const until = async (check) => {
+  while (!(await check())) await new Promise((resolve) => setTimeout(resolve, 10));
 };
 let asked = 0;
 /**

@@ -1,18 +1,17 @@
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: what the page of a list with a metadata filter on a choices (multi-select) column shows and asks for, on an invented table
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { signInContext } from '../testing/session.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { choicesFilterSite } from '../test/support/choices-filter-site.mjs';
 import { CONTACT } from '../test/support/ticket-forms-site.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 async function visitor(t) {
   const site = await choicesFilterSite(t);
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, site.app, CONTACT, { roles: ['Member'] });
   const page = await context.newPage();
   const asked = [];

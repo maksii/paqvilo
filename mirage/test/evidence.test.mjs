@@ -20,30 +20,54 @@ import {
 } from '../lib/evidence.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 
-test('implementation hashes ignore only generated SDK directories and retain authored and mapped assemblies', async (t) => {
-  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'sim-sdk-fingerprint-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const files = [
-    'test-sdk/Gate/obj/apphost.exe',
-    'test-sdk/Gate/bin/Gate.dll',
-    'test-sdk/Gate/Program.cs',
+// The rule the repository owner set: the digest covers what the published package ships of the mirage folder (the root
+// package.json `files`), so an installed package and a checkout of one release have the same digest.
+test('implementation hashes cover the shipped files: a change in an unshipped test folder or an SDK build product changes nothing', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'sim-shipped-fingerprint-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const root = path.join(directory, 'mirage');
+  // Authored and mapped assemblies, and a folder named as a test folder below the root, are files like any other.
+  const shipped = [
+    'server.mjs',
+    'lib/handler.mjs',
+    'lib/test/fixture.mjs',
+    'admin/app.mjs',
     'plugins/bin/Plugin.dll',
     'obj/runtime.mjs',
-    'lib/handler.mjs',
   ];
-  for (const file of files) {
-    await fs.mkdir(path.dirname(path.join(root, file)), { recursive: true });
-    await fs.writeFile(path.join(root, file), 'first');
-  }
+  const unshipped = [
+    'test/runtime.test.mjs',
+    'test/parity/cases/case.json',
+    'test-browser/page.test.mjs',
+    'test-sdk/Gate/Program.cs',
+    'test-sdk/Gate/obj/apphost.exe',
+    'test-sdk/Gate/bin/Gate.dll',
+    'test-support/helper.mjs',
+    'test-volume/state-storage.mjs',
+  ];
+  const write = async (base, file, content) => {
+    await fs.mkdir(path.dirname(path.join(base, file)), { recursive: true });
+    await fs.writeFile(path.join(base, file), content);
+  };
+  for (const file of [...shipped, ...unshipped]) await write(root, file, 'first');
   let implementation = await implementationSourceFingerprint(root);
   let source = await sourceFingerprint(root);
+  assert.notEqual(implementation, source, 'the generic export hash retains every file');
   assert.equal(await cachedImplementationSourceFingerprint(root), implementation);
   assert.equal(await cachedSourceFingerprint(root), source);
-  for (const file of files) {
-    await fs.writeFile(path.join(root, file), 'second');
+
+  // What an installed package holds: the shipped files alone. Its digest, which covered every file before the rule too,
+  // is the digest of the checkout.
+  const installed = path.join(directory, 'installed', 'mirage');
+  for (const file of shipped) await write(installed, file, 'first');
+  assert.equal(await implementationSourceFingerprint(installed), implementation);
+  assert.equal(await sourceFingerprint(installed), implementation);
+
+  for (const file of [...shipped, ...unshipped]) {
+    await write(root, file, 'second');
     const next = await cachedImplementationSourceFingerprint(root);
     assert.equal(next, await implementationSourceFingerprint(root));
-    if (file.startsWith('test-sdk/') && /\/(bin|obj)\//.test(file)) assert.equal(next, implementation, file);
+    if (unshipped.includes(file)) assert.equal(next, implementation, file);
     else assert.notEqual(next, implementation, file);
     const nextSource = await cachedSourceFingerprint(root);
     assert.notEqual(nextSource, source, `generic export hash must retain ${file}`);
@@ -52,16 +76,19 @@ test('implementation hashes ignore only generated SDK directories and retain aut
     source = nextSource;
   }
   await fs.rm(path.join(root, 'test-sdk/Gate/obj'), { recursive: true });
+  await fs.rm(path.join(root, 'test-browser'), { recursive: true });
+  await write(root, 'test-sdk/Gate/New.cs', 'authored');
+  await write(root, 'test/new.test.mjs', 'added');
   assert.equal(
     await cachedImplementationSourceFingerprint(root),
     implementation,
-    'generated directory removal is irrelevant',
+    'files added to and removed from the unshipped folders are irrelevant',
   );
-  await fs.writeFile(path.join(root, 'test-sdk/Gate/New.cs'), 'authored');
+  await write(root, 'lib/new.mjs', 'authored');
   assert.notEqual(
     await cachedImplementationSourceFingerprint(root),
     implementation,
-    'new SDK source invalidates evidence',
+    'a new shipped file invalidates evidence',
   );
 });
 
@@ -139,6 +166,38 @@ async function copiedRuntime(t, prefix, { ownFolders = [] } = {}) {
   return { directory, runtime, target };
 }
 
+/**
+ * Runs `program` as a module in a process of its own, in `directory`, with `variables` over this process's environment
+ * and a settled clock. Resolves to the JSON of the last line it printed; another exit code than 0 fails with what it
+ * wrote as errors. A process that still runs when the test ends is stopped with it.
+ */
+async function programResult(t, program, directory, variables) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', program], {
+    cwd: directory,
+    env: settledClockEnv({ ...process.env, ...variables }),
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '',
+    errors = '';
+  child.stdout.on('data', (chunk) => {
+    output += chunk;
+  });
+  child.stderr.on('data', (chunk) => {
+    errors += chunk;
+  });
+  ownedFixture(t).add(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+  });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, errors);
+  return JSON.parse(output.trim().split('\n').at(-1));
+}
+
 test('fresh startup seeds the complete implementation fingerprint cache and state reads still detect source edits', async (t) => {
   const { directory, target } = await copiedRuntime(t, 'sim-fingerprint-startup-');
   const source = path.join(directory, 'portal');
@@ -164,35 +223,11 @@ test('fresh startup seeds the complete implementation fingerprint cache and stat
     } finally {await simulator.close();}
   `;
   // The runtime was copied moments ago: a shifted clock lets its fingerprint be cached, as for settled files.
-  const child = spawn(process.execPath, ['--input-type=module', '-e', program], {
-    cwd: directory,
-    env: settledClockEnv({
-      ...process.env,
-      PAQ_TEST_SERVER_FILE: target,
-      PAQ_TEST_PORTAL: source,
-      PAQ_TEST_STATE: path.join(directory, 'state.json'),
-    }),
-    windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const result = await programResult(t, program, directory, {
+    PAQ_TEST_SERVER_FILE: target,
+    PAQ_TEST_PORTAL: source,
+    PAQ_TEST_STATE: path.join(directory, 'state.json'),
   });
-  let output = '',
-    errors = '';
-  child.stdout.on('data', (chunk) => {
-    output += chunk;
-  });
-  child.stderr.on('data', (chunk) => {
-    errors += chunk;
-  });
-  ownedFixture(t).add(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, 'close');
-      child.kill();
-      await closed;
-    }
-  });
-  const [code] = await once(child, 'close');
-  assert.equal(code, 0, errors);
-  const result = JSON.parse(output.trim().split('\n').at(-1));
   // Startup, not import, waits for the loaded implementation's fingerprint.
   assert.ok(result.atStart >= 1, 'startup hashes the loaded implementation');
   assert.equal(
@@ -207,6 +242,82 @@ test('fresh startup seeds the complete implementation fingerprint cache and stat
   assert.equal(result.changed.implementationChanged, true);
   assert.equal(result.changed.loadedImplementationFingerprint, result.first.loadedImplementationFingerprint);
   assert.notEqual(result.changed.implementationFingerprint, result.first.implementationFingerprint);
+});
+
+test('an import takes the stats of the toolkit files and reads none, and a later process starts on the stored implementation digest', async (t) => {
+  const { directory, runtime, target } = await copiedRuntime(t, 'sim-fingerprint-stored-');
+  const source = path.join(directory, 'portal');
+  await fs.mkdir(source);
+  await fs.writeFile(path.join(source, 'website.yml'), 'adx_websiteid: fixture\nadx_name: Fingerprint fixture');
+  // The store of this test only: the temporary folder and the user profile of its processes.
+  const temporary = path.join(directory, 'tmp'),
+    profile = path.join(directory, 'profile'),
+    local = path.join(profile, 'AppData', 'Local');
+  await fs.mkdir(temporary);
+  await fs.mkdir(local, { recursive: true });
+  const program = `
+    import fs from 'node:fs/promises';
+    import path from 'node:path';
+    import {pathToFileURL} from 'node:url';
+    import {channel} from 'node:diagnostics_channel';
+    const target=process.env.PAQ_TEST_SERVER_FILE, root=path.dirname(target);
+    const stats=channel('paqvilo.metadata-walk');
+    const statsTaken=new Promise((resolve)=>{const seen=(event)=>{if(event.stage==='finished'){stats.unsubscribe(seen);setImmediate(resolve);}};stats.subscribe(seen);});
+    const read=fs.readFile, list=fs.readdir; let reads=0, walks=0;
+    fs.readFile=async function(file,...args){if(typeof file==='string'&&path.resolve(file)===target)reads++;return Reflect.apply(read,this,[file,...args]);};
+    fs.readdir=function(folder,...args){if(typeof folder==='string'&&path.resolve(folder)===root)walks++;return Reflect.apply(list,this,[folder,...args]);};
+    const {createSimulator}=await import(pathToFileURL(target));
+    await statsTaken;
+    const imported={reads,walks};
+    if(process.env.PAQ_TEST_EDIT)await fs.appendFile(target,process.env.PAQ_TEST_EDIT);
+    const simulator=await createSimulator({sourceDir:process.env.PAQ_TEST_PORTAL,port:0,watch:false,dataverse:{enabled:false}});
+    try {
+      const response=await fetch(simulator.url+'/__sim/api/state?summary=1');
+      if(!response.ok)throw Error('State '+response.status);
+      const {status}=await response.json();
+      console.log(JSON.stringify({imported,reads,walks,loaded:status.loadedImplementationFingerprint,changed:status.implementationChanged}));
+    } finally {await simulator.close();}
+  `;
+  const start = ({ edit = '' } = {}) =>
+    programResult(t, program, directory, {
+      TEMP: temporary,
+      TMP: temporary,
+      TMPDIR: temporary,
+      USERPROFILE: profile,
+      LOCALAPPDATA: local,
+      PAQ_TEST_SERVER_FILE: target,
+      PAQ_TEST_PORTAL: source,
+      PAQ_TEST_EDIT: edit,
+    });
+  const first = await start();
+  assert.deepEqual(first.imported, { reads: 0, walks: 1 }, 'importing the runtime lists its files and reads none');
+  assert.equal(first.reads, 1, 'the first process hashes the loaded implementation');
+  assert.ok(first.walks >= 1);
+  assert.equal(first.changed, false);
+  assert.equal(first.loaded, await implementationSourceFingerprint(runtime));
+  const second = await start();
+  assert.equal(second.reads, 0, 'an unchanged implementation is not hashed by the next process');
+  assert.ok(second.walks >= 1, 'its file stats are compared');
+  assert.equal(second.loaded, first.loaded);
+  assert.equal(second.changed, false);
+  await fs.appendFile(target, '\n// owned source change\n');
+  const edited = await start();
+  assert.equal(edited.reads, 1, 'an edited implementation is hashed again');
+  assert.equal(edited.loaded, await implementationSourceFingerprint(runtime));
+  assert.notEqual(edited.loaded, first.loaded);
+  assert.equal(edited.changed, false);
+
+  // A toolkit file edited between the import and the first start: the modules of this process are the earlier files,
+  // which no process hashed and which can no longer be read.
+  await fs.appendFile(target, '\n// owned change before the import\n');
+  const asImported = await implementationSourceFingerprint(runtime);
+  const late = await start({ edit: '\n// owned change after the import\n' });
+  const asStarted = await implementationSourceFingerprint(runtime);
+  assert.notEqual(asStarted, asImported);
+  assert.equal(late.changed, true, 'the files of the first start are not the loaded ones');
+  assert.notEqual(late.loaded, asStarted, 'the edited files are not reported as loaded');
+  assert.notEqual(late.loaded, asImported);
+  assert.match(late.loaded, /^[0-9a-f]{64}$/);
 });
 
 // @test-kind contract+tooling: generated SDK lock fixtures must preserve the implementation hash used by concurrent acceptance runs.

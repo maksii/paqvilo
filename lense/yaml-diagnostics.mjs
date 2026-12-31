@@ -1,4 +1,4 @@
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 
 /** Inspect every mapping, retaining duplicate occurrence locations before recovery. */
 export function duplicateYamlDiagnostics(text, file) {

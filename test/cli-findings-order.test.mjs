@@ -29,7 +29,8 @@ function portalWithFindings(t) {
     'portal/sitesetting.yml',
     '- adx_name: Webapi/error/innererror\n  adx_value: "true"\n  adx_sitesettingid: 77777777-6666-4666-8666-666666666666\n',
   );
-  return portal;
+  // The reports are read by what they print: they run in the CLI host of this file (helpers/cli-host.mjs).
+  return { ...portal, run: portal.hosted };
 }
 const ruleSeverities = (stdout) => [...stdout.matchAll(/^ {2}(ERROR|WARNING|HINT) \[/gm)].map(([, name]) => name);
 
@@ -214,7 +215,7 @@ test('every Lense report over a large catalogue has a summary below 50 KB with f
   const site = contosoCatalogue().sites.contoso;
   const names = Array.from({ length: 60 }, (_, index) => `contoso-${index}`);
   const catalogue = { sites: Object.fromEntries(names.map((name) => [name, site])) };
-  const { run, write } = smallPortal(t, { catalogue });
+  const { hosted: run, write } = smallPortal(t, { catalogue });
   write('portal/webrole.yml', defaultRoles(40));
   const commands = [
     ['analyze', '--all'],
@@ -252,7 +253,7 @@ test('every Lense report over a large catalogue has a summary below 50 KB with f
 });
 
 test('the summaries of large Mirage reports stay below 50 KB and keep the counts and the exit code', async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted: run, write } = smallPortal(t);
   write('portal/webrole.yml', defaultRoles(300));
   for (let index = 0; index < 60; index++) {
     const tags = Array.from({ length: 20 }, (_, tag) => `{% invented${index}x${tag} %}`).join('\n');

@@ -34,7 +34,7 @@ import { parseAppDefinitions, embeddedAppComponents, parseDashboards } from './m
 import { solutionDocumentComponents } from './dataverse-solution-components.mjs';
 import { processesIn, processesOf } from './solution-process-files.mjs';
 import { managedMark } from './solution-managed-source.mjs';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { parseSolutionFormulaDocument, solutionFormulaResolver } from './solution-formulas.mjs';
 import {
   INVENTORY_TREE_DIRS,

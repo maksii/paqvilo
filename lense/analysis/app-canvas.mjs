@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
+import { isAlias, isMap, isScalar, isSeq, parseDocument } from '../yaml-lazy.mjs';
 import { appCoverage, appPath, appRule, atNode } from './app-common.mjs';
 import { canvasSourceName } from '../../mirage/lib/canvas-source.mjs';
 import { classifyInventoryPath } from '../../mirage/lib/solution-inventory.mjs';

@@ -436,9 +436,9 @@ test('an updated site map joins the Solution, and the export holds its present a
     { name: '[Content_Types].xml', data: Buffer.from('<Types />') },
   ]);
   // Started twice: the site map of a source stays the same row at the next start.
-  const first = await organization(t, [archive]);
+  const first = await organization(t, [archive], { stateFile: true });
   await first.sim.close();
-  const org = await withSolution(t, [archive], { dir: first.dir });
+  const org = await withSolution(t, [archive], { dir: first.dir, stateFile: true });
   const [{ sitemapid }] = (await org.call('GET', 'sitemaps', undefined, 200)).value;
   const sitemapxml = '<SiteMap><Area Id="second" /></SiteMap>';
   await org.call('PATCH', `sitemaps(${sitemapid})`, { sitemapxml }, 204, IN_CONTOSO);
@@ -536,7 +536,7 @@ test('an import adds the environment variables of its zip to the organization, o
       ),
     }));
 
-  const target = await organization(t);
+  const target = await organization(t, [], { stateFile: true });
   await load(target, zip);
   const [first, ...others] = await read(target);
   assert.deepEqual([others, first.texts, first.values], [[], ['Limit', 100000000, '5'], ['9']]);
@@ -548,7 +548,7 @@ test('an import adds the environment variables of its zip to the organization, o
   // The export has the value as it is now.
   await target.call('PATCH', `environmentvariablevalues(${first.valueIds[0]})`, { value: '12' });
   await target.sim.close();
-  const again = await organization(t, [], { dir: target.dir });
+  const again = await organization(t, [], { dir: target.dir, stateFile: true });
   assert.deepEqual(await read(again), [{ ...first, values: ['12'] }], 'after a restart');
   const third = await organization(t);
   const { zip: changed, files } = await again.exported();
@@ -884,7 +884,7 @@ test('a changed view and a changed app of a Solution go into the export instead 
   };
   for (const from of ['source', 'import']) {
     const zips = from === 'source' ? [zip] : [];
-    let target = await organization(t, zips);
+    let target = await organization(t, zips, { stateFile: true });
     if (from === 'import') await target.call('POST', 'ImportSolution', imported);
     const check = async (description) => {
       const root = (await target.exported()).xml('customizations.xml');
@@ -908,7 +908,7 @@ test('a changed view and a changed app of a Solution go into the export instead 
     await patch({ description: null }, { description: null });
     await check('');
     await target.sim.close();
-    target = await organization(t, zips, { dir: target.dir });
+    target = await organization(t, zips, { dir: target.dir, stateFile: true });
     await check('');
   }
 });
@@ -932,11 +932,11 @@ test('a description of a Solution source is read, and the one that a person gave
   await patchTexts(org, everyText(WORDS));
   const { zip } = await org.exported();
 
-  const second = await organization(t, [zip]);
+  const second = await organization(t, [zip], { stateFile: true });
   assert.deepEqual(await descriptionsOf(second), eachDescribed(WORDS));
   const reopened = async (from) => {
     await from.sim.close();
-    return organization(t, [zip], { dir: from.dir });
+    return organization(t, [zip], { dir: from.dir, stateFile: true });
   };
   const unchanged = await reopened(second);
   assert.deepEqual(await descriptionsOf(unchanged), eachDescribed(WORDS));
@@ -1036,10 +1036,10 @@ test('a changed assembly, step, connection reference or process description stay
         data: name.endsWith('.xml') ? Buffer.from(change(data.toString('utf8'))) : data,
       })),
     );
-  let target = await organization(t, [source()]);
+  let target = await organization(t, [source()], { stateFile: true });
   const restart = async (zip) => {
     await target.sim.close();
-    target = await organization(t, [zip], { dir: target.dir });
+    target = await organization(t, [zip], { dir: target.dir, stateFile: true });
     return rewritten(target);
   };
   const before = await rewritten(target);

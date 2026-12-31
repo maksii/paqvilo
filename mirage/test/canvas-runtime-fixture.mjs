@@ -2,7 +2,7 @@
 // formulas stay literal), an organization-owned fx_widget table (display name 'Widget Name' on fx_name) and two staff
 // users: a System Administrator and a Basic User, who reads fx_widget but may not create rows.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';

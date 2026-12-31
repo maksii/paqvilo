@@ -13,7 +13,8 @@ import { paqviloPrefix } from '../lense/command-hint.mjs';
 import { runMirage } from './helpers/mirage-in-process.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { boundedCommand, COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 import { operationBudget, countOperations } from './helpers/operation-budget.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
 import { ownedChildren } from './helpers/owned-children.mjs';
@@ -46,6 +47,8 @@ beforeEach((t) => {
   testSignal = t.signal;
 });
 const childSignal = () => (testSignal?.aborted ? undefined : testSignal);
+// The batches of reports and refusals below (countOperations) are read by what they print: they run in the CLI host of
+// this file (helpers/cli-host.mjs, held to a process of its own by test/cli-host.test.mjs). `run` starts a process.
 // Asynchronous so that independent invocations of one test run concurrently.
 function run(...args) {
   return withProcessSlot(
@@ -196,7 +199,8 @@ test('standalone CLI resolves the baseline in the portal repository and discover
   const file = fx.file('standalone-catalogue.yml');
   fs.writeFileSync(
     file,
-    'sourceRoot: missing-checkout\nsites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n',
+    // Port 0: doctor then takes no port of this machine to see whether the default one is free.
+    'sourceRoot: missing-checkout\nsites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n    mirage:\n      port: 0\n',
   );
   const [result, listed] = await Promise.all([
     run('doctor', '--config', file, '--repo', fx.dir, '--all', '--json'),
@@ -223,7 +227,11 @@ test('standalone CLI resolves the baseline in the portal repository and discover
 
 test('CLI errors are concise and invalid list selections fail in JSON mode', async () => {
   const file = fx.file('catalogue.yml');
-  fs.writeFileSync(file, `sites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n`);
+  // Port 0: doctor then takes no port of this machine to see whether the default one is free.
+  fs.writeFileSync(
+    file,
+    `sites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n    mirage:\n      port: 0\n`,
+  );
   const [typo, invalid, doctor, map] = await Promise.all([
     run('list', '--typo'),
     run('list', '--config', file, '--site', 'missing', '--json'),
@@ -387,7 +395,7 @@ test(
   { timeout: operationBudget(9, COMMAND_HANG_GUARD_MS) },
   async (t) => {
     const runBudgeted = countOperations(t, 9, (...args) =>
-      boundedCommand(t, process.execPath, [cli, ...args], { env, maxBuffer: 64 << 20 }),
+      hostedCli(args, { entry: cli, env, cwd: process.cwd(), signal: t.signal }),
     );
     const cases = [
       [['resources', '--check', '--json'], 'unsupported_option', /--check is not supported by resources/],
@@ -470,7 +478,7 @@ test(
   { timeout: operationBudget(6, COMMAND_HANG_GUARD_MS) },
   async (t) => {
     const runBudgeted = countOperations(t, 6, (...args) =>
-      boundedCommand(t, process.execPath, [cli, ...args], { env, maxBuffer: 64 << 20 }),
+      hostedCli(args, { entry: cli, env, cwd: process.cwd(), signal: t.signal }),
     );
     const file = fx.file('coverage-catalogue.yml');
     fs.writeFileSync(
@@ -524,10 +532,14 @@ test(
   { timeout: operationBudget(13, COMMAND_HANG_GUARD_MS) },
   async (t) => {
     const runBudgeted = countOperations(t, 13, (...args) =>
-      boundedCommand(t, process.execPath, [cli, ...args], { env, maxBuffer: 64 << 20 }),
+      hostedCli(args, { entry: cli, env, cwd: process.cwd(), signal: t.signal }),
     );
     const file = fx.file('profile-catalogue.yml');
-    fs.writeFileSync(file, 'sites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n');
+    // Port 0: doctor then takes no port of this machine to see whether the default one is free.
+    fs.writeFileSync(
+      file,
+      'sites:\n  test:\n    source: .\n    environments:\n      dev: https://portal.example\n    mirage:\n      port: 0\n',
+    );
     const unsupported = [
       ['map', '--profile', 'work'],
       ['resources', '--browser', 'chrome'],
@@ -728,7 +740,7 @@ test(
     const roots = tempDirSync('paqvilo-mirage-roots-');
     ownedFixture(t).remove(() => fs.rmSync(roots, { recursive: true, force: true }));
     const runCatalogue = countOperations(t, CATALOGUE_COMMANDS, (...args) =>
-      boundedCommand(t, process.execPath, [cli, ...args], { env, maxBuffer: 64 << 20 }),
+      hostedCli(args, { entry: cli, env, cwd: process.cwd(), signal: t.signal }),
     );
     fs.mkdirSync(path.join(roots, 'Base'));
     const config = fx.file('mirage-settings-catalogue.yml');

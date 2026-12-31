@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 export const APP = '10000000-0000-4000-8000-000000000001',
   ID = '20000000-0000-4000-8000-000000000001',
   PART = '30000000-0000-4000-8000-000000000001';
@@ -75,6 +76,7 @@ export async function specimenApi(t, { fields = {}, rows } = {}) {
         ],
       }),
       log: () => {},
+      signingKey: testSigningKey(),
     });
   ownedFixture(t).add(async () => {
     await api.close();

@@ -16,7 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { DataError } from './data-error.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { idsOf, stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { readMessageRecords } from './dataverse-message-context.mjs';
 import { whenJobSettled } from './dataverse-async.mjs';
@@ -381,7 +381,7 @@ export function addMemberRows(store, solutionid, components) {
     )
       continue;
     rows.push({
-      solutioncomponentid: randomUUID(),
+      solutioncomponentid: store.ids.uuid(),
       solutionid,
       objectid,
       componenttype: component.type,
@@ -923,7 +923,7 @@ const inFlightOf = (store) => {
   return inFlightJobIds.get(store);
 };
 export function reserveImportJobId(store, value) {
-  const id = value === undefined || value === null || value === '' ? randomUUID() : String(value);
+  const id = value === undefined || value === null || value === '' ? store.ids.uuid() : String(value);
   if (!GUID_TEXT.test(id)) throw invalid(`ImportJobId ${id} is not a GUID.`);
   const held = inFlightOf(store);
   if (held.has(lower(id)) || rowsOf(store, 'importjob').some((row) => lower(row.importjobid) === lower(id)))
@@ -1057,7 +1057,7 @@ function lifecycleOperations(api, tools) {
           throw invalid(`The patch version ${version} must be higher than ${floor}.`);
         let id = null;
         await write(() => {
-          const solutionid = randomUUID();
+          const solutionid = store.ids.uuid();
           const row = {
             solutionid,
             uniquename: `${parent.uniquename}_Patch_${solutionid.slice(0, 8)}`,
@@ -1363,7 +1363,7 @@ function lifecycleOperations(api, tools) {
         const row = solutionOrThrow(store, name);
         assertUnpatched(store, row);
         const managed = ctx.body?.Managed === true;
-        const exportJobId = randomUUID();
+        const exportJobId = idsOf(api).uuid();
         const asyncId = await api.systemJob(
           { name: `Export ${name}`, operationtype: OPERATION_TYPE.export, callerId: ctx.caller.systemuserid },
           async () => {

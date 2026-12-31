@@ -6,7 +6,14 @@ import { cloneStateData } from './state-clone.mjs';
 import { DataError } from './data-error.mjs';
 import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
-import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
+import {
+  isExactNumeric,
+  lastDecimalParts,
+  parseNumericLiteral,
+  roundNumeric,
+  sumNumeric,
+  averageNumeric,
+} from './exact-numeric.mjs';
 import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import {
   filterWithJoinedHierarchy,
@@ -23,6 +30,9 @@ import {
   edmOfLiteral,
   equalityKey,
   fieldKind,
+  heldByColumn,
+  isColumnText,
+  lastGuidKey,
   looksLikeDate,
   lookupColumnValue,
   makeSortKey,
@@ -761,15 +771,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
   // meets it (`parent/name eq null` included), and always meets its negation (`ne`, `not`).
   // Text the native reader compares with a date or a GUID column is read as one.
   // A decimal parameter holds ten places (live q17w filter.94).
-  const typedText = (side, value, definition) => {
-    if (
-      side.kind === 'number' &&
-      fieldKind(definition) === 'decimal' &&
-      /^[+-]?\d+\.\d{11,}$/.test(String(value?.value ?? value))
-    )
+  // `kind`: the fieldKind of the column's definition, which a comparison reads once per row.
+  const typedText = (side, value, kind) => {
+    if (side.kind === 'number' && kind === 'decimal' && /^[+-]?\d+\.\d{11,}$/.test(String(value?.value ?? value)))
       return roundNumeric(value, 10);
     if (side.kind !== 'string') return value;
-    const kind = fieldKind(definition);
     if (kind === 'guid' || kind === 'lookup') return parseGuidText(value) ?? value;
     return kind === 'date' || kind === 'datetime' ? (looseDateTime(value, ctx.now ?? Date.now()) ?? value) : value;
   };
@@ -901,8 +907,19 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const pathSide = [node.left, node.right].find((side) => side.type === 'path') ?? null;
         const left = compile(node.left),
           right = compile(node.right);
+        // The side that is a literal is the same text for every row: its GUID key is read once (lastGuidKey).
+        const storedGuidKey = node.left.type === 'literal' ? lastGuidKey() : undefined,
+          literalGuidKey = node.right.type === 'literal' ? lastGuidKey() : undefined;
+        // So is its exact number, where the column is a decimal (lastDecimalParts).
+        const storedDecimalParts = node.left.type === 'literal' ? lastDecimalParts() : undefined,
+          literalDecimalParts = node.right.type === 'literal' ? lastDecimalParts() : undefined;
         /* NOSONAR */ return (row, rowMapping, scope) => {
-          let definition = null;
+          // The fieldKind of the compared column's definition, read once for the row.
+          let kind = null;
+          // The kind of its own column for an operand that is a column's value: one that its column cannot hold compares
+          // with nothing (heldByColumn). The other operand, a literal or a computed value, is read as it is.
+          let storedColumnKind = null,
+            literalColumnKind = null;
           let x, y;
           if (pathSide) {
             const resolvedLeft =
@@ -911,8 +928,13 @@ export function compileODataPredicate(ast, mapping, ctx) {
               node.right.type === 'path' ? resolvePath(node.right.segments, row, rowMapping, scope) : null;
             x = resolvedLeft ? resolvedLeft.value : left(row, rowMapping, scope);
             y = resolvedRight ? resolvedRight.value : right(row, rowMapping, scope);
-            definition = resolvedLeft?.definition ?? resolvedRight?.definition ?? null;
-            if (ctx.nativeQuery) [x, y] = [typedText(node.left, x, definition), typedText(node.right, y, definition)];
+            kind = fieldKind(resolvedLeft?.definition ?? resolvedRight?.definition ?? null);
+            if (resolvedLeft) storedColumnKind = resolvedRight ? fieldKind(resolvedLeft.definition) : kind;
+            if (resolvedRight) literalColumnKind = resolvedLeft ? fieldKind(resolvedRight.definition) : kind;
+            if (ctx.nativeQuery) {
+              x = typedText(node.left, x, kind);
+              y = typedText(node.right, y, kind);
+            }
             if (!joined(resolvedLeft) || !joined(resolvedRight)) return node.op === 'ne';
           } else {
             x = left(row, rowMapping, scope);
@@ -931,7 +953,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
           // A multi-select choice is compared with itself, whatever column is named (live open51 filter.7, filter.9).
           if (
             ctx.odataNullEquality &&
-            fieldKind(definition) === 'multichoice' &&
+            kind === 'multichoice' &&
             node.left.type === 'path' &&
             node.right.type === 'path'
           )
@@ -955,16 +977,26 @@ export function compileODataPredicate(ast, mapping, ctx) {
             (leftNull || rightNull) &&
             pathSide?.segments.length === 1 &&
             !scope.has(pathSide.segments[0]) &&
-            fieldKind(definition) === 'string' &&
+            kind === 'string' &&
             ctx.textInequalityMatchesNull(rowMapping, row, pathSide.segments[0])
           )
             return true;
           // SQL semantics: a comparison with a null operand is unknown, so neither it
           // nor its negation matches.
           if (leftNull || rightNull) return null;
-          const opts = options(definition);
-          if (fieldKind(definition) === 'multichoice' && ['eq', 'ne'].includes(node.op))
+          if (kind === 'multichoice' && ['eq', 'ne'].includes(node.op))
             return choicesEqual(x, y) === (node.op === 'eq');
+          const opts = {
+            kind: kind ?? undefined,
+            collation: settings.collation ?? 'CI_AI',
+            timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
+            storedGuidKey,
+            literalGuidKey,
+            storedDecimalParts,
+            literalDecimalParts,
+            storedColumnKind,
+            literalColumnKind,
+          };
           switch (node.op) {
             case 'eq':
               return valuesEqual(x, y, opts);
@@ -985,9 +1017,16 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const left = compile(node.left);
         const values = node.values.map(compile);
         return (row, m, s) => {
-          const x = left(row, m, s);
+          // A column is read with its definition: the list is compared without the column's type, and a stored value that
+          // the column cannot hold still matches nothing (heldByColumn). Text that only the column's type reads is
+          // compared by that type, as `eq` compares it (isColumnText).
+          const resolved = node.left.type === 'path' ? resolvePath(node.left.segments, row, m, s) : null;
+          const x = resolved ? resolved.value : left(row, m, s);
           if (isEmpty(scalar(x))) return null;
-          return values.some((value) => valuesEqual(x, value(row, m, s), options(null)));
+          const kind = resolved ? fieldKind(resolved.definition) : null;
+          if (resolved && !heldByColumn(kind, scalar(x))) return false;
+          const typed = options(resolved && isColumnText(kind, x) ? resolved.definition : null);
+          return values.some((value) => valuesEqual(x, value(row, m, s), typed));
         };
       }
       case 'string': {

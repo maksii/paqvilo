@@ -14,7 +14,9 @@ import { releaseOutputAtExit, runSync } from './child-output.mjs';
 
 /**
  * The host a process number belongs to: its operating system and machine name. Records of locks and runtimes carry it,
- * since a PID means nothing in another process namespace (Windows and WSL, or hosts sharing one folder).
+ * since a PID means nothing in another process namespace (Windows and WSL, or hosts sharing one folder). Read at every
+ * call: a machine can be renamed while a process runs, and the processes of one host must then agree on its name, or
+ * each takes the other's records for those of another machine.
  */
 export const lockHost = () => `${process.platform}/${os.hostname()}`;
 
@@ -99,8 +101,11 @@ const rememberIdentity = (pid, identity) => {
   if (pid === process.pid && identity) ownIdentity = identity;
   return identity;
 };
+// The start time of the process object Get-Process returns, read from that class itself: the cmdlet first loads its
+// module, which is a fifth of the read. Same number, and the same failure for a process that is gone or cannot be opened
+// (test/process-identity-script.test.mjs).
 const windowsIdentityScript = (pid) =>
-  `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().Ticks`;
+  `[Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToUniversalTime().Ticks`;
 const psArguments = (pid) => ['-o', 'lstart=', '-p', String(pid)];
 /**
  * `ps` prints `lstart` through the locale's date format (macOS: "Сб 21 лист. 23:47:31 2026" under uk_UA), so a start
@@ -170,20 +175,31 @@ export function processIdentity(pid) {
 /**
  * processIdentity without blocking the event loop: the same reads, awaited. An aborted signal ends the read at once:
  * null.
+ *
+ * `unref: true` is for a read whose answer is wanted but not waited for: the program that reads (PowerShell, ps) and its
+ * pipes do not keep this process running, so a process with nothing else to do ends at once and the program ends by
+ * itself a moment later. It then runs in restingDirectory(), not in the working directory of this process.
  */
-export async function processIdentityAsync(pid, { signal } = {}) {
+export async function processIdentityAsync(pid, { signal, unref = false } = {}) {
   if (signal?.aborted || !validPid(pid)) return null;
   if (pid === process.pid && ownIdentity !== undefined) return ownIdentity;
   if (process.platform === 'win32') {
-    const result = await runAsync(WINDOWS_SHELL, windowsScript(windowsIdentityScript(pid)), signal);
+    const result = await runAsync(WINDOWS_SHELL, windowsScript(windowsIdentityScript(pid)), signal, undefined, unref);
     return signal?.aborted ? null : rememberIdentity(pid, printedIdentity(result));
   }
   const proc = await procIdentityAsync(pid, signal);
   if (signal?.aborted) return null;
   if (proc !== undefined) return rememberIdentity(pid, proc);
-  const result = await runAsync(PS, psArguments(pid), signal, psEnvironment());
+  const result = await runAsync(PS, psArguments(pid), signal, psEnvironment(), unref);
   return signal?.aborted ? null : rememberIdentity(pid, printedIdentity(result));
 }
+
+/**
+ * Where a program runs that may outlive this process: the Windows folder, or the root. Windows refuses to remove the
+ * working directory of a running program, and the one of this process can be a folder that its caller removes next.
+ */
+const restingDirectory = () =>
+  process.platform === 'win32' ? (process.env.SystemRoot ?? path.parse(process.cwd()).root) : '/';
 
 /** The exit status of a failed execFile: its numeric code, else null; 0 when it succeeded. */
 function exitStatusOf(error) {
@@ -199,19 +215,30 @@ function wholeAnswer({ status, stdout }) {
 
 /**
  * execFile as a promise, with the fields of a spawnSync result that the identity reads use. It answers when the program has
- * exited, also while another process holds its output (child-output.mjs).
+ * exited, also while another process holds its output (child-output.mjs). With `unref`, neither the program nor its pipes
+ * keep this process running (processIdentityAsync).
  */
-function runAsync(file, args, signal, env) {
+function runAsync(file, args, signal, env, unref = false) {
   return new Promise((resolve) => {
     // A listing of every process with its command line can be longer than the default limit (1 MiB).
     const maxBuffer = 64 * 1024 * 1024;
-    const options = { encoding: 'utf8', windowsHide: true, signal, maxBuffer, ...(env ? { env } : {}) };
+    const options = {
+      encoding: 'utf8',
+      windowsHide: true,
+      signal,
+      maxBuffer,
+      ...(env ? { env } : {}),
+      ...(unref ? { cwd: restingDirectory() } : {}),
+    };
     const windows = file === WINDOWS_SHELL;
     const child = execFile(file, args, options, (error, stdout) => {
       const read = { status: exitStatusOf(error), stdout: stdout ?? '' };
       resolve(windows ? wholeAnswer(read) : read);
     });
     releaseOutputAtExit(child, windows ? { endMark: WINDOWS_END } : {});
+    if (!unref) return;
+    child.unref();
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) pipe?.unref?.();
   });
 }
 

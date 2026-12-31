@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../api.mjs';
+import { withTestSigningKey } from '../support/simulator-signing-key.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 import { readStateFile } from '../../lib/state-storage.mjs';
 
@@ -42,7 +43,7 @@ export async function packStateFixture(t) {
   );
   const stateFile = path.join(root, 'state.json');
   const start = async (pack, { datasets, ...options } = {}) => {
-    const app = await createSimulator({
+    const app = await createSimulator(withTestSigningKey({
       sourceDir: path.join(root, 'portal'),
       stateFile,
       packs: [pack],
@@ -52,12 +53,12 @@ export async function packStateFixture(t) {
       port: 0,
       watch: false,
       ...options,
-    });
+    }));
     owned.add(() => app.close());
     const call = async (route, method = 'GET', body) => {
       const response = await fetch(app.url + '/_sim/api' + route, {
         method,
-        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.state({ summary: true }).csrf },
+        headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       return { status: response.status, value: await response.json() };

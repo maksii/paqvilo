@@ -5,9 +5,8 @@
 // Guesses: status values of flowsession and flowrun, the error codes of the rejected cases, and the response detail not in $metadata.
 // ponytail: RunDesktopFlow completes on the next tick with the pack's result; no machine, no timeout and no run queue.
 // ponytail: flow plug-ins, machines and connector metadata have no store behind them: pack handler or featureNotEnabled only.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { stampMs } from './runtime-clock.mjs';
+import { idsOf, stampMs } from './runtime-clock.mjs';
 import {
   argsOf,
   declarePackAnswered,
@@ -546,7 +545,7 @@ function operations(api) {
     const source = boundRow(c, logical);
     authorize(c, logical, 'read', source);
     authorize(c, logical, 'create');
-    const id = randomUUID();
+    const id = idsOf(api).uuid();
     const name = argsOf(c)[nameField] ?? null;
     const copy = Object.fromEntries(Object.entries(source).filter(([column]) => !STAMPED_COLUMNS.has(column)));
     const files = await api.records.filesOfRowInternal(logical, source[`${logical}id`]);
@@ -675,7 +674,7 @@ function operations(api) {
       const machine = boundRow(c, 'flowmachine');
       authorize(c, 'flowmachine', 'write', machine);
       authorize(c, 'flowmachinegroup', 'create');
-      const groupId = randomUUID();
+      const groupId = idsOf(api).uuid();
       await write(async () => {
         // The group name is a guess.
         await createRow(c, 'flowmachinegroup', {
@@ -719,7 +718,7 @@ function registerRunDesktopFlow(api, spec, { boundRow, authorize, tableOf, write
       }
       authorize(c, 'workflow', 'read', workflow);
       authorize(c, 'flowsession', 'create');
-      const sessionId = randomUUID();
+      const sessionId = idsOf(api).uuid();
       await write(() =>
         createRow(c, 'flowsession', {
           flowsessionid: sessionId,

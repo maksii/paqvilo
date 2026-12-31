@@ -76,7 +76,15 @@ for (const host of ['standalone', 'Power Pages', 'shared organization'])
     for (const onShutdown of [undefined, () => {}]) {
       const stateFile = path.join(directory, 'state.json');
       await assert.rejects(
-        createSimulator({ ...options, stateFile, stateDir: directory, port: 0, watch: false, onShutdown }),
+        createSimulator({
+          ...options,
+          projectRoot: directory,
+          stateFile,
+          stateDir: directory,
+          port: 0,
+          watch: false,
+          onShutdown,
+        }),
         STOPPED,
       );
       const { pid, status } = await asked();

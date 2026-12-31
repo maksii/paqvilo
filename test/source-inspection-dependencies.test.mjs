@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createApiRouteObserver, createSourceInspector, inspectionSources } from '../lense/source-inspection.mjs';
 import { inspectionFixture, addNativeInspectionFixture } from './source-inspection-fixture.mjs';
+import { emptyRepository } from './fixture.mjs';
 
 const write = (root, name, body) => {
   fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
@@ -349,7 +350,7 @@ test('C28: live inspection discovers sibling Solution sources as mirage dev does
   t.after(fx.cleanup);
   // A repository with the portal next to an unpacked Solution, as discoverSolutionRoots expects.
   const repository = path.join(fx.work, 'site-repo');
-  fs.mkdirSync(path.join(repository, '.git'), { recursive: true });
+  emptyRepository(repository);
   fs.renameSync(fx.portal, path.join(repository, 'portal'));
   const solutions = path.join(fx.work, 'solutions-repo');
   fs.mkdirSync(path.join(solutions, 'src', 'Other'), { recursive: true });

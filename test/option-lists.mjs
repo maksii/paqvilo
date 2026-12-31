@@ -121,11 +121,7 @@ const checkedFiles = (folder) =>
     /assertKnownOptions\b[^;]*known-options\.mjs/.test(fs.readFileSync(file, 'utf8')),
   );
 
-/**
- * By call, as in public-calls.mjs: `accepted` the names that its check lists, `read` the names that the function reads,
- * and `complete` when the function names every option it takes, so that a listed name it does not read is a mistake.
- */
-export async function optionLists() {
+async function readOptionLists() {
   const lists = new Map();
   for (const file of ['mirage', 'lense'].flatMap(checkedFiles)) {
     const module = moduleOf(file);
@@ -143,8 +139,27 @@ export async function optionLists() {
         const host = moduleOf(path.join(root, reader));
         read.push(...namesRead(host, host.functions.get(name), parameter));
       }
-      lists.set(call, { accepted: [...(await evaluate(module, values[2]))], read: [...new Set(read)], complete: rest });
+      lists.set(
+        call,
+        Object.freeze({
+          accepted: Object.freeze([...(await evaluate(module, values[2]))]),
+          read: Object.freeze([...new Set(read)]),
+          complete: rest,
+        }),
+      );
     }
   }
   return lists;
+}
+
+let known;
+/**
+ * By call, as in public-calls.mjs: `accepted` the names that its check lists, `read` the names that the function reads,
+ * and `complete` when the function names every option it takes, so that a listed name it does not read is a mistake.
+ *
+ * The sources are read once per process and every caller gets the same lists: their entries are frozen, so a caller
+ * that sorts or changes one copies it first.
+ */
+export function optionLists() {
+  return (known ??= readOptionLists());
 }

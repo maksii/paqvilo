@@ -2,7 +2,7 @@
 import { recordedRequest, throughForm, throughService } from '../lib/inactive-parent.mjs';
 import { nativeFormControlIds } from '../lib/native-postback.mjs';
 import { permissionOrderGraphFingerprint } from '../lib/permission-query.mjs';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -171,9 +171,7 @@ const LIQUID = {
   entity: `{{ entities['x_step']['${id('62')}'].x_name }};{{ entities['x_step']['${id('63')}'].x_name }}|`,
 };
 
-async function writeExport(t, records = permissions(), relationships = RELATIONSHIPS, extra = {}) {
-  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-inactive-parent-'));
-  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+function exportFiles(records, relationships, extra) {
   const files = {
     'solution/Other/Solution.xml':
       '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
@@ -212,12 +210,53 @@ async function writeExport(t, records = permissions(), relationships = RELATIONS
     files[`portal/web-templates/${name}/${name}.webtemplate.yml`] = yaml({ adx_webtemplateid: name, adx_name: name });
     files[`portal/web-templates/${name}/${name}.webtemplate.source.html`] = source;
   }
-  for (const [name, content] of Object.entries({ ...files, ...extra })) {
+  return { ...files, ...extra };
+}
+
+async function writeFiles(files) {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-inactive-parent-'));
+  for (const [name, content] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(directory, name)), { recursive: true });
     await fs.writeFile(path.join(directory, name), content);
   }
   return directory;
 }
+
+/** An export of the test's own, for a test that writes into the folder or runs a command in it. */
+async function ownExport(t, records = permissions(), relationships = RELATIONSHIPS, extra = {}) {
+  const directory = await writeFiles(exportFiles(records, relationships, extra));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+// One folder for each different export: the tests that only read an export share it, and most ask for the same few.
+const sharedExports = new Map();
+async function writeExport(t, records = permissions(), relationships = RELATIONSHIPS, extra = {}) {
+  const files = exportFiles(records, relationships, extra);
+  const key = JSON.stringify(Object.entries(files).sort(([a], [b]) => Number(a > b) - Number(a < b)));
+  if (!sharedExports.has(key)) sharedExports.set(key, { files, directory: await writeFiles(files) });
+  return sharedExports.get(key).directory;
+}
+const filesBelow = async (directory) =>
+  (await fs.readdir(directory, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.relative(directory, path.join(entry.parentPath, entry.name)).replaceAll(path.sep, '/'));
+after(async () => {
+  try {
+    // A test that wrote into a shared export would have changed what the tests after it read.
+    for (const { files, directory } of sharedExports.values()) {
+      assert.deepEqual(
+        (await filesBelow(directory)).sort(),
+        Object.keys(files).sort(),
+        'a shared export has its files',
+      );
+      for (const [name, content] of Object.entries(files))
+        assert.equal(await fs.readFile(path.join(directory, name), 'utf8'), String(content), name);
+    }
+  } finally {
+    for (const { directory } of sharedExports.values()) await fs.rm(directory, { recursive: true, force: true });
+  }
+});
 
 async function start(t, directory, { observed, initial = state(), stateFile, anonymous = false } = {}) {
   const app = await createSimulator({
@@ -2009,7 +2048,7 @@ test('a finding calls a table open only when no later check closes it', async (t
   // Parts has only a web role that Steps does not have, so "intersect" leaves it no role.
   const records = permissions();
   records.parts.adx_entitypermission_webrole = [id('71')];
-  const directory = await writeExport(t, records);
+  const directory = await ownExport(t, records);
   await fs.appendFile(path.join(directory, 'portal/webrole.yml'), `- adx_webroleid: ${id('71')}\n  adx_name: Other\n`);
   const initial = state();
   initial.settings.childPermissionRoles = 'intersect';
@@ -2189,7 +2228,7 @@ for (const { name, change, message } of LINES)
   });
 
 test('local copies follow the export, and a child switched off in the administration stays off', async (t) => {
-  const directory = await writeExport(t);
+  const directory = await ownExport(t);
   const stateFile = path.join(directory, 'state', 'state.json');
   const initial = state();
   delete initial.simulator.permissionSource;
@@ -2236,7 +2275,7 @@ test('a parent permission switched off or removed in the administration keeps it
 });
 
 test('mirage inspect lists the warning with the file of the child permission', async (t) => {
-  const directory = await writeExport(t);
+  const directory = await ownExport(t);
   let output = '';
   const code = await runMirageCommand(
     ['inspect', '--source', path.join(directory, 'portal'), '--solution-root', path.join(directory, 'solution')],

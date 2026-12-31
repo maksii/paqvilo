@@ -181,8 +181,8 @@ export async function runStagedScript(snapshot, npmCli, script, env) {
 
 // Only these read-only checks are independent. Leave custom commands and npm lifecycle ordering to npm.
 const qualityChecks = {
-  'format:check': 'prettier . --check',
-  lint: 'eslint --config eslint.config.mjs . --max-warnings=0',
+  'format:check': 'node scripts/format.mjs --check',
+  lint: 'eslint --config eslint.config.mjs . --max-warnings=0 --concurrency 4',
   'check:workflows': 'node scripts/check-workflows.mjs',
   'review:code': 'node scripts/generate-compat-watchers.mjs --check && node scripts/code-review.mjs --check',
 };
@@ -211,6 +211,29 @@ export async function runStagedQuality(snapshot, env, run) {
   if (failure) throw failure;
 }
 
+/**
+ * True when the receipt of a full validation proves the hook's `scripts` for the staged tree (fullPassCovers in
+ * scripts/ci.mjs). The working tree must equal the index and hold no untracked file: only then are this checkout's
+ * scripts, which read the receipt, the staged ones, and an unstaged edit cannot make staged code pass. Whatever
+ * cannot be read or loaded proves nothing, and the checks run.
+ */
+export async function provenByFullPass(
+  stagedTree,
+  scripts,
+  { readGit = git, load = () => import(pathToFileURL(path.join(root, 'scripts', 'ci.mjs')).href) } = {},
+) {
+  if (!scripts.length) return false;
+  if (readGit(['diff', '--no-ext-diff', '--quiet', '--'], { allowFailure: true }) === null) return false;
+  if (readGit(['ls-files', '--others', '--exclude-standard', '-z'], { raw: true, allowFailure: true }) !== '')
+    return false;
+  try {
+    const { fullPassCovers } = await load();
+    return (await fullPassCovers(stagedTree, scripts)) === true;
+  } catch {
+    return false;
+  }
+}
+
 // Export the index instead of testing unstaged edits. Never stash or mutate contributor files.
 async function preCommit() {
   const stagedTree = git(['write-tree']);
@@ -226,10 +249,14 @@ async function preCommit() {
     const { preCommitScripts } = await import(
       pathToFileURL(path.join(snapshot, '.github', 'scripts', 'change-scope.mjs')).href
     );
-    const scripts = preCommitScripts(files, { base: 'HEAD', head: stagedTree, revisionRoot: root });
-    console.log(`Staged validation: ${scripts.join(', ') || 'no applicable checks'}.`);
+    const selected = preCommitScripts(files, { base: 'HEAD', head: stagedTree, revisionRoot: root });
+    console.log(`Staged validation: ${selected.join(', ') || 'no applicable checks'}.`);
     // Changed test files declare their kind; parity assertions change only with recorded proof (docs/test-kinds.md).
     checkStagedTags(snapshot);
+    const proven = await provenByFullPass(stagedTree, selected);
+    if (proven)
+      console.log(`Not run again: the full validation of this tree (${stagedTree}) passed ${selected.join(', ')}.`);
+    const scripts = proven ? [] : selected;
     if (scripts.includes('quality')) prepareQualitySnapshot(snapshot);
     const npmCli = process.env.npm_execpath;
     if (scripts.length && (!npmCli || !fs.existsSync(npmCli)))

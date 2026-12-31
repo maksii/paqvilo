@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { DataStore } from '../lib/data.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
-import { dispatchSdkCall, prepareClrRuntime } from '../lib/plugin-clr.mjs';
-import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { closeClrHostPool, dispatchSdkCall, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { ORDINARY_CLR_TIMEOUT_MS } from './fixtures/clr-budget.mjs';
 
@@ -56,7 +56,7 @@ throw new InvalidPluginExecutionException("READ "+formatted+" # "+(parent==null?
 
 test('a Target and an image carry formatted values by stage and message', { skip: CLR_SKIP }, async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-formatted-stages-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
   const sdk = clrSdk();
   const source = path.join(root, 'Reader.cs');
   const assembly = path.join(root, 'Reader.dll');
@@ -75,10 +75,13 @@ test('a Target and an image carry formatted values by stage and message', { skip
     sdkRoot: path.dirname(sdk),
     sdkAssembly: path.basename(sdk),
     cacheRoot: path.join(root, 'cache'),
+    persistentHost: true,
     context: { initiatingUserId: CALLER, organizationId: CALLER, businessUnitId: CALLER },
     serviceProfile,
     timeoutMs: ORDINARY_CLR_TIMEOUT_MS,
   });
+  // One host runs every read of the test; it ends before its folder goes.
+  ownedFixture(t).add(() => closeClrHostPool({ runtime }));
 
   async function read(message, stage, { values = VALUES, image = false } = {}) {
     const step = {

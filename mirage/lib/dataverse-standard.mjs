@@ -843,20 +843,34 @@ export function activityRelationshipTemplates() {
   return activityTemplates;
 }
 
-// Standard navigations per store mappings object and table, rebuilt when the number of mappings changes (tables are only added).
+// Standard navigations per store mappings object and table. They follow which of the related tables are mapped and nothing
+// else of the state, so each entry keeps the tables its derivation asked about with each answer, and is rebuilt once an
+// answer differs: a table added, dropped or left without a mapping, also when as many tables are mapped as before.
 const standardNavCache = new WeakMap();
 function standardNavsOf(store, name) {
   const mappings = store.state.mappings ?? {};
-  const count = Object.keys(mappings).length;
   let byName = standardNavCache.get(mappings);
   if (!byName) {
     byName = new Map();
     standardNavCache.set(mappings, byName);
   }
   const hit = byName.get(name);
-  if (hit?.count === count) return hit.value;
-  const value = standardRelationshipsFor(name, (other) => Boolean(untrackedMember(mappings, other)));
-  byName.set(name, { count, value });
+  if (hit) {
+    const { asked, answers } = hit;
+    let at = 0;
+    while (at < asked.length && Boolean(untrackedMember(mappings, asked[at])) === answers[at]) at++;
+    if (at === asked.length) return hit.value;
+  }
+  const found = new Map();
+  const value = standardRelationshipsFor(name, (other) => {
+    let answer = found.get(other);
+    if (answer === undefined) {
+      answer = Boolean(untrackedMember(mappings, other));
+      found.set(other, answer);
+    }
+    return answer;
+  });
+  byName.set(name, { asked: [...found.keys()], answers: [...found.values()], value });
   return value;
 }
 

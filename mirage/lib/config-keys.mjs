@@ -29,14 +29,15 @@ import { personaContextSettings } from './persona-context-settings.mjs';
 import { identityProviderSettings } from './identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
-import { validateLocalOverrides } from './local-overrides.mjs';
-import { localResourceSettings } from './local-resources.mjs';
+import { validateLocalOverrides } from './local-override-settings.mjs';
+import { localResourceSettings } from './local-resource-settings.mjs';
 import { pcfSettings } from './pcf-sources.mjs';
 import { isForbiddenAddress, isLoopbackUrl } from './loopback-url.mjs';
 import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
 import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
 import { projectBrowserSettings } from '../../lense/browser-settings.mjs';
+import { settingParsers as parsers } from './setting-parser-registry.mjs';
 
 const PACK_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const PRESET_ID = /^[\w.-]+$/;
@@ -217,35 +218,9 @@ const overrideKey = (key) => (value) => validateLocalOverrides({ [key]: value })
 
 // Parsers that other modules register when they load (registerSettingParser). A key without one is
 // accepted as a plain object (or an array for array-valued keys) and reported as CONFIG_KEY_PARSER_PENDING.
-const parsers = new Map();
-
-/** Called by the module that owns a setting's contract, e.g. `registerSettingParser('connections', connectionSettings)`. */
-export function registerSettingParser(key, parse) {
-  if (typeof key !== 'string' || !key) throw new TypeError('registerSettingParser needs a setting key');
-  if (typeof parse !== 'function')
-    throw new TypeError(`registerSettingParser('${key}') needs a parse(value, label, base) function`);
-  parsers.set(key, parse);
-}
-
-/** Test seam: runs fn with `key`'s registered parser removed (the pending path), then restores it; fn may be async. */
-export function withoutSettingParser(key, fn) {
-  const parse = parsers.get(key);
-  parsers.delete(key);
-  const restore = () => {
-    if (parse) parsers.set(key, parse);
-    else parsers.delete(key);
-  };
-  let result;
-  try {
-    result = fn();
-  } catch (error) {
-    restore();
-    throw error;
-  }
-  if (typeof result?.then === 'function') return result.finally(restore);
-  restore();
-  return result;
-}
+// The map and its two functions live in setting-parser-registry.mjs, which imports nothing, so that a registering
+// module does not load this table.
+export { registerSettingParser, withoutSettingParser } from './setting-parser-registry.mjs';
 
 function pendingParse(key, module, shape, value, label, diagnostics) {
   if (value == null) return value;

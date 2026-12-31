@@ -13,7 +13,7 @@ import { importSolutionData } from '../lib/solution-data.mjs';
 import { referencedTables, scaffoldData, scaffoldId } from '../lib/scaffold-data.mjs';
 import { schemaFieldIndex, schemaViolations, formatViolations } from '../lib/schema-validation.mjs';
 import { DataStore } from '../lib/data.mjs';
-import YAML from 'yaml';
+import YAML from '../../test/helpers/yaml.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const attribute = (name, type, extra = '') =>
@@ -297,7 +297,9 @@ describe('data scaffold CLI portal resolution', { concurrency: true }, () => {
   test('data scaffold with --source discovers solution repositories next to the portal repository', async (t) => {
     const dir = await workspace(t);
     const repository = path.join(dir, 'portal-repo');
-    await fs.mkdir(path.join(repository, '.git'), { recursive: true });
+    // The entries Git asks of a `.git` folder before it takes it for a repository.
+    for (const name of ['objects', 'refs']) await fs.mkdir(path.join(repository, '.git', name), { recursive: true });
+    await fs.writeFile(path.join(repository, '.git', 'HEAD'), 'ref: refs/heads/main\n');
     const source = await writePortal(path.join(repository, 'portal'));
     const solution = await writeSolution(path.join(dir, 'solution-repo'));
     const result = await scaffoldCli(['--source', source, '--state', path.join(dir, 'state.json')]);

@@ -31,7 +31,7 @@ import { loopbackFetch } from './lib/dataverse-webhooks.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
-import http from 'node:http';
+import http from './lib/node-builtins.mjs';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
 import { randomBytes } from 'node:crypto';
@@ -612,7 +612,7 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
       }),
     ),
   );
-  const csrf = () => owned.app.state().csrf;
+  const csrf = () => owned.app.csrf;
   // The live portal shows the signed-in tester's own name, parent account and base roles; the project declares those
   // observed values (`matrix.mirage.identity.contact`) and they are written onto the mirrored contact after every reset.
   // With `liveContactId` (the live tester's contact id) the preset contact is rekeyed to it across the exported state (row

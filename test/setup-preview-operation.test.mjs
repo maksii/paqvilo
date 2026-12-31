@@ -23,6 +23,7 @@ import { runStep, targetOf } from '../lense/setup/quick.mjs';
 import { startSetupServer } from '../lense/setup/server.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
 import { isAlive, lockHost, processIdentity } from '../lense/process-identity.mjs';
+import { whenFilesShow } from './helpers/file-waits.mjs';
 
 // `paqvilo mirage dev|start` exports MIRAGE_SETUP_RUNTIME to its child; inherited here it would rename restart commands.
 delete process.env.MIRAGE_SETUP_RUNTIME;
@@ -50,7 +51,10 @@ async function workspace(t, files) {
   };
   return { directory, at, owner, store, configuration, file: at(CONFIG) };
 }
-/** Repeats a read until it answers; the test's own time limit ends a wait for something that never comes. */
+/**
+ * Repeats a read until it answers; the test's own time limit ends a wait for something that never comes. For what no
+ * file shows: a runner that ends, and an operation that is over because its runner is gone.
+ */
 async function until(read) {
   for (;;) {
     const value = await read();
@@ -58,6 +62,12 @@ async function until(read) {
     await delay(50);
   }
 }
+/** The answer of `read` once the files of the workspace `directory`, the operation record among them, give one. */
+const onceShown = (directory, read) =>
+  whenFilesShow(
+    ['.', '.paqvilo', '.paqvilo/setup'].map((folder) => path.join(directory, folder)),
+    read,
+  );
 const numberIn = (file) => fs.readFile(file, 'utf8').then(Number, () => 0);
 /** A preStart command that never ends by itself; it notes its process ID in build.txt. */
 const ENDLESS =
@@ -76,7 +86,7 @@ function ownStart(owner, pid, { identify = processIdentity, end = endStart } = {
  * without the command fails the test with its reason.
  */
 async function endlessBuild({ at, owner }, operation, processes) {
-  const build = await until(async () => {
+  const build = await onceShown(at('.'), async () => {
     const value = await operation();
     const pid = await numberIn(at('build.txt'));
     assert.ok(pid || value?.state !== 'failed', value?.message);
@@ -131,9 +141,9 @@ async function setupPage({ directory, owner }, options) {
     },
   };
 }
-/** The operation once it can be cancelled: its runner has recorded itself. */
-const cancellable = (operation) =>
-  until(async () => {
+/** The operation of the workspace once it can be cancelled: its runner has recorded itself. */
+const cancellable = ({ directory }, operation) =>
+  onceShown(directory, async () => {
     const value = await operation();
     return value?.cancellable && value;
   });
@@ -211,7 +221,7 @@ test('a start can be ended although its runner was faster than the setup process
   fs.rename = async (from, to) => {
     if (to === target) {
       held = true;
-      await until(async () => (await recordedItself()) || fsSync.existsSync(work.at('waits')));
+      await onceShown(work.directory, async () => (await recordedItself()) || fsSync.existsSync(work.at('waits')));
     }
     return rename(from, to);
   };
@@ -276,10 +286,12 @@ test(
     );
     const operation = () => previewOperation(work.file, work.configuration);
     await operationOf(work, 'start');
-    await until(() => fsSync.existsSync(work.at('held')));
-    const { pid } = await cancellable(operation);
+    await onceShown(work.directory, () => fsSync.existsSync(work.at('held')));
+    const { pid } = await cancellable(work, operation);
     await operationOf(work, 'stop');
-    const record = await until(() => fs.readFile(work.at('began'), 'utf8').then(JSON.parse, () => null));
+    const record = await onceShown(work.directory, () =>
+      fs.readFile(work.at('began'), 'utf8').then(JSON.parse, () => null),
+    );
     const command = record.pid;
     work.owner.add(() => endStart(record));
     const ended = await settled(operation);
@@ -296,7 +308,7 @@ test('a start that still builds is ended by a stop of its site, with the command
   const { operation, post } = await setupPage(work);
   assert.equal((await post({ action: 'start', site: 'api' })).status, 202);
   const build = await endlessBuild(work, operation);
-  const running = await cancellable(operation);
+  const running = await cancellable(work, operation);
   for (const key of ['identity', 'revision', 'process']) assert.equal(Object.hasOwn(running, key), false, key);
   assert.equal((await post({ action: 'stop', site: 'other' })).status, 409, 'another site waits');
   assert.equal((await post({ action: 'start', site: 'api' })).status, 409, 'a second start waits');
@@ -320,7 +332,7 @@ test('setup of another project file in the folder names a running start and leav
   const b = await setupPage(work, { project: 'b.project.json' });
   assert.equal((await a.post({ action: 'start' })).status, 202);
   const build = await endlessBuild(work, a.operation);
-  const { pid } = await cancellable(a.operation);
+  const { pid } = await cancellable(work, a.operation);
   assert.deepEqual(await a.shown(), ['Starting the preview… this can take a minute.', 'Cancel start']);
   assert.deepEqual(await b.shown(), ['Starting the preview of a.project.json… this can take a minute.']);
   const waiting = await b.operation();
@@ -400,7 +412,7 @@ setInterval(() => {
   );
   const operation = () => previewOperation(work.file, work.configuration);
   await operationOf(work, 'start');
-  const { pid } = await cancellable(operation);
+  const { pid } = await cancellable(work, operation);
   await operationOf(work, 'stop');
   await fs.writeFile(work.at('finish'), '');
   await until(() => !isAlive(pid));
@@ -443,7 +455,7 @@ console.log(state ?? \`\${status} \${message}\`);
   });
   let answer = '';
   child.stdout.setEncoding('utf8').on('data', (text) => (answer += text));
-  await until(() => fsSync.existsSync(at('held')) || child.exitCode !== null);
+  await whenFilesShow([at('.')], () => fsSync.existsSync(at('held')), child);
   assert.equal(child.exitCode, null, answer);
   return { child, closed, answer: () => closed.then(() => answer.trim()) };
 }
@@ -505,7 +517,7 @@ test('an operation whose record is half written is still running, and no other o
   syncBuiltinESMExports();`,
   );
   await operationOf(work, 'stop');
-  await until(() => fsSync.existsSync(half));
+  await onceShown(work.directory, () => fsSync.existsSync(half));
   const operation = () => previewOperation(work.file, work.configuration);
   const running = await operation();
   assert.deepEqual([running?.action, running?.state], ['stop', 'running']);
@@ -536,14 +548,22 @@ test('a record that Windows refuses to open while it is replaced is read again',
 test('a start may take longer than the limit of a stop', async (t) => {
   const { at, file, configuration, owner } = await workspace(t, {
     [CONFIG]: `sites:\n  api:\n${site(PRE_START)}`,
+    // Ends once the runner has noted that the limit of a stop is over for the command it started, or with the workspace.
     'build.mjs':
-      "await new Promise((resolve) => setTimeout(resolve, 2500));\nprocess.stderr.write('Invented build error\\n');\nprocess.exit(3);\n",
+      "import fs from 'node:fs';\nwhile (!fs.existsSync('limit-over.txt') && fs.existsSync('build.mjs')) await new Promise((resolve) => setTimeout(resolve, 10));\nprocess.stderr.write('Invented build error\\n');\nprocess.exit(3);\n",
   });
-  // Three minutes pass in half a second for the runner alone.
+  // Three minutes pass in a millisecond for the runner alone. It notes that they are over with a later timer of its
+  // own, set after the command started: a limit on that command would have ended it before the build reads the note.
   await inRunner(
     { at, owner },
-    `const real = globalThis.setTimeout;
-  globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 180_000 ? 500 : ms, ...rest);`,
+    `const real = globalThis.setTimeout, { spawn } = child_process;
+  globalThis.setTimeout = (run, ms, ...rest) => real(run, ms === 180_000 ? 1 : ms, ...rest);
+  child_process.spawn = (...args) => {
+    const child = spawn(...args);
+    real(() => fs.writeFileSync(${JSON.stringify(at('limit-over.txt'))}, ''), 50);
+    return child;
+  };
+  syncBuiltinESMExports();`,
   );
   await runPreviewOperation({ kind: 'catalogue', file, site: 'api', action: 'start', configuration });
   const failed = await settled(() => previewOperation(file, configuration));
@@ -668,6 +688,31 @@ test('a page that polls asks Windows once whether an ended runner lost its PID',
   for (let poll = 0; poll < 3; poll += 1)
     assert.equal((await previewOperation(work.file, null, { platform: 'win32', startTimeOf })).state, 'failed');
   assert.equal(asked, 1);
+});
+
+test('a runner that records its end while its process is asked about has ended, not failed', async (t) => {
+  const work = await workspace(t, {});
+  const written = Date.now() - 10_800_000;
+  const stop = { action: 'stop', step: 'stop', pid: process.pid };
+  await recorded(work, { ...stop, state: 'running', at: new Date(written).toISOString() });
+  let asked = 0;
+  // The runner writes its last record and ends after its running record was read: when its process is looked at, it is
+  // gone, and here another program already has its PID.
+  const startTimeOf = async () => {
+    asked += 1;
+    await recorded(work, { ...stop, state: 'done', at: new Date(written + 1_000).toISOString() });
+    return written + 60_000;
+  };
+  const shown = await previewOperation(work.file, null, { platform: 'win32', startTimeOf });
+  assert.deepEqual([shown.action, shown.state, shown.message], ['stop', 'done', undefined]);
+  assert.equal(asked, 1);
+  // A runner that is gone and left its running record did fail.
+  await recorded(work, { ...stop, state: 'running', at: new Date(written + 2_000).toISOString() });
+  const left = await previewOperation(work.file, null, {
+    platform: 'win32',
+    startTimeOf: async () => written + 60_000,
+  });
+  assert.deepEqual([left.state, left.message], ['failed', 'The preview operation stopped unexpectedly.']);
 });
 
 test('a stop ends only the recorded runner of a start, and never another stop', async (t) => {

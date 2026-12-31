@@ -67,10 +67,10 @@
 // ponytail: a provider enlists in the outermost transaction; a savepoint rolled back inside it (an inner SDK call a plug-in
 // caught) does not roll the provider back (a failed data operation in a synchronous plug-in ends
 // the whole transaction, so the outermost rollback follows). An asynchronous rollback or commit completes after the response.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 const TRANSACTION_OPERATIONS = ['begin', 'commit', 'rollback'];
 const PROVIDER_OPERATIONS = new Set([
@@ -263,7 +263,7 @@ const pendingWrites = new WeakMap();
 // deep-insert child, then queues the write. A create without a primary key gets a local one so the external stage finds its
 // row; the provider never sees that generated key. Associate and disassociate change no columns of this row.
 // The native answer to a deep insert of a virtual table row is not known; 501 VirtualProviderDeepInsertUnsupported is a guess.
-function writeThrough(state, c, mapping, { operation, data, existing, deep = false }) {
+function writeThrough(state, c, mapping, { operation, data, existing, deep = false }, ids) {
   const resolved = resolveTable(state, mapping);
   if (!resolved.virtual) return undefined;
   let kind = null;
@@ -280,7 +280,7 @@ function writeThrough(state, c, mapping, { operation, data, existing, deep = fal
       'VirtualProviderDeepInsertUnsupported',
     );
   // generated: the local key given to a create without one (false otherwise); an upsert may still replace it with the caller's key.
-  const generated = kind === 'create' && data[mapping.idColumn] == null && randomUUID();
+  const generated = kind === 'create' && data[mapping.idColumn] == null && ids.uuid();
   if (generated) data[mapping.idColumn] = generated;
   if (!pendingWrites.has(c)) pendingWrites.set(c, []);
   pendingWrites.get(c).push({ resolved, kind, data, existing, generated, table: mapping.logicalName });
@@ -672,7 +672,7 @@ function install(api, options = {}) {
   if (api.records) api.records.virtualProviders = api.virtualProviders;
   api.recordHooks.add(
     'beforeWrite',
-    (c, mapping, info) => writeThrough(state, c, mapping, info),
+    (c, mapping, info) => writeThrough(state, c, mapping, info, idsOf(api)),
     'dataverse-virtual-providers',
   );
   api.recordHooks.add(

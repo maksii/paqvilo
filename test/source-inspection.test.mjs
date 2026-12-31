@@ -569,7 +569,7 @@ test('native PCF inspection links FormXml, enabled attribute metadata and manife
 });
 
 test('portal-only live inspection resolves source chains, files and role grants without claiming effective access', async (t) => {
-  const fx = inspectionFixture();
+  const fx = inspectionFixture({ ownRepository: true });
   t.after(fx.cleanup);
   const inspector = createSourceInspector({ sourceDir: fx.portal });
   const { report, roots } = await inspector.inspect('/', {
@@ -630,7 +630,7 @@ test('missing or mismatched Solution configuration preserves portal inspection a
   });
   assert.deepEqual(sources.roots, []);
   assert.equal(sources.diagnostics[0].code, 'INSPECT_SOLUTION_UNAVAILABLE');
-  const other = inspectionFixture();
+  const other = inspectionFixture({ ownRepository: true });
   t.after(other.cleanup);
   const mismatched = await inspectionSources({ sourceDir: other.portal, mirageConfig: { project: fx.project } });
   assert.deepEqual(mismatched.roots, []);
@@ -817,7 +817,7 @@ test('native subgrids and quick views trace child views, tables, fields, action 
 });
 
 test('observed Web API entity sets resolve selected metadata without inventing mappings for portal-only exports', async (t) => {
-  const fx = inspectionFixture();
+  const fx = inspectionFixture({ ownRepository: true });
   t.after(fx.cleanup);
   const portalOnly = await createSourceInspector({ sourceDir: fx.portal }).inspect('/', {
     apiSets: ['fx_widgets', 'unexported_sets'],

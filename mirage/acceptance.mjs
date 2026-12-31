@@ -19,6 +19,7 @@ import { assertLocalRuntime } from './lib/local-runtime.mjs';
 import { navigationHolds } from './lib/navigation-holds.mjs';
 import { watchOpenedWindows } from './lib/opened-windows.mjs';
 import { createPageObserver, observedLists } from './lib/page-observer.mjs';
+import { answerBy } from './lib/page-watch.mjs';
 import { answerRoute } from './lib/closed-route.mjs';
 import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-net.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
@@ -108,6 +109,20 @@ const guardOpenedPages = async (context, owner, guard, onOpened) => {
     await Promise.allSettled([...pendingPages, ...inflightRoutes]);
     await context.unroute('**/*', guardFlowRequest).catch(() => {});
     await Promise.all([...guarded].filter((page) => page !== owner).map((page) => page.close().catch(() => {})));
+  };
+};
+// The downloads of a context in a browser the caller owns. The folder they are saved to is the browser's: Playwright
+// removes a complete file with the context that saved it, and only an owned browser takes the folder with it. So the
+// run waits (as long as one step may take) until its downloads are complete, and stops those that still run then.
+const watchDownloads = (context) => {
+  const downloads = new Set();
+  const onPage = (page) => page.on('download', (download) => downloads.add(download));
+  context.on('page', onPage);
+  return async (timeout) => {
+    context.off('page', onPage);
+    const ended = Promise.allSettled([...downloads].map((download) => download.failure()));
+    if ((await answerBy(ended, Date.now() + timeout)).late)
+      await Promise.allSettled([...downloads].map((download) => download.cancel()));
   };
 };
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -222,7 +237,11 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     flows,
     nativeNetworkBaseline,
     nativeBrowserDiagnosticBaseline,
-    channel = process.env.PAQVILO_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium'),
+    // The browser the run launches for its local flows: PAQVILO_BROWSER, else Edge on Windows and Chromium elsewhere.
+    channel,
+    // A Chromium browser of Playwright that the caller launched and closes, for the local flows instead of a launch.
+    // The run opens its own context in it and closes that context; `channel` belongs to a launch and is refused with it.
+    browser: callerBrowser = null,
     timeout = 15000,
     navigationCommitReserveMs,
     // Optional async hook run on the local browser context before the flows, e.g. a
@@ -256,6 +275,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     'nativeNetworkBaseline',
     'nativeBrowserDiagnosticBaseline',
     'channel',
+    'browser',
     'timeout',
     'navigationCommitReserveMs',
     'prepareContext',
@@ -266,6 +286,21 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     'expectedPageErrors',
   ]);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('timeout must be a positive finite number.');
+  callerBrowser ??= null;
+  if (callerBrowser) {
+    if (channel !== undefined)
+      throw new Error('channel selects the browser that runAcceptance launches; leave it out with browser.');
+    if (
+      typeof callerBrowser.newContext !== 'function' ||
+      typeof callerBrowser.browserType !== 'function' ||
+      callerBrowser.browserType()?.name() !== 'chromium' ||
+      !callerBrowser.isConnected()
+    )
+      throw new Error(
+        'browser must be a connected Chromium browser of Playwright, such as one from chromium.launch().',
+      );
+  }
+  channel ??= process.env.PAQVILO_BROWSER || (process.platform === 'win32' ? 'msedge' : 'chromium');
   if (
     navigationCommitReserveMs !== undefined &&
     (!Number.isFinite(navigationCommitReserveMs) ||
@@ -356,29 +391,35 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     viewport: { width: 1440, height: 1000 },
     flows: [],
   };
-  let ownedBrowser, attachedBrowser, blockingProxy;
+  let ownedBrowser, attachedBrowser, blockingProxy, localContext, downloadsEnded;
   try {
     // Local flows reach only loopback: every other request goes to a local proxy that refuses
     // it, and is reported as blocked. Unlike request interception this cannot stall a page's
     // synchronous requests (lib/navigation-settle.mjs).
     blockingProxy = net.createServer((socket) => socket.destroy());
     await new Promise((resolve) => blockingProxy.listen(0, '127.0.0.1', resolve));
-    ownedBrowser = await chromium.launch(
-      windowsLaunchOptions({
-        channel: channel === 'chromium' ? undefined : channel,
-        headless: true,
-        timeout: BROWSER_HANG_GUARD_MS,
-        args: ['--disable-background-networking', '--disable-component-update', '--disable-sync'],
-        proxy: {
-          server: `http://127.0.0.1:${blockingProxy.address().port}`,
-          bypass: LOOPBACK_HOSTS.join(','),
-        },
-      }),
-    );
-    const localContext = await ownedBrowser.newContext({
+    const proxy = {
+      server: `http://127.0.0.1:${blockingProxy.address().port}`,
+      bypass: LOOPBACK_HOSTS.join(','),
+    };
+    if (!callerBrowser)
+      ownedBrowser = await chromium.launch(
+        windowsLaunchOptions({
+          channel: channel === 'chromium' ? undefined : channel,
+          headless: true,
+          timeout: BROWSER_HANG_GUARD_MS,
+          args: ['--disable-background-networking', '--disable-component-update', '--disable-sync'],
+          proxy,
+        }),
+      );
+    // An owned browser sends everything it requests to the refusing proxy. In the caller's browser the run's own
+    // context does, with the same rules: its pages, workers and windows, and nothing of the caller's other contexts.
+    localContext = await (ownedBrowser ?? callerBrowser).newContext({
       viewport: result.viewport,
       serviceWorkers: 'block',
+      ...(callerBrowser ? { proxy } : {}),
     });
+    if (callerBrowser) downloadsEnded = watchDownloads(localContext);
     if (typeof prepareContext === 'function') await prepareContext(localContext, local.origin);
     if (flows.some((flow) => flow.mode === 'live')) {
       if (!live || !cdpUrl)
@@ -804,6 +845,14 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   } catch (error) {
     result.error = safeMessage(error.message);
   } finally {
+    // The caller's browser stays open: the run closes its own context, and with it the context's pages, storage,
+    // cache, permissions and downloads. An owned browser ends its context with itself.
+    await downloadsEnded?.(timeout);
+    if (callerBrowser)
+      await localContext?.close().catch((error) => {
+        // A browser its owner closed meanwhile took the context with it.
+        if (callerBrowser.isConnected()) throw error;
+      });
     await ownedBrowser?.close();
     await attachedBrowser?.close();
     if (blockingProxy) await new Promise((resolve) => blockingProxy.close(resolve));

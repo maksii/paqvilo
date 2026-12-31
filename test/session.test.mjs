@@ -11,7 +11,7 @@ import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { OverlaySession } from '../lense/session.mjs';
 import { interceptOrigin } from '../lense/intercept.mjs';
-import { createFixture, SITE, ONLINE_HOME, HOME_ID } from './fixture.mjs';
+import { createFixture, privateProjectRoot, SITE, ONLINE_HOME, HOME_ID } from './fixture.mjs';
 import { fakeBrowser } from './fake-browser.mjs';
 import { inspectionFixture } from './source-inspection-fixture.mjs';
 import { watchSources } from '../lense/dev-source-watch.mjs';
@@ -337,6 +337,7 @@ test('Mirage Liquid output is not patched a second time by the remote overlay', 
   local.write(snippet, 'New local greeting');
   const app = await createSimulator({
     sourceDir: local.dir,
+    projectRoot: privateProjectRoot(t),
     initial: {
       version: 1,
       mappings: {},

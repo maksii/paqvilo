@@ -82,6 +82,8 @@ async function site(t, level, options = {}) {
       },
       fixturePack: packText(level === 'deep'),
       simulation: { level },
+      // Simulation and deep simulation recover transactions from a state file of their own, and the restart reads it.
+      stateFile: level !== 'dry-run',
       ...options,
     },
   );

@@ -83,8 +83,8 @@ test('a Windows identity read is one PowerShell start without a time limit, and 
   });
   assert.equal(processIdentity(110), '1111');
   assert.equal(await processIdentityAsync(120), '2222');
-  assert.match(calls[0], /^\(Get-Process -Id 110 /);
-  assert.match(calls[1], /^\(Get-Process -Id 120 .*; 'paqvilo:end'$/);
+  assert.match(calls[0], /^\[Diagnostics\.Process\]::GetProcessById\(110\)\.StartTime/);
+  assert.match(calls[1], /^\[Diagnostics\.Process\]::GetProcessById\(120\)\.StartTime.*; 'paqvilo:end'$/);
   // A helper that did not run reads nothing, and is not started again.
   outcome = { status: null, signal: null, error: Object.assign(Error('Invented failure'), { code: 'ENOENT' }) };
   assert.equal(processIdentity(130), null);

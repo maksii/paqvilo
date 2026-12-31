@@ -122,7 +122,7 @@ export function pluginStepMatchesAttributes(item, { store, entity, operation, ch
   // step); only Update adds the table's id column, which the Update Target always carries.
   const filtered = ['create', 'createmultiple', 'update', 'updatemultiple'].includes(operation);
   if (!filtered || !item.filteringAttributes?.length) return true;
-  const attributes = new Set(changedAttributes.map(canonical));
+  const attributes = new Set(changedAttributes.map((name) => canonical(name)));
   if (store && entity && ['update', 'updatemultiple'].includes(operation))
     attributes.add(canonical(store.resolveMapping(entity).idColumn));
   return item.filteringAttributes.some((name) => attributes.has(canonical(name)));

@@ -1,6 +1,7 @@
 // @test-kind contract: Paqvilo's cache rule: a start removes the CLR folders of ended processes only, whatever PID they had
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -57,15 +58,26 @@ async function runningProcess(t) {
 
 test('a folder names its owner, and the owner record goes with the last folder', async (t) => {
   const { root } = await cache(t);
-  const pool = makeClrDirectory(root, 'clr-pool-'),
-    run = makeClrDirectory(root, 'clr-run-');
+  // The folder does not wait for the start time of the process: the record names it once it has been read.
+  const identity = processIdentity(process.pid),
+    read = Promise.withResolvers(),
+    reader = { identityOf: () => read.promise };
+  const pool = makeClrDirectory(root, 'clr-pool-', reader),
+    run = makeClrDirectory(root, 'clr-run-', reader);
   const [record] = (await fs.readdir(root)).filter((name) => name.startsWith('owner-'));
   const tag = record.slice(6, -5);
   assert.match(path.basename(pool), new RegExp(`^clr-pool-${tag}-.{6}$`));
   assert.match(path.basename(run), new RegExp(`^clr-run-${tag}-.{6}$`));
-  const { machine, ...written } = JSON.parse(await fs.readFile(path.join(root, record), 'utf8'));
-  assert.equal(typeof machine, process.platform === 'darwin' ? 'string' : 'undefined');
-  assert.deepEqual(written, {
+  const recorded = async () => {
+    const { machine, ...written } = JSON.parse(await fs.readFile(path.join(root, record), 'utf8'));
+    assert.equal(typeof machine, process.platform === 'darwin' ? 'string' : 'undefined');
+    return written;
+  };
+  assert.deepEqual(await recorded(), { host: lockHost(), pid: process.pid }, 'written before the first folder');
+  assert.deepEqual(await sweepClrDirectories(root, reader), { removed: [], held: [], kept: [] }, 'they stay meanwhile');
+  read.resolve(identity);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await recorded(), {
     host: lockHost(),
     pid: process.pid,
     identity: processIdentity(process.pid),
@@ -303,7 +315,7 @@ test('a folder another process holds open is left with its record, and the next 
     path.basename(file).startsWith('clr-pool-')
       ? Promise.reject(Object.assign(new Error('held'), { code: 'EBUSY' }))
       : fs.rm(file, options);
-  const first = await sweepClrDirectories(root, { remove: refused });
+  const first = await sweepClrDirectories(root, { remove: refused, wait: async () => {} });
   assert.deepEqual([first.removed.length, first.held], [2, ['clr-pool-00000008-AbCd12']]);
   assert.deepEqual((await fs.readdir(root)).sort(), ['clr-pool-00000008-AbCd12', 'owner-00000008.json']);
   assert.deepEqual((await sweepClrDirectories(root)).removed, ['clr-pool-00000008-AbCd12']);
@@ -358,6 +370,324 @@ test('an aborted sweep ends its reads and begins no further removal; the next on
   const options = { bootedAt: 0, local: () => true, processes, signal: reading.signal };
   assert.deepEqual(await sweepClrDirectories(root, options), { removed: [], held: [], kept: [] });
   assert.deepEqual(await fs.readdir(root), ['clr-pool-AbCd12'], 'what was not read is not removed');
+});
+
+/** A reader of start times for sweepClrDirectories: it records the PIDs it was asked for and answers from `answers`. */
+function countedReader(answers = new Map()) {
+  const asked = [];
+  const identityOf = async (pid, { signal } = {}) => {
+    asked.push(pid);
+    const answer = answers.get(pid);
+    return typeof answer === 'function' ? answer(signal) : (answer ?? null);
+  };
+  const ownReads = () => asked.filter((pid) => pid === process.pid).length;
+  const otherReads = () => asked.filter((pid) => pid !== process.pid);
+  return { options: { identityOf }, ownReads, otherReads };
+}
+test('a cache folder without CLR folders reads no start time, however many starts sweep it', async (t) => {
+  const { root, folder } = await cache(t);
+  const reader = countedReader();
+  const nothing = { removed: [], held: [], kept: [] };
+  const absent = path.join(root, 'absent');
+  for (let start = 0; start < 5; start++) {
+    assert.deepEqual(await sweepClrDirectories(root, reader.options), nothing, 'an empty folder');
+    assert.deepEqual(await sweepClrDirectories(absent, reader.options), nothing, 'a folder that does not exist');
+  }
+  // Entries that are not of the cache are not judged either.
+  await folder('keep');
+  await folder('clr-pool-notes');
+  await fs.writeFile(path.join(root, 'owner-notes.json'), '{}');
+  for (let start = 0; start < 5; start++) assert.deepEqual(await sweepClrDirectories(root, reader.options), nothing);
+  assert.deepEqual([reader.ownReads(), reader.otherReads()], [0, []]);
+  assert.equal((await fs.readdir(root)).length, 3);
+});
+
+test('the folders of another process are judged by one read of its start time each', async (t) => {
+  const { root, left, tags } = await cache(t);
+  const live = await runningProcess(t);
+  const host = lockHost();
+  await left('00000001', { host, pid: live.pid, identity: live.identity });
+  await left('00000002', { host, pid: live.pid, identity: live.identity + ' earlier' });
+  // No read tells more about these: a process that has ended, one whose start was not recorded, another computer.
+  await left('00000003', { host, pid: 2 ** 30, identity: 'ended' });
+  await left('00000004', { host, pid: live.pid, identity: null });
+  await left('00000005', { host: 'other/contoso-host', pid: live.pid, identity: live.identity });
+  const reader = countedReader(new Map([[live.pid, live.identity]]));
+  const { removed, held, kept } = await sweepClrDirectories(root, reader.options);
+  assert.deepEqual([removed.length, held, kept], [6, [], []]);
+  assert.deepEqual(await tags(), ['00000001', '00000004', '00000005']);
+  assert.deepEqual(reader.otherReads(), [live.pid, live.pid], 'the two records that name a start time of a live PID');
+  assert.equal(reader.ownReads(), 0, 'a sweep does not read the start time of its own process');
+});
+
+/**
+ * A reader of start times whose reads answer when the test says so: `started` lists the PID, the signal and the `unref`
+ * of each read, and `begun(index)` waits for the read of that index.
+ */
+function gatedReader() {
+  const started = [],
+    answers = [],
+    begins = [];
+  const begin = (index) => (begins[index] ??= Promise.withResolvers());
+  const identityOf = (pid, { signal, unref = false } = {}) => {
+    const answer = Promise.withResolvers();
+    begin(started.length).resolve();
+    started.push({ pid, signal, unref });
+    answers.push(answer);
+    signal?.addEventListener('abort', () => answer.resolve(null), { once: true });
+    return answer.promise;
+  };
+  const answer = (index, identity) => answers[index].resolve(identity);
+  return { options: { identityOf }, started, answer, begun: (index) => begin(index).promise };
+}
+
+/** A signal that tells when a sweep begins to wait on it, which is when the sweep has joined the read of a start time. */
+function joinedSignal() {
+  const controller = new AbortController(),
+    joined = Promise.withResolvers();
+  const { signal } = controller;
+  const listen = signal.addEventListener.bind(signal);
+  signal.addEventListener = (type, ...rest) => {
+    listen(type, ...rest);
+    if (type === 'abort') joined.resolve();
+  };
+  return { signal, abort: () => controller.abort(), joined: joined.promise };
+}
+
+const NOTHING = { removed: [], held: [], kept: [] };
+// Every step of a promise that is settled has run after one turn of the event loop.
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a start time that equals its record is remembered for five minutes, and never ends an owner', async (t) => {
+  const { root, left, tags } = await cache(t);
+  const live = await runningProcess(t);
+  const host = lockHost(),
+    now = Date.now();
+  await left('00000001', { host, pid: live.pid, identity: live.identity });
+  const reader = countedReader(new Map([[live.pid, live.identity]]));
+  // The starts of one process that follow each other ask once.
+  for (let start = 0; start < 5; start++)
+    assert.deepEqual(await sweepClrDirectories(root, { ...reader.options, now: now + start * 1000 }), NOTHING);
+  assert.deepEqual(reader.otherReads(), [live.pid]);
+  // What is remembered says "runs" only: a record that names another start of the PID is read again, each time.
+  await left('00000002', { host, pid: live.pid, identity: live.identity + ' earlier' });
+  const held = { ...reader.options, now: now + 6000, remove: refusedPools, wait: async () => {} };
+  assert.deepEqual((await sweepClrDirectories(root, held)).held, ['clr-pool-00000002-AbCd12']);
+  assert.deepEqual((await sweepClrDirectories(root, held)).held, ['clr-pool-00000002-AbCd12']);
+  assert.deepEqual(reader.otherReads(), [live.pid, live.pid, live.pid]);
+  assert.equal((await sweepClrDirectories(root, { ...reader.options, now: now + 7000 })).removed.length, 1);
+  assert.deepEqual(await tags(), ['00000001']);
+  assert.equal(reader.otherReads().length, 4);
+  // After five minutes the start time is read again, in either direction of the clock.
+  for (const later of [now + 7000 + 5 * 60 * 1000, now + 7000])
+    assert.deepEqual(await sweepClrDirectories(root, { ...reader.options, now: later }), NOTHING);
+  assert.equal(reader.otherReads().length, 6);
+  // A process that has ended is seen without a read, whatever is remembered.
+  await live.end();
+  assert.equal((await sweepClrDirectories(root, { ...reader.options, now: now + 8000 })).removed.length, 3);
+  assert.deepEqual([await tags(), reader.otherReads().length, reader.ownReads()], [[], 6, 0]);
+});
+
+test('sweeps that wait for the same start time share one read, which ends when the last of them is aborted', async (t) => {
+  const { root, left, tags } = await cache(t);
+  const live = await runningProcess(t);
+  const record = { host: lockHost(), pid: live.pid, identity: live.identity + ' earlier' };
+  await left('00000001', record);
+  const reader = gatedReader();
+  const sweep = ({ signal } = {}) => sweepClrDirectories(root, { ...reader.options, signal });
+
+  const waiting = [joinedSignal(), joinedSignal(), joinedSignal()];
+  const sweeps = waiting.map(sweep);
+  await Promise.all(waiting.map(({ joined }) => joined));
+  assert.deepEqual(
+    reader.started.map(({ pid, unref }) => [pid, unref]),
+    [[live.pid, false]],
+    'a sweep waits for the start time of another process',
+  );
+  // An aborted sweep does not know whether the owner has ended, so it removes nothing; the others still wait.
+  waiting[0].abort();
+  assert.deepEqual(await sweeps[0], NOTHING);
+  assert.equal(reader.started[0].signal.aborted, false);
+  waiting[1].abort();
+  waiting[2].abort();
+  assert.deepEqual(await Promise.all(sweeps.slice(1)), [NOTHING, NOTHING]);
+  assert.equal(reader.started[0].signal.aborted, true, 'nobody waits for the answer');
+  assert.deepEqual(await tags(), ['00000001']);
+
+  // A sweep without a signal keeps the read when the one beside it is aborted, and the answer serves it.
+  const open = sweep();
+  await reader.begun(1);
+  const beside = joinedSignal(),
+    aborted = sweep(beside);
+  await beside.joined;
+  beside.abort();
+  assert.deepEqual(await aborted, NOTHING);
+  assert.deepEqual([reader.started.length, reader.started[1].signal.aborted], [2, false]);
+  reader.answer(1, live.identity);
+  assert.equal((await open).removed.length, 3, 'the PID has another process than the recorded one');
+  assert.deepEqual(await tags(), []);
+});
+
+test('a process reads its own start time once, beside its work, for the records of all its cache folders', async (t) => {
+  const roots = [(await cache(t)).root, (await cache(t)).root, (await cache(t)).root];
+  const own = processIdentity(process.pid),
+    reader = gatedReader();
+  const recorded = async (root) => {
+    const records = (await fs.readdir(root)).filter((name) => name.startsWith('owner-'));
+    assert.equal(records.length, 1);
+    const { machine, ...written } = JSON.parse(await fs.readFile(path.join(root, records[0]), 'utf8'));
+    assert.equal(typeof machine, process.platform === 'darwin' ? 'string' : 'undefined');
+    return written;
+  };
+  const unnamed = { host: lockHost(), pid: process.pid },
+    named = { ...unnamed, identity: own };
+  // Nothing waits for the read, which does not keep the process running: the folders and their records are there at once.
+  const made = [
+    makeClrDirectory(roots[0], 'clr-run-', reader.options),
+    makeClrDirectory(roots[1], 'clr-pool-', reader.options),
+    makeClrDirectory(roots[0], 'clr-pool-', reader.options),
+  ];
+  assert.deepEqual(
+    reader.started.map(({ pid }) => pid),
+    [process.pid],
+  );
+  assert.equal(reader.started[0].unref, true);
+  assert.deepEqual([await recorded(roots[0]), await recorded(roots[1])], [unnamed, unnamed]);
+  // A record without a start time keeps its folders: for the sweeps of this process, and for a start that does not know
+  // the record as its own (another process, or this one before the answer).
+  const foreign = path.join(roots[2], 'clr-pool-0000000a-AbCd12');
+  await fs.mkdir(foreign);
+  await fs.copyFile(
+    path.join(
+      roots[0],
+      (await fs.readdir(roots[0])).find((name) => name.startsWith('owner-')),
+    ),
+    path.join(roots[2], 'owner-0000000a.json'),
+  );
+  for (const root of roots) assert.deepEqual(await sweepClrDirectories(root, reader.options), NOTHING);
+  assert.equal(reader.started.length, 1, 'the sweeps began no further read');
+
+  // The records go before the answer: the read is kept, and it serves every later record of the process.
+  fsSync.rmSync(made[1], { recursive: true });
+  releaseClrDirectory(made[1]);
+  assert.deepEqual(await fs.readdir(roots[1]), []);
+  assert.equal(reader.started[0].signal.aborted, false);
+  reader.answer(0, own);
+  await settled();
+  assert.deepEqual(await recorded(roots[0]), named, 'the record that waited names the start time');
+  made[1] = makeClrDirectory(roots[1], 'clr-run-', reader.options);
+  assert.deepEqual(await recorded(roots[1]), named, 'a later record names it at once');
+  assert.equal(reader.started.length, 1);
+  // The copy of the record names this process as it runs now.
+  await fs.copyFile(
+    path.join(
+      roots[0],
+      (await fs.readdir(roots[0])).find((name) => name.startsWith('owner-')),
+    ),
+    path.join(roots[2], 'owner-0000000a.json'),
+  );
+  assert.deepEqual(await sweepClrDirectories(roots[2], reader.options), NOTHING);
+  assert.equal(reader.started.length, 1);
+
+  for (const folder of made) {
+    fsSync.rmSync(folder, { recursive: true });
+    releaseClrDirectory(folder);
+  }
+  assert.deepEqual([await fs.readdir(roots[0]), await fs.readdir(roots[1])], [[], []]);
+});
+
+test('a read of the own start time that fails leaves the records without it, and the next record asks again', async (t) => {
+  const { root } = await cache(t);
+  const reader = gatedReader();
+  const first = makeClrDirectory(root, 'clr-run-', reader.options);
+  const [record] = (await fs.readdir(root)).filter((name) => name.startsWith('owner-'));
+  const before = await fs.readFile(path.join(root, record), 'utf8');
+  reader.answer(0, null);
+  await settled();
+  assert.equal(await fs.readFile(path.join(root, record), 'utf8'), before);
+  assert.deepEqual(await sweepClrDirectories(root, reader.options), NOTHING);
+  fsSync.rmSync(first, { recursive: true });
+  releaseClrDirectory(first);
+  const second = makeClrDirectory(root, 'clr-run-', reader.options);
+  assert.equal(reader.started.length, 2);
+  reader.answer(1, processIdentity(process.pid));
+  await settled();
+  fsSync.rmSync(second, { recursive: true });
+  releaseClrDirectory(second);
+  assert.deepEqual(await fs.readdir(root), []);
+});
+
+/** A removal that another program refuses for the pool folders, as Windows does while a host runs from one. */
+async function refusedPools(file, options) {
+  if (path.basename(file).startsWith('clr-pool-'))
+    throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY', path: file });
+  await fs.rm(file, options);
+}
+
+test('a folder that stays held costs six removals whatever it holds, and one released meanwhile is removed', async (t) => {
+  const { root, left } = await cache(t);
+  const ended = { host: lockHost(), pid: 2 ** 30, identity: 'ended' };
+  await left('00000001', ended);
+  // The held file lies three folders down.
+  const deep = path.join(root, 'clr-pool-00000001-AbCd12', 'a', 'b', 'c');
+  await fs.mkdir(deep, { recursive: true });
+  await fs.writeFile(path.join(deep, 'Contoso.Plugins.dll'), 'invented');
+  const calls = [],
+    waits = [];
+  const options = (release) => ({
+    wait: async (milliseconds) => void waits.push(milliseconds),
+    remove: async (file, how) => {
+      calls.push([path.basename(file), how]);
+      if (path.basename(file).startsWith('clr-pool-') && calls.length <= release)
+        throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {
+          code: 'EPERM',
+          path: path.join(deep, 'Contoso.Plugins.dll'),
+        });
+      await fs.rm(file, how);
+    },
+  });
+  const first = await sweepClrDirectories(root, options(Infinity));
+  assert.deepEqual([first.removed.length, first.held], [2, ['clr-pool-00000001-AbCd12']]);
+  const pool = calls.filter(([name]) => name.startsWith('clr-pool-'));
+  // Each attempt is one removal that does not retry by itself, so the depth of the held file does not multiply them.
+  assert.deepEqual(pool, Array(6).fill(['clr-pool-00000001-AbCd12', { recursive: true, force: true }]));
+  assert.deepEqual(waits, [100, 200, 300, 400, 500]);
+  assert.deepEqual((await fs.readdir(root)).sort(), ['clr-pool-00000001-AbCd12', 'owner-00000001.json']);
+
+  // The program lets go between two attempts of the next start.
+  calls.length = waits.length = 0;
+  assert.deepEqual(await sweepClrDirectories(root, options(2)), {
+    removed: ['clr-pool-00000001-AbCd12'],
+    held: [],
+    kept: [],
+  });
+  assert.deepEqual([calls.length, waits], [3, [100, 200]]);
+  assert.deepEqual(await fs.readdir(root), []);
+
+  // A refusal that waiting cannot cure is not tried again, and an aborted sweep begins no further attempt.
+  await left('00000002', ended);
+  calls.length = waits.length = 0;
+  const denied = async (file, how) => {
+    calls.push(path.basename(file));
+    if (path.basename(file).startsWith('clr-pool-')) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    await fs.rm(file, how);
+  };
+  assert.deepEqual((await sweepClrDirectories(root, { remove: denied, wait: options().wait })).held, [
+    'clr-pool-00000002-AbCd12',
+  ]);
+  assert.deepEqual([calls.filter((name) => name.startsWith('clr-pool-')).length, waits], [1, []]);
+  const stopped = new AbortController();
+  calls.length = 0;
+  const swept = await sweepClrDirectories(root, {
+    remove: refusedPools,
+    signal: stopped.signal,
+    wait: async (milliseconds, signal) => {
+      waits.push(milliseconds);
+      stopped.abort();
+      signal.throwIfAborted();
+    },
+  });
+  assert.deepEqual([swept, waits], [{ removed: [], held: ['clr-pool-00000002-AbCd12'], kept: [] }, [100]]);
 });
 
 test('a runtime closes while the removal of an old folder never ends, and the next start removes the folder', async (t) => {

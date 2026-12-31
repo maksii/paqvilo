@@ -63,7 +63,6 @@ async function simulator(t, { applicationUser = null } = {}) {
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       initial,
       watch: false,
       observed: applicationUser

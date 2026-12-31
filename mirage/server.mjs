@@ -73,7 +73,7 @@ import { ATTACHMENT_COLUMNS } from './lib/dataverse-files.mjs';
 import { DataError } from './lib/data-error.mjs';
 import { runtimeSettings } from './lib/runtime-config.mjs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import http from 'node:http';
+import http from './lib/node-builtins.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import {
@@ -307,6 +307,7 @@ import {
   withSolutionOperations,
 } from './lib/operation-catalogue.mjs';
 import {
+  codeComponentMappings,
   importCodeComponents,
   pcfPlatformScripts,
   pcfWebResourceAsset,
@@ -333,6 +334,7 @@ import {
 } from './lib/code-site.mjs';
 import { CONTEXT_LANGUAGE_COOKIE, localizedPortalPage, localizedSnippet } from './lib/portal-languages.mjs';
 import { cachedImplementationSourceFingerprint, observedEvidence, implementationEvidence } from './lib/evidence.mjs';
+import { fingerprintStoreFolder } from './lib/fingerprint-store.mjs';
 import { verificationWitness, verificationTableSelection } from './lib/verification-witness.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from './lib/solution-metadata.mjs';
 import { canvasAppNames, solutionApps } from './lib/model-driven/catalogue.mjs';
@@ -380,7 +382,7 @@ import {
 } from './lib/solution-schema.mjs';
 import { currentInventory } from './lib/solution-inventory.mjs';
 import { solutionContentFingerprint, solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
-import { SolutionFileCache, SourceBytes, sourceDirectoryDigest } from './lib/solution-cache.mjs';
+import { SolutionFileCache, SourceBytes, SourceStartReads, sourceDirectoryDigest } from './lib/solution-cache.mjs';
 import {
   resolveUnmatchedRoute,
   platformRobotsResponse,
@@ -426,9 +428,10 @@ import {
   modelDrivenAppsOf,
   appTraceSurface,
   staffActor,
+  TOKEN_SIGNING_KEY,
 } from './lib/organization-host.mjs';
 import { providerDescriptors } from './lib/organization-providers.mjs';
-import { copyReportData, handleMethods, traceMethods } from './lib/simulator-handle.mjs';
+import { copyReportData, handleMethods, sourceSettlement, traceMethods } from './lib/simulator-handle.mjs';
 import { createCanvasHandler } from './lib/canvas-http.mjs';
 import { createCanvasRuntime } from './lib/canvas-runtime.mjs';
 import { canvasPcfApps, PORTAL_PCF, servePcfResource } from './lib/canvas-pcf.mjs';
@@ -618,6 +621,7 @@ import {
 } from './lib/private-site-challenge.mjs';
 import { readVisitor, newVisitor, visitorCookieName } from './lib/visitor-session.mjs';
 import { handleNativeService, antiForgeryCookie, portalNotes } from './lib/native-services.mjs';
+import { mayBeJsonText } from './lib/text-scanning.mjs';
 import { handlePublishingPreview } from './lib/publishing-preview.mjs';
 import { organizationPrincipalContext } from './lib/dataverse-principal-context.mjs';
 import {
@@ -704,11 +708,25 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const toolkitPackage = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const DOCS = docsLinks(toolkitPackage.version, toolkitPackage.repository?.url ?? toolkitPackage.repository);
 // Bind evidence to the mirage loaded by this process as well as portal sources. The cached form is the same digest and
-// seeds the cache, so the first state read compares file stats instead of hashing the toolkit a second time. The walk
-// starts at import, as before, but only a starting runtime waits for it: importing this module does not.
-const loadedImplementationFingerprint = cachedImplementationSourceFingerprint(ROOT);
+// seeds the cache, so the first state read compares file stats instead of hashing the toolkit a second time; the store
+// lets a process on the tree an earlier one hashed compare file stats as well.
+const currentImplementationFingerprint = () =>
+  cachedImplementationSourceFingerprint(ROOT, { store: fingerprintStoreFolder() });
+// The digest every runtime of this process reports as loaded is of the toolkit's files as this import found them: their
+// stats are taken here, and the first start reads their bytes, or the stored digest of those stats. A file edited between
+// the import and that start is therefore never reported as loaded (evidence.mjs).
+let beginFirstStart;
+const loadedImplementationFingerprint = cachedImplementationSourceFingerprint(ROOT, {
+  storeLater: new Promise((resolve) => {
+    beginFirstStart = resolve;
+  }),
+});
 // A failure surfaces in the runtime that awaits it, not as an unhandled rejection of an import that starts none.
-loadedImplementationFingerprint.catch(() => {}); // NOSONAR: module-level promise chain must not block evaluation
+loadedImplementationFingerprint.catch(() => {}); // NOSONAR: the awaiting start reports the failure
+function loadedImplementation() {
+  beginFirstStart(fingerprintStoreFolder());
+  return loadedImplementationFingerprint;
+}
 const auditResponse = Symbol('auditResponse');
 // The request body as rawBody read it, for the http root's input at level full (docs/design/tracing.md, D-R3-10).
 const requestBody = Symbol('requestBody');
@@ -1413,6 +1431,7 @@ async function startSimulator(options) {
   [STATE_CLAIM]: stateClaim = null,
   [SHARED_TRACES]: sharedTraces = null,
   [OWN_ORIGIN]: ownOrigin = null,
+  [TOKEN_SIGNING_KEY]: tokenSigningKey = null,
   runtime: runtimeOption,
   modelDriven: modelDrivenOption,
   sourceDir,
@@ -1552,6 +1571,7 @@ async function startSimulator(options) {
     if (phase !== 'listener-ready') throwIfAborted(signal);
   };
   startupPhase('configuration');
+  void loadedImplementation(); // walks the toolkit's files while the sources load
   const simulation = simulationSettings(simulationOption ?? project?.simulation);
   // Which Mirage this is (GET /.well-known/paqvilo, lib/runtime-identity.mjs); an invalid instance name refuses the start.
   const runtimeIdentity = createRuntimeIdentity({
@@ -1633,7 +1653,14 @@ async function startSimulator(options) {
   // The caches of the sources look at the files the watcher reports, instead of at every file (restartWatcher).
   const sourceChanges = new SourceChanges(sourceDir);
   const sourceBytes = new SourceBytes({ changes: sourceChanges.reader() });
-  const sourceDigest = sourceDirectoryDigest(sourceDir, { bytes: sourceBytes });
+  // With an import to reuse, the digest says whether that import is current, so it reads at once. Without one the first
+  // import comes first and the digest takes the files that it read: each of them is looked at once for both.
+  const startReads = importedSources ? null : new SourceStartReads();
+  const firstImport = startReads ? Promise.withResolvers() : null;
+  const digestSources = () => sourceDirectoryDigest(sourceDir, { bytes: sourceBytes, reads: startReads ?? undefined });
+  const sourceDigest = firstImport
+    ? firstImport.promise.then(digestSources).finally(() => startReads.end())
+    : digestSources();
   // Awaited below; a bootstrap failure before then must not leave an unhandled rejection.
   sourceDigest.catch(() => {});
   // Portal imports keep duplicate-copy commit lookups beside the state file
@@ -1645,8 +1672,10 @@ async function startSimulator(options) {
   const portalSourceCache = new PortalSourceCache({
     changes: sourceChanges.reader(),
     from: importedSources?.portalSources,
+    shared: true,
+    reads: startReads,
   });
-  const scriptSourceCache = new PortalSourceCache({ changes: sourceChanges.reader() });
+  const scriptSourceCache = new PortalSourceCache({ changes: sourceChanges.reader(), shared: true });
   const sourceIndexCache = new SourceIndexCache({ changes: sourceChanges.reader() });
   let sourcePortal;
   const importSource = async (recordOverrides = {}, profiles = activeProfiles) => {
@@ -1682,6 +1711,9 @@ async function startSimulator(options) {
     importedSources.portalDigest === (await sourceDigest)
       ? applyObserved(importedSources.portal, observed)
       : await importSource();
+  // The digest takes what this import read; a later import looks at the disk for itself.
+  startReads?.seal();
+  firstImport?.resolve();
   // A source with zero recognised pages is not a portal: `serve` fails loudly, naming its layout.
   if (requirePortalSource) assertPortalSource(sourcePortal);
   let portal = sourcePortal;
@@ -1967,7 +1999,7 @@ async function startSimulator(options) {
   const bootstrapState = initialState(portal, bootstrapOptions());
   let generatedPresets = bootstrapState.presets;
   bootstrapTimings.presetLibraryMs = Math.round(performance.now() - presetLibraryStarted);
-  const implementationFingerprint = await loadedImplementationFingerprint;
+  const implementationFingerprint = await loadedImplementation();
   const runtimeFingerprint = implementationFingerprint;
   const solutionFingerprint = createSolutionFingerprint();
   const calculateFingerprint = async (digest, candidate = null) => {
@@ -2179,6 +2211,17 @@ async function startSimulator(options) {
     value === 'runtime state (project default differs)' || String(value ?? '').startsWith('project defaults')
       ? 'project defaults'
       : 'runtime state';
+  // A given initial state and a state file may leave the simulator block out, or give part of it. The members that every
+  // configuration change checks (validateConfig) then get the values an imported state gets for them (POST
+  // /_sim/api/state/import); without them each of those changes was refused. What the state gives keeps its value and
+  // its place.
+  const requiredSimulatorSettings = (simulator) => {
+    simulator.mode ??= 'local';
+    simulator.pageMode ??= 'local';
+    simulator.identity ??= { roles: [] };
+    simulator.endpoints ??= [];
+    return simulator;
+  };
   const seededInitialState = () => {
     const state = initial ? { ...initial } : { ...bootstrapState };
     const explicitPolicy = ['confinePortalPages', 'externalAssets', 'externalFrameOrigins'].some((key) =>
@@ -2190,6 +2233,7 @@ async function startSimulator(options) {
       ...initial?.simulator,
       contentPolicySource: !explicitPolicy && Object.keys(policyDefaults).length ? 'project defaults' : 'runtime state',
     };
+    requiredSimulatorSettings(state.simulator);
     return state;
   };
   const solutionMetadataOverlay = createSolutionMetadataOverlay({
@@ -2372,8 +2416,10 @@ async function startSimulator(options) {
   if (Object.keys(store.state.simulator?.modelDriven?.records ?? {}).length) {
     sourcePortal = await importSource(store.state.simulator.modelDriven.records);
   }
-  // A state file without the simulator block (hand-written or older) starts with the block a new state gets.
+  // A state file without the simulator block (hand-written or older) starts with the block a new state gets, and one
+  // with part of the block with the members every configuration change checks.
   store.state.simulator ??= seededInitialState().simulator;
+  requiredSimulatorSettings(store.state.simulator);
   if (!sharedOrganization)
     store.state.simulator.contentPolicySource = policyOrigin(store.state.simulator.contentPolicySource);
   if (personaInstance)
@@ -2796,6 +2842,13 @@ async function startSimulator(options) {
     externalSignIn = null,
     // Stops the model-driven handler's warm metadata compiler thread, set once the handler exists.
     closeModelDriven = null;
+  // What simulator.sourcesSettled() waits for: as status reads it, no reported change waits and no reload runs, and no
+  // reload that failed is tried again (`failedReload.retrying`).
+  let retriesUnderWay = 0;
+  const sourcesSettlement = sourceSettlement({
+    idle: () => !reloadPromise && watchNotified <= watchCovered && !sourceRetry.pending && !retriesUnderWay,
+    ended: () => (lifetime.closing ? new DataError('The local runtime is shutting down.', 503, 'HostEnded') : null),
+  });
   let portalSourceEpoch = 0,
     portalSourcePublications = 0,
     // Settles when the last publication in progress has finished.
@@ -2852,7 +2905,16 @@ async function startSimulator(options) {
   // Paths the watcher reported and no reload has read yet, with the last event of each.
   const changedPaths = new Map();
   const sourceRetry = createSourceRetry({
-    run: () => reload({ watched: true }).catch(() => {}),
+    // An attempt that is asked for, or has begun and reads nothing yet, is still to come for simulator.sourcesSettled().
+    run: () => {
+      retriesUnderWay++;
+      return reload({ watched: true })
+        .catch(() => {})
+        .finally(() => {
+          retriesUnderWay--;
+          sourcesSettlement.check();
+        });
+    },
     files: () => [...changedPaths.keys()],
   });
   const startup = startupStop();
@@ -2898,6 +2960,7 @@ async function startSimulator(options) {
     guardStalledBodies(activeRequests, shutdownBodyIdleMs);
     clearTimeout(watcherTimer);
     watcherTimer = null;
+    sourcesSettlement.close();
     sourceRetry.close();
     watcherReadyRelease?.();
     watcherReadyRelease = null;
@@ -3793,15 +3856,31 @@ async function startSimulator(options) {
     const id = uuidV5(organization.organizationId, `systemuser:app:${portalApplicationAppId()}`);
     return known(id) ? id : null;
   };
+  // The creations that wait for the store or run in it, by application: a caller that finds no user meanwhile waits for
+  // that one. Each would otherwise queue a transaction of its own, and all but the first would commit nothing.
+  const applicationUserCreations = new Map();
   const portalApplicationUser = async () => {
     const existing = existingPortalApplicationUser();
     if (existing) return existing;
     const appId = portalApplicationAppId();
-    await createApplicationUser(
-      store,
-      { organizationId: organization.organizationId, tenantId: organization.tenantId ?? 'local' },
-      { appId, displayName: portalApplicationUserName(portal.website?.name), roles: ['System Administrator'] },
-    );
+    const create = () =>
+      createApplicationUser(
+        store,
+        { organizationId: organization.organizationId, tenantId: organization.tenantId ?? 'local' },
+        { appId, displayName: portalApplicationUserName(portal.website?.name), roles: ['System Administrator'] },
+        // The user does not exist (checked above), so the transaction writes: it backs up only what it reaches.
+        { tracked: true },
+      );
+    // Inside a transaction the creation joins it; a creation queued behind that transaction would never be reached.
+    if (store.inTransaction()) await create();
+    else {
+      if (!applicationUserCreations.has(appId))
+        applicationUserCreations.set(
+          appId,
+          create().finally(() => applicationUserCreations.delete(appId)),
+        );
+      await applicationUserCreations.get(appId);
+    }
     return uuidV5(organization.organizationId, `systemuser:app:${appId}`);
   };
   const applicationWorkflowPrincipal = async () => {
@@ -4547,7 +4626,7 @@ async function startSimulator(options) {
             metadata: modelMetadata(),
             columnFacts: portalColumnFacts(),
             language: context?.__language ?? portal.language,
-            mappings: store.snapshot({ sections: ['mappings'] }).mappings,
+            mappings: codeComponentMappings(store.state.mappings),
             webApi,
             // Local-only explicit dataset binding of the Liquid tag (packet 04; default "none", as Power Pages).
             liquidDatasetBinding: settingOptionsRest.pcf?.liquidDatasetBinding,
@@ -4580,7 +4659,7 @@ async function startSimulator(options) {
                 metadata: modelMetadata(),
                 columnFacts: portalColumnFacts(),
                 language: context?.__language ?? portal.language,
-                mappings: store.snapshot({ sections: ['mappings'] }).mappings,
+                mappings: codeComponentMappings(store.state.mappings),
                 diagnostic: (entry) => recordPageFinding(entry, context?.request?.path),
               }),
             // Field hosts write the platform libraries before their first bundle, once per page render: the same page
@@ -6906,7 +6985,7 @@ async function startSimulator(options) {
     const current = exposedState({ summary });
     Object.assign(
       current.status,
-      implementationEvidence(implementationFingerprint, await cachedImplementationSourceFingerprint(ROOT)),
+      implementationEvidence(implementationFingerprint, await currentImplementationFingerprint()),
     );
     return current;
   };
@@ -6989,7 +7068,7 @@ async function startSimulator(options) {
           const start = { revision, fingerprint, portal };
           const [currentSource, currentImplementation] = await Promise.all([
             calculateFingerprint(),
-            cachedImplementationSourceFingerprint(ROOT),
+            currentImplementationFingerprint(),
           ]);
           if (start.revision !== revision || start.fingerprint !== fingerprint || start.portal !== portal)
             throw error(
@@ -7226,7 +7305,7 @@ async function startSimulator(options) {
         const known = new Set(personasPayload().webRoles.map((role) => role.id));
         const unknown = roleIds.filter((roleId) => !known.has(roleId));
         if (unknown.length) throw error(`Unknown exported web-role IDs: ${unknown.join(', ')}`);
-        const contactId = randomUUID();
+        const contactId = store.ids.uuid();
         const values = {
           [mapping.idColumn]: contactId,
           ...(firstname ? { firstname } : {}),
@@ -7531,8 +7610,8 @@ async function startSimulator(options) {
       return changeBody(req, async (readBody) => {
         const body = readBody();
         const generatedKey = () => {
-          if (section === 'roles') return body?.id ?? randomUUID();
-          if (section === 'accessRules') return personaKey(body?.id ?? randomUUID());
+          if (section === 'roles') return body?.id ?? store.ids.uuid();
+          if (section === 'accessRules') return personaKey(body?.id ?? store.ids.uuid());
           return body?.name;
         };
         const requested = name ?? generatedKey();
@@ -7852,7 +7931,7 @@ async function startSimulator(options) {
           return json(res, 200, result);
         }
         const body = readBody();
-        const key = id ?? body?.id ?? body?.logicalName ?? randomUUID();
+        const key = id ?? body?.id ?? body?.logicalName ?? store.ids.uuid();
         assertConfigurationIdentifier(key, error);
         if (kind === 'plugins') store.companionScope?.assertWritable('plugins', [key]);
         if (!['POST', 'PATCH', 'DELETE'].includes(method)) throw error('Unsupported configuration operation.', 405);
@@ -10020,6 +10099,10 @@ async function startSimulator(options) {
     const { mode, pageMode, shellProfile, managedControls, componentSchemas } = simulatorSettings();
     const localAttachments = mode !== 'live';
     const listWorkflowSourceEpoch = portalSourcePublications ? null : portalSourceEpoch;
+    // Only a service route reads the component schemas and the model metadata, whose memo compares the whole state:
+    // handleNativeService takes each once as its route starts, and a request that is no service takes neither.
+    const sourceSchemas = solutionMetadata.componentSchemas;
+    let nativeSchemas, nativeMetadata;
     if (
       await handleNativeService(req, res, url, {
         portal,
@@ -10059,8 +10142,14 @@ async function startSimulator(options) {
           : null,
         readAttachment: localAttachments ? readPortalData : null,
         config: { mode, pageMode, ...cloneStateData({ shellProfile, managedControls }), observed: observedSnapshot() },
-        schemas: { ...solutionMetadata.componentSchemas, ...cloneStateData(componentSchemas) },
-        metadata: modelMetadata(),
+        get schemas() {
+          nativeSchemas ??= { ...sourceSchemas, ...cloneStateData(componentSchemas) };
+          return nativeSchemas;
+        },
+        get metadata() {
+          nativeMetadata ??= { value: modelMetadata() };
+          return nativeMetadata.value;
+        },
         compat: localOverrides.compat,
         live,
         liveMapping,
@@ -10200,7 +10289,8 @@ async function startSimulator(options) {
           if (count >= formAttachmentLimit(scope.component))
             return answer(400, { ErrorCode: 'AU00039', ErrorMessage: null }, { varies: false });
         }
-        let id = randomUUID();
+        // The id names the staged upload (and its note); the continuation token below is the secret and stays random.
+        let id = store.ids.uuid();
         let note = false;
         if (regarding) {
           const values = stagedAttachmentNote({
@@ -10712,7 +10802,7 @@ async function startSimulator(options) {
               metadata: modelMetadata(),
               columnFacts: portalColumnFacts(),
               language: context?.__language ?? portal.language,
-              mappings: store.snapshot({ sections: ['mappings'] }).mappings,
+              mappings: codeComponentMappings(store.state.mappings),
               diagnostic: (entry) => recordPageFinding(entry, url.pathname),
             }),
           // The modal form is its own document: its field hosts write the platform libraries once for it.
@@ -11260,7 +11350,8 @@ async function startSimulator(options) {
       const contentType = asset.mimeType || mime(typeName),
         kind = assetKind(contentType, typeName);
       let jsonPayload = false;
-      if (kind === 'script') {
+      // A script is not decoded and parsed to find that it is no JSON text; anything else is parsed as before.
+      if (kind === 'script' && (!Buffer.isBuffer(body) || mayBeJsonText(body))) {
         try {
           JSON.parse(body.toString('utf8'));
           jsonPayload = true;
@@ -12317,8 +12408,17 @@ async function startSimulator(options) {
   const server = listener();
   const adminServer = listener();
   const appsServer = listener();
-  const onAdmin = (req) => adminServer.listening && req.socket.localPort === adminServer.address().port;
-  const onApps = (req) => appsServer.listening && req.socket.localPort === appsServer.address().port;
+  // The port of a listener while it listens, read once for each time it starts to (every request asks, several times).
+  const listeningPort = (listener) => {
+    let port = null;
+    const forget = () => (port = null);
+    listener.on('listening', forget).on('close', forget);
+    return () => (port ??= listener.address().port);
+  };
+  const adminPort = listeningPort(adminServer),
+    appsPort = listeningPort(appsServer);
+  const onAdmin = (req) => adminServer.listening && req.socket.localPort === adminPort();
+  const onApps = (req) => appsServer.listening && req.socket.localPort === appsPort();
   // The origin of the listener that received the request: the administration's, the apps' or the portal's.
   const ownListenerOrigin = (req) => {
     if (onAdmin(req)) return adminOrigin;
@@ -12564,6 +12664,7 @@ async function startSimulator(options) {
         managedIdentities: managedIdentityList,
         managedIdentityMode,
         secretDirectory: path.join(projectRoot, '.paqvilo', 'mirage'),
+        signingKey: tokenSigningKey,
       });
       managedIdentity = organizationHost.managedIdentity;
     }
@@ -12931,7 +13032,13 @@ async function startSimulator(options) {
     };
   }
   const retryUnread = (held) => {
-    if (watch && !lifetime.closing && watchNotified > readNotifications) void sourceRetry.failed(held);
+    if (!watch || lifetime.closing || watchNotified <= readNotifications) return;
+    // Counted until the attempt is asked for: what waits for the sources waits for that too.
+    retriesUnderWay++;
+    void sourceRetry.failed(held).finally(() => {
+      retriesUnderWay--;
+      sourcesSettlement.check();
+    });
   };
   // A call always reads everything again. The watcher knows which files changed: it asks for the short reload when it can.
   let fullReloadRequested = false,
@@ -12951,6 +13058,8 @@ async function startSimulator(options) {
       watchCovered = watchNotified;
       reloadFailed(error);
       retryUnread();
+      sourcesSettlement.passEnded([...changedPaths.keys()].sort(compareText), error);
+      sourcesSettlement.check();
       throw error;
     }
     if (lifetime.closing) return;
@@ -12973,7 +13082,8 @@ async function startSimulator(options) {
         const portalOnly = !readAll && portalPathsOnly(changed);
         const controlsOnly = !readAll && controlSourcesOnly(changed);
         fullReloadRequested = false;
-        let held = [];
+        let held = [],
+          failure = null;
         try {
           held = await heldFiles(changed);
           if (held.length && sourceRetry.waits) throw heldFileError(held);
@@ -12986,6 +13096,7 @@ async function startSimulator(options) {
             sourceRetry.succeeded();
           }
         } catch (err) {
+          failure = err;
           watchCovered = Math.max(watchCovered, notified);
           putBack(changed);
           reloadFailed(err);
@@ -12998,10 +13109,13 @@ async function startSimulator(options) {
             retryUnread(held);
             throw err;
           }
+        } finally {
+          sourcesSettlement.passEnded(changed, failure);
         }
       }
     })().finally(() => {
       reloadPromise = null;
+      sourcesSettlement.check();
     });
     return reloadPromise;
   }
@@ -13270,6 +13384,7 @@ async function startSimulator(options) {
       state: publicState,
       preflight: (request) => runWithPortalPacks(() => preflight(request)),
       reload: ({ settle } = {}) => runWithPortalPacks(() => reload({ settle })),
+      sourcesSettled: sourcesSettlement.settled,
     }),
     // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
     time: timeMethods(serverTime),

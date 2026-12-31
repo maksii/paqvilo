@@ -140,7 +140,6 @@ for (const location of ['entity', 'root'])
       projectRoot: root,
       solutionRoots: [root],
       runtime: { kind: 'model-driven' },
-      stateFile: path.join(root, '.paqvilo/state.json'),
       simulation: { level: 'dry-run' },
       watch: true,
       initial: { tables: { x_item: [{ x_itemid: ID, x_name: 'Invented', x_code: 'A' }] } },

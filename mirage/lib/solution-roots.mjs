@@ -7,24 +7,32 @@ import { discoverSolutionTrees, scanSolutionSources, SOLUTION_TREE_FOLDER_NAMES 
 import { isCatalogFile, SOLUTION_SIDE_FOLDER_NAMES } from './solution-content-fingerprint.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { realPath, spellings } from './path-spellings.mjs';
+import { repositoryFolder } from '../../lense/git.mjs';
 
-/** The nearest folder at or above `directory` that is a Git repository, or null. */
+const sameFolder = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * The folder of the Git checkout that holds `directory`, or null: the one Git finds for it in this environment, as the
+ * Git handling reads it from the files (lense/git.mjs repositoryFolder: from the physical folder upward to the first
+ * `.git` entry that Git takes for a repository, and no further than GIT_CEILING_DIRECTORIES or the file system of the
+ * folder allow). It is named in the
+ * spelling `directory` was given in where one of its parents is that folder, else by its physical path.
+ */
 async function repositoryRoot(directory) {
+  const checkout = repositoryFolder(directory);
+  if (!checkout) return null;
   for (let current = directory; ; current = path.dirname(current)) {
-    try {
-      await fs.stat(path.join(current, '.git'));
-      return current;
-    } catch {
-      /* This ancestor is not a readable repository root; continue upward. */
-    }
-    if (path.dirname(current) === current) return null;
+    const physical = await fs.realpath(current).catch(() => null);
+    if (physical !== null && sameFolder(physical, checkout)) return current;
+    if (path.dirname(current) === current) return checkout;
   }
 }
 
 /**
  * Discover unpacked Dataverse solution repositories next to a portal source.
  *
- * Starting at the Git repository that contains the portal export, every sibling
+ * Starting at the Git repository that contains the portal export (the checkout Git finds for it: a folder outside every
+ * checkout, or cut off from one by GIT_CEILING_DIRECTORIES, has no neighbours to read), every sibling
  * directory that holds an unpacked solution (Other/Solution.xml at its root or one
  * level below) is a candidate root. Nothing depends on repository names. The roots
  * are returned in the derived layer order: a root that exports the full definition

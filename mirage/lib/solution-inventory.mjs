@@ -12,7 +12,7 @@
 // The canvas app `document` column is limited to 32768 KB
 // (https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/canvasapp), so a larger .msapp is
 // listed by name and size only unless a local analysis budget opts into larger archives.
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
 import { describedIn, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { yamlNode } from './solution-yaml.mjs';

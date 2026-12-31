@@ -9,6 +9,7 @@ import { DataError } from './data-error.mjs';
 import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 import { customMessageRows, processActionRows } from './custom-process-actions.mjs';
 import { pluginUnsupported } from './plugin-message-admission.mjs';
 import {
@@ -422,17 +423,35 @@ const filterRow = (org, availability, message, logical, allowed, defaultAvailabi
   organizationid: org,
 });
 
-// The filter rows: one per (message, table) for every mapping (STANDARD_TABLE_FILTERS, else tableMessages), the native
-// 'none' filters (NONE_FILTERS), and one per custom API (customApiFilterRow).
-function filterRows(store, org, availability) {
-  const rows = [];
-  const filter = (...parts) => filterRow(org, availability, ...parts);
-  for (const [logical, mapping] of Object.entries(store.state.mappings ?? {})) {
-    const standard = own(STANDARD_TABLE_FILTERS, logical);
-    if (standard) {
-      for (const [message, allowed, available] of standard) rows.push(filter(message, logical, allowed, available));
-      continue;
-    }
+// The filter rows of a table that no source states an availability for, kept for the process by everything they are made
+// of: the organization, the table and the facts of its mapping that tableMessages and the custom-step flag read. Every seed
+// of every store builds the same rows (at a start, after the extensions install and for each table created later), so a
+// later one copies them and neither derives their ids nor looks their messages up. A store gets its own copies. The map
+// is emptied when it reaches its bound.
+const tableFilters = new Map(),
+  TABLE_FILTERS = 4096;
+function tableFiltersKey(org, logical, mapping) {
+  if (own(STANDARD_TABLE_FILTERS, logical)) return `${org}\n${logical}`;
+  // A value of `intersect` that is no boolean would be a value of the rows.
+  if (mapping.intersect && mapping.intersect !== true) return null;
+  const owned = ['UserOwned', 'TeamOwned'].includes(ownershipTypeName(logical, null, mapping));
+  const facts = [owned, mapping.intersect, mapping.tableType === 'Elastic', mapping.isVirtual || mapping.dataSourceId];
+  return `${org}\n${logical}\n${facts.map((fact) => (fact ? 1 : 0)).join('')}`;
+}
+function keepTableFilters(key, rows, first) {
+  if (tableFilters.size >= TABLE_FILTERS) tableFilters.clear();
+  tableFilters.set(
+    key,
+    rows.slice(first).map((row) => Object.freeze({ ...row })),
+  );
+}
+
+// Adds the filter rows of one table to `rows`: those of STANDARD_TABLE_FILTERS, else one per message of tableMessages.
+function addTableFilters(rows, filter, logical, mapping) {
+  const standard = own(STANDARD_TABLE_FILTERS, logical);
+  if (standard)
+    for (const [message, allowed, available] of standard) rows.push(filter(message, logical, allowed, available));
+  else
     for (const message of tableMessages(logical, mapping))
       rows.push(
         filter(
@@ -442,12 +461,85 @@ function filterRows(store, org, availability) {
             (mapping.intersect || mapping.tableType === 'Elastic' || !NO_CUSTOM_STEP_MESSAGES.has(message)),
         ),
       );
+}
+
+// The filter rows: one per (message, table) for every mapping (STANDARD_TABLE_FILTERS, else tableMessages), the native
+// 'none' filters (NONE_FILTERS), and one per custom API (customApiFilterRow).
+function filterRows(store, org, availability) {
+  const rows = [];
+  const filter = (...parts) => filterRow(org, availability, ...parts);
+  // No source states an availability: the rows of a table are those of every such seed (tableFilters).
+  const plain = Object.getOwnPropertyNames(availability).length === 0;
+  for (const [logical, mapping] of untrackedEntries(store.state.mappings ?? {})) {
+    const key = plain ? tableFiltersKey(org, logical, mapping) : null;
+    const known = key === null ? undefined : tableFilters.get(key);
+    if (known) {
+      for (const row of known) rows.push({ ...row });
+      continue;
+    }
+    const first = rows.length;
+    addTableFilters(rows, filter, logical, mapping);
+    if (key !== null) keepTableFilters(key, rows, first);
   }
   for (const [message, [allowed, available]] of Object.entries(NONE_FILTERS))
     rows.push(filter(message, 'none', allowed, available));
   for (const api of customMessageRows(store)) rows.push(customApiFilterRow(org, api));
   return rows;
 }
+
+// Whole lists of seed rows, kept for the process by everything they are made of (messageListKey, filterListKey). Every
+// seed of every organization builds the same lists, twice at each start, so a later one takes the kept list: its rows
+// are frozen and never stored, a store gets its own copies (upsert with `shared`). The maps are emptied at their bound.
+const seedLists = { messages: new Map(), filters: new Map() },
+  SEED_LISTS = 32;
+const isFlatRow = (row) => Object.values(row).every((value) => value === null || typeof value !== 'object');
+function keptSeedList(lists, key, build) {
+  if (key === null) return { rows: build(), shared: false };
+  let rows = lists.get(key);
+  if (!rows) {
+    rows = build();
+    // A row that holds an object would share it between the stores that copy the row.
+    if (!rows.every(isFlatRow)) return { rows, shared: false };
+    for (const row of rows) Object.freeze(row);
+    Object.freeze(rows);
+    if (lists.size >= SEED_LISTS) lists.clear();
+    lists.set(key, rows);
+  }
+  return { rows, shared: true };
+}
+
+// What the message rows are made of when no source states an availability and the organization has no custom API or
+// process action: the organization and the names. null for any other seed, which builds its rows.
+function messageListKey(store, org, names, availability) {
+  if (Object.getOwnPropertyNames(availability).length) return null;
+  if (customMessageRows(store).length || store.tableRows('customapi').length) return null;
+  return names.every((name) => typeof name === 'string') ? JSON.stringify([org, names]) : null;
+}
+
+// What a custom API's filter row is made of (customApiFilterRow); null when a value is of a kind the row would keep.
+function customApiFilterFacts(api) {
+  const bound = api.boundentitylogicalname || 'none';
+  if (typeof api.uniquename !== 'string' || typeof bound !== 'string') return null;
+  return [api.uniquename, bound, Number(api.allowedcustomprocessingsteptype ?? 0) !== 0];
+}
+
+// What the filter rows are made of when no source states an availability: the organization, each table in its order with
+// the facts of its mapping (tableFiltersKey), and each custom API. null for any other seed, which builds its rows.
+function filterListKey(store, org, availability) {
+  if (Object.getOwnPropertyNames(availability).length) return null;
+  const tables = untrackedEntries(store.state.mappings ?? {}).map(([logical, mapping]) =>
+    tableFiltersKey(org, logical, mapping),
+  );
+  const apis = customMessageRows(store).map(customApiFilterFacts);
+  return tables.includes(null) || apis.includes(null) ? null : JSON.stringify([org, tables, apis]);
+}
+
+const messageList = (store, org, names, availability) =>
+  keptSeedList(seedLists.messages, messageListKey(store, org, names, availability), () =>
+    messageRows(store, org, names, availability),
+  );
+const filterList = (store, org, availability) =>
+  keptSeedList(seedLists.filters, filterListKey(store, org, availability), () => filterRows(store, org, availability));
 
 // A custom API's one filter: its bound table, or none. Steps are allowed unless the API's policy is 0.
 function customApiFilterRow(org, api) {
@@ -844,12 +936,22 @@ export function overlayRegisteredSteps(plugins, store) {
 }
 
 // Insert-or-replace by id: a row with the same id is removed first, so the seeded rows match the Solution on every reseed.
-// Rows built here for the call (fresh) are stored as they are; others are copied. The last of several rows with one id wins.
-function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
+// Rows built here for the call (fresh) are stored as they are; others are copied: rows of a kept list (shared, flat rows
+// that other stores are given too) one level deep, any other row whole. The last of several rows with one id wins.
+function upsert(store, logical, idColumn, rows, { fresh = false, shared = false } = {}) {
+  const idOf = (row) => String(row[idColumn]).toLowerCase();
+  // Two outcomes that need no comparison by id, for rows whose ids differ from each other: the table holds exactly these
+  // rows, each at its place, so nothing changes; or it is empty (a new organization), so every row is added in its order.
+  // The first only reads the table: a transaction that backs up what it takes (state-tracking.mjs) then copies none of it.
+  if (holdsInPlace(untrackedMember(store.state.tables, logical) ?? [], rows, shared, idOf)) return;
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
-  const idOf = (row) => String(row[idColumn]).toLowerCase(),
-    next = new Map(rows.map((row) => [idOf(row), row])),
+  const stored = (row) => storedSeedRow(row, fresh, shared);
+  if (!table.length && shared && distinctIds(rows, shared, idOf)) {
+    for (const row of rows) store.insertRow(logical, table, stored(row));
+    return;
+  }
+  const next = new Map(rows.map((row) => [idOf(row), row])),
     kept = new Set();
   // A row that is the same already keeps its place: a later seed of the same catalogue then changes nothing.
   for (let i = table.length - 1; i >= 0; i--) {
@@ -858,17 +960,50 @@ function upsert(store, logical, idColumn, rows, { fresh = false } = {}) {
     if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
     else store.removeRow(logical, table, i);
   }
-  for (const [id, row] of next) if (!kept.has(id)) store.insertRow(logical, table, fresh ? row : structuredClone(row));
+  for (const [id, row] of next) if (!kept.has(id)) store.insertRow(logical, table, stored(row));
+}
+function storedSeedRow(row, fresh, shared) {
+  if (shared) return { ...row };
+  return fresh ? row : structuredClone(row);
+}
+
+// Whether no two of the rows have one id. A kept list never changes, so its answer is kept with it.
+const listIdsDistinct = new WeakMap();
+function distinctIds(rows, shared, idOf) {
+  const known = shared ? listIdsDistinct.get(rows) : undefined;
+  if (known !== undefined) return known;
+  const distinct = new Set(rows.map(idOf)).size === rows.length;
+  if (shared) listIdsDistinct.set(rows, distinct);
+  return distinct;
+}
+
+// Whether the table holds a row equal to each of `rows` at the same place and no other row, with ids that all differ: by
+// id each row is then found once, unchanged, and the upsert neither removes nor adds one.
+function holdsInPlace(table, rows, shared, idOf) {
+  if (!table.length || table.length !== rows.length) return false;
+  for (let i = 0; i < rows.length; i++) if (!isDeepStrictEqual(table[i], rows[i])) return false;
+  return distinctIds(rows, shared, idOf);
+}
+
+// Whether a table holds a row that `matches`, read without taking the table: a transaction that backs up what it takes
+// (state-tracking.mjs) then copies none of it. What this reads is never handed to a row operation: inside a transaction
+// that keeps its changes private it is the committed table, so a row is changed in the table taken from the state.
+const holdsRow = (store, logical, matches) => (untrackedMember(store.state.tables, logical) ?? []).some(matches);
+
+// Removes the rows of a table that `matches`, from the table of the running transaction.
+function removeRows(store, logical, matches) {
+  if (!holdsRow(store, logical, matches)) return;
+  const rows = store.state.tables[logical];
+  for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i])) store.removeRow(logical, rows, i);
 }
 
 // A saved state keeps no message row under a replaced id: its steps move to the message that replaces it.
 function replaceMessages(store) {
-  const messages = store.state.tables.sdkmessage ?? [];
-  for (let i = messages.length - 1; i >= 0; i--)
-    if (REPLACED_MESSAGES.has(String(messages[i].sdkmessageid).toLowerCase()))
-      store.removeRow('sdkmessage', messages, i);
+  removeRows(store, 'sdkmessage', (row) => REPLACED_MESSAGES.has(String(row.sdkmessageid).toLowerCase()));
   // Also without such a row: a step can come from a data pack.
-  const steps = store.state.tables.sdkmessageprocessingstep ?? [];
+  const replaced = (step) => REPLACED_MESSAGES.has(String(idOfValue(step.sdkmessageid)).toLowerCase());
+  if (!holdsRow(store, 'sdkmessageprocessingstep', replaced)) return;
+  const steps = store.state.tables.sdkmessageprocessingstep;
   for (const [index, step] of steps.entries()) {
     const name = REPLACED_MESSAGES.get(String(idOfValue(step.sdkmessageid)).toLowerCase());
     if (!name) continue;
@@ -911,15 +1046,17 @@ function seedRegistrations(api, plugins, solutionRows) {
     store.state.dataverse ??= {};
     store.state.dataverse.pluginSourceAvailability = availability;
   }
-  upsert(store, 'sdkmessage', 'sdkmessageid', messageRows(store, org, names, availability), { fresh: true });
+  const messages = messageList(store, org, names, availability);
+  upsert(store, 'sdkmessage', 'sdkmessageid', messages.rows, { fresh: true, shared: messages.shared });
   // A table's derived filters go with the table (a dropped table keeps none); custom API filters re-added below stay.
-  const filters = store.state.tables.sdkmessagefilter ?? [];
-  for (let i = filters.length - 1; i >= 0; i--) {
-    const table = filters[i].primaryobjecttypecode;
-    if (table !== 'none' && !Object.hasOwn(store.state.mappings ?? {}, table))
-      store.removeRow('sdkmessagefilter', filters, i);
-  }
-  upsert(store, 'sdkmessagefilter', 'sdkmessagefilterid', filterRows(store, org, availability), { fresh: true });
+  const mappings = store.state.mappings ?? {};
+  removeRows(
+    store,
+    'sdkmessagefilter',
+    ({ primaryobjecttypecode: table }) => table !== 'none' && !Object.hasOwn(mappings, table),
+  );
+  const derived = filterList(store, org, availability);
+  upsert(store, 'sdkmessagefilter', 'sdkmessagefilterid', derived.rows, { fresh: true, shared: derived.shared });
   store.state.dataverse ??= {};
   store.state.dataverse.customApiMessages = rememberedApiNames(store);
   for (const [logical, rows] of Object.entries(solutionRows)) upsert(store, logical, `${logical}id`, rows);
@@ -955,6 +1092,9 @@ export function addStepMessages(api, plugins) {
 
 // A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
 function addTypeExportKeys(store) {
+  // Only read while every type has its key: the table is taken from the state for a type that gets one.
+  const types = untrackedMember(store.state.tables, 'plugintype') ?? [];
+  if (types.every((type) => (type.plugintypeexportkey ?? null) !== null)) return;
   for (const type of store.state.tables.plugintype ?? [])
     type.plugintypeexportkey ??= typeExportKey(
       type,

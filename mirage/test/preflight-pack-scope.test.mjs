@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { preflight } from '../api.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { createPackRegistries, expressionOperator, runWithPackRegistries } from '../lib/extensions.mjs';
 import { StateStorage } from '../lib/state-storage.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';

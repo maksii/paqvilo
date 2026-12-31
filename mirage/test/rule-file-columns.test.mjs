@@ -26,7 +26,6 @@ async function site(t, secondary, rule = {}) {
   for (const [name, text] of Object.entries(files)) await fs.writeFile(path.join(dir, name), text);
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     watch: false,
     port: 0,
     dataverse: { enabled: true, port: 0 },

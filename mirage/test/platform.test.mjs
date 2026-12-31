@@ -1363,7 +1363,6 @@ test('FormXml section labels become fieldset aria-labels; legends follow showlab
   const app = await createSimulator({
     sourceDir: portal,
     solutionRoots: [solution],
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     initial: {
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid' } },

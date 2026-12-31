@@ -79,7 +79,6 @@ test('exported single-row and/or conditions run both branches from the flow-run 
   const sim = await createSimulator({
     sourceDir: portal,
     solutionRoots: [await solutionWithFlows(directory)],
-    stateFile: path.join(directory, 'state.json'),
     port: 0,
   });
   ownedFixture(t).add(() => sim.close());

@@ -175,12 +175,14 @@ export const HANDLES = {
     'simulator.state(options)': ['state', (simulator, options) => simulator.state(options)],
     'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
     'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
+    'simulator.sourcesSettled(options)': ['sourcesSettled', (simulator, options) => simulator.sourcesSettled(options)],
     'simulator.signIn(contactId, options)': ['signIn', (simulator, options) => simulator.signIn('invented', options)],
   },
   'Mirage.StandaloneSimulator': {
     'simulator.state(options)': ['state', (simulator, options) => simulator.state(options)],
     'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
     'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
+    'simulator.sourcesSettled(options)': ['sourcesSettled', (simulator, options) => simulator.sourcesSettled(options)],
     'simulator.status(options)': ['status', (simulator, options) => simulator.status(options)],
   },
   'Mirage.TraceMethods': {

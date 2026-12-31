@@ -73,18 +73,46 @@ function hasAnyTag(text) {
   return false;
 }
 
-function git(args, { allowFailure = false } = {}) {
+function git(args, { allowFailure = false, input } = {}) {
   /* NOSONAR */ const result = spawnSync('git', ['--no-optional-locks', ...args], {
     cwd: root,
-    encoding: 'utf8',
+    // A caller's pathspec defaults must not disable the anchored literal match or include a case-only sibling.
+    env: { ...process.env, GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' },
+    input,
+    encoding: input ? undefined : 'utf8',
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
   });
   if (result.status !== 0) {
     if (allowFailure) return null;
-    throw new Error(`git ${args.join(' ')}: ${result.stderr.trim()}`);
+    throw new Error(`git ${args.join(' ')}: ${String(result.stderr || result.error?.message || '').trim()}`);
   }
   return result.stdout;
+}
+
+// Git frames each blob by byte count, including non-ASCII text and embedded newlines.
+function batchTexts(objects) {
+  const output = git(['cat-file', '--batch'], { input: objects.join('\n') + '\n', allowFailure: true });
+  const texts = new Map();
+  if (!output) return texts;
+  let offset = 0;
+  for (const object of objects) {
+    const end = output.indexOf(10, offset);
+    if (end < 0) throw new Error('git cat-file: incomplete object header');
+    const header = output.toString('utf8', offset, end);
+    offset = end + 1;
+    if (header === `${object} missing`) {
+      texts.set(object, null);
+      continue;
+    }
+    const match = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+    if (!match) throw new Error('git cat-file: invalid object header');
+    const next = offset + Number(match[2]);
+    if (output[next] !== 10) throw new Error('git cat-file: incomplete object');
+    if (match[1] === 'blob') texts.set(object, output.toString('utf8', offset, next));
+    offset = next + 1;
+  }
+  return texts;
 }
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -312,8 +340,7 @@ function insertsIntoParity(parsed, lines, after) {
   return after >= scope.start && after + 1 <= bodyEnd(lines, scope);
 }
 
-function checkParityRemoval(file, old, facts, ctx, failures) {
-  const before = parseTestKinds(old);
+function checkParityRemoval(file, old, before, facts, ctx, failures) {
   const lines = old.split(/\r?\n/);
   const removed = facts.removed.filter((line) => kindsAt(before, line).includes('parity'));
   const inserted = facts.insertedAfter
@@ -415,15 +442,18 @@ function legacyParityProblems(ctx) {
   return problems.map((problem) => `${LEGACY_PARITY_FILE}: ${problem}`);
 }
 
+const hasParity = (parsed) => parsed?.tags.some((tag) => tag.kinds.includes('parity'));
+
 function checkFile(file, ctx, failures) {
   const text = ctx.newText(file);
   const old = ctx.oldText?.(file) ?? null;
-  const facts = old == null ? null : diffFacts(ctx.diffOf(file));
-  if (old != null) checkParityRemoval(file, old, facts, ctx, failures);
-  if (text == null || (ctx.legacy.has(file) && !hasAnyTag(text))) return;
-  const parsed = parseTestKinds(text);
+  const before = old == null ? null : parseTestKinds(old);
+  const parsed = text == null || (ctx.legacy.has(file) && !hasAnyTag(text)) ? null : parseTestKinds(text);
+  const facts = before && (hasParity(before) || hasParity(parsed)) ? diffFacts(ctx.diffOf(file)) : null;
+  if (facts) checkParityRemoval(file, old, before, facts, ctx, failures);
+  if (!parsed) return;
   for (const error of parsed.errors) failures.push(`${file}: ${error}`);
-  if (ctx.diffMode) checkNewParityTags(file, text, parsed, facts, failures, ctx.legacyParity);
+  if (ctx.diffMode && hasParity(parsed)) checkNewParityTags(file, text, parsed, facts, failures, ctx.legacyParity);
 }
 
 const historyLength = (value) => (Array.isArray(value?.history) ? value.history.length : 0);
@@ -595,6 +625,35 @@ function readEvent(file) {
   }
 }
 
+function gitChanges(before, after) {
+  const range = after ? [before, after] : ['--cached'];
+  // The hook runs below the checkout root, even for contributors who enable diff.relative.
+  const diff = ['diff', '--no-relative', '--no-renames', '--no-color'];
+  const files = git([...diff, '--name-only', '--diff-filter=AMDT', '-z', ...range])
+    .split('\0')
+    .filter(Boolean);
+  // Paths containing a newline, indirect ledger lookups and batches beyond the buffer limit retain the single read.
+  const paths = new Set([LEGACY_FILE, LEGACY_PARITY_FILE, RETIREMENT_FILE]);
+  for (const file of files)
+    if (TEST_FILE.test(file) || TEST_RUNNER_FILE.test(file) || CASE_FILE.test(file) || GAP_FILE.test(file))
+      paths.add(file);
+  const current = after || ':0';
+  const objects = [...paths]
+    .filter((file) => !/[\r\n]/.test(file))
+    .flatMap((file) => [`${before}:${file}`, `${current}:${file}`]);
+  const texts = batchTexts(objects);
+  const read = (ref) => (file) => {
+    const object = `${ref}:${file}`;
+    return texts.has(object) ? texts.get(object) : git(['show', object], { allowFailure: true });
+  };
+  return {
+    files,
+    oldText: read(before),
+    newText: read(current),
+    diffOf: (file) => git([...diff, '-U0', '--inter-hunk-context=0', ...range, '--', `:(top,literal)${file}`]),
+  };
+}
+
 function run(args) {
   if (args[0] === '--help' || args[0] === '-h') {
     console.log(USAGE);
@@ -608,14 +667,7 @@ function run(args) {
   // Diff modes check the files a change touched; file mode checks the files named on the command line.
   let scope = 'changed';
   if (args[0] === '--staged') {
-    options = {
-      files: git(['diff', '--cached', '--name-only', '--diff-filter=AMDT', '--no-renames', '-z'])
-        .split('\0')
-        .filter(Boolean),
-      newText: (file) => git(['show', `:${file}`], { allowFailure: true }),
-      oldText: (file) => git(['show', `HEAD:${file}`], { allowFailure: true }),
-      diffOf: (file) => git(['diff', '--cached', '-U0', '--no-renames', '--', file]),
-    };
+    options = gitChanges('HEAD', '');
   } else if (args[0] === '--base' || args[0] === '--event') {
     let base = args[1],
       head = 'HEAD';
@@ -629,14 +681,7 @@ function run(args) {
       }
     }
     const mergeBase = git(['merge-base', base, head]).trim();
-    options = {
-      files: git(['diff', '--name-only', '--diff-filter=AMDT', '--no-renames', '-z', mergeBase, head])
-        .split('\0')
-        .filter(Boolean),
-      newText: (file) => git(['show', `${head}:${file}`], { allowFailure: true }),
-      oldText: (file) => git(['show', `${mergeBase}:${file}`], { allowFailure: true }),
-      diffOf: (file) => git(['diff', '-U0', '--no-renames', mergeBase, head, '--', file]),
-    };
+    options = gitChanges(mergeBase, head);
   } else {
     if (args.length === 0) {
       console.log('No files named, so nothing was checked. Pass test files, --staged, --base <ref> or --report.');

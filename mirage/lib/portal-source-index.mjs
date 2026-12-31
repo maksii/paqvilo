@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { componentIdentity, componentContent } from '../../lense/portal-model.mjs';
 import { portalField } from './portal-field.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
 import { createModelDrivenMetadataIndex } from '../../lense/model-driven-metadata.mjs';
-import { readLocalFileSync, realLocalPath } from '../../lense/local-file.mjs';
+import { readLocalFileSync, realLocalPath, withRootAdmission } from '../../lense/local-file.mjs';
 import { runInSteps } from './cooperative.mjs';
 import { isPagesModule } from './pages-profile-module.mjs';
 import { hasWebFileSource, webFileSourceName } from './web-file-source.mjs';
@@ -389,6 +389,13 @@ function editorRefKey(source) {
 // The files one step of an index build opens before it can hand control back (buildPortalSourceIndexInSteps).
 const FILES_PER_STEP = 25;
 
+/**
+ * The editor reference of each source (`ref`): where the file that holds its text is, from the source folder. It is
+ * worked out here, while the index is built, from the files as they are now: the answer does not follow what happens to a
+ * file afterwards, and a source either has the reference as a plain property or has no such property, so every copy of
+ * a source and every build of the same files, with a cache or without, has the same properties. A cache answers for the
+ * files that are unchanged since it last saw them.
+ */
 function* updateSourceEditorRefs(sources, revision, portal, cache) {
   const unknown = new Map();
   for (const source of sources.values()) {
@@ -541,14 +548,26 @@ export const sourceIndexLanguage = (portal, languageId) =>
  * `cache` (a SourceIndexCache) keeps what this build read from unchanged files for the next one.
  */
 export function buildPortalSourceIndex(options) {
-  const steps = sourceIndexSteps(options);
-  let step = steps.next();
-  while (!step.done) step = steps.next();
-  return step.value;
+  // A build without a pause is one admission: its reads resolve the source folder once, not once for every file.
+  return withRootAdmission(() => {
+    const steps = sourceIndexSteps(options);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return step.value;
+  });
 }
 
 /** The same index, built in short steps: other work of this process runs between them. */
-export const buildPortalSourceIndexInSteps = (options) => runInSteps(sourceIndexSteps(options));
+export const buildPortalSourceIndexInSteps = (options) => runInSteps(admittedSteps(sourceIndexSteps(options)));
+
+// Other work runs between two steps, so each step is an admission of its own.
+function* admittedSteps(steps) {
+  for (;;) {
+    const step = withRootAdmission(() => steps.next());
+    if (step.done) return step.value;
+    yield step.value;
+  }
+}
 
 function* sourceIndexSteps({
   portal,

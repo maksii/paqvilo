@@ -521,6 +521,14 @@ export function codeAppConnectors(connectors, connections = {}) {
 }
 
 /**
+ * The key of a private option of createSimulator: the token signing pair of the organization's Dataverse listener
+ * (startDataverseApi `signingKey`), which generates its own otherwise. The key is a symbol and no name: a setting, a
+ * catalogue, a project file, a command-line option, an environment variable and a request carry names and values only,
+ * so none of them can give a pair. Code that imports this module can: the toolkit's tests sign with one pair a process.
+ */
+export const TOKEN_SIGNING_KEY = Symbol('token signing pair');
+
+/**
  * composeOrganizationHost(options) → Promise<host> (a composition failure closes the providers it created first). Options:
  *   store, packs (discoverPacks result), config ({ connections, secrets, providers, localServices }), stateDirectory,
  *   sources: { plugins(), workflows(), layers() } closures over the current Solution sources; sourcesKey(): a value whose
@@ -1104,8 +1112,9 @@ const CLR_SWEEP_STOP_MS = 2000;
 
 /**
  * Starts sweepClrFolders. `stop()` abandons it: nobody needs its result any more, and the next start sweeps again. The
- * reads of processes end at once and no further folder is begun. A removal in progress gets a moment, so that it does not
- * work in a project folder that the caller deletes next, but no sweep that does not end holds up a close.
+ * reads of processes end at once for this sweep and no further folder is begun; a read that the sweep of another host
+ * of the process still waits for goes on for that one (clr-cache-owner.mjs). A removal in progress gets a moment, so
+ * that it does not work in a project folder that the caller deletes next, but no sweep that does not end holds up a close.
  */
 function startClrSweep(c) {
   const stopped = new AbortController();
@@ -1297,7 +1306,7 @@ function hostLifecycle(c, releaseStore) {
       if (ready()) committedJobs(store).start();
       return c.organization;
     },
-    /** Starts the Dataverse API (and managed identity endpoints) over the organization. */
+    /** Starts the Dataverse API (and managed identity endpoints) over the organization. `signingKey`: TOKEN_SIGNING_KEY. */
     async startApi({
       host: listenHost,
       observed,
@@ -1308,9 +1317,11 @@ function hostLifecycle(c, releaseStore) {
       managedIdentities = () => [],
       managedIdentityMode = 'appservice',
       secretDirectory,
+      signingKey = null,
     }) {
       c.dataverse = await startDataverseApi({
         organization: c.organization,
+        signingKey,
         observed,
         errorTemplates,
         metadataDocument,

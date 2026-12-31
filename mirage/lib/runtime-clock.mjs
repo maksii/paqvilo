@@ -12,6 +12,8 @@ const MAX_DUE_RUNS = 10000;
 
 export const systemClock = Object.freeze({ now: () => Date.now() });
 export const systemIds = Object.freeze({ uuid: () => randomUUID() });
+/** The id source of an organization API: its own, else its store's, else the system's (a caller that supplies neither). */
+export const idsOf = (api) => api?.ids ?? api?.store?.ids ?? systemIds;
 
 /** A clock that moves only when told to: advance(ms) and set(ms) return the new time. */
 export function fixedClock(startMs = Date.parse('2026-01-01T00:00:00.000Z')) {

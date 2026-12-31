@@ -18,8 +18,42 @@ const unreadable = (file, cause) =>
     { status: 409, code: 'PORTAL_SOURCE_READ_FAILED' },
   );
 
-async function readText(file, size, replaced) {
-  const text = await fs.readFile(file, 'utf8');
+// The text of small files that the caches of this process's runtimes read, by file and stamp: a further runtime over the
+// same folder (a suite starts many) reads only what changed. The limits are those of the bytes a digest keeps
+// (solution-cache.mjs); a stamp of a file that changed too recently equals no later one, so its text is not kept.
+const SHARED_FILE_LENGTH = 64 * 1024;
+const SHARED_TOTAL_LENGTH = 16 * 1024 * 1024;
+const sharedTexts = new Map();
+let sharedLength = 0;
+
+function forgetShared(file) {
+  const kept = sharedTexts.get(file);
+  if (!kept) return;
+  sharedLength -= kept.text.length;
+  sharedTexts.delete(file);
+}
+
+/** The text another cache read from `file` when it had this stamp, or undefined. */
+function sharedText(file, stamp) {
+  const kept = sharedTexts.get(file);
+  if (kept?.stamp !== stamp) return undefined;
+  // The text asked for last is dropped last.
+  sharedTexts.delete(file);
+  sharedTexts.set(file, kept);
+  return kept.text;
+}
+
+/** `stamp` has to be taken before the text was read. */
+function shareText(file, stamp, text) {
+  forgetShared(file);
+  if (unsettledStamp(stamp) || text.length > SHARED_FILE_LENGTH) return;
+  sharedTexts.set(file, { stamp, text });
+  sharedLength += text.length;
+  while (sharedLength > SHARED_TOTAL_LENGTH) forgetShared(sharedTexts.keys().next().value);
+}
+
+async function readText(file, size, replaced, reads) {
+  const text = await (reads ? reads.text(file) : fs.readFile(file, 'utf8'));
   // A record file never ends up empty: its writer has truncated it and not written yet.
   if (!text && replaced && /\.(?:ya?ml|xml)$/i.test(file)) throw new Error('empty: it may still be being written');
   if (!text && size) throw new Error(`empty, although its size is ${size} bytes`);
@@ -38,12 +72,25 @@ export class PortalSourceCache {
   #files = new Map();
   #listing = null;
   #changes;
+  #shared;
+  #reads;
   /** How many files the last finished call compared with the disk and read; the others were answered from the cache. */
   stats = { files: 0, checked: 0, read: 0 };
 
-  /** `from` is a cache whose files this one starts with. */
-  constructor({ changes = everyFile, from = null } = {}) {
+  /**
+   * `from` is a cache whose files this one starts with. With `shared` the cache also takes the text of a file from what
+   * a cache of another runtime of this process read, when the file still has the stamp it had then, and offers what it
+   * reads. That is the rule for its own files; a runtime asks for it, and a cache on its own keeps to what it read.
+   * Before it takes such text the cache takes the stamp itself, so a file that is gone refuses the call, and one that changed, or
+   * changed too recently for a stamp to prove anything, is read. What the rule leaves out, for its own files as well,
+   * is a file that still has its stamp and cannot be opened.
+   * `reads` (a SourceStartReads) keeps the stat and the text of each file this cache looks at while it is open, for the
+   * digest of the same start. The cache reads every file itself, with the call it makes without one.
+   */
+  constructor({ changes = everyFile, from = null, shared = false, reads = null } = {}) {
     this.#changes = changes;
+    this.#shared = shared;
+    this.#reads = reads;
     if (from) this.#files = from.#files;
   }
 
@@ -91,6 +138,7 @@ export class PortalSourceCache {
     const failed = (file, cause) => {
       if (!optional) throw unreadable(file, cause);
     };
+    const reads = this.#reads?.open ? this.#reads : null;
     const unknown = files.filter((file) => {
       const known = previous.get(file);
       if (!known || !pass.unchanged(file, known.stamp)) return true;
@@ -99,9 +147,11 @@ export class PortalSourceCache {
     });
     await orderedMap(unknown, STAT_CONCURRENCY, async (file) => {
       try {
-        const { stamp, size } = await fileStamp(file);
+        const { stamp, size } = await fileStamp(file, reads ?? undefined);
         const known = previous.get(file);
+        const text = known?.stamp === stamp || !this.#shared ? undefined : sharedText(file, stamp);
         if (known?.stamp === stamp) current.set(file, known);
+        else if (text !== undefined) current.set(file, { stamp, text, derived: new Map() });
         else changed.push({ file, stamp, size });
       } catch (error) {
         failed(file, error);
@@ -110,7 +160,9 @@ export class PortalSourceCache {
     await orderedMap(changed, IO_CONCURRENCY, async ({ file, stamp, size }) => {
       try {
         const replaced = Boolean(previous.get(file)?.text) && unsettledStamp(stamp);
-        current.set(file, { stamp, text: await readText(file, size, replaced), derived: new Map() });
+        const text = await readText(file, size, replaced, reads);
+        current.set(file, { stamp, text, derived: new Map() });
+        if (this.#shared) shareText(file, stamp, text);
       } catch (error) {
         failed(file, error);
       }

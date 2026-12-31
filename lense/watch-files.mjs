@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import chokidar from 'chokidar';
+import { createRequire } from 'node:module';
 import { isFolder } from './local-file.mjs';
 import { isAbsent, isGone, isOrAbove, watchLinkedFolders } from './watch-links.mjs';
 import { polls, watchOptions } from './watch-options.mjs';
@@ -22,6 +22,14 @@ const FILES_AT_ONCE = 256;
 // Temporary files of editors, which chokidar leaves out as well.
 const isEditorFile = (file) => /(?:\.sw[px]|~)$/.test(file) || (file.endsWith('.tmp') && file.includes('.subl'));
 const STATE = Symbol('watched files');
+const require = createRequire(import.meta.url);
+// chokidar is an ES module. Node.js requires one from 22.12 on (process.features.require_module, which an older one
+// lacks or reports as false); before that it can only be imported, so there it loads with this module.
+const imported = process.features.require_module ? null : (await import('chokidar')).default;
+
+/** chokidar.watch(...). chokidar loads with the first watcher that needs it: a process that watches nothing, or only
+ * with the directory notifications of Windows, never does. Mirage's fallback uses this one too, not a second copy. */
+export const chokidarWatch = (...watched) => (imported ?? require('chokidar').default).watch(...watched);
 const live = new Set();
 
 const stampOf = (stat) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
@@ -132,11 +140,7 @@ function watchesChanged(except, sharedStream) {
 /** The watcher underneath: chokidar. Only macOS has one watch for a whole folder tree, which a link must not divide into
  * one for each folder below it. chokidar does not use it with a `depth` or when it polls. `platform` and `watch`
  * (chokidar.watch) are for tests. */
-export function watchPaths(
-  paths,
-  options,
-  { platform = process.platform, watch = (...watched) => chokidar.watch(...watched) } = {},
-) {
+export function watchPaths(paths, options, { platform = process.platform, watch = chokidarWatch } = {}) {
   if (platform === 'darwin' && options?.depth === undefined && !polls(options))
     return watchLinkedFolders([paths].flat().filter(Boolean), options, { watch });
   return watch(paths, watchOptions(paths, options));

@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import { helpText, reportResult } from '../cli-contract.mjs';
 import { parseSetupOptions } from '../cli-options.mjs';
-import { startSetupServer } from '../setup/server.mjs';
 
 function openSetupUrl(url) {
   let command;
@@ -42,6 +41,8 @@ export async function runSetup(args) {
     );
   if (values.port !== undefined && (!/^\d+$/.test(values.port) || Number(values.port) > 65535))
     throw new Error('--port must be an integer between 0 and 65535');
+  // Loaded for a start only: help and a refused command line answer without the workspace's modules.
+  const { startSetupServer } = await import('../setup/server.mjs');
   const server = await startSetupServer({
     config: values.config,
     project: values.project,

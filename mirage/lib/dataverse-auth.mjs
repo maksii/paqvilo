@@ -15,6 +15,7 @@ import {
   verify,
 } from 'node:crypto';
 import { GRANT_TYPES, grantAllowed } from './dataverse-settings.mjs';
+import { createVerifiedSecrets } from './verified-secrets.mjs';
 
 const DATAVERSE_APP_ID = '00000007-0000-0000-c000-000000000000';
 
@@ -152,6 +153,10 @@ const secretDigest = (salt, secret) =>
   scryptSync(String(secret), salt, 32, { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 });
 // Read-only compatibility for pre-scrypt credentials. New hashes always use scrypt; no legacy writes.
 const legacySecretDigest = (salt, secret) => createHash('sha256').update(salt).update(String(secret)).digest();
+// The secrets scrypt already accepted for a stored record (verified-secrets.mjs states what the memo may and may not do).
+// A client that sends its secret with every token request then pays for scrypt once, not once per request.
+const verifiedSecrets = createVerifiedSecrets();
+const secretRecord = (hash, salt) => `${salt}\n${hash}`;
 // RS256 is PKCS#1 v1.5; PS256 is RSASSA-PSS with a 32-byte salt.
 const verifies = (data, signature, key, alg = 'RS256') => {
   try {
@@ -433,22 +438,48 @@ const redirectAllowed = (app, uri) =>
   spaRedirect(app, uri) ||
   (Boolean(app.publicClient) && (LOOPBACK_REDIRECT.test(String(uri)) || uri === NATIVE_CLIENT_REDIRECT));
 
+// The salt of a record as verifySecret reads it: base64url text of 1 to 96 bytes.
+const STORED_SALT = /^[A-Za-z0-9_-]{1,128}$/;
+/** The bytes scrypt salts with: a record names exactly these, so a check of the stored record salts with them again. */
+function saltBytes(salt) {
+  if (typeof salt === 'string') return Buffer.from(salt, 'utf8');
+  if (salt instanceof Uint8Array) return Buffer.from(salt.buffer, salt.byteOffset, salt.byteLength);
+  throw new TypeError('The salt of a secret is bytes or text.');
+}
+
 export function hashSecret(secret, salt = randomBytes(16)) {
-  return {
-    hash: `${SECRET_HASH_PREFIX}${secretDigest(salt, secret).toString('base64url')}`,
-    salt: salt.toString('base64url'),
+  // Each input is read once: the hash, the record and the memo are of the same bytes and the same text.
+  const bytes = saltBytes(salt);
+  const text = String(secret);
+  const record = {
+    hash: `${SECRET_HASH_PREFIX}${secretDigest(bytes, text).toString('base64url')}`,
+    salt: bytes.toString('base64url'),
   };
+  // The record was just computed from this secret, which is what a check of it would find. A record that the check
+  // refuses for its salt is not remembered.
+  if (STORED_SALT.test(record.salt)) verifiedSecrets.add(secretRecord(record.hash, record.salt), text);
+  return record;
 }
 
 export function verifySecret(secret, { hash, salt } = {}) {
-  if (typeof hash !== 'string' || typeof salt !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(salt)) return false;
+  if (typeof hash !== 'string' || typeof salt !== 'string' || !STORED_SALT.test(salt)) return false;
   const modern = hash.startsWith(SECRET_HASH_PREFIX);
   const encoded = modern ? hash.slice(SECRET_HASH_PREFIX.length) : hash;
   if (!/^[A-Za-z0-9_-]{43}$/.test(encoded)) return false;
   const expected = Buffer.from(encoded, 'base64url');
-  const saltBytes = Buffer.from(salt, 'base64url');
-  const actual = modern ? secretDigest(saltBytes, secret) : legacySecretDigest(saltBytes, secret);
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
+  const bytes = Buffer.from(salt, 'base64url');
+  // Read once: what the memo is asked for and keeps is the text that scrypt hashes.
+  const text = String(secret);
+  if (!modern) {
+    const actual = legacySecretDigest(bytes, text);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
+  const record = secretRecord(hash, salt);
+  if (verifiedSecrets.has(record, text)) return true;
+  const actual = secretDigest(bytes, text);
+  const verified = expected.length === actual.length && timingSafeEqual(expected, actual);
+  if (verified) verifiedSecrets.add(record, text);
+  return verified;
 }
 
 export const newClientSecret = () => randomBytes(30).toString('base64url');

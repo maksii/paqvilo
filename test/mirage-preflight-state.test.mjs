@@ -18,7 +18,14 @@ const pack = (version) => `export default {
 };`;
 
 test('preflight reads the state file of the site it selected', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
-  const { directory, file, write, run } = smallPortal(t, {
+  // Each preflight here ends at the state it cannot read and is read by its message: it runs in the CLI host of this
+  // file (helpers/cli-host.mjs). The tests below start and stop runtimes, with processes of their own.
+  const {
+    directory,
+    file,
+    write,
+    hosted: run,
+  } = smallPortal(t, {
     catalogue: {
       defaultSite: 'partner',
       organizations: { shared: { portals: ['member'] } },

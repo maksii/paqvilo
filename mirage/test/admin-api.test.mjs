@@ -343,6 +343,37 @@ test('personas are listed, created with memberships and selected, with validatio
   assert.equal(personas.personas.length, 2);
 });
 
+// RuntimeState needs mappings and tables only. The simulator block that an initial state or a state file leaves out, or
+// gives in part, gets the members every configuration change checks, as an imported state does.
+test('a state without a simulator block, or with part of one, takes persona and configuration changes', async (t) => {
+  const parts = [undefined, {}, { contactRoles: [{ contactId: 'alex', roleId: 'member' }] }];
+  const folder = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-admin-api-states-'));
+  ownedFixture(t).remove(() => fs.rm(folder, { recursive: true, force: true }));
+  for (const [index, [source, simulator]] of ['initial', 'state file']
+    .flatMap((given) => parts.map((part) => [given, part]))
+    .entries()) {
+    const label = source + ' ' + JSON.stringify(simulator ?? null);
+    const state = initial();
+    if (simulator) state.simulator = simulator;
+    else delete state.simulator;
+    const stateFile = path.join(folder, `state-${index}.json`);
+    if (source === 'state file') await fs.writeFile(stateFile, JSON.stringify(state));
+    const { app, call } = await setup(t, source === 'initial' ? { initial: state } : { initial: undefined, stateFile });
+    const created = await call('/__sim/api/personas', 'POST', { lastname: 'Plain', roleIds: ['editor'], select: true });
+    assert.equal(created.status, 201, label + ' ' + created.text);
+    assert.deepEqual(created.json.identity.roles, ['Editor'], label);
+    const anonymous = await call('/__sim/api/personas/select', 'POST', { contactId: null });
+    assert.equal(anonymous.status, 200, label + ' ' + anonymous.text);
+    const patched = await call('/__sim/api/config', 'PATCH', { permissionMode: 'permissive' });
+    assert.equal(patched.status, 200, label + ' ' + patched.text);
+    const { config } = app.state();
+    assert.deepEqual([config.mode, config.pageMode, config.identity.roles], ['local', 'local', []], label);
+    // What the initial state did give is kept.
+    const memberships = config.contactRoles.filter((row) => row.contactId === 'alex');
+    assert.deepEqual(memberships, simulator?.contactRoles ?? [], label);
+  }
+});
+
 // Hang guard only: a simulator start, scenario applies that each reload the portal, and a reset.
 test(
   'scenarios combine preset, persona and permissions in one state change and survive reset',

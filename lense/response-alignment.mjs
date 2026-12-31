@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Tokenizer, TokenizerMode } from 'parse5';
+import { Tokenizer, TokenizerMode } from '../mirage/lib/parse5.mjs';
 import { normalizePortalPath } from '../mirage/lib/portal-path.mjs';
 import { resolvePageResources } from '../mirage/lib/page-resources.mjs';
 

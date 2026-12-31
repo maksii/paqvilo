@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 
 // A direct local run can skip unavailable tools. Required SDK verification must attempt the build and fail.
@@ -18,16 +19,54 @@ export function dotnetGateFiles(here) {
   };
 }
 
+/**
+ * Whether the restore beside a project (a .csproj or its folder) is the one its lock file names: every package of
+ * packages.lock.json is in obj/project.assets.json in its locked version. False for a restore made before the lock
+ * changed; null when either file cannot be read, which the build itself reports.
+ */
+function restoreMatchesLock(project) {
+  const directory = /\.csproj$/i.test(project) ? path.dirname(project) : project;
+  let lock, assets;
+  try {
+    lock = JSON.parse(fs.readFileSync(path.join(directory, 'packages.lock.json'), 'utf8'));
+    assets = JSON.parse(fs.readFileSync(path.join(directory, 'obj', 'project.assets.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+  const restored = new Set(Object.keys(assets.libraries ?? {}).map((name) => name.toLowerCase()));
+  return Object.values(lock.dependencies ?? {})
+    .flatMap((packages) => Object.entries(packages))
+    .every(([name, entry]) => entry.type === 'Project' || restored.has(`${name}/${entry.resolved}`.toLowerCase()));
+}
+
+/**
+ * Builds a gate project. The required gates (PAQ_TEST_REQUIRE_SDK_GATES=1, set by `npm run ci:sdk`) run after the locked
+ * restore of their project (scripts/ci.mjs restores it before each gate, `npm run ci:sdk:prepare` the Web API sample
+ * gate), so their build restores nothing again. A project without that restore fails the build with the SDK's own
+ * error, and one whose restore is older than its lock file fails before the build: neither is restored unlocked here.
+ * A direct run without the variable has no such preparation and restores as part of the build.
+ */
 export function buildDotnetProject(project, label) {
-  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  assert.equal(
-    build.status,
-    0,
-    `dotnet build${label ? ' ' + label : ''} failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`,
+  const named = `dotnet build${label ? ' ' + label : ''}`;
+  const restored = process.env.PAQ_TEST_REQUIRE_SDK_GATES === '1';
+  const restoreCommand = `dotnet restore ${project} --locked-mode`;
+  if (restored && restoreMatchesLock(project) === false)
+    assert.fail(
+      `${named} failed: the restore of ${project} is older than its packages.lock.json; run ${restoreCommand}`,
+    );
+  const withoutRestore = restored ? ['--no-restore'] : [];
+  const build = spawnSync(
+    'dotnet',
+    ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers', ...withoutRestore],
+    { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   );
+  const output = `${build.stdout}${build.stderr}`;
+  // NETSDK1004: the assets file of a restore is missing.
+  const unrestored =
+    restored && /NETSDK1004/.test(output)
+      ? ` the project is not restored and a required gate does not restore; run ${restoreCommand}`
+      : '';
+  assert.equal(build.status, 0, `${named} failed:${unrestored}\n${output.slice(-4000)}`);
 }
 
 // The child calls the in-process simulator, so it must run asynchronously. The timer is a hang guard.

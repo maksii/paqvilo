@@ -1,7 +1,7 @@
 // @test-kind contract: Paqvilo local rich text runtime (compatibility editor and captured-editor adapter) bound to the native JSON hidden input of a form field
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { openPortalPage, postBack, statefulSimulatorPage } from './shared-browser.mjs';
+import { openPortalPage, postBack, sharedBrowser, statefulSimulatorPage } from './shared-browser.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +9,9 @@ import { createRequire } from 'node:module';
 import { AssetCache } from '../lib/asset-cache.mjs';
 import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const editorToolbar = (page) => page.getByRole('toolbar', { name: 'Editor', exact: true });
 const editorBody = (page) => page.locator('.ck-editor__editable');
@@ -95,7 +98,7 @@ async function fixture(
     });
     initial.simulator.live = { origin };
   }
-  return statefulSimulatorPage(t, {
+  return statefulSimulatorPage(t, browser, {
     root,
     state: initial,
     ...(capturedEditor ? {} : { richTextCompatibility: compatibility }),

@@ -2,7 +2,7 @@
 // No source bodies or credentials are returned, and no portal requests are made.
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { isSourceFile, isEnhancedSiteMetadata, isServerLogicPath, isPageSource } from './portal-model.mjs';
 import { Resolver } from './resolver.mjs';
 import { inspectComponentJson } from './audit-json.mjs';

@@ -264,12 +264,17 @@ test('adding shortcuts to the sitemap does not rescan the page array', () => {
 test('GUID-only fetch indexes avoid a second map while mixed identifiers keep their original order', () => {
   const cache = new FetchRenderCache();
   const indexed = [{ owner: guid(1) }, { owner: null }, { owner: guid(2) }, { owner: { id: guid(1) } }];
+  // The first equality on a column reads the rows themselves; the second one builds the index.
+  assert.deepEqual(cache.equalRows(indexed, 'owner', guid(1)), [indexed[0], indexed[3]]);
+  assert.equal(cache.indexes.get(indexed).get('owner'), null);
   assert.deepEqual(cache.equalRows(indexed, 'owner', guid(1)), [indexed[0], indexed[3]]);
   assert.equal(cache.indexes.get(indexed).get('owner').positions, undefined);
 
   const mixed = [{ owner: 'a' }, indexed[0], indexed[2], { owner: 'b' }, indexed[3]];
   assert.deepEqual(cache.equalRows(mixed, 'owner', guid(1)), [mixed[0], mixed[1], mixed[3], mixed[4]]);
   assert.deepEqual(cache.equalRows(mixed, 'owner', guid(2)), [mixed[0], mixed[2], mixed[3]]);
+  assert.deepEqual(cache.equalRows(mixed, 'owner', guid(1)), [mixed[0], mixed[1], mixed[3], mixed[4]]);
+  assert.ok(cache.indexes.get(mixed).get('owner').positions instanceof Map);
 });
 
 test('indexed equality retains GUID decorations, OR predicates, paging totals and invented identifier behavior', () => {
@@ -310,7 +315,6 @@ test('runtime answers status after a render has begun and before a long Liquid l
   }
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     initial: fixture(),
     watch: false,
     render: { timeLimitMs: UNREACHED_LIMIT_MS },
@@ -338,7 +342,6 @@ test('runtime answers status after a render has begun and before a long Liquid l
   assert.match(rendered.html, /75000/);
   const limited = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'limited.json'),
     initial: fixture(),
     watch: false,
     render: { timeLimitMs: 5 },

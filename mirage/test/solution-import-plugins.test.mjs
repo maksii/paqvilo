@@ -133,7 +133,7 @@ test('an import registers the rows that a source with the same files registers',
 });
 
 test('the message and the filter of an imported step come with it', async (t) => {
-  const org = await target(t);
+  const org = await target(t, { stateFile: true });
   const steps = [stepXml({ message: 'xx_Unpack', stage: 40 })];
   await importing(org, archive({ dll: imageOf(['Stamp']), steps }));
   const check = async (from) => {
@@ -147,7 +147,7 @@ test('the message and the filter of an imported step come with it', async (t) =>
   };
   await check(org);
   await org.sim.close();
-  await check(await organization(t, [], { dir: org.dir }));
+  await check(await organization(t, [], { dir: org.dir, stateFile: true }));
 });
 
 test('a step of a table that the organization lacks runs for no table', async (t) => {
@@ -188,12 +188,12 @@ const nameAfterCreate = async ({ call }) => {
 // @test-kind observation: recorded on a hosted environment: the steps of an imported unmanaged Solution run the code of its assembly
 test('an imported step runs, also after a restart', { skip: CLR_SKIP }, async (t) => {
   const zip = archive({ dll: await compiled(t) });
-  const org = await target(t);
+  const org = await target(t, { stateFile: true });
   await importing(org, zip);
   assert.equal(await nameAfterCreate(org), 'words');
   await org.call('DELETE', `xx_boxes(${id('c1')})`);
   await org.sim.close();
-  assert.equal(await nameAfterCreate(await organization(t, [], { dir: org.dir })), 'words');
+  assert.equal(await nameAfterCreate(await organization(t, [], { dir: org.dir, stateFile: true })), 'words');
 });
 
 test('uploadedAssemblies placeholder keeps an imported step from running', { skip: CLR_SKIP }, async (t) => {
@@ -273,7 +273,7 @@ test('a step that a source holds too keeps the state of an import over a reload 
     [1, true, 0],
   ]) {
     const source = file(first);
-    let org = await organization(t, [source]);
+    let org = await organization(t, [source], { stateFile: true });
     const check = async (when, statecode, rank = 1) => {
       const [row] = org.sim.store.tableRows('sdkmessageprocessingstep');
       const { items } = await (await fetch(`${org.sim.url}/_sim/api/operations`)).json();
@@ -291,7 +291,7 @@ test('a step that a source holds too keeps the state of an import over a reload 
     await reload(source);
     await check('after a reload', imported);
     await org.sim.close();
-    org = await organization(t, [source], { dir: org.dir });
+    org = await organization(t, [source], { dir: org.dir, stateFile: true });
     await check('after a restart', imported);
     await reload(file(first, 5));
     await check('the source has another rank', imported, 5);

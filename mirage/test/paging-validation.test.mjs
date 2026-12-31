@@ -84,7 +84,6 @@ test('public FetchXML returns genuine continuation annotations while preserving 
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       initial: {
         mappings: { item: { entitySet: 'items', idColumn: 'itemid' } },

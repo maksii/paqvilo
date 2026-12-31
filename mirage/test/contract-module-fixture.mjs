@@ -5,6 +5,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
+import { testSigningKey } from './support/signed-in-dataverse.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -71,7 +72,15 @@ export async function contractModuleFixture(
   const extensions = [...EXTENSIONS.filter((entry) => entry.name !== extension.name), installed];
   // providers (api.providers, frozen before any extension installs) need an organization runtime built with them.
   const organization = providers ? await createOrganizationRuntime({ store, settings, extensions, providers }) : null;
-  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization, observed });
+  const server = await startDataverseApi({
+    store,
+    settings,
+    log: () => {},
+    extensions,
+    organization,
+    observed,
+    signingKey: testSigningKey(),
+  });
   ownedFixture(t).add(async () => {
     await server.close();
     await organization?.close();

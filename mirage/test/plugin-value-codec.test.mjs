@@ -14,7 +14,8 @@ import { pluginExecutionLifetime } from '../lib/plugin-execution-lifetime.mjs';
 import { exactNumeric } from '../lib/exact-numeric.mjs';
 import { pluginValueCases } from './fixtures/plugin-value-cases.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
-import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { closeClrHostPool, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr, retypeClrRuntime } from './fixtures/clr-sdk.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 const id = '11111111-1111-4111-8111-111111111111',
@@ -277,7 +278,7 @@ test(
   { skip: CLR_SKIP, timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paq-sdk-type-matrix-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const cases = pluginValueCases();
     const sdk = clrSdk(),
       source = path.join(root, 'Matrix.cs'),
@@ -324,6 +325,7 @@ test(
       sdkRoot: path.dirname(sdk),
       sdkAssembly: path.basename(sdk),
       cacheRoot: path.join(root, 'cache'),
+      persistentHost: true,
       // Semantic matrix failures must reach their codec assertion after nested
       // original SDK observer calls; intentional deadline cases live elsewhere.
       serviceProfile: {
@@ -333,6 +335,8 @@ test(
       },
       context: { executionUserId: id, initiatingUserId: id, organizationId: id, businessUnitId: id },
     });
+    // One host runs every step of the matrix; it ends before its folder goes.
+    ownedFixture(t).add(() => closeClrHostPool({ runtime }));
     const store = storeOf();
     let changed = false,
       invalidEnumWire = false;

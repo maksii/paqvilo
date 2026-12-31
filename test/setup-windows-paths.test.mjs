@@ -69,7 +69,8 @@ test('a preview of a settings file in such a folder is refused with the reason',
   const file = path.join(folder, 'paqvilo.config.yml');
   await fs.writeFile(
     file,
-    'sites:\n  a:\n    mirage:\n      runtime:\n        kind: dataverse-api\n      simulation:\n        level: dry-run\n',
+    // Port 0: the start is refused for the folder, whatever holds the default port of this machine.
+    'sites:\n  a:\n    mirage:\n      port: 0\n      runtime:\n        kind: dataverse-api\n      simulation:\n        level: dry-run\n',
   );
   await assert.rejects(runPreviewOperation({ kind: 'catalogue', file, site: 'a', action: 'start' }), {
     status: 400,

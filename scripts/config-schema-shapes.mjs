@@ -308,6 +308,7 @@ const dataverse = closed({
   currencyCode: pattern('^[A-Z]{3}$'),
   currencySymbol: text,
   localeId: integer(1, 65535),
+  languagePacks: list(integer(1, 65535)),
   tds: closed({ enabled: flag, port }),
   gitRemoteDirectory: text,
   maxUploadSessions: integer(1, 4096),

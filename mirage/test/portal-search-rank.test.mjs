@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from '../lib/portal-search-query.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { writeFixtureFiles } from './support/pcf-fixture-files.mjs';
 
 const LEARN_SEARCH = 'https://learn.microsoft.com/power-pages/configure/search/overview';
 const score = (query, values, options) => compilePortalSearchQuery(query, options).score(values);
@@ -119,10 +120,7 @@ async function rankSite(t, settings) {
     'solution/Entities/x_item/Entity.xml': entity('x_item', ['x_name', 'x_note']),
     'solution/Entities/x_item/SavedQueries/search.xml': view('x_item', id(80), ['x_name', 'x_note']),
   };
-  for (const [name, body] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
-    await fs.writeFile(path.join(dir, name), body);
-  }
+  await writeFixtureFiles(dir, files);
   const sim = await createSimulator({
     sourceDir: path.join(dir, 'portal'),
     solutionRoots: [path.join(dir, 'solution')],

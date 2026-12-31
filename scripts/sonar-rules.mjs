@@ -3,26 +3,38 @@
 // eslint-plugin-sonarjs recommended rules whose SonarJS scope covers it: the scope each rule declares in the package's
 // generated metadata (Main for sources, Tests for test files, All for both), as the server applies a rule only to the
 // files of its scope. Sources also get the eslint-plugin-unicorn rules, a `typeof` check for S7764, the parameter limit
-// of S107 and the typed promise, optional-chain and startsWith/endsWith rules that matched server findings on sources. Only findings that
-// exist in the current version alone are reported; the base version (the renamed-from path for a rename) is linted only
-// when the current version has findings. A finding is keyed by its rule and the trimmed text of its line, so a moved
-// line is not new.
+// of S107, the typed promise, optional-chain and startsWith/endsWith rules that matched server findings on sources and
+// the array callback references of S7727. Only findings that exist in the current version alone are reported; the base
+// version (the renamed-from path for a rename) is linted only when the current version has findings. A finding is keyed
+// by its rule and the trimmed text of its line, so a moved line is not new.
 // A line carrying NOSONAR is skipped, as the server skips it. Rules that need the server's data-flow analysis have no
 // ESLint counterpart and stay server-only.
+// The findings of the 'tests' and 'main' profiles, for current and base versions alike, are kept by a digest of the
+// text under the repository's ignored .paqvilo/sonar-rules/: their rules read the file and the dependency manifests
+// above it, nothing else. The typed rules read other files' types, so both versions are linted on every run.
 //   node scripts/sonar-rules.mjs [--base <rev>]   the repository of the working directory against <rev> (merge base;
 //                                                 default origin/main)
+//   PAQ_SONAR_RULES_THREADS=<n>                   lint threads; default four per PAQ_TEST_PROCESS_SLOTS (the share
+//                                                 of a validation step), else one per CPU, eight at most
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { availableParallelism } from 'node:os';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { debuglog } from 'node:util';
 import { spawnSync } from 'node:child_process';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { ESLint } from 'eslint';
 import sonarjs from 'eslint-plugin-sonarjs';
 import unicorn from 'eslint-plugin-unicorn';
 import tseslint from 'typescript-eslint';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// NODE_DEBUG=paqvilo-sonar-rules reports on stderr how many versions each profile linted, kept and on how many threads.
+const debug = debuglog('paqvilo-sonar-rules');
+const seconds = (start) => `${((performance.now() - start) / 1000).toFixed(1)} s`;
 const require = createRequire(import.meta.url);
 const SCRIPT = /\.(?:mjs|cjs|js)$/;
 const UNICORN_RULES = [
@@ -44,6 +56,48 @@ const UNICORN_RULES = [
   'prefer-structured-clone', // S7784
   'no-thenable', // S7739
 ];
+
+/**
+ * S7727 is unicorn/no-array-callback-reference as the server narrows it. Of the findings of that rule the server keeps
+ * those where its type checker sees an array receive a callback with more than one parameter, or one whose call
+ * signature it does not know. It knows none for an imported function: both findings it reported in this repository
+ * pass an imported function of one parameter (`mine.map(recordKey)`), and no function of one parameter that the
+ * file itself declares was reported. So an imported callback is kept whatever its parameters.
+ */
+const arrayCallbackReference = {
+  meta: unicorn.rules['no-array-callback-reference'].meta,
+  create(context) {
+    const { sourceCode } = context;
+    const { program, esTreeNodeToTSNodeMap } = sourceCode.parserServices;
+    const checker = program.getTypeChecker();
+    const typeOf = (node) => checker.getTypeAtLocation(esTreeNodeToTSNodeMap.get(node));
+    const isArray = (type) => {
+      const constrained = checker.getBaseConstraintOfType(type) ?? type;
+      const parts = constrained.isUnion() ? constrained.types : [constrained];
+      return parts.every((part) => checker.isArrayType(part) || checker.isTupleType(part));
+    };
+    const imported = (node) => {
+      if (node.type !== 'Identifier') return false;
+      for (let scope = sourceCode.getScope(node); scope; scope = scope.upper) {
+        const variable = scope.set.get(node.name);
+        if (variable) return variable.defs.some((definition) => definition.type === 'ImportBinding');
+      }
+      return false;
+    };
+    const kept = (callback) => {
+      const call = callback.parent;
+      if (call?.type !== 'CallExpression' || call.callee.type !== 'MemberExpression') return false;
+      if (!isArray(typeOf(call.callee.object))) return false;
+      if (imported(callback)) return true;
+      const signatures = typeOf(callback).getCallSignatures();
+      return !signatures.length || signatures.some((signature) => signature.parameters.length > 1);
+    };
+    const report = (finding) => {
+      if (!finding.node || kept(finding.node)) context.report(finding);
+    };
+    return unicorn.rules['no-array-callback-reference'].create(Object.create(context, { report: { value: report } }));
+  },
+};
 
 /** The SonarJS key (S<number>) of a sonarjs rule, from its documentation link; undefined for other plugins. */
 const sonarKey = (name) =>
@@ -149,8 +203,11 @@ function changedPaths(cwd, mergeBase) {
 // Directory depths a changed file may sit at, for the typed rules' default project (typescript-eslint refuses `**`).
 const DEPTHS = Array.from({ length: 12 }, (_, depth) => `${'*/'.repeat(depth)}*.{mjs,cjs,js}`);
 
-/** ESLint options of one rule profile: 'tests', 'main' or 'typed'. Lint workers read them from this module. */
-function lintOptions(cwd, profile) {
+/**
+ * ESLint options of one rule profile: 'tests', 'main' or 'typed'. Lint workers read them from this module.
+ * `concurrency` is the number of ESLint worker threads for the current versions, or 'off'.
+ */
+function lintOptions(cwd, profile, concurrency = 'off') {
   const rules = {
     tests: () => sonarjsRules('Tests'),
     main: () => ({
@@ -178,13 +235,14 @@ function lintOptions(cwd, profile) {
       '@typescript-eslint/await-thenable': 'error', // S4123
       '@typescript-eslint/prefer-optional-chain': 'error',
       '@typescript-eslint/prefer-string-starts-ends-with': 'error', // S6557
+      'paqvilo/no-array-callback-reference': 'error', // S7727
     }),
   }[profile]();
   return {
     cwd,
     overrideConfigFile: true,
     warnIgnored: false,
-    concurrency: 'auto',
+    concurrency,
     overrideConfig: [
       {
         files: ['**/*.mjs', '**/*.cjs', '**/*.js'],
@@ -206,7 +264,12 @@ function lintOptions(cwd, profile) {
             },
           }),
         },
-        plugins: { sonarjs, unicorn, '@typescript-eslint': tseslint.plugin },
+        plugins: {
+          sonarjs,
+          unicorn,
+          '@typescript-eslint': tseslint.plugin,
+          paqvilo: { rules: { 'no-array-callback-reference': arrayCallbackReference } },
+        },
         rules,
       },
       // S2187 applies to test cases only, not to their helpers, so the plugin's recommended rules leave it out.
@@ -217,11 +280,268 @@ function lintOptions(cwd, profile) {
   };
 }
 
-const profile = new URL(import.meta.url).searchParams.get('profile');
-export default profile ? lintOptions(process.cwd(), profile) : null;
+const query = new URL(import.meta.url).searchParams;
+const profile = query.get('profile');
+export default profile ? lintOptions(process.cwd(), profile, Number(query.get('concurrency')) || 'off') : null;
 
 // Without its rule id a message is the inline-configuration notice; a parse failure is kept.
 const reported = (messages) => messages.filter((message) => message.ruleId || message.fatal);
+/** The reported findings of a lint result with what this script reads of each: all that is kept of a version. */
+const brief = (messages) =>
+  reported(messages).map(({ ruleId, line, message, fatal }) =>
+    fatal ? { ruleId, line, message, fatal } : { ruleId, line, message },
+  );
+
+// One ESLint worker per fifty current files of the typed profile, as ESLint's own "auto" setting counts them, and one
+// thread per twenty-five texts of a file-local profile: a thread first loads the plugins. A typed base version costs
+// a type check, so a typed base thread pays from about eight files.
+const FILES_PER_LINT_THREAD = 50;
+const TEXTS_PER_THREAD = 25;
+const TYPED_BASES_PER_THREAD = 8;
+// A typed base thread first opens the base versions before its own; opening one costs about OPEN_SHARE of linting it
+// (0.31 s against 0.56 s here), so a fourth thread gains nothing.
+const OPEN_SHARE = 0.55;
+const MOST_TYPED_BASE_THREADS = 3;
+// A thread of the typed profile holds about 1.4 GiB.
+const MOST_THREADS = 8;
+
+/**
+ * Threads this run may use: PAQ_SONAR_RULES_THREADS, else four per PAQ_TEST_PROCESS_SLOTS (validation gives a step
+ * four CPUs per slot), else one per CPU; never more than the CPUs or MOST_THREADS unless set explicitly.
+ */
+export function threadBudget(env = process.env, cpus = availableParallelism()) {
+  const positive = (value) => /^[1-9]\d*$/.test(value ?? '');
+  if (env.PAQ_SONAR_RULES_THREADS !== undefined) {
+    if (!positive(env.PAQ_SONAR_RULES_THREADS)) throw new Error('PAQ_SONAR_RULES_THREADS must be a positive integer.');
+    return Number(env.PAQ_SONAR_RULES_THREADS);
+  }
+  const given = positive(env.PAQ_TEST_PROCESS_SLOTS) ? 4 * Number(env.PAQ_TEST_PROCESS_SLOTS) : cpus;
+  return Math.max(1, Math.min(given, cpus, MOST_THREADS));
+}
+
+/** Threads for `count` files at `perThread` files each, within `budget`; 0 means the calling thread lints them. */
+export function threadCount(count, perThread, budget) {
+  const threads = Math.min(budget, Math.ceil(count / perThread));
+  return threads > 1 ? threads : 0;
+}
+
+/**
+ * Where each of `threads` typed base threads stops in a sequence of `count` base versions. A thread opens everything
+ * before its own files, so each later thread gets fewer: the shares fall by the cost of an open, and the threads end
+ * together. Every thread gets at least one file.
+ */
+export function typedBaseEnds(count, threads) {
+  const weights = Array.from({ length: threads }, (_, slot) => (1 - OPEN_SHARE) ** slot);
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const ends = [];
+  let share = 0;
+  for (const [slot, weight] of weights.entries()) {
+    share += weight;
+    const least = (ends.at(-1) ?? 0) + 1,
+      most = count - (threads - 1 - slot);
+    ends.push(slot === threads - 1 ? count : Math.max(least, Math.min(most, Math.round((count * share) / total))));
+  }
+  return ends;
+}
+
+const CACHED_PROFILES = new Set(['tests', 'main']);
+const MANIFESTS = ['package.json', 'deno.json', 'deno.jsonc', 'pnpm-workspace.yaml'];
+// Entries of earlier runs are kept up to this many; beyond it only the entries this run read or wrote stay.
+const MOST_CACHED = 20_000;
+
+function readOrAbsent(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch {
+    return 'absent';
+  }
+}
+
+/** Identifies what a finding of a cached profile depends on besides its file: this script, the rule sets of the
+ * cached profiles, the installed linter, parsers and plugins, and the Node.js that runs them (rules ask it for its
+ * built-in modules). The parameters are the inputs, for the test that each of them changes the key. */
+export function ruleSetKey({
+  read = readOrAbsent,
+  runtime = [process.version, process.platform, process.arch],
+  ruleSets = (name) => lintOptions('', name).overrideConfig,
+} = {}) {
+  const hash = createHash('sha256');
+  const add = (value) => hash.update(value).update('\0');
+  add(read(fileURLToPath(import.meta.url)));
+  add(read(path.join(root, 'package-lock.json')));
+  for (const name of ['eslint', 'espree', 'eslint-plugin-sonarjs', 'eslint-plugin-unicorn', 'typescript-eslint'])
+    add(read(path.join(root, 'node_modules', name, 'package.json')));
+  for (const value of runtime) add(value);
+  for (const name of CACHED_PROFILES)
+    add(
+      JSON.stringify(
+        ruleSets(name).map(({ files, linterOptions, languageOptions, rules }) => ({
+          files,
+          linterOptions,
+          languageOptions,
+          rules,
+        })),
+      ),
+    );
+  return hash.digest('hex');
+}
+
+/**
+ * The findings of the file-local profiles kept under `cwd`/.paqvilo/sonar-rules, when Git ignores that directory
+ * there (a repository that does not ignore it gets no record). An entry is keyed by the profile, the path the text is
+ * linted under, a digest of the text (what a blob id is to Git) and the dependency manifests in the directories above
+ * the path, which some rules read. A missing, unreadable or malformed record, or one of another rule set, holds
+ * nothing; an entry that is not a list of findings is a miss.
+ */
+export function findingCache(cwd) {
+  const file = path.join(cwd, '.paqvilo', 'sonar-rules', 'findings.json');
+  const enabled = git(cwd, ['check-ignore', '-q', path.dirname(file)], { allowFailure: true }) !== null;
+  const rules = enabled ? ruleSetKey() : '';
+  let stored = {};
+  if (enabled) {
+    try {
+      const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (
+        record?.rules === rules &&
+        record.entries &&
+        typeof record.entries === 'object' &&
+        !Array.isArray(record.entries)
+      )
+        stored = record.entries;
+    } catch {
+      // No record, or an unreadable one: every version is linted.
+    }
+  }
+  const manifests = new Map();
+  /** Digest of the dependency manifests in `directory` and every directory above it. */
+  const manifestsAbove = (directory) => {
+    if (manifests.has(directory)) return manifests.get(directory);
+    const hash = createHash('sha256');
+    for (const name of MANIFESTS) {
+      try {
+        hash
+          .update(name)
+          .update('\0')
+          .update(fs.readFileSync(path.join(directory, name)))
+          .update('\0');
+      } catch {
+        // Not in this directory.
+      }
+    }
+    const parent = path.dirname(directory);
+    if (parent !== directory) hash.update(manifestsAbove(parent));
+    const digest = hash.digest('hex');
+    manifests.set(directory, digest);
+    return digest;
+  };
+  const key = (name, { file: relative, absolute, text }) =>
+    createHash('sha256')
+      .update([name, relative, manifestsAbove(path.dirname(absolute)), ''].join('\0'))
+      .update(text)
+      .digest('hex');
+  const valid = (entry) =>
+    Array.isArray(entry) &&
+    entry.every(
+      (finding) =>
+        finding &&
+        typeof finding === 'object' &&
+        (finding.ruleId == null || typeof finding.ruleId === 'string') &&
+        Number.isInteger(finding.line) &&
+        typeof finding.message === 'string',
+    );
+  const used = {};
+  let changed = false;
+  return {
+    /** The kept findings of `item` ({ file, absolute, text }) under profile `name`, or undefined. */
+    get(name, item) {
+      if (!enabled) return undefined;
+      const id = key(name, item);
+      if (!Object.hasOwn(stored, id) || !valid(stored[id])) return undefined;
+      used[id] = stored[id];
+      return stored[id];
+    },
+    set(name, item, findings) {
+      if (!enabled) return;
+      used[key(name, item)] = findings;
+      changed = true;
+    },
+    /** Writes the record through a temporary file; a record that cannot be written only costs the next run its time. */
+    save() {
+      if (!changed) return;
+      const entries = Object.keys(stored).length > MOST_CACHED ? used : { ...stored, ...used };
+      const temporary = `${file}.${process.pid}.tmp`;
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(temporary, JSON.stringify({ rules, entries }));
+        fs.renameSync(temporary, file);
+      } catch (error) {
+        fs.rmSync(temporary, { force: true });
+        console.error(`sonar-rules: findings were not kept (${error.code ?? error.message}).`);
+      }
+    },
+  };
+}
+
+const LINT_JOB = 'paqviloSonarLintJob';
+
+/**
+ * Lints `items` ({ absolute, text }) with profile `name` on `threads` threads of this module and returns their brief
+ * findings in order. `ordered` is for the base versions of the typed profile: its project service keeps every text it
+ * was given, so a later file is checked against the base versions of the earlier ones. Each such thread takes a
+ * stretch of the sequence and first opens every text before it, without running a rule, in the order the calling
+ * thread would have linted them.
+ */
+async function lintOnThreads(name, cwd, items, threads, ordered) {
+  const ends = ordered ? typedBaseEnds(items.length, threads) : [];
+  const findings = new Array(items.length);
+  await Promise.all(
+    Array.from({ length: threads }, (_, slot) => {
+      const numbered = items.map(({ absolute, text }, index) => ({ index, absolute, text, lint: true }));
+      const sequence = ordered
+        ? numbered.slice(0, ends[slot]).map((entry) => ({ ...entry, lint: entry.index >= (ends[slot - 1] ?? 0) }))
+        : numbered.filter(({ index }) => index % threads === slot);
+      return new Promise((resolve, reject) => {
+        const worker = new Worker(fileURLToPath(import.meta.url), {
+          workerData: { [LINT_JOB]: { name, cwd, sequence } },
+        });
+        let done = false;
+        worker.on('message', (message) => {
+          if (message.done) {
+            done = true;
+            // The project service may keep the thread alive.
+            worker.terminate().then(resolve, reject);
+          } else findings[message.index] = message.findings;
+        });
+        worker.on('error', reject);
+        worker.on('exit', (code) => {
+          if (!done) reject(new Error(`A lint thread of the ${name} profile ended early (${code}).`));
+        });
+      });
+    }),
+  );
+  const missing = items.findIndex((_item, index) => findings[index] === undefined);
+  if (missing !== -1) throw new Error(`No findings for ${items[missing].absolute}.`);
+  return findings;
+}
+
+// An ignored path (a tracked node_modules file) has no result, as it has none from lintFiles.
+const textFindings = async (eslint, text, absolute) =>
+  brief((await eslint.lintText(text, { filePath: absolute }))[0]?.messages ?? []);
+
+/** A lint thread: lints its own texts of the sequence and only opens the others (typed base versions), in order. */
+async function lintSequence({ name, cwd, sequence }) {
+  const options = lintOptions(cwd, name);
+  const eslint = new ESLint(options);
+  const opener = new ESLint({
+    ...options,
+    overrideConfig: options.overrideConfig.map((entry) => ({ ...entry, rules: {} })),
+  });
+  for (const { index, absolute, text, lint } of sequence) {
+    const findings = await textFindings(lint ? eslint : opener, text, absolute);
+    if (lint) parentPort.postMessage({ index, findings });
+  }
+  parentPort.postMessage({ done: true });
+}
 
 /** Findings in `after` that `before` does not have, matched by rule and trimmed line text. */
 function newFindings(beforeMessages, before, afterMessages, after) {
@@ -263,45 +583,99 @@ function changedFiles(cwd, mergeBase, scope) {
   return files.sort((a, b) => a.file.localeCompare(b.file, 'en'));
 }
 
-/** The new findings of one rule profile in `selected`; a base version is linted only when its file has findings. */
-async function profileFindings(name, selected, scope) {
-  const eslint = await ESLint.fromOptionsModule(new URL(`?profile=${name}`, import.meta.url));
-  const current = new Map(
+/**
+ * The brief findings of the `kind` ('current' or 'base') versions `items` ({ file, absolute, text }), in order: the
+ * kept ones of a file-local profile, and a lint of every other text on this thread (`eslint()`) or on lint threads.
+ */
+async function versionFindings(name, kind, items, { cwd, threads, cache, eslint }) {
+  const cached = CACHED_PROFILES.has(name);
+  const ordered = !cached;
+  const start = performance.now();
+  const findings = items.map((item) => (cached ? cache.get(name, item) : undefined));
+  const missing = [...findings.keys()].filter((index) => findings[index] === undefined);
+  const pool = ordered
+    ? threadCount(missing.length, TYPED_BASES_PER_THREAD, Math.min(threads, MOST_TYPED_BASE_THREADS))
+    : threadCount(missing.length, TEXTS_PER_THREAD, threads);
+  const texts = missing.map((index) => items[index]);
+  const linted = [];
+  if (pool) linted.push(...(await lintOnThreads(name, cwd, texts, pool, ordered)));
+  else for (const { text, absolute } of texts) linted.push(await textFindings(eslint(), text, absolute));
+  for (const [position, index] of missing.entries()) {
+    findings[index] = linted[position];
+    if (cached) cache.set(name, items[index], linted[position]);
+  }
+  debug(
+    '%s: %d %s versions kept, %d linted on %d thread(s) in %s',
+    name,
+    items.length - missing.length,
+    kind,
+    missing.length,
+    pool || 1,
+    seconds(start),
+  );
+  return findings;
+}
+
+/** The brief findings of the current versions of the typed profile, linted from disk by ESLint's own worker threads. */
+async function typedCurrentFindings(name, selected, threads) {
+  const concurrency = threadCount(selected.length, FILES_PER_LINT_THREAD, threads) || 'off';
+  const start = performance.now();
+  const eslint = await ESLint.fromOptionsModule(
+    new URL(`?profile=${name}&concurrency=${concurrency}`, import.meta.url),
+  );
+  const linted = new Map(
     (await eslint.lintFiles(selected.map(({ absolute }) => absolute))).map((lint) => [lint.filePath, lint.messages]),
   );
-  const result = [];
-  for (const { file, before, after, absolute } of selected) {
+  debug('%s: %d current versions with ESLint concurrency %s in %s', name, selected.length, concurrency, seconds(start));
+  return { eslint, current: selected.map(({ absolute }) => brief(linted.get(absolute) ?? [])) };
+}
+
+/** The new findings of one rule profile in `selected`; a base version is linted only when its file has findings. */
+async function profileFindings(name, selected, scope, { cwd, threads, cache }) {
+  let eslint, current;
+  const options = { cwd, threads, cache, eslint: () => (eslint ??= new ESLint(lintOptions(cwd, name))) };
+  if (CACHED_PROFILES.has(name)) {
+    const texts = selected.map(({ file, absolute, after }) => ({ file, absolute, text: after }));
+    current = await versionFindings(name, 'current', texts, options);
+  } else ({ eslint, current } = await typedCurrentFindings(name, selected, threads));
+  const found = [];
+  for (const [index, item] of selected.entries()) {
     // A rule the project ignores on this file (sonar.issue.ignore.multicriteria) is not reported.
-    const messages = reported(current.get(absolute) ?? []).filter(
+    const messages = current[index].filter(
       ({ ruleId }) =>
         !scope.ignored.some(
-          ({ rule, resource }) => rule === sonarKey(ruleId ?? '') && path.matchesGlob(file, resource),
+          ({ rule, resource }) => rule === sonarKey(ruleId ?? '') && path.matchesGlob(item.file, resource),
         ),
     );
-    if (!messages.length) continue;
-    const old = before == null ? [] : reported((await eslint.lintText(before, { filePath: absolute }))[0].messages);
-    for (const { ruleId, line, message } of newFindings(old, before, messages, after))
-      result.push({ file, line, rule: ruleId ?? 'parse', message });
+    if (messages.length) found.push({ ...item, messages });
   }
+  const based = found.filter(({ before }) => before != null);
+  const texts = based.map(({ file, absolute, before }) => ({ file, absolute, text: before }));
+  const old = new Map((await versionFindings(name, 'base', texts, options)).map((list, index) => [based[index], list]));
+  const result = [];
+  for (const item of found)
+    for (const { ruleId, line, message } of newFindings(old.get(item) ?? [], item.before, item.messages, item.after))
+      result.push({ file: item.file, line, rule: ruleId ?? 'parse', message });
   return result;
 }
 
-/** The changed JavaScript files of `cwd` against the merge base of `base` and HEAD, with their new findings. The
- * current versions are linted in ESLint's worker threads. Run it once per process: typescript-eslint keeps the first
- * project service of a process. */
+/** The changed JavaScript files of `cwd` against the merge base of `base` and HEAD, with their new findings. Run it
+ * once per process: typescript-eslint keeps the first project service of a thread. */
 async function sonarRuleFindings({ cwd, base = 'origin/main' }) {
   const mergeBase = git(cwd, ['merge-base', base, 'HEAD']).trim();
   const scope = sonarScope();
   const files = changedFiles(cwd, mergeBase, scope);
   const tests = files.filter(({ test }) => test),
     sources = files.filter(({ test }) => !test);
+  const options = { cwd, threads: threadBudget(), cache: findingCache(cwd) };
   const result = [];
   for (const [name, selected] of [
     ['tests', tests],
     ['main', sources],
     ['typed', sources],
   ])
-    if (selected.length) result.push(...(await profileFindings(name, selected, scope)));
+    if (selected.length) result.push(...(await profileFindings(name, selected, scope, options)));
+  options.cache.save();
   result.sort((a, b) => a.file.localeCompare(b.file, 'en') || a.line - b.line);
   return { files: files.length, findings: result };
 }
@@ -333,5 +707,9 @@ Reports new findings of the local SonarQube rule approximation; exits 1 when the
   return report.findings.length ? 1 : 0;
 }
 
-// The options module instances that ESLint imports carry a profile and never run the command.
-if (!profile && isEntryPoint(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+// A lint thread of this module carries its job. The options module instances that ESLint imports carry a profile and
+// never run the command.
+const lintJob = isMainThread ? undefined : workerData?.[LINT_JOB];
+if (lintJob) await lintSequence(lintJob);
+else if (!profile && isMainThread && isEntryPoint(import.meta.url))
+  process.exitCode = await main(process.argv.slice(2));

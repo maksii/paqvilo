@@ -1,6 +1,6 @@
 // HTTP triggers of the local Functions host: requests become the worker's HTTP data, or are forwarded to the worker's own
 // web server when the project uses the ASP.NET Core integration.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { routeTemplate } from './functions-routes.mjs';
 import { foreignCaller } from './loopback-url.mjs';

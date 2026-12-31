@@ -89,7 +89,7 @@ test('a state of an earlier version gets the behavior of an imported table from 
       .map(({ attrs }) => attrs.behavior);
   assert.deepEqual(behaviorOf(xml('solution.xml')), ['1']);
 
-  const first = await organization(t);
+  const first = await organization(t, [], { stateFile: true });
   await first.call('POST', 'EntityDefinitions', TABLE);
   await importInto(first, zip);
   assert.deepEqual(behaviorOf((await first.exported()).xml('solution.xml')), ['1']);
@@ -100,7 +100,7 @@ test('a state of an earlier version gets the behavior of an imported table from 
   delete state.dataverse.sourceSolutions.importedBehaviors;
   await fs.writeFile(file, JSON.stringify(state));
 
-  const again = await organization(t, [], { dir: first.dir });
+  const again = await organization(t, [], { dir: first.dir, stateFile: true });
   assert.deepEqual(behaviorOf((await again.exported()).xml('solution.xml')), ['1']);
 
   // The whole table that a person adds after that stays whole at the next start.
@@ -112,6 +112,6 @@ test('a state of an earlier version gets the behavior of an imported table from 
     200,
   );
   await again.sim.close();
-  const last = await organization(t, [], { dir: first.dir });
+  const last = await organization(t, [], { dir: first.dir, stateFile: true });
   assert.deepEqual(behaviorOf((await last.exported()).xml('solution.xml')), ['0']);
 });

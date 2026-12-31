@@ -160,7 +160,6 @@ async function downloadFixture(t, { rows, maximumResults, anonymousReadable, typ
   const app = await createSimulator({
     sourceDir: directory,
     ...(solution ? { solutionRoots: [path.join(directory, 'solution')] } : {}),
-    stateFile: path.join(directory, 'state.json'),
     initial: state,
     watch: false,
   });

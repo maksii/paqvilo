@@ -2,19 +2,18 @@
 // The table, the texts and the plug-in rule are invented.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { REFUSAL, refusedFormSite } from '../test/support/refused-form-site.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const SUMMARY_CLASS = 'validation-summary alert alert-error alert-danger alert-block';
 const HEADER = 'The form could not be submitted for the following reasons:';
 
 async function openForm(t, options) {
   const { app, route, button, titles } = await refusedFormSite(t, options);
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const posts = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && (request.isNavigationRequest() || request.url().includes('/forms/')))

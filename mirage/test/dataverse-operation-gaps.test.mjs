@@ -132,7 +132,6 @@ test('the diagnostics of a site list the message', async (t) => {
   ];
   const app = await createSimulator({
     sourceDir: path.join(dir, 'portal'),
-    stateFile: path.join(dir, 'state.json'),
     projectRoot: dir,
     port: 0,
     watch: false,

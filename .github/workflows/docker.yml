@@ -94,7 +94,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # The scope is decided from commits and file names: every commit and tree of the history, and no file
+          # content beyond the checked-out commit. Git fetches the few files it reads of another commit on demand.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

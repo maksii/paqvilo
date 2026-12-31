@@ -233,7 +233,6 @@ test('a runtime signs with the configured key and never exposes the private key'
   const initial = oneContactState(CONTACT);
   const app = await createSimulator({
     sourceDir: site,
-    stateFile: path.join(site, '..', 'state.json'),
     initial,
     watch: false,
     implicitGrant: { signingKeys: [{ privateKeyFile: keyFile, thumbprint: null }] },

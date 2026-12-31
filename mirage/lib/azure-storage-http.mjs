@@ -1,7 +1,7 @@
 // The HTTP side the local Blob, Queue and Table endpoints share: a loopback listener with path-style account URLs, request
 // parsing, authorization, bounded bodies, and error replies in the service's own format.
 import { once } from 'node:events';
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';

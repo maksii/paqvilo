@@ -33,6 +33,7 @@ import {
   scalar,
   sqlGuidSortKey,
   imageOfPart,
+  withoutValue,
 } from './dataverse-values.mjs';
 import {
   FETCH_OPERATORS,
@@ -1325,8 +1326,15 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   const rootMapping = mappingOf.get(root);
   const aliasNode = (alias) => (alias == null ? root : plan.byAlias.get(alias));
   const definition = (node, attribute) => ctx.definition?.(mappingOf.get(node).logicalName, attribute);
-  const readColumn = (node, attribute) =>
-    ctx.lookupDisplayField?.(mappingOf.get(node), attribute) ?? ((row) => fieldValue(row, attribute));
+  // The readers that answer a stored field and nothing else: reading one again, or not at all, changes nothing.
+  const storedReaders = new WeakSet();
+  const readColumn = (node, attribute) => {
+    const display = ctx.lookupDisplayField?.(mappingOf.get(node), attribute);
+    if (display != null) return display;
+    const read = (row) => fieldValue(row, attribute);
+    storedReaders.add(read);
+    return read;
+  };
   // An order the platform ignores (a calculated column over a parent or another calculated column) is dropped silently.
   const sortable = (node, attribute) =>
     attribute == null || node == null || ctx.sortable?.(mappingOf.get(node).logicalName, attribute) !== false;
@@ -1337,9 +1345,10 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     if (name === root.attrs.name) return null;
     fail(`The FetchXML entityname '${name}' does not match a link-entity alias or name.`, 400, 'InvalidFetchXml');
   };
-  const pkSort = (rows, idColumn) =>
+  // A stable order by primary key: rows left out before it keep the order they have after it.
+  const pkSortBy = (rows, idOf) =>
     rows
-      .map((row, index) => ({ row, index, key: sqlGuidSortKey(scalar(row[idColumn])) }))
+      .map((row, index) => ({ row, index, id: idOf(row), key: sqlGuidSortKey(scalar(idOf(row))) }))
       .sort((a, b) => {
         if (a.key && b.key) {
           if (a.key < b.key) return -1;
@@ -1348,9 +1357,10 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         }
         if (a.key) return -1;
         if (b.key) return 1;
-        return String(a.row[idColumn] ?? '').localeCompare(String(b.row[idColumn] ?? '')) || a.index - b.index;
+        return String(a.id ?? '').localeCompare(String(b.id ?? '')) || a.index - b.index;
       })
       .map((entry) => entry.row);
+  const pkSort = (rows, idColumn) => pkSortBy(rows, (row) => row[idColumn]);
 
   // ctx.relationships (data.mjs) adds the standard navigations for a Dataverse caller only (plan.dataverseIdentity).
   const structural = structuralIntersects(plan, mappingOf, ctx.relationships, ctx.nativeGridIntersection);
@@ -1583,13 +1593,31 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       )
     );
   };
+  /**
+   * The conditions whose answer for a row asks more than the row's stored fields and the literals of the query: a lookup's
+   * name column reads the referenced row through the reader's column security, a column that column security can hide asks
+   * the caller's access to it in each row, and a negated text or lookup operator asks for each row without a value whether
+   * the caller may read the raw column (ctx.canMatchStoredNull). Those calls can record findings, so the order in which
+   * such a condition meets the rows stays as it is. Every other operator compares the stored value with what the condition
+   * compiled: values, patterns, dates, bit masks, the caller's ids and hierarchy sets (dataverse-conditions.mjs).
+   */
+  const hookedConditions = new WeakSet();
+  // A condition, or a filter of them, that is true or false for a root row by that row alone. A link-entity inside a filter
+  // joins rows, which counts them towards the join limit in the order of the root rows.
+  const rowLocal = (node) => {
+    if (node.name === 'condition') return !hookedConditions.has(node);
+    return node.name === 'filter' && node.children.every(rowLocal);
+  };
   const compileCondition = (condition, ownerAlias) => {
     const targetAlias = condition.attrs.entityname != null ? resolveEntityName(condition.attrs.entityname) : ownerAlias;
     const targetNode = aliasNode(targetAlias);
     const attribute = condition.attrs.attribute;
     assertStructural(targetAlias, attribute, 'condition');
     const columnDefinition = definition(targetNode, attribute);
+    // A numeric or a two-option column holds no empty text or list: a row with one is a row without a value.
+    const columnKind = fieldKind(columnDefinition);
     const targetValue = readColumn(targetNode, attribute);
+    if (!storedReaders.has(targetValue)) hookedConditions.add(condition);
     const read = (item) => {
       const source = targetAlias == null ? item.base : item.aliases[targetAlias];
       return source == null ? undefined : targetValue(source);
@@ -1600,6 +1628,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const unhidden = (predicate, alias, name) => {
       const hidden = ctx.hiddenColumn?.(mappingOf.get(aliasNode(alias)), name);
       if (!hidden) return predicate;
+      hookedConditions.add(condition);
       return (item) => {
         const row = alias == null ? item.base : item.aliases[alias];
         return !(row != null && hidden(row)) && predicate(item);
@@ -1612,9 +1641,11 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       const otherAlias = otherAliasRaw === undefined ? targetAlias : resolveEntityName(otherAliasRaw);
       assertStructural(otherAlias, otherAttribute, 'condition');
       const otherValue = readColumn(aliasNode(otherAlias), otherAttribute);
+      if (!storedReaders.has(otherValue)) hookedConditions.add(condition);
       const compare = compileColumnComparison(condition.attrs.operator, {
         attribute: qualified,
         definition: columnDefinition,
+        otherDefinition: definition(aliasNode(otherAlias), otherAttribute),
         settings,
       });
       // Over the Web API a not-equal comparison with another column takes the rows without the first one (live q17
@@ -1624,7 +1655,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         const other = otherAlias == null ? item.base : item.aliases[otherAlias];
         const left = read(item),
           right = other == null ? undefined : otherValue(other);
-        if (nullsDiffer && left == null) return true;
+        if (nullsDiffer && withoutValue(columnKind, left)) return true;
         return compare(left, right);
       };
       return unhidden(unhidden(compared, targetAlias, attribute), otherAlias, otherAttribute);
@@ -1647,12 +1678,15 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       NULL_MATCHING_OPERATORS.has(condition.attrs.operator) &&
       matchesStoredNull(mappingOf.get(targetNode), attribute, columnDefinition)
     ) {
+      hookedConditions.add(condition);
       const matches = (item) => {
         const row = targetAlias == null ? item.base : item.aliases[targetAlias];
         const value = read(item);
         // A declared column a stored row never received is null in Dataverse (no unset state), as one nulled explicitly.
         return (
-          (value == null && row != null && ctx.canMatchStoredNull(mappingOf.get(targetNode), row, attribute)) ||
+          (withoutValue(columnKind, value) &&
+            row != null &&
+            ctx.canMatchStoredNull(mappingOf.get(targetNode), row, attribute)) ||
           predicate(value)
         );
       };
@@ -2153,8 +2187,16 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
   if (ctx.equalRows) for (const filter of children(root, 'filter')) narrow(filter);
   // Storage order: a distinct bucket answers its first stored row's value, as OData groupby and TDS DISTINCT do. Over the
   // Web API rows are stored in clustered (key) order (live cov3-cross collation-fetchxml-distinct: 'GA' of 'ga', 'GA', 'gá').
-  const stored = plan.distinct && plan.dataverseWebApi ? clusteredRows(inputs, rootMapping.idColumn) : inputs;
-  const storageOrder = plan.distinct ? new Map(stored.map((base, index) => [base, index])) : null;
+  // Only two rows of one bucket are compared by it, so a read whose rows each are a bucket of their own never builds it.
+  const storedInputs = inputs;
+  let storageOrder = null;
+  const storagePosition = (base) => {
+    if (!storageOrder) {
+      const stored = plan.dataverseWebApi ? clusteredRows(storedInputs, rootMapping.idColumn) : storedInputs;
+      storageOrder = new Map(stored.map((row, index) => [row, index]));
+    }
+    return storageOrder.get(base) ?? Infinity;
+  };
   // A flat ordinary query sorts by these same valid primary keys below. Its
   // initial full PK sort cannot change the final order or duplicate-key ties.
   // Keep historical input ordering for joins, aggregates, distinct and malformed
@@ -2168,17 +2210,37 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         typeof row[rootMapping.idColumn] === 'string' &&
         /^\{?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\}?$/i.test(row[rootMapping.idColumn]),
     );
-  let rows = (finalOrderSuffices ? inputs : pkSort(inputs, rootMapping.idColumn)).map((base) => ({
-    base,
-    aliases: {},
-  }));
+  /**
+   * The root rows that meet `predicate`, in the order of the primary key. The sort is stable and the predicate reads one row,
+   * so leaving rows out before the sort gives the rows and the order that leaving them out after it gives; it sorts fewer
+   * rows. Only `rowLocal` parts are tested first, in stored order. What the order of the tests can change is which failing
+   * row fails first, so a predicate that throws is given the rows in key order again, where it fails as it always did.
+   */
+  const rootRows = (predicate, parts) => {
+    const items = inputs.map((base) => ({ base, aliases: {} }));
+    if (finalOrderSuffices) return predicate ? items.filter(predicate) : items;
+    const inKeyOrder = (list) => pkSortBy(list, (item) => item.base[rootMapping.idColumn]);
+    if (predicate && parts.every(rowLocal)) {
+      let kept;
+      try {
+        kept = items.filter(predicate);
+      } catch {
+        kept = null;
+      }
+      if (kept) return inKeyOrder(kept);
+    }
+    const sorted = inKeyOrder(items);
+    return predicate ? sorted.filter(predicate) : sorted;
+  };
+  let rows;
   const filters = children(root, 'filter');
   const afterJoin = [];
   const weights = [];
   if (filters.some((filter) => referencesOtherAlias(filter, null))) {
     // Conditions on AND paths constrain every satisfying row. Move root-only
     // expressions as a unit, preserving the alternatives of each OR filter.
-    const beforeJoin = [];
+    const beforeJoin = [],
+      rootParts = [];
     for (const part of filters.flatMap(conjuncts)) {
       const weighed = plan.aggregate ? weighedFilter(part) : null;
       if (weighed) {
@@ -2187,10 +2249,12 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         continue;
       }
       const predicate = compileFilterPart(part, null);
-      if (readsOnlyRootColumns(part)) beforeJoin.push(predicate);
-      else afterJoin.push(predicate);
+      if (readsOnlyRootColumns(part)) {
+        beforeJoin.push(predicate);
+        rootParts.push(part);
+      } else afterJoin.push(predicate);
     }
-    if (beforeJoin.length) rows = rows.filter((row) => beforeJoin.every((predicate) => predicate(row)));
+    rows = rootRows(beforeJoin.length ? (row) => beforeJoin.every((predicate) => predicate(row)) : null, rootParts);
   } else {
     const joined = plan.aggregate || ctx.rootHasPermissionLink ? null : joinedHierarchyCondition(root);
     if (joined && joinNarrowsFilter(root, joined))
@@ -2199,8 +2263,9 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
         column: joined.attrs.attribute,
         operator: joined.attrs.operator,
       });
-    const rootFilter = compileFilters(joined ? { children: filtersWithJoinedHierarchy(root, joined) } : root, null);
-    if (rootFilter) rows = rows.filter(rootFilter);
+    const filtered = joined ? { children: filtersWithJoinedHierarchy(root, joined) } : root;
+    const rootFilter = compileFilters(filtered, null);
+    rows = rootRows(rootFilter, children(filtered, 'filter'));
   }
   const applyJoinedFilters = (joined) =>
     afterJoin.length ? joined.filter((row) => afterJoin.every((predicate) => predicate(row))) : joined;
@@ -2558,13 +2623,22 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     // pages need only their returned values; copying every off-page payload
     // made a 50-row grid allocate an entire large table again.
     deferredProjection = !plan.distinct;
+    let ownBuckets = false;
     if (plan.distinct) {
       // Extra sort columns break ties only. They do not participate in bucket equality or the cursor.
       if (sorts.length !== specs.length) for (const entry of keyed) entry.keys.length = specs.length;
+      ownBuckets = eachRowIsItsOwnBucket(keyed);
+    }
+    if (ownBuckets) {
+      // No two rows can share a bucket, so the rows are the result in this order, and only the page is projected.
+      entities = keyed.map((entry) => entry.row);
+      keys = keyed;
+      deferredProjection = true;
+    } else if (plan.distinct) {
       // One row per equality bucket, at the bucket's first position in this order, with the value of the bucket's first
       // stored row (the equalityKey contract: the emitted value is the first row's original value).
       const buckets = new Map();
-      const position = (item) => storageOrder.get(item.entry.row.base) ?? Infinity;
+      const position = (item) => storagePosition(item.entry.row.base);
       const candidates = keyed.map((entry) => ({ entity: project(entry.row), entry }));
       const projected = candidates.filter((item) => {
         const signature = JSON.stringify([
@@ -2595,7 +2669,8 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     cookieSupported =
       hasPagingKey &&
       !specs.some((spec) => spec.alias != null) &&
-      (!plan.distinct || plan.dataverseWebApi || hasUniquePagingKeys(keys));
+      // Rows that each are a bucket of their own were told apart by their root keys, which is what this asks.
+      (!plan.distinct || plan.dataverseWebApi || ownBuckets || hasUniquePagingKeys(keys));
   }
   total.value = entities.length;
 
@@ -3004,6 +3079,51 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     return comparison;
   }
 
+  /**
+   * Whether no two rows of a distinct read can fall into one equality bucket, so that the bucket pass would keep every row
+   * as it is. That is so when all of this holds:
+   * - no table selects all its columns, and every selected column reads a stored field (no lookup name, child count or
+   *   file name), so that the projection of a row is its selected values and reading them is free of effects;
+   * - the root's primary key is among the root's selected columns;
+   * - each row's root holds a GUID in that key (text that guidKey reads) which no earlier row holds: the bucket signature
+   *   holds that GUID under the key's name, so two signatures differ, and each row has a root row of its own;
+   * - the equality key of every selected value and of every order key can be formed (canFormEqualityKey): the bucket pass
+   *   fails on a number outside the exact range, and so must this read.
+   * Such rows also have the unique paging keys hasUniquePagingKeys asks for.
+   */
+  function eachRowIsItsOwnBucket(keyed) {
+    if (!keyed.length || rootAll || allAttributeAliases.length) return false;
+    if (!columns.every((column) => storedReaders.has(column.read))) return false;
+    const keyColumn = columns.find((column) => column.alias == null && column.attribute === pk);
+    if (!keyColumn) return false;
+    const seen = new Set();
+    for (const entry of keyed) {
+      const key = rootGuid(entry, keyColumn);
+      if (key == null || seen.has(key)) return false;
+      seen.add(key);
+      if (entry.pk != null && entry.pk.t !== 'g') return false;
+      if (!formsEqualityKeys(entry)) return false;
+    }
+    return true;
+  }
+  // The GUID a row's root holds in the root's primary key, read through the selected key column; null when it holds none.
+  function rootGuid(entry, keyColumn) {
+    const id = keyColumn.read(entry.row.base);
+    if (typeof id !== 'string' || id !== entry.row.base[pk]) return null;
+    const guid = guidKey(id);
+    // The stored text is its own key in most rows and keeps its hash; a lowered copy would compute one for each row.
+    return guid === id ? id : guid;
+  }
+  // Whether the equality key of every order key and of every selected value of a row can be formed.
+  function formsEqualityKeys(entry) {
+    for (const key of entry.keys) if (key?.t === 'n' && !canFormEqualityKey(key.v)) return false;
+    for (const column of columns) {
+      const value = readSelectedColumn(entry.row, column);
+      if (!isEmpty(value) && !canFormEqualityKey(value)) return false;
+    }
+    return true;
+  }
+
   function hasUniquePagingKeys(keyed) {
     const guids = new Set();
     const textKeys = [];
@@ -3140,6 +3260,24 @@ export function reportedLinkBudget({ countedJoins, setting, limit }) {
     return `Number of link entity: ${limit + 1} exceed limit ${limit}. isReport=False.`;
   return `Number of link entity: ${countedJoins}, Number of link filter: ${limit + 1 - countedJoins} exceed limit ${limit}. isReport=False.`;
 }
+/**
+ * Whether canonical() answers for a value, without forming the key: it refuses a number whose text has an exponent beyond
+ * the exact range (exact-numeric.mjs decimalParts). False also for the values it is not known for.
+ */
+export function canFormEqualityKey(value) {
+  if (value == null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') {
+    const size = Math.abs(value);
+    return !(size >= 1e129 && size !== Infinity) && !(size > 0 && size < 1e-128);
+  }
+  if (typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.every(canFormEqualityKey);
+  if (isExactNumeric(value)) return value.value.length <= 160 && !/e/i.test(value.value);
+  const scalarPart = (part) => part == null || ['string', 'number', 'boolean'].includes(typeof part);
+  if (own(value, 'id')) return scalarPart(value.id);
+  return own(value, 'value') && scalarPart(value.value);
+}
+
 // Equality key of a value under the collation: groupby, distinct and countcolumn distinct agree with filter equality.
 function canonical(value, collation = 'CI_AI') {
   if (value == null) return null;

@@ -2,13 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { install } from '../lib/dataverse-customapi.mjs';
-import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+import { clrWorkspace } from './support/clr-workspace.mjs';
 
 const apiId = '10000000-0000-4000-8000-0000000000c1';
 const typeId = '10000000-0000-4000-8000-0000000000c2';
@@ -16,8 +15,8 @@ const rowId = '10000000-0000-4000-8000-0000000000c3';
 const name = 'invented_FirstTouch';
 
 async function compiled(t) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paq-customapi-first-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  // The folder goes after every runtime of the test has closed (support/clr-workspace.mjs).
+  const { root, prepare } = await clrWorkspace(t, 'paq-customapi-first-');
   const sdk = clrSdk(),
     source = path.join(root, 'FirstTouch.cs'),
     assembly = path.join(root, 'FirstTouch.dll');
@@ -28,7 +27,7 @@ public sealed class Main:IPlugin{public void Execute(IServiceProvider p){var c=(
 public sealed class Caller:IPlugin{public void Execute(IServiceProvider p){var c=(IPluginExecutionContext)p.GetService(typeof(IPluginExecutionContext));var target=(Entity)c.InputParameters["Target"];var s=((IOrganizationServiceFactory)p.GetService(typeof(IOrganizationServiceFactory))).CreateOrganizationService(c.UserId);var request=new OrganizationRequest("${name}");request.Parameters["Text"]=target.GetAttributeValue<string>("title");if(c.Stage==40){try{s.Execute(request);}catch(FaultException<OrganizationServiceFault>){}return;}target["result"]=(string)s.Execute(request).Results["Reply"];}}}`,
   );
   compileClr(source, assembly, { references: [sdk, 'System.ServiceModel.dll'] });
-  return (typeName, serviceProfile, context) => ({
+  const descriptor = (typeName, serviceProfile, context) => ({
     trust: 'execute-local-assembly',
     root,
     assembly: path.basename(assembly),
@@ -39,12 +38,13 @@ public sealed class Caller:IPlugin{public void Execute(IServiceProvider p){var c
     serviceProfile,
     context,
   });
+  return { descriptor, prepare };
 }
 
 // The CLR custom API is registered over the Web API after start (no install or refresh pass prepares it); a CLR
 // Create/20 and Update/40 step on widget call it through SDK Execute.
 async function runtimeRegistered(t) {
-  const descriptor = await compiled(t);
+  const { descriptor, prepare } = await compiled(t);
   const context = {
     executionUserId: apiId,
     initiatingUserId: apiId,
@@ -95,7 +95,7 @@ async function runtimeRegistered(t) {
       { message: name, operations: ['execute'] },
     ],
   };
-  const caller = await prepareClrRuntime(
+  const caller = await prepare(
     descriptor('Invented.Caller', principal, {
       ...context,
       executionUserId: principal.userId,

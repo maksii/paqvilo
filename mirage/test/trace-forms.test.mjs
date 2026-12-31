@@ -58,7 +58,6 @@ before(async () => {
   for (const [name, text] of Object.entries(portalFiles)) await fs.writeFile(path.join(root, name), text);
   sim = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     port: 0,
     watch: false,
     trace: { level: 'full' },

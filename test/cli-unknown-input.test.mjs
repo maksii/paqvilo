@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { MIRAGE_TOOLS, MIRAGE_TOOL_USAGE_EXIT } from '../mirage/tool-registry.mjs';
 import { TOOL_SCHEMAS } from '../mirage/tool-options.mjs';
 import { boundedCommand, COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 import { routes } from './helpers/cli-inventory.mjs';
 import { operationBudget } from './helpers/operation-budget.mjs';
 import { tempDirSync } from './fixture.mjs';
@@ -24,8 +25,16 @@ test.after(async () => {
 // Every command has its own hang guard, counted from the moment it holds a process slot. A test that runs a batch
 // declares the batch's finite budget: on a small loaded host the commands run one at a time, each slow but none hung,
 // and the lane's 180 s hang guard would otherwise cut the queue.
-const run = (t, args) => {
+const ownProcess = (t, args) => {
   const command = boundedCommand(t, process.execPath, [bin, ...args], { cwd, env });
+  commands.add(command);
+  return command;
+};
+// The sweeps over every command ask what each prints and with which status: they run in the CLI host of this file
+// (helpers/cli-host.mjs), which a test ends with itself. One unknown name per command group, and the unknown top-level
+// command, run as processes of their own below; test/cli-host.test.mjs holds the host to a process for every family.
+const run = (t, args) => {
+  const command = hostedCli(args, { cwd, env, signal: t.signal });
   commands.add(command);
   return command;
 };
@@ -92,7 +101,7 @@ test(
   'an unknown command or subcommand is one stderr line naming it and the valid ones, exit 1',
   commandBatch(UNKNOWN_COMMANDS.length),
   async (t) => {
-    const results = await Promise.all(UNKNOWN_COMMANDS.map(([group]) => run(t, [...group, 'invented-bogus'])));
+    const results = await Promise.all(UNKNOWN_COMMANDS.map(([group]) => ownProcess(t, [...group, 'invented-bogus'])));
     for (const [index, [group, valid]] of UNKNOWN_COMMANDS.entries()) {
       const { status, stdout, stderr } = results[index];
       const label = [...group, 'invented-bogus'].join(' ');
@@ -113,7 +122,7 @@ test('lense agent, always JSON, names an unknown action and lists the valid ones
 });
 
 test('an unknown top-level command with --json is the JSON code unknown_command', async (t) => {
-  const { status, stdout } = await run(t, ['invented-bogus', '--json']);
+  const { status, stdout } = await ownProcess(t, ['invented-bogus', '--json']);
   assert.equal(status, 1);
   const { error } = JSON.parse(stdout);
   assert.equal(error.code, 'unknown_command');

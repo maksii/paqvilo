@@ -198,7 +198,7 @@ test('a value that only the parameters of an import name leaves the row managed'
 // @test-kind compatibility: a state file of an earlier version has no ismanaged on the rows of its sources
 test('a state without the column gets it, keeps what a person changed and counts nothing as changed', async (t) => {
   const source = solution();
-  const org = await organization(t, [source]);
+  const org = await organization(t, [source], { stateFile: true });
   await change(org);
   await org.sim.close();
   const file = path.join(org.dir, 'state/state.json');
@@ -217,7 +217,7 @@ test('a state without the column gets it, keeps what a person changed and counts
   );
   await fs.writeFile(file, JSON.stringify(state));
 
-  const again = await organization(t, [source], { dir: org.dir });
+  const again = await organization(t, [source], { dir: org.dir, stateFile: true });
   assert.deepEqual(await found(again, false), ALL);
   await assertChanged(again, 'after a start with the earlier state');
   for (const table of ['systemform', 'savedquery', 'webresource', 'appmodule', 'sitemap'])

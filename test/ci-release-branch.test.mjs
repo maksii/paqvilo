@@ -51,6 +51,24 @@ test('only irrelevant secondary paths skip Sonar analysis', () => {
   assert.equal(classifyCheckout(['sonar-project.properties']).sonar, true);
 });
 
+test('broad changes skip the dependency graph but retain flags from the whole range', (t) => {
+  const reads = t.mock.method(fs, 'readdirSync');
+  const shared = classifyChanges(['scripts/ci.mjs']);
+  for (const files of [
+    ['scripts/ci.mjs', 'docs/repository-admin.md'],
+    ['docs/repository-admin.md', 'scripts/ci.mjs'],
+  ])
+    assert.deepEqual(classifyChanges(files), { ...shared, guides: true });
+  assert.deepEqual(classifyChanges(['mirage/lib/data.mjs', 'site/index.html', 'README.md', 'package-lock.json']), {
+    ...shared,
+    guides: true,
+    site: true,
+    dependencies: true,
+    policyOnly: false,
+  });
+  assert.equal(reads.mock.callCount(), 0);
+});
+
 test('only synchronized Git version changes narrow the release and PR validation lanes', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'paq-version-scope-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -150,7 +168,9 @@ test(
   { skip: process.platform !== 'win32' },
   () => {
     const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-    const script = ci.jobs.windows.steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate').run;
+    const script = ci.jobs['sdk-windows'].steps.find(
+      (step) => step.name === 'Release port 80 for the ServiceClient gate',
+    ).run;
     const run = (status, held = false, stopExit = 0) =>
       spawnSync(
         'powershell.exe',
@@ -178,21 +198,134 @@ test(
   },
 );
 
+const TEMP_STEP = 'Move TEMP to the work drive';
+
+test('every hosted Windows job moves TEMP to the work drive before it prepares, and no Linux job does', () => {
+  const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+  const scripts = new Set();
+  for (const [name, job] of Object.entries(ci.jobs)) {
+    const index = job.steps.findIndex((step) => step.name === TEMP_STEP);
+    const windows = job['runs-on'] === 'windows-2025' || job['runs-on'] === '${{ matrix.os }}';
+    assert.equal(index >= 0, windows, name);
+    if (!windows) continue;
+    const step = job.steps[index];
+    // A self-hosted runner keeps the TEMP its owner chose.
+    assert.equal(
+      step.if,
+      `${job['runs-on'] === 'windows-2025' ? '' : "runner.os == 'Windows' && "}runner.environment == 'github-hosted'`,
+      name,
+    );
+    assert.equal(step.shell, 'pwsh', name);
+    assert.match(
+      job.steps[index + 1].run,
+      /^npm run ci:(?:sdk:)?prepare\b/,
+      `${name} prepares with the TEMP it tests with`,
+    );
+    scripts.add(step.run);
+  }
+  assert.equal(scripts.size, 1, 'one script in every Windows job');
+  const [script] = scripts;
+  // TEMP changes only after the alias was read back, and the step cannot fail its job.
+  assert.ok(script.indexOf('.ShortPath') < script.indexOf('$env:GITHUB_ENV'));
+  assert.equal(script.split('GITHUB_ENV').length - 1, 1);
+  assert.match(script.trimEnd(), /\nexit 0$/);
+});
+
+test(
+  'the hosted TEMP step moves TEMP only to a folder with an 8.3 alias and never fails',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
+    const script = ci.jobs.windows.steps.find((step) => step.name === TEMP_STEP).run;
+    const directory = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'paqvilo-temp-step-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    const target = path.join(directory, 'paqvilo-runner-temporary');
+    // fsutil is replaced: the test never changes how a volume of this machine names files.
+    const run = (temp, fsutil = "$global:LASTEXITCODE = 0; 'set'", runnerTemp = directory) => {
+      const environmentFile = path.join(directory, 'github-env.txt');
+      fs.writeFileSync(environmentFile, '');
+      fs.rmSync(target, { recursive: true, force: true });
+      const result = spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', `function fsutil { ${fsutil} }\n${script}`],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, TEMP: temp, RUNNER_TEMP: runnerTemp, GITHUB_ENV: environmentFile },
+        },
+      );
+      const written = fs
+        .readFileSync(environmentFile, 'utf8')
+        .replace(/^\uFEFF/, '')
+        .trim();
+      return { ...result, written: written ? written.split(/\r?\n/) : [] };
+    };
+    const otherVolume = `${path.parse(directory).root.startsWith('Q') ? 'R' : 'Q'}:\\absent\\Temp`;
+    const moved = run(otherVolume);
+    assert.equal(moved.status, 0, moved.stderr);
+    if (moved.written.length) {
+      // This volume gives short names, as the system drive of a hosted runner does.
+      const [temp, tmp] = moved.written;
+      assert.equal(tmp, temp.replace(/^TEMP=/, 'TMP='));
+      const alias = temp.slice('TEMP='.length);
+      assert.match(path.basename(alias), /~\d$/);
+      assert.notEqual(alias.toLowerCase(), target.toLowerCase());
+      assert.equal(fs.realpathSync.native(alias).toLowerCase(), target.toLowerCase());
+      assert.match(moved.stdout, /TEMP moves to /);
+    } else {
+      assert.match(moved.stdout, /TEMP stays at .*gives no 8\.3 alias\./);
+    }
+    // TEMP on the same volume, a volume that refuses the setting, and a failing step all leave TEMP alone.
+    const same = run(path.join(directory, 'elsewhere'));
+    assert.deepEqual([same.status, same.written], [0, []], same.stderr);
+    assert.match(same.stdout, /it is on the work drive already/);
+    assert.equal(fs.existsSync(target), false, 'nothing is created for a TEMP that stays');
+    const refused = run(otherVolume, "$global:LASTEXITCODE = 1; 'Error: Access is denied.'");
+    assert.equal(refused.status, 0, 'a refused volume setting does not fail the job');
+    const thrown = run(otherVolume, "throw 'invented failure'");
+    assert.deepEqual([thrown.status, thrown.written], [0, []]);
+    assert.match(thrown.stdout, /TEMP stays at .*invented failure/);
+    fs.writeFileSync(path.join(directory, 'file.txt'), '');
+    const blocked = run(otherVolume, undefined, path.join(directory, 'file.txt'));
+    assert.deepEqual([blocked.status, blocked.written], [0, []], 'a folder that cannot be created moves nothing');
+  },
+);
+
 test('every browser partition retains Linux Chromium and adds Windows Chromium and Edge', () => {
   const suites = ['lense', 'mirage', 'examples'];
   const lanes = browserLanes(suites);
-  for (const lane of ciLanes('browser', suites)) {
-    const variants = lanes.filter((candidate) => candidate.suite === lane.suite && candidate.shard === lane.shard);
+  const runners = [
+    ['ubuntu-26.04', 'chromium'],
+    ['windows-2025', 'chromium'],
+    ['windows-2025', 'msedge'],
+  ];
+  // Each runner and channel has its own shard count, and each of them runs every suite completely.
+  for (const suite of suites) {
     assert.deepEqual(
-      variants.map(({ os, channel }) => [os, channel]),
-      [
-        ['ubuntu-26.04', 'chromium'],
-        ['windows-2025', 'chromium'],
-        ['windows-2025', 'msedge'],
-      ],
+      [...new Set(lanes.filter((lane) => lane.suite === suite).map(({ os, channel }) => `${os}/${channel}`))],
+      runners.map((runner) => runner.join('/')),
+      suite,
     );
+    for (const [os, channel] of runners) {
+      const shards = lanes
+        .filter((lane) => lane.suite === suite && lane.os === os && lane.channel === channel)
+        .map((lane) => lane.shard);
+      assert.deepEqual(
+        shards,
+        ciLanes('browser', [suite], `${os}/${channel}`).map((lane) => lane.shard),
+        `${suite} on ${os}/${channel}`,
+      );
+      assert.deepEqual(
+        shards,
+        shards.length === 1 ? [undefined] : shards.map((_, index) => `${index + 1}/${shards.length}`),
+        `${suite} on ${os}/${channel} keeps every shard exactly once`,
+      );
+    }
   }
-  assert.equal(lanes.length, ciLanes('browser', suites).length * 3);
+  assert.equal(
+    lanes.length,
+    runners.reduce((sum, [os, channel]) => sum + ciLanes('browser', suites, `${os}/${channel}`).length, 0),
+  );
   assert.equal(ciBrowser({ PAQVILO_BROWSER: 'msedge' }, 'win32'), 'chromium');
   assert.equal(ciBrowser({ PAQ_CI_BROWSER: 'msedge' }, 'win32'), 'msedge');
   for (const [channel, platform] of [
@@ -217,12 +350,16 @@ test('applicable Mirage and shared PRs select the full SDK assertions locally an
   }
   assert.equal(classifyCheckout(['docs/faq.md']).sdk, false);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-  assert.equal(ci.jobs['sdk-linux'].if, "needs.changes.outputs.sdk == 'true'");
-  const sdk = ci.jobs.windows.steps.find(
+  for (const job of ['sdk-linux', 'sdk-windows']) {
+    assert.equal(ci.jobs[job].if, "needs.changes.outputs.sdk == 'true'", job);
+    assert.doesNotMatch(ci.jobs[job].if, /outputs\.full/);
+    assert.ok(ci.jobs.gate.needs.includes(job), `the CI gate requires ${job}`);
+  }
+  const sdk = ci.jobs['sdk-windows'].steps.find(
     (step) => step.name === 'Verify the full Windows SDK clients and storage volume',
   );
-  assert.match(sdk.if, /outputs\.sdk == 'true'/);
-  assert.doesNotMatch(sdk.if, /outputs\.full/);
+  assert.equal(sdk.run, 'node scripts/ci.mjs sdk');
+  assert.equal(sdk.if, undefined, 'the job condition selects the gate');
 });
 
 test('standalone Linux SDK commands inherit npm executable ownership through lifecycle scripts', () => {

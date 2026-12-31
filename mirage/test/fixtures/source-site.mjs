@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../../api.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
+
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator = async (options) => (await import('../../api.mjs')).createSimulator(options);
 
 export async function sourceFixture(t, { prefix, files, subdirectory = '' }) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), prefix));

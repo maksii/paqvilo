@@ -22,6 +22,7 @@ import { ownedClose } from '../testing/owned-fixture.mjs';
 import { initProject, cliArgs, mirageReadiness } from '../../lense/commands/mirage.mjs';
 import { loadProjectConfig } from '../lib/project-config.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
+import { liveTimers } from '../../test/helpers/live-timers.mjs';
 
 // The simulator announces each finished source reload on /__sim/events ("event: reload"). The watcher's write-stability
 // and debounce windows make the time to a reload machine-dependent, so a test waits on these announcements, never a clock:
@@ -495,13 +496,16 @@ test('a restored pin naming an unconfigured profile names the pin, the configure
   });
 });
 
-// Negative windows: there is no positive signal for "has not happened". A close that ignored the held reload finishes in a
-// few turns; a late source write would come from the watcher's 200 ms write-stability and 250 ms debounce (server.mjs).
+// A negative window: there is no positive signal for "has not happened". A close that ignored the held reload finishes in
+// a few turns.
 const SHUTDOWN_PROBE_MS = 40;
-const LATE_WRITE_WINDOW_MS = 200 + 250;
+// Every module of the toolkit and of the packages it uses (the watcher among them).
+const TOOLKIT = new URL('../../', import.meta.url).href;
 
 test('shutdown drains an in-flight source reload before fixture removal and rejects later reloads', async (t) => {
   const fixture = await profileFixture(t);
+  // A late source write would come from a wait of the watcher (its write stability and its debounce, server.mjs).
+  const waits = liveTimers(t, TOOLKIT);
   const app = await createSimulator({ ...fixture.options, watch: true });
   let release, entered;
   const blocked = new Promise((resolve) => {
@@ -535,9 +539,9 @@ test('shutdown drains an in-flight source reload before fixture removal and reje
   await Promise.all([pending, shutdown]);
   await app.reload();
   assert.equal(replacements, 1, 'a closed runtime cannot schedule another source write');
+  // No late writer may recreate the removed fixture: the closed runtime has no wait left that could start one.
+  assert.equal(waits.size, 0, 'a closed runtime keeps no timer armed');
   await fs.rm(fixture.root, { recursive: true, force: true, maxRetries: 5 });
-  // No late writer may recreate the removed fixture: wait out one watcher write-stability and debounce window.
-  await new Promise((resolve) => setTimeout(resolve, LATE_WRITE_WINDOW_MS));
   await assert.rejects(fs.stat(fixture.root), { code: 'ENOENT' });
 });
 

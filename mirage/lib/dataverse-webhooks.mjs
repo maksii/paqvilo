@@ -17,8 +17,7 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 // data.mjs createRecordAsync) the post is awaited in process (send). On the synchronous SDK drive (a plug-in's own SDK call) the
 // post runs on the synchronous I/O bridge (sync-io-bridge.mjs, a worker thread; sync). Asynchronous steps run after commit
 // (plugin-async.mjs afterCommit).
-import dns from 'node:dns';
-import http from 'node:http';
+import http, { dns } from './node-builtins.mjs';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
@@ -110,7 +109,7 @@ async function allowedAddresses(text, lookup) {
  * `origins` (the setting webhookOrigins, for web hooks only) lists further origins exactly. Such a name is resolved once,
  * its addresses are checked (allowedAddresses), and the connection goes to those addresses.
  * `lookup` (default dns.promises.lookup) is injectable for tests. */
-export function loopbackFetch(url, { lookup = dns.promises.lookup, administration = false, origins, ...init } = {}) {
+export function loopbackFetch(url, { lookup = dns().promises.lookup, administration = false, origins, ...init } = {}) {
   const loopback = isLoopbackUrl(url);
   if (!loopback && !isListedOrigin(url, origins)) throw unavailable();
   const headers = new Headers(init.headers);

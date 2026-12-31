@@ -10,11 +10,12 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { installedSchemaComment } from '../config-schema-comment.mjs';
 import {
   catalogueNotFound,
   catalogueOptions,
+  firstAnswersOf,
   loadCatalogue,
   assertGivenPortalSource,
   loadConfig,
@@ -22,6 +23,7 @@ import {
   readEnvSettings,
   sourceRootVariable,
   TOOL_ROOT,
+  withCatalogueReads,
 } from '../config.mjs';
 import { applyProjectPort, loadDevTargets } from '../dev-targets.mjs';
 import { fileProblem } from '../file-failure.mjs';
@@ -46,15 +48,14 @@ import { START_CHANNEL_ENV, openStartChannel } from '../start-channel.mjs';
 import { ownedRuntimeEnvironment } from '../launcher-link.mjs';
 import { announceWaiting, stopNotice } from '../stop-progress.mjs';
 import { CODE_APP_STARTUP_CANCELLED } from '../code-app-dev-servers.mjs';
+import { canonicalPath, samePath } from '../command-answers.mjs';
 import {
   assertProcessFolder,
-  canonicalPath,
   isFile,
   isFolder,
   keepPermissions,
   publishExclusive,
   readLocalFile,
-  samePath,
 } from '../local-file.mjs';
 export { samePath } from '../local-file.mjs';
 import { mirageStopCommand, mirageCommandHint, listenerPort } from '../stop-command.mjs';
@@ -201,10 +202,16 @@ async function notedFolders(stateDir) {
 
 /**
  * The noted folders that exist now, each once: a missing folder (removed, or on a drive not mounted now) holds no
- * record to read. It is skipped on one cheap check and stays in the note for a later read.
+ * record to read. It is skipped on one cheap check and stays in the note for a later read. A command that keeps its
+ * first answers (stop, status) reads a note once: only a start writes one.
  */
 async function readRecordFolders(stateDir) {
-  return uniqueFolders((await notedFolders(stateDir)).filter((item) => isFolder(item)));
+  const kept = firstAnswersOf(RECORD_FOLDERS);
+  const known = kept?.get(stateDir);
+  if (known) return [...known];
+  const folders = uniqueFolders((await notedFolders(stateDir)).filter((item) => isFolder(item)));
+  kept?.set(stateDir, folders);
+  return [...folders];
 }
 
 /**
@@ -224,6 +231,8 @@ async function rememberRecordFolder(paths, cwd = process.cwd()) {
   await fs.mkdir(path.join(local, 'mirage'), { recursive: true });
   // ponytail: last writer wins when two starts race; a lost note only hides a runtime from this folder's bare status.
   await fs.writeFile(path.join(local, 'mirage', RECORD_FOLDERS), `${JSON.stringify([...known, folder], null, 2)}\n`);
+  // What this command wrote, it reads again.
+  firstAnswersOf(RECORD_FOLDERS)?.clear();
 }
 
 /** The ownership folders the selection rule above reads, the selection's own first. */
@@ -319,11 +328,27 @@ function assertProjectFile(file) {
  * which still find the runtimes recorded for it. Inspect of a --source folder gets null when nothing selects a site
  * (inspectsSourceAlone), and inspect of given sources also when the catalogue cannot be used.
  */
-export async function mirageCommandConfiguration(
-  values,
-  action = 'status',
-  { env = process.env, pick = null, checkSource = true } = {},
-) {
+export function mirageCommandConfiguration(values, action = 'status', options = {}) {
+  return asOneMirageCommand(action, () => commandConfiguration(values, action, options));
+}
+
+// stop and status select runtimes by what is recorded and write no configuration: they keep the first answer about the
+// catalogue, the paths they compare and the noted record folders (config.mjs withCatalogueReads). The records, the
+// discovery files and the runtimes themselves, which stop changes and status reports, are read every time.
+const FIRST_ANSWERS = new Set(['stop', 'status']);
+/**
+ * One Mirage command reads its catalogue from several places (the configuration, the sites that map a project, the
+ * scope of a stop hint): its files are read once (config.mjs withCatalogueReads). `dev` runs for as long as its browser
+ * and reads the catalogue anew every time.
+ * @template T
+ * @param {string} action
+ * @param {() => Promise<T>} work
+ * @returns {Promise<T>}
+ */
+export const asOneMirageCommand = (action, work) =>
+  action === 'dev' ? work() : withCatalogueReads(work, { firstAnswers: FIRST_ANSWERS.has(action) });
+
+async function commandConfiguration(values, action, { env = process.env, pick = null, checkSource = true }) {
   if (action === 'status') return statusConfiguration(values, env);
   if (action === 'whoami') return whoamiConfiguration(values, env);
   // A removed catalogue still names its ownership folder: stop selects there as status does (stopRemovedCatalogue).
@@ -1105,7 +1130,7 @@ async function stopSelected(host, paths, records, { cfg = null, projectFile = nu
       const linked = linkedSiteName(entry, cfg);
       if (linked) sites.set(entry.pid, linked.site);
     }
-    const recordKeys = new Set(mine.map(recordKey));
+    const recordKeys = new Set(mine.map((entry) => recordKey(entry)));
     // The selection's own folder is always visited, so its stale records are pruned as before.
     if (index === 0 || recordKeys.size) stops.push({ paths: folder, recordKeys });
   }
@@ -4282,7 +4307,12 @@ async function inspectCommandLine(cfg, args) {
   return [cli, ...values, ...inspectArguments(args, values)];
 }
 
-/** `mirage inspect`: the report of the runtime's own command line for the selected sources. */
+/**
+ * `mirage inspect`: the report of the runtime's own command line for the selected sources. The runtime reads them in a
+ * process of its own, where the modules of the project run (data packs, providers): whatever ends that process (a full
+ * heap, a module that exits, throws later or prints while it loads) leaves this one to report the failure, as JSON
+ * when that was asked for.
+ */
 async function inspectSources(cfg, args) {
   const runtime = [...programNodeOptions(), ...(await inspectCommandLine(cfg, args)), '--json'];
   const result = spawnSync(process.execPath, runtime, {
@@ -4303,7 +4333,11 @@ async function inspectSources(cfg, args) {
  * `paqvilo mirage <action>`. `runtimeHost` replaces how the command reaches processes (see hostOf); the command line
  * passes none.
  */
-/* NOSONAR */ export default async function mirage(cfg, args, positionals = [], runtimeHost = undefined) {
+export default function mirage(cfg, args, positionals = [], runtimeHost = undefined) {
+  return asOneMirageCommand(positionals[0] ?? 'status', () => mirageAction(cfg, args, positionals, runtimeHost));
+}
+
+/* NOSONAR */ async function mirageAction(cfg, args, positionals, runtimeHost) {
   const action = positionals[0] ?? 'status';
   validateMirageArguments(args, action);
   if (action === 'whoami') return whoami(cfg, args);

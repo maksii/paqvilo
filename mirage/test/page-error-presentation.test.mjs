@@ -96,7 +96,6 @@ test('Mirage leaves ordinary pages unchanged and presents every page server exce
   }
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     port: 0,
     watch: false,
     observed: { ...observed, siteMarkerRedirect: 'null-reference' },

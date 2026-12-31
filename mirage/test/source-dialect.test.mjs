@@ -122,7 +122,6 @@ test('an mspp_ YAML source whose only page has no identity is refused across por
   await assert.rejects(
     createSimulator({
       sourceDir: site,
-      stateFile: path.join(root, 'state.json'),
       port: 0,
       watch: false,
       requirePortalSource: true,
@@ -132,7 +131,6 @@ test('an mspp_ YAML source whose only page has no identity is refused across por
   // Embedded uses (tests, tools) start, recording the layout and PORTAL_SOURCE_EMPTY.
   const embedded = await createSimulator({
     sourceDir: site,
-    stateFile: path.join(root, 'embedded.json'),
     port: 0,
     watch: false,
   });
@@ -233,7 +231,6 @@ test('an adx_ export without web pages and an unknown folder fail with their own
   await assert.rejects(
     createSimulator({
       sourceDir: path.join(root, 'empty-standard'),
-      stateFile: path.join(root, 'a.json'),
       port: 0,
       watch: false,
       requirePortalSource: true,
@@ -243,7 +240,6 @@ test('an adx_ export without web pages and an unknown folder fail with their own
   await assert.rejects(
     createSimulator({
       sourceDir: path.join(root, 'unknown'),
-      stateFile: path.join(root, 'b.json'),
       port: 0,
       watch: false,
       requirePortalSource: true,
@@ -262,7 +258,6 @@ test('an adx_ export without web pages and an unknown folder fail with their own
   assert.equal(assertPortalSource(portal), portal);
   const app = await createSimulator({
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'c.json'),
     port: 0,
     watch: false,
     requirePortalSource: true,

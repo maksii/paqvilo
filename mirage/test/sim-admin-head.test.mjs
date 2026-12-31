@@ -32,7 +32,6 @@ async function start(t, host = 'power-pages') {
     options = {
       solutionRoots: [solution],
       projectRoot: dir,
-      stateFile: path.join(dir, 'state.json'),
       simulation: { level: 'dry-run' },
       runtime: { kind: 'dataverse-api' },
       dataverse: { enabled: true, tls: false, tds: { enabled: false } },

@@ -20,6 +20,7 @@ const original = {
 
 async function host(t, standalone = false, elastic = false) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'admin-record-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.writeFile(
     path.join(directory, 'Home.webpage.yml'),
     'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',

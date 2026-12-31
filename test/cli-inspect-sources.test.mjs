@@ -16,7 +16,10 @@ const shell = Object.fromEntries(Object.entries(process.env).filter(([key]) => !
 const solution = (name) =>
   `<ImportExportXml><SolutionManifest><UniqueName>${name}</UniqueName><Version>1.0.0.0</Version><Managed>0</Managed><Publisher><UniqueName>contoso</UniqueName><CustomizationPrefix>x</CustomizationPrefix></Publisher><RootComponents></RootComponents></SolutionManifest></ImportExportXml>`;
 
-/** [exit status, report] of inspect with these arguments, the same for both forms. */
+/**
+ * [exit status, report] of inspect with these arguments, the same for both forms. The tests read the report: `run` is
+ * the portal's `hosted` (helpers/cli-host.mjs); test/cli-host.test.mjs compares both forms with processes of their own.
+ */
 async function inspect(run, ...args) {
   const [direct, lense] = await Promise.all(FORMS.map((form) => run(...form, ...args, '--json')));
   assert.deepEqual(direct, lense, args.join(' '));
@@ -27,7 +30,7 @@ const selection = ([status, report]) =>
 
 test('inspect --source does not read the catalogue of the working directory', BUDGET, async (t) => {
   const catalogue = contosoCatalogue({ solutionRoots: ['catalogued'], preset: 'open-sandbox' });
-  const { directory, write, run } = smallPortal(t, { catalogue });
+  const { directory, write, hosted: run } = smallPortal(t, { catalogue });
   write('catalogued/Other/Solution.xml', solution('Catalogued'));
   write('given/Other/Solution.xml', solution('Given'));
   assert.deepEqual(selection(await inspect(run, '--source', 'portal')), [0, 0, null]);
@@ -89,7 +92,7 @@ const startupWarnings = (report) =>
   report.diagnostics.filter((item) => item.code === 'STARTUP_PERSONA_UNCHECKED').map((item) => item.profile);
 
 test('inspect refuses a startup profile whose defaultPersona no start declares, as serve does', BUDGET, async (t) => {
-  const { write, run } = smallPortal(t, {
+  const { write, hosted: run } = smallPortal(t, {
     catalogue: contosoCatalogue({ profiles: { team: { defaultPersona: 'x' } } }),
   });
   const [status, report] = await inspect(run, '--site', 'contoso');
@@ -113,7 +116,7 @@ test('inspect refuses a startup profile whose defaultPersona no start declares, 
 
 test('inspect resolves a lazy preset persona with the matched pack operator', BUDGET, async (t) => {
   const profiles = { team: { preset: 'contoso-team', defaultPersona: 'alice' } };
-  const { write, run } = smallPortal(t, { catalogue: profileSite(profiles) });
+  const { write, hosted: run } = smallPortal(t, { catalogue: profileSite(profiles) });
   const extensions = new URL('../mirage/lib/extensions.mjs', import.meta.url).href;
   write(
     'people.mjs',
@@ -182,7 +185,7 @@ test('inspect checks all profiles of one site against one saved revision', BUDGE
 });
 
 test('inspect knows the personas of packs, presets, datasets and the saved state', BUDGET, async (t) => {
-  const { write, run } = smallPortal(t);
+  const { write, hosted: run } = smallPortal(t);
   write('people.mjs', PACK);
   const profiles = {
     pack: { defaultPersona: 'alice' },
@@ -242,7 +245,7 @@ const ALPHA_PACK = `export default {
 `;
 
 test('inspect refuses a default persona only when no selected portal of the project has it', BUDGET, async (t) => {
-  const { write, run } = smallPortal(t);
+  const { write, run, hosted } = smallPortal(t);
   write('contacts.mjs', CONTACTS_PACK);
   write('alpha.mjs', ALPHA_PACK);
   for (const [id, name] of [
@@ -269,7 +272,8 @@ test('inspect refuses a default persona only when no selected portal of the proj
   write('paqvilo.config.yml', catalogue('alice'));
   const target = ['--project', 'mirage.project.yml', '--site', 'contoso'];
 
-  // A start of the profile with the portal that has the persona runs, one with the other portal is refused.
+  // A start of the profile with the portal that has the persona runs, one with the other portal is refused. The
+  // runtime that starts is a process of its own, and so are the commands that start and stop it.
   const start = (portal) =>
     run('mirage', 'start', ...target, '--portal', portal, '--profile', 'team', '--port', '0', '--json');
   const started = await start('alpha');
@@ -285,12 +289,12 @@ test('inspect refuses a default persona only when no selected portal of the proj
         .map(({ code, portal }) => `${code} ${portal}`),
   ];
   const refusal = 'Startup profile team: defaultPersona: Unknown persona "alice". No personas are configured.';
-  assert.deepEqual(findings(await inspect(run, ...target)), [0, ['STARTUP_PERSONA_UNKNOWN_IN_PORTAL beta']]);
-  assert.deepEqual(findings(await inspect(run, ...target, '--portal', 'alpha')), [0, []]);
-  assert.deepEqual(findings(await inspect(run, ...target, '--portal', 'beta')), [1, refusal]);
+  assert.deepEqual(findings(await inspect(hosted, ...target)), [0, ['STARTUP_PERSONA_UNKNOWN_IN_PORTAL beta']]);
+  assert.deepEqual(findings(await inspect(hosted, ...target, '--portal', 'alpha')), [0, []]);
+  assert.deepEqual(findings(await inspect(hosted, ...target, '--portal', 'beta')), [1, refusal]);
   // A persona that no portal has is refused without --portal too.
   write('paqvilo.config.yml', catalogue('nobody'));
-  const [status, message] = findings(await inspect(run, ...target));
+  const [status, message] = findings(await inspect(hosted, ...target));
   assert.equal(status, 1);
   assert.match(message, /^Startup profile team: defaultPersona: Unknown persona "nobody"\./);
 });

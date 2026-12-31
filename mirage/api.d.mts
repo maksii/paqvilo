@@ -583,6 +583,14 @@ export interface PreflightReport extends JsonObject {
   diagnostics: Diagnostic[];
 }
 
+/** The answer of `sourcesSettled()`. */
+export interface SourcesSettled {
+  /** The reload passes that have ended since the start, published or failed. */
+  reloads: number;
+  /** The files the watcher had reported for the last of them, sorted. Empty before the first pass. */
+  changed: string[];
+}
+
 /** The members that every runtime has. */
 export interface RuntimeHandle {
   /** Origin of the runtime, without a trailing slash. */
@@ -618,6 +626,17 @@ export interface RuntimeHandle {
   pendingWork(): Record<string, number>;
   /** Reads the sources again. `settle: false` does not wait for queued work first. */
   reload(options?: { settle?: boolean }): Promise<unknown>;
+  /**
+   * Resolves when the source watcher has nothing left to apply: no change that it reported waits for its reload and no
+   * reload runs. That is at once when it is so already. With `after`, the `reloads` of an earlier answer, it also waits
+   * until a later reload pass has ended: read the answer, edit a source, then wait with `after`, and the edit is in
+   * force although the watcher had not reported it yet. With `after` a failed reload is not an answer: the promise
+   * waits while the watcher tries the reload again, and rejects with the error of the reload (as `reload()` throws it)
+   * once the last pass has failed and no further attempt is to come. Without `after` a failed pass counts as ended and
+   * the promise resolves. There is no time limit; the promise rejects with the code `HostEnded` when the runtime
+   * closes.
+   */
+  sourcesSettled(options?: { after?: number }): Promise<SourcesSettled>;
   /** Stops the listeners, the companion services and the queued work, and releases the state file. */
   close(): Promise<unknown>;
 }

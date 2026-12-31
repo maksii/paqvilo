@@ -270,6 +270,7 @@ test('closing a sibling handle closes the group and its sibling-only companion',
     t,
     await createSimulator({
       sourceDir: path.join(defaults, 'portal'),
+      projectRoot: directory,
       solutionRoots: [path.join(defaults, 'solution')],
       dataPacks: [{ module: path.join(directory, 'pack.mjs') }],
       port: 0,

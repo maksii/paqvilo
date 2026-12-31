@@ -2,7 +2,7 @@
 // batch requests and runs each embedded request through a caller-supplied
 // dispatch function, so the router stays the single place that answers requests.
 import { randomUUID } from 'node:crypto';
-import { STATUS_CODES } from 'node:http';
+import { STATUS_CODES } from './node-builtins.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { ODataJsonError, multipleRoots, nodeName, nodeValue, readODataJson } from './dataverse-json-reader.mjs';
 import { recordHttpError } from './trace-store.mjs';

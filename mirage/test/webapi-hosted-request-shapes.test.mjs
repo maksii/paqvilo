@@ -110,7 +110,6 @@ async function portal(t, { observed = HOSTED, settings = [], permissions, extraM
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       initial,
       watch: false,
       observed: observed && { ...observed, evidence: 'Invented loopback fixture for the dec17-portal hosted shapes.' },
@@ -446,7 +445,6 @@ async function hostedLogic(t, code, name = 'invented') {
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       observed: { ...HOSTED, serverLogicResponse: 'hosted', evidence: 'Invented loopback fixture (dec17-portal).' },
       initial: {

@@ -108,7 +108,7 @@ test('boolean metadata choice values retain boolean form writes for both option 
 });
 
 test('imported multiselect metadata round trips through the shared organization pipeline', async (t) => {
-  const fixture = await modelDrivenFixture(t, { defer: true });
+  const fixture = await modelDrivenFixture(t, { defer: true, stateFile: false });
   const file = path.join(fixture.solutionDir, 'Entities/x_item/Entity.xml');
   const xml = await fs.readFile(file, 'utf8');
   await fs.writeFile(

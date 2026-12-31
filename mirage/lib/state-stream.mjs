@@ -269,10 +269,10 @@ async function parseLargeJsonStream(chunks, onObject) {
 // JSON.stringify's member preparation: stored record views, toJSON(key) and boxed primitives.
 function prepare(item, key) {
   item = rawRecordOf(item) ?? item;
-  if (item !== null && (typeof item === 'object' || typeof item === 'function' || typeof item === 'bigint')) {
-    const toJSON = item.toJSON;
-    if (typeof toJSON === 'function') item = Reflect.apply(toJSON, item, [key]);
-  }
+  if (item === null || (typeof item !== 'object' && typeof item !== 'function' && typeof item !== 'bigint'))
+    return item;
+  const toJSON = item.toJSON;
+  if (typeof toJSON === 'function') item = Reflect.apply(toJSON, item, [key]);
   if (types.isNumberObject(item)) item = +item;
   else if (types.isStringObject(item)) item = String(item);
   else if (types.isBooleanObject(item)) item = Boolean.prototype.valueOf.call(item);
@@ -281,21 +281,11 @@ function prepare(item, key) {
 }
 const omitted = (item) => item === undefined || typeof item === 'function' || typeof item === 'symbol';
 
-function* appendJsonParts(chunk, parts) {
-  for (const part of parts) {
-    chunk += part;
-    if (chunk.length >= 65536) {
-      yield chunk;
-      chunk = '';
-    }
-  }
-  return chunk;
-}
+const CHUNK_LENGTH = 65536;
 
 function nextJsonArrayItem(frame) {
-  const key = String(frame.index++),
-    item = prepare(frame.records ? frame.records.raw(Number(key), { borrow: true }) : frame.item[key], key);
-  return item;
+  const index = frame.index++;
+  return prepare(frame.records ? frame.records.raw(index, { borrow: true }) : frame.item[index], String(index));
 }
 
 function nextJsonObjectMember(frame) {
@@ -303,13 +293,9 @@ function nextJsonObjectMember(frame) {
     const key = frame.keys[frame.index++],
       item = prepare(frame.item[key], key),
       type = typeof item;
-    if (type !== 'undefined' && type !== 'function' && type !== 'symbol') return { key, item };
+    if (type !== 'undefined' && type !== 'function' && type !== 'symbol') return { key: JSON.stringify(key), item };
   }
   return null;
-}
-
-function jsonMemberParts(frame, key) {
-  return frame.written ? [',', JSON.stringify(key), ':'] : [JSON.stringify(key), ':'];
 }
 
 function jsonObjectKeys(item, sortKeys) {
@@ -324,7 +310,7 @@ function closeJsonFrame(frame, stack, ancestors) {
   return frame.list ? ']' : '}';
 }
 
-function enterJsonItem(item, { recordVersions, project, chunkLength, sortKeys, shapes, ancestors, stack }) {
+function enterJsonItem(item, chunkLength, { recordVersions, project, sortKeys, shapes, ancestors, stack }) {
   // Private comparison receipts use an impossible JSON token. A user-authored
   // marker-shaped object/string cannot collide with a record-table version.
   if (recordVersions) {
@@ -334,7 +320,7 @@ function enterJsonItem(item, { recordVersions, project, chunkLength, sortKeys, s
   if (project) item = project(item);
   if (item === null || typeof item !== 'object') return JSON.stringify(item) ?? 'null';
   if (JSON.isRawJSON?.(item)) return JSON.stringify(item);
-  const flat = flatJson(item, Math.min(16384, 65536 - chunkLength), sortKeys, shapes);
+  const flat = flatJson(item, Math.min(16384, CHUNK_LENGTH - chunkLength), sortKeys, shapes);
   if (flat !== null) return flat;
   if (ancestors.has(item)) throw new TypeError('Cannot persist circular state');
   ancestors.add(item);
@@ -347,6 +333,7 @@ function enterJsonItem(item, { recordVersions, project, chunkLength, sortKeys, s
     records: list ? pagedRecordsOf(item) : null,
     keys: list ? null : keys,
     index: 0,
+    written: false,
   });
   return list ? '[' : '{';
 }
@@ -356,58 +343,50 @@ function enterJsonItem(item, { recordVersions, project, chunkLength, sortKeys, s
   value,
   { sortKeys = false, project, recordVersions = false, prepared = false } = {},
 ) {
-  const ancestors = new Set(),
-    stack = [],
-    shapes = sortKeys ? new Map() : null;
-  // Chunks end after the first token that reaches 64 KiB, so every token append is followed by this check.
+  const context = {
+    recordVersions,
+    project,
+    sortKeys,
+    shapes: sortKeys ? new Map() : null,
+    ancestors: new Set(),
+    stack: [],
+  };
+  const { ancestors, stack } = context;
+  // Emit tokens directly to avoid allocating a generator and a parts array for each scalar or comma.
+  // Chunks still end after the first token that reaches 64 KiB.
   let chunk = '';
+  const flush = () => {
+    const text = chunk;
+    chunk = '';
+    return text;
+  };
   value = untracked(value);
   if (!prepared) value = prepare(value, '');
   if (omitted(value)) return;
-  let token = enterJsonItem(value, {
-    recordVersions,
-    project,
-    chunkLength: chunk.length,
-    sortKeys,
-    shapes,
-    ancestors,
-    stack,
-  });
+  let token = enterJsonItem(value, chunk.length, context);
   for (;;) {
-    chunk = yield* appendJsonParts(chunk, [token]);
+    chunk += token;
+    if (chunk.length >= CHUNK_LENGTH) yield flush();
     const frame = stack.at(-1);
     if (!frame) break;
-    if (frame.list && frame.index < frame.length) {
-      if (frame.index) chunk = yield* appendJsonParts(chunk, [',']);
-      token = enterJsonItem(nextJsonArrayItem(frame), {
-        recordVersions,
-        project,
-        chunkLength: chunk.length,
-        sortKeys,
-        shapes,
-        ancestors,
-        stack,
-      });
+    const member = frame.list ? null : nextJsonObjectMember(frame);
+    const more = frame.list ? frame.index < frame.length : member;
+    if (!more) {
+      token = closeJsonFrame(frame, stack, ancestors);
       continue;
     }
-    if (!frame.list) {
-      const next = nextJsonObjectMember(frame);
-      if (next) {
-        chunk = yield* appendJsonParts(chunk, jsonMemberParts(frame, next.key));
-        frame.written = true;
-        token = enterJsonItem(next.item, {
-          recordVersions,
-          project,
-          chunkLength: chunk.length,
-          sortKeys,
-          shapes,
-          ancestors,
-          stack,
-        });
-        continue;
-      }
+    if (frame.written) {
+      chunk += ',';
+      if (chunk.length >= CHUNK_LENGTH) yield flush();
     }
-    token = closeJsonFrame(frame, stack, ancestors);
+    frame.written = true;
+    if (member) {
+      chunk += member.key;
+      if (chunk.length >= CHUNK_LENGTH) yield flush();
+      chunk += ':';
+      if (chunk.length >= CHUNK_LENGTH) yield flush();
+    }
+    token = enterJsonItem(member ? member.item : nextJsonArrayItem(frame), chunk.length, context);
   }
   if (chunk) yield chunk;
 }
@@ -625,4 +604,31 @@ export function stateDigest(state, options) {
   const hash = createHash('sha256');
   for (const chunk of jsonChunks(state, options)) hash.update(chunk);
   return hash.digest('hex');
+}
+
+/** stateDigest with the length of the text it was taken of: a state whose text has another length has another digest. */
+export function stateFingerprint(state, options) {
+  const hash = createHash('sha256');
+  let length = 0;
+  for (const chunk of jsonChunks(state, options)) {
+    hash.update(chunk);
+    length += chunk.length;
+  }
+  return { digest: hash.digest('hex'), length };
+}
+
+/**
+ * Whether stateDigest(state, options) is another digest than the one of `fingerprint` (stateFingerprint). The text of
+ * `state` is not read further than the length of the text that digest was taken of: a longer text is another text. A
+ * fingerprint of length -1 is one no state has.
+ */
+export function differsFromFingerprint(state, { digest, length }, options) {
+  const hash = createHash('sha256');
+  let seen = 0;
+  for (const chunk of jsonChunks(state, options)) {
+    seen += chunk.length;
+    if (seen > length) return true;
+    hash.update(chunk);
+  }
+  return seen !== length || hash.digest('hex') !== digest;
 }

@@ -36,7 +36,7 @@ import {
 // Dataverse HTTP listeners: STS, discovery, SOAP and the Web API router.
 // Table rows are delegated to dataverse-records.mjs; metadata to dataverse-metadata.mjs.
 // Order in the router: managed identity, STS, Prefer, extension routes (bearer first), discovery, SOAP, then the Web API.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import {
   metadataPath,
   metadataPropertyAnswer,
@@ -100,7 +100,6 @@ import { createDataverseFaults } from './dataverse-faults.mjs';
 import { createDiscovery } from './dataverse-discovery.mjs';
 import { GRAPH_PATH, graphAnswer } from './dataverse-graph.mjs';
 import { handleSoap } from './dataverse-soap.mjs';
-import { startDataverseTds } from './dataverse-tds.mjs';
 import {
   annotationMatcher,
   BULK_ACTIONS,
@@ -3757,6 +3756,8 @@ export async function startDataverseApi({
   beforeListen,
   traces = null,
   diagnostic = null,
+  // The token signing pair of the authority (createAuthority signingKey); by default every listener generates its own.
+  signingKey = null,
 }) {
   const ownsOrganization = !suppliedOrganization;
   const organization =
@@ -3823,6 +3824,7 @@ export async function startDataverseApi({
         },
       },
       clock: tokenClock,
+      signingKey,
       resourcesAt: (at) => names.resourcesAt(at),
       onUnknownClient: ({ clientId, grant }) =>
         log('dataverse token refused: unknown application', {
@@ -3917,6 +3919,8 @@ export async function startDataverseApi({
     // organization row can each switch it off.
     const tdsSettings = settings.tds ?? { enabled: true, port: 0 };
     const tdsSetting = () => (typeof tdsSettings.enabled === 'function' ? tdsSettings.enabled() : tdsSettings.enabled);
+    // Loaded with the first organization that listens: a process that only imports this module starts no endpoint.
+    const { startDataverseTds } = await import('./dataverse-tds.mjs');
     tds = await startDataverseTds({
       store,
       names,

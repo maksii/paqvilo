@@ -684,7 +684,8 @@ Agent discovery files contain bearer tokens and stay under ignored `.paqvilo/age
 volume that supports file permissions; never print or share them. A session removes its file when it stops or its
 process ends on SIGINT, SIGTERM or SIGHUP. A file left by a killed process names its owner process: agent commands
 reject it as `session_stale` without contacting its endpoint, `agent sessions` lists it as unreachable, and the next
-session start in that state folder removes it.
+session start in that state folder removes it. On Windows a process killed while it restricts its file leaves an empty
+`.json.tmp` file without a token; on NTFS that start removes it as well.
 
 After a refresh, inspect applied resources, unmatched markup patches, deployment requirements, errors and failed
 requests. Contributors can measure X-ray latency on synthetic exports with

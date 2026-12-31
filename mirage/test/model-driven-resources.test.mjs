@@ -657,7 +657,7 @@ test('modelDriven.enabled false switches the model-driven surface off on both ho
   t.after(() => fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const portal = fileURLToPath(new URL('../../examples/project/portal', import.meta.url));
   for (const options of [
-    { sourceDir: portal, stateFile: path.join(dir, 'portal', 'state.json') },
+    { sourceDir: portal },
     { runtime: { kind: 'model-driven' }, simulation: { level: 'dry-run' } },
   ]) {
     const sim = await createSimulator({ ...options, modelDriven: { enabled: false }, watch: false });

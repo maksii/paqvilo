@@ -5,12 +5,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 import { ANALYSIS_LIMITS } from '../../lense/analysis/limits.mjs';
 import { launchChoices, logSettings, runtimeOptions, startupPresetChoice } from './config-keys.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
-import { COMPAT_DEFAULTS } from './local-overrides.mjs';
+import { COMPAT_DEFAULTS } from './local-override-settings.mjs';
 import { STARTUP_TIMEOUT_DEFAULT } from './launch-settings.mjs';
 import { identityProviderSettings } from './identity-provider-settings.mjs';
 import { personaContextSettings } from './persona-context-settings.mjs';

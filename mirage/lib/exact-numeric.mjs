@@ -51,10 +51,30 @@ export function decimalText(parts) {
     return number;
   return { $type: marker, numericType, value: text };
 }
-export function numericPair(a, b) {
-  const x = decimalParts(a),
-    y = decimalParts(b);
+/**
+ * decimalParts for a value that is asked again and again, as the literal of a filter is once per row: the parts of the
+ * last text or number are kept. The parts depend on the value alone, and a value that is refused is refused each time.
+ */
+export function lastDecimalParts() {
+  let last,
+    parts,
+    kept = false;
+  return (value) => {
+    if (typeof value !== 'string' && typeof value !== 'number') return decimalParts(value);
+    if (!kept || value !== last) {
+      parts = decimalParts(value);
+      last = value;
+      kept = true;
+    }
+    return parts;
+  };
+}
+/** Both values at one scale. A caller that pairs one value with many gives its own decimalParts for that side. */
+export function numericPair(a, b, partsOfA = decimalParts, partsOfB = decimalParts) {
+  const x = partsOfA(a),
+    y = partsOfB(b);
   if (!x || !y) return null;
+  if (x.scale === y.scale) return { x: x.coefficient, y: y.coefficient };
   const scale = Math.max(x.scale, y.scale);
   return { x: x.coefficient * 10n ** BigInt(scale - x.scale), y: y.coefficient * 10n ** BigInt(scale - y.scale) };
 }

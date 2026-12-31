@@ -14,7 +14,10 @@ Solution roots contribute table/entity-set identities, columns, relationships, v
 variables and permission relationships. By default (`solutionOrder: derived`) a root that holds the full definition of a
 table comes before the roots that only extend it, and roots without such a dependency keep their listed order. The later
 layer wins, so list the Solution that should win last. Solutions in one root folder, and roots found beside the portal
-repository, are ordered by name. `solutionOrder: explicit` keeps the listed order alone, and doctor reports where it
+repository, are ordered by name. That repository is the checkout Git finds for the portal folder: the search passes a
+`.git` folder that is no repository, as Git does, and ends where `GIT_CEILING_DIRECTORIES` ends Git's. A portal in no
+checkout has no discovered roots.
+`solutionOrder: explicit` keeps the listed order alone, and doctor reports where it
 differs from the dependency order. Source caches are keyed by physical file properties and
 implementation fingerprints; local state and source provenance remain distinct.
 
@@ -128,6 +131,10 @@ metadata and packs supply project behaviour. State writes follow the
   old bytes until then.
 - `status.bootstrap.timings.lastReload` of `GET /_sim/api/state?summary=1` and the `SOURCES_RELOADED` diagnostic name
   the `scope`: `portal-content`, `code-components` or `full`.
+- In a test, `await simulator.sourcesSettled()` resolves when the watcher has nothing left to apply. To wait for an edit,
+  read its answer first and pass the `reloads` back as `after`: the promise then resolves when the edit is in force, and
+  rejects with the error of the reload when it failed and is not tried again
+  ([the simulator](../../docs/public-api.md#wait-for-a-source-edit)).
 
 - On both hosts a reload re-registers the Solution source modules (custom APIs, duplicate rules, classic workflows with
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see

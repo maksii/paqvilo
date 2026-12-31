@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { ownedFixture } from '../../mirage/testing/owned-fixture.mjs';
 import { withProcessSlot } from '../../mirage/test/process-slots.mjs';
+import { HIDES_CHILD_WINDOW } from './child-console.mjs';
 
 // Bound each executing command, not the time a finite batch spends waiting for
 // its process slots. A slot stays occupied until the owned process has closed.
@@ -30,7 +31,7 @@ export function boundedCommand(
         args,
         {
           encoding: 'utf8',
-          windowsHide: true,
+          windowsHide: HIDES_CHILD_WINDOW,
           ...options,
           timeout: guardMs,
           signal: t.signal,

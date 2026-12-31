@@ -107,7 +107,6 @@ async function organization(t) {
   );
   const sim = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     initial: state(),
     port: 0,
     watch: false,

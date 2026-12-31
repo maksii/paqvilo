@@ -58,6 +58,8 @@ import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
 import { publishChanges } from './dataverse-unpublished.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
+import { untrackedValues } from './state-tracking.mjs';
 import { lastSystemColumnNumber } from './dataverse-metadata-defaults.mjs';
 import { alternateKeyOf, alternateKeyValues, alternateKeyKinds } from './alternate-key-values.mjs';
 import {
@@ -210,7 +212,7 @@ function requireLabel(label, name) {
 }
 
 function nextObjectTypeCode(mappings) {
-  const codes = Object.values(mappings)
+  const codes = untrackedValues(mappings)
     .map((m) => m.dataverseMetadata?.ObjectTypeCode)
     .filter(Number.isInteger);
   return Math.max(9999, ...codes) + 1;
@@ -1433,7 +1435,17 @@ const tableDisplayName = (api, logical) =>
  */
 export async function activateKey(api, logical, keyName, callerId = null) {
   const keyOf = () => (api.store.state.mappings[logical]?.alternateKeys ?? []).find((k) => k.name === keyName);
-  const write = (fn) => api.change(() => api.store.transact(fn));
+  // Each write changes the key where it is and logs no metadata write: the metadata version is told so.
+  const write = (fn) =>
+    api.change(() =>
+      api.store.transact(
+        () => {
+          fn();
+          mappingsChangedInPlace(api.store);
+        },
+        { tracked: true },
+      ),
+    );
   const key = keyOf();
   if (!key) return null;
   await write(() => {
@@ -1645,7 +1657,8 @@ function dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey,
 /** Dispatches one metadata write. The privilege is checked first; each change then runs in one store transaction. */
 export async function handleMetadataWrite(c) {
   const { api, method, route } = c;
-  if (route.kind === 'function') return api.change(() => api.store.transact(() => handleMetadataPublish(c)));
+  if (route.kind === 'function')
+    return api.change(() => api.store.transact(() => handleMetadataPublish(c), { tracked: true }));
   if (route.set !== 'EntityDefinitions') throw fail(`${route.set} is not a metadata resource.`, 404, 'NotFound');
   if (c.body !== undefined && (typeof c.body !== 'object' || c.body === null || Array.isArray(c.body)))
     throw fail('The request body must be a JSON object.');
@@ -1656,10 +1669,13 @@ export async function handleMetadataWrite(c) {
   // Every write first re-applies the custom columns, so a mapping reset by a Solution reload gets them back.
   const write = (fn) =>
     api.change(() =>
-      api.store.transact(() => {
-        reapplyCustomColumns(api.store);
-        return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
-      }),
+      api.store.transact(
+        () => {
+          reapplyCustomColumns(api.store);
+          return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
+        },
+        { tracked: true },
+      ),
     );
   const dispatched = dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey, body, write });
   if (dispatched.matched) return echoedDefinition(c, await dispatched.result);

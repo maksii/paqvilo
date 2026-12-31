@@ -5,7 +5,13 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { StateTracker, stateTrackingChecks, untracked, untrackedEntries } from '../lib/state-tracking.mjs';
+import {
+  StateTracker,
+  stateTrackingChecks,
+  untracked,
+  untrackedEntries,
+  untrackedMember,
+} from '../lib/state-tracking.mjs';
 import { cloneStateData } from '../lib/state-clone.mjs';
 import { privateRecordEqual } from '../lib/record-clone.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -485,3 +491,87 @@ test('a journaled state file replays the mapping changes a transaction made, and
   ownedFixture(t).add(() => reopened.close());
   assert.deepEqual(reopened.snapshot(), store.snapshot());
 });
+
+// A read that takes nothing (untrackedMember) inside a transaction that keeps its changes private: the committed member
+// until the transaction takes it, the transaction's copy from then on. Only the copy may be written.
+const thingsStore = () =>
+  new DataStore({
+    state: { mappings: { things: { idColumn: 'id' } }, tables: { things: [{ id: 'a' }, { id: 'b' }] } },
+  });
+const idsOf = (rows) => rows.map((row) => row.id);
+
+test('a table read without taking it is the committed one in an isolated transaction until the transaction writes it', async () => {
+  const store = thingsStore(),
+    committed = store.state.tables.things;
+  await store.transact(
+    () => {
+      assert.equal(untrackedMember(store.state.tables, 'things'), committed);
+      store.insertRow('things', store.state.tables.things, { id: 'c' });
+      const own = untrackedMember(store.state.tables, 'things');
+      assert.notEqual(own, committed);
+      assert.deepEqual(idsOf(own), ['a', 'b', 'c'], 'the read follows the write of its transaction');
+      assert.deepEqual(idsOf(committed), ['a', 'b'], 'the committed table is as it was');
+    },
+    { isolated: true },
+  );
+  assert.deepEqual(idsOf(store.state.tables.things), ['a', 'b', 'c']);
+});
+
+const rowOperations = {
+  writeRow: (store, rows) => store.writeRow('things', rows, 0, { id: 'z' }),
+  mutateRow: (store, rows) => store.mutateRow('things', rows, 0, { name: 'changed' }),
+  insertRow: (store, rows) => store.insertRow('things', rows, { id: 'c' }),
+  insertRowAt: (store, rows) => store.insertRowAt('things', rows, 0, { id: 'c' }),
+  removeRow: (store, rows) => store.removeRow('things', rows, 0),
+};
+for (const [name, operation] of Object.entries(rowOperations))
+  for (const taken of [false, true])
+    test(`${name} refuses the committed table in an isolated transaction that ${taken ? 'took' : 'did not take'} the table`, async () => {
+      const store = thingsStore(),
+        before = store.snapshot();
+      await assert.rejects(
+        store.transact(
+          () => {
+            const rows = untrackedMember(store.state.tables, 'things');
+            if (taken) assert.notEqual(store.state.tables.things, rows);
+            operation(store, rows);
+          },
+          { isolated: true },
+        ),
+        /State tracking: a row operation was given tables\.things of the state the transaction began on/,
+      );
+      assert.deepEqual(store.snapshot(), before, 'the refusal comes before the write');
+    });
+
+for (const options of [{}, { tracked: true }, { incremental: true }, { isolated: true }])
+  test(`a row operation takes the table of a transaction with ${JSON.stringify(options)}, read from the state or without taking it`, async () => {
+    const store = thingsStore();
+    await store.transact(() => {
+      const rows = store.state.tables.things;
+      store.removeRow('things', rows, 0);
+      // The table of the transaction, once it has it.
+      const own = untrackedMember(store.state.tables, 'things');
+      assert.equal(own, rows);
+      store.insertRow('things', own, { id: 'c' });
+    }, options);
+    assert.deepEqual(idsOf(store.state.tables.things), ['b', 'c']);
+  });
+
+for (const section of ['tables', 'mappings'])
+  for (const taken of [false, true])
+    test(`a committed member of ${section} changed in place fails the isolated transaction that ${taken ? 'took' : 'did not take'} it`, async () => {
+      const store = thingsStore();
+      await assert.rejects(
+        store.transact(
+          () => {
+            const member = untrackedMember(store.state[section], 'things');
+            if (taken) assert.notEqual(store.state[section].things, member);
+            (section === 'tables' ? member[0] : member).displayName = 'changed';
+          },
+          { isolated: true },
+        ),
+        taken
+          ? new RegExp(`State tracking: ${section}\\.things of the state the transaction began on changed`)
+          : new RegExp(`State tracking: ${section}\\.things changed without being handed out`),
+      );
+    });

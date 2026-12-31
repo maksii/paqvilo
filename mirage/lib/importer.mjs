@@ -18,7 +18,7 @@ import { child, childText, parseSolutionXml } from './solution-xml.mjs';
 import { codeSiteUploadPages, readCodeSite } from './code-site.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { duplicateYamlDiagnostics } from '../../lense/yaml-diagnostics.mjs';
 import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 import { execFile } from 'node:child_process';
@@ -1389,7 +1389,7 @@ function effectiveProfileChanges(changes, profile) {
     if (Array.isArray(value)) values = value;
     else if (value == null) values = [];
     else values = [value];
-    return values.map(id).filter(Boolean);
+    return values.map((item) => id(item)).filter(Boolean);
   };
   // The special web roles are identified by their Authenticated/Anonymous Users Role
   // flags. An export without an active flagged role falls back to the documented default

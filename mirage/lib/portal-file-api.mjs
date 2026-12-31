@@ -599,7 +599,7 @@ async function initializeUpload(route, req, res, deps) {
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
-  const annotationId = randomUUID();
+  const annotationId = deps.store.ids.uuid();
   const candidate = {
     annotationid: annotationId,
     objectid: { id: recordId, logical_name: mapping.logicalName },

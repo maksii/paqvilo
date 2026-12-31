@@ -1,9 +1,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
+
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator = async (options) => (await import('../server.mjs')).createSimulator(options);
 
 export const pluginId = (n) => `d5100000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const assemblyXml = `<PluginAssembly PluginAssemblyId="{${pluginId(1)}}"><Name>Invented.WidgetRules</Name><Version>1.0.0.0</Version><IsolationMode>2</IsolationMode><SourceType>0</SourceType><PluginTypes><PluginType PluginTypeId="{${pluginId(2)}}"><TypeName>Invented.WidgetRules.Validate</TypeName></PluginType></PluginTypes></PluginAssembly>`;
@@ -24,10 +26,11 @@ export const pluginStepsXml = [
   stepXml(10, { enabled: false }),
   stepXml(11, { entity: 'fx_other' }),
 ];
-// `simulator: false` writes the portal and Solution sources only, for tests that read them without a running host.
 /**
  * Write `files` (paths relative to `dir`) and start a simulator over dir/portal and dir/solution whose trusted data pack
- * `packId` is dir/pack.mjs; `options` add to or replace the simulator options.
+ * `packId` is dir/pack.mjs; `options` add to or replace the simulator options. `dir` is the project folder, so the
+ * simulator keeps its local folders (.paqvilo, the CLR cache it sweeps at a start) there and not in the checkout. The
+ * simulator keeps its state in memory: a test that restarts it or reads its state file names a `stateFile` in `options`.
  */
 export async function packSiteSimulator(dir, files, packId, options = {}) {
   for (const [name, body] of Object.entries(files)) {
@@ -38,14 +41,16 @@ export async function packSiteSimulator(dir, files, packId, options = {}) {
   return createSimulator({
     sourceDir: path.join(dir, 'portal'),
     solutionRoots: [path.join(dir, 'solution')],
-    stateFile: path.join(dir, 'state.json'),
+    projectRoot: dir,
     watch: false,
     dataPacks: [{ id: packId, module: path.join(dir, 'pack.mjs') }],
     ...options,
   });
 }
 
-export async function pluginFixture(t, { simulator = true } = {}) {
+// `simulator: false` writes the portal and Solution sources only, for tests that read them without a running host.
+// `stateFile: true` keeps the state of the simulator in dir/state.json, for a test that restarts it or reads the file.
+export async function pluginFixture(t, { simulator = true, stateFile = false } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-plugins-')));
   const portal = path.join(dir, 'portal'),
     solution = path.join(dir, 'solution');
@@ -77,7 +82,8 @@ export async function pluginFixture(t, { simulator = true } = {}) {
   const app = await createSimulator({
     sourceDir: portal,
     solutionRoots: [solution],
-    stateFile: path.join(dir, 'state.json'),
+    projectRoot: dir,
+    ...(stateFile ? { stateFile: path.join(dir, 'state.json') } : {}),
     watch: false,
     initial: {
       version: 1,
@@ -167,6 +173,7 @@ export async function originalStepSimulator(t, fixture, initial, { source, evide
   const app = await createSimulator({
     sourceDir: fixture.portal,
     solutionRoots: [fixture.solution],
+    projectRoot: fixture.dir,
     initial,
     watch: false,
     dataPacks: [{ id: 'invented-original-step', module: pack }],

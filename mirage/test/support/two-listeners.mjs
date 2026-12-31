@@ -2,10 +2,13 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../../api.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
 import { inventedSecret } from './signed-in-dataverse.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
+
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator = async (options) => (await import('../../api.mjs')).createSimulator(options);
 
 // One invented organization behind two listeners, and random reads and writes of several users, for the tests that compare
 // the answers of a faster way to read with those of the plain one.
@@ -132,28 +135,30 @@ export async function twoListeners(t, name, dataverse = { readCache: true }, { f
     roles: [`Reader ${n % 4}`, 'Basic User'],
   }));
   const clock = { offset: 0, now: () => Date.now() + clock.offset };
-  const simulator = await createSimulator({
-    runtime: { kind: 'dataverse-api' },
-    solutionRoots: [path.join(directory, 'solution')],
-    projectRoot: directory,
-    stateFile: path.join(directory, 'state', 'state.json'),
-    // The commits of a large state are journaled; a small one is journaled here too.
-    persistence: { journalThresholdBytes: 0 },
-    port: 0,
-    watch: false,
-    clock,
-    ...options,
-    dataverse: {
-      enabled: true,
+  const simulator = await createSimulator(
+    withTestSigningKey({
+      runtime: { kind: 'dataverse-api' },
+      solutionRoots: [path.join(directory, 'solution')],
+      projectRoot: directory,
+      stateFile: path.join(directory, 'state', 'state.json'),
+      // The commits of a large state are journaled; a small one is journaled here too.
+      persistence: { journalThresholdBytes: 0 },
       port: 0,
-      tds: { enabled: false },
-      ...dataverse,
-      users,
-      applications: [
-        { appId: APP, displayName: 'Contoso', secretEnvironmentVariable: secret, roles: ['System Administrator'] },
-      ],
-    },
-  });
+      watch: false,
+      clock,
+      ...options,
+      dataverse: {
+        enabled: true,
+        port: 0,
+        tds: { enabled: false },
+        ...dataverse,
+        users,
+        applications: [
+          { appId: APP, displayName: 'Contoso', secretEnvironmentVariable: secret, roles: ['System Administrator'] },
+        ],
+      },
+    }),
+  );
   ownedFixture(t).add(() => simulator.close());
   const { store, dataverse: kept } = simulator;
   const people = users.map(({ domainname }) =>

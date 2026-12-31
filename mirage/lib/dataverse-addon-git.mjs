@@ -18,13 +18,14 @@
 // ponytail: the remote side compares whole solutions (one Solution row), not components.
 // ponytail: refresh treats every member as changed when the local export differs from the synced commit, not per modification time.
 // ponytail: pull does not remove membership of components absent from the remote zip (needs the zip's component list).
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
 import { argsOf, registerAddon } from './dataverse-addon-common.mjs';
 import { componentsOf, membersWithParts } from './dataverse-solution-messages.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 const CONNECTED = 0,
   DISCONNECTED = 1;
@@ -142,8 +143,8 @@ async function importZip(c, api, zip) {
   });
 }
 
-const gitRow = (solutionuniquename, componenttype, name, action) => ({
-  sourcecontrolcomponentid: randomUUID(),
+const gitRow = (api, solutionuniquename, componenttype, name, action) => ({
+  sourcecontrolcomponentid: idsOf(api).uuid(),
   componenttype,
   componentdisplayname: name,
   name,
@@ -241,7 +242,7 @@ function installGit(api) {
               lower(r.projectname) === lower(a.Project) &&
               lower(r.repositoryname) === lower(a.Repository),
           ) ?? {
-            sourcecontrolconfigurationid: randomUUID(),
+            sourcecontrolconfigurationid: idsOf(api).uuid(),
             organizationname: a.Organization,
             projectname: a.Project,
             repositoryname: a.Repository,
@@ -261,7 +262,11 @@ function installGit(api) {
         const branches = tableOf(api, 'sourcecontrolbranchconfiguration');
         let branch = branches.find((b) => lower(b.name) === lower(name));
         if (!branch) {
-          branches.push({ sourcecontrolbranchconfigurationid: randomUUID(), partitionid: null, ttlinseconds: null });
+          branches.push({
+            sourcecontrolbranchconfigurationid: idsOf(api).uuid(),
+            partitionid: null,
+            ttlinseconds: null,
+          });
           branch = branches.at(-1); // the stored row: a paged table keeps a copy of what it takes
         }
         Object.assign(branch, {
@@ -387,12 +392,12 @@ function installGit(api) {
       const rows = [];
       if (localChanged)
         for (const m of componentsOf(api.store.state).filter((m) => members.has(lower(m.id))))
-          rows.push(gitRow(solution.uniquename, m.type, m.name ?? m.logical, ACTION.Push));
+          rows.push(gitRow(api, solution.uniquename, m.type, m.name ?? m.logical, ACTION.Push));
       if (localChanged || remoteChanged) {
         let action = ACTION.Pull;
         if (localChanged && remoteChanged) action = ACTION.Conflict;
         else if (localChanged) action = ACTION.Push;
-        rows.push(gitRow(solution.uniquename, SOLUTION_TYPE, solution.uniquename, action));
+        rows.push(gitRow(api, solution.uniquename, SOLUTION_TYPE, solution.uniquename, action));
       }
       await write(api, () => {
         removeRows(api, 'sourcecontrolcomponent', (r) => r.solutionuniquename === solution.uniquename);
@@ -474,7 +479,7 @@ function installGit(api) {
         gitError(`Solution with unique name ${name} not found`, 400, 'InvalidRequest', '0x80040216'),
       );
       const { file } = exportFromGit(api, a);
-      const exportJobId = randomUUID();
+      const exportJobId = idsOf(api).uuid();
       const asyncId = await api.systemJob(
         { name: `Export ${a.SolutionName} from Git`, operationtype: null, callerId: c.caller.systemuserid },
         () =>

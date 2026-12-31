@@ -38,7 +38,6 @@ async function start(t, templateState) {
   const root = await portalSource(t, templateState);
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     initial: { settings: { permissionMode: 'permissive' }, simulator: { identity: { id: null, roles: [] } } },
   });

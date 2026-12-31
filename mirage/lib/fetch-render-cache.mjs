@@ -24,6 +24,23 @@ function buildRowIndex(rows, column) {
   return index;
 }
 
+/**
+ * The rows an index of the column answers for `wanted`, read from the rows themselves: those whose GUID is the wanted
+ * one and those whose value is no GUID, in stored order, which is the order the index gives them in.
+ */
+function scanEqualRows(rows, column, wanted) {
+  const matches = [];
+  for (const row of rows) {
+    const raw = scalar(fieldValue(row, column));
+    if (raw === wanted) matches.push(row);
+    else {
+      const key = guidKey(raw);
+      if (key ? key === wanted : raw != null && raw !== '') matches.push(row);
+    }
+  }
+  return matches;
+}
+
 /** One render owns this cache. It caches evaluation inputs, never query results. */
 export class FetchRenderCache {
   constructor() {
@@ -79,7 +96,12 @@ export class FetchRenderCache {
       this.indexes.set(rows, columns);
     }
     let index = columns.get(column);
-    if (!index) {
+    // One equality on a column reads the rows once. The index costs more than that, so the second one builds it.
+    if (index === undefined) {
+      columns.set(column, null);
+      return scanEqualRows(rows, column, wanted);
+    }
+    if (index === null) {
       index = buildRowIndex(rows, column);
       columns.set(column, index);
     }

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { nextTrackingToken } from './dataverse-activity-messages.mjs';
 import { ownerColumns } from './dataverse-security.mjs';
 
@@ -114,7 +114,7 @@ export function invitationProcessHandlers({ origin = () => null } = {}) {
         const token = nextTrackingToken(store);
         const callerId = bare(caller?.systemuserid);
         const sender = store.tableRows('systemuser').find((row) => bare(row.systemuserid) === callerId);
-        const emailId = randomUUID();
+        const emailId = store.ids.uuid();
         await store.createRecordAsync(
           'email',
           {
@@ -142,7 +142,7 @@ export function invitationProcessHandlers({ origin = () => null } = {}) {
           await store.createRecordAsync(
             'activityparty',
             {
-              activitypartyid: randomUUID(),
+              activitypartyid: store.ids.uuid(),
               activityid: { id: emailId, logical_name: 'email' },
               participationtypemask: mask,
               partyid: party,

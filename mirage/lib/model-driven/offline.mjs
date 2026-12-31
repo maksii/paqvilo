@@ -250,9 +250,10 @@ function* takeGuidChunks(values, seen) {
 
 /** The private local state an offline session persists in: the store's `simulator.offlineSessions` section (the runtime's
  * private state file under the state directory, never pack DATA), keyed per staff user and app. `change` is the host's
- * persisting write wrapper. */
+ * persisting write wrapper. `uuid` is the store's id source (runtime-clock.mjs) for records created offline. */
 export function offlineSessionState(store, change = (fn) => fn()) {
   return {
+    uuid: () => store.ids.uuid(),
     load: () => structuredClone(store.state.simulator?.offlineSessions ?? {}),
     save: (key, value) =>
       change(() =>
@@ -743,7 +744,7 @@ export function createOfflineSessions({ webApi, catalogue, state = null }) {
       const table = available(session, entity);
       permitted(session, entity, 'create');
       const values = localValues(session, table, data);
-      const id = values[table.idColumn] != null ? bare(values[table.idColumn]) : randomUUID();
+      const id = values[table.idColumn] != null ? bare(values[table.idColumn]) : (state?.uuid?.() ?? randomUUID());
       if (!GUID.test(id)) throw fail(`${table.idColumn} must be a GUID.`, 400, 'OfflineValidationFailed');
       if (exists(session, entity, id))
         throw fail(`A ${entity} record with id ${id} already exists offline.`, 400, 'OfflineValidationFailed');

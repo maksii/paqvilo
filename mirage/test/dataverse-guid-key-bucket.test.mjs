@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { valuesEqual } from '../lib/dataverse-values.mjs';
+import { conditionGuid, guidKey, valuesEqual } from '../lib/dataverse-values.mjs';
 
 const PLAIN = 'aaaaaaaa-0000-4000-8000-000000000001';
 const NFC = 'áaaaaaaa-0000-4000-8000-000000000001';
@@ -11,6 +11,21 @@ const OTHER = 'bbbbbbbb-0000-4000-8000-000000000002';
 const VALUES = [PLAIN, NFC, NFD, `{${PLAIN.toUpperCase()}}`, `(${PLAIN})`, ` ${PLAIN} `];
 const id = (n) => `77777777-7777-4777-8777-${String(n).padStart(12, '0')}`;
 const escapeKey = (value) => value.replaceAll("'", "''");
+test('a plain GUID key accepts mixed-case hex and requires every separator and digit', () => {
+  const key = '01234567-89aB-cDeF-1234-aB0123456789';
+  const expected = key.toLowerCase();
+  for (const text of [key, ` (${key})\n`, `{${key}}`, `\t${key} `]) assert.equal(guidKey(text), expected);
+  for (let i = 0; i < key.length; i++) {
+    const invalid = key.slice(0, i) + (key[i] === '-' ? '0' : 'g') + key.slice(i + 1);
+    assert.equal(guidKey(invalid), null, invalid);
+  }
+  for (const invalid of [NFC, NFD, `{${key})`, key.slice(1), key.slice(0, -1) + '\n', { id: key }])
+    assert.equal(guidKey(invalid), null);
+  const digits = key.replaceAll('-', '');
+  assert.equal(guidKey(digits), null);
+  assert.equal(conditionGuid(digits), expected);
+});
+
 function fixture(type, collation, values) {
   const state = emptyState();
   state.settings.collation = collation;

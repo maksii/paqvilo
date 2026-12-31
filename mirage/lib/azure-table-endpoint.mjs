@@ -1,6 +1,6 @@
 // The Table service REST operations over the entities the flow Tables connector uses (azure-table-store.mjs), entity group
 // transactions included. https://learn.microsoft.com/rest/api/storageservices/table-service-rest-api
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { randomUUID } from 'node:crypto';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
 import { bodyOf, integerParameter, xml, xmlReply } from './azure-storage-http.mjs';

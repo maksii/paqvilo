@@ -62,9 +62,11 @@ function reverse([collection]) {
   requireArray(collection, 'reverse');
   return collection.toReversed();
 }
-const BY_LANGUAGE = new Intl.Collator('en', { sensitivity: 'accent' });
+// Built with the first comparison (the first collator of a process costs some milliseconds).
+let collator;
+const BY_LANGUAGE = () => (collator ??= new Intl.Collator('en', { sensitivity: 'accent' }));
 /** Texts by language, without letter case: greater(), less() and sort() by a property (recorded 2026-12-23). */
-export const compareTexts = (a, b) => BY_LANGUAGE.compare(a, b);
+export const compareTexts = (a, b) => BY_LANGUAGE().compare(a, b);
 // Numbers sort by value, false before true and null first. The texts of a plain array sort by their UTF-16 code units
 // (recorded 2026-12-23).
 function compareKeys(a, b, byProperty) {

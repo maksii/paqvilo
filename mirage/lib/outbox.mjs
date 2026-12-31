@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { realNow, stampMs, systemClock } from './runtime-clock.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { outboxSettings } from './outbox-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { cloneStateData } from './state-clone.mjs';

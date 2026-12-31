@@ -116,7 +116,8 @@ test('reading the project heap before launch loads provider settings without the
   const script = write(
     'read-heap.mjs',
     `import { serveHeap } from ${JSON.stringify(heap)};
-for (const command of ['serve', 'preflight']) console.log(await serveHeap([command, '--project', process.argv[2]]));`,
+// The number is written as text: console.log colours a number when FORCE_COLOR is set, as hosted CI sets it.
+for (const command of ['serve', 'preflight']) console.log(String(await serveHeap([command, '--project', process.argv[2]])));`,
   );
   const { code, stdout, stderr, loaded } = await resolvedModules(
     t,

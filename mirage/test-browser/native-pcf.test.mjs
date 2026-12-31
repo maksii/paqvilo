@@ -4,11 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
 import { rowsDatasetControl, writeFixtureFiles } from '../test/support/pcf-fixture-files.mjs';
-import { editorPage, localEditorState } from './native-pcf-fixture.mjs';
+import { browserPage, editorPage, localEditorState } from './native-pcf-fixture.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 test('explicit portal metadata activates exported form-bound PCF and saves through the native form', async (t) => {
@@ -176,9 +174,7 @@ test('explicit native dataset PCF bindings load the view and keep the subgrid re
     },
   });
   ownedFixture(t).add(() => app.close());
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browserPage(t);
   const url = `${app.url}/?id=${parent}`;
   await page.goto(url);
   assert.equal(await page.locator('[data-pcf-schema]').count(), 2, JSON.stringify(app.state().diagnostics));

@@ -95,10 +95,7 @@ async function site(t) {
     settings: { permissionMode: 'enforce', associationPermissions: 'enforce' },
     simulator: { mode: 'local', pageMode: 'local', live: { origin: null }, endpoints: [] },
   };
-  const app = ownedClose(
-    t,
-    await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false }),
-  );
+  const app = ownedClose(t, await createSimulator({ sourceDir: dir, initial, watch: false }));
   const cookie = signInHeaders(app, VISITOR, { roles: ['Member'] }).cookie;
   const token = /value="([^"]+)"/.exec(
     await (await fetch(`${app.url}/_layout/tokenhtml`, { headers: { cookie } })).text(),

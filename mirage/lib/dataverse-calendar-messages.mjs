@@ -65,6 +65,7 @@ const ZONES = TIME_ZONE_IDS.map(([code, standardName, iana]) => ({
   code,
   standardName,
   iana,
+  bias: null,
   userInterfaceName: TIME_ZONE_DEFINITIONS.find(([platform]) => platform === code)?.[1] ?? standardName,
 }));
 const ZONE_BY_CODE = new Map(ZONES.map((zone) => [zone.code, zone]));
@@ -182,8 +183,12 @@ function zoneOf(code) {
 // Casablanca 0 against the rows' 240 and 0).
 function currentBias(zone) {
   if (!zone?.iana) return null;
-  const offsets = Array.from({ length: 12 }, (_, month) => offsetMinutes(zone.iana, Date.UTC(2026, month, 15)));
-  return -Math.min(...offsets) || 0;
+  // Only the fixed reference year and IANA zone enter this calculation. Organization rows keep their own biases.
+  if (zone.bias === null) {
+    const offsets = Array.from({ length: 12 }, (_, month) => offsetMinutes(zone.iana, Date.UTC(2026, month, 15)));
+    zone.bias = -Math.min(...offsets) || 0;
+  }
+  return zone.bias;
 }
 
 // Seeds the timezonedefinition and timezonelocalizedname rows for the seeded subset. The rule table is deprecated, so

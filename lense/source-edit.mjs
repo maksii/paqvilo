@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { inspectComponentJson, inspectJsonText } from './audit-json.mjs';
 import {
   componentIdentity,

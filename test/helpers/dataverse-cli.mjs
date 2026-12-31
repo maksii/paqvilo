@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTemporaryDirectory, ownedFixture } from '../../mirage/testing/owned-fixture.mjs';
+import { HIDES_CHILD_WINDOW } from './child-console.mjs';
 
 const cli = fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url));
 const ORGANISATION = 'https://contoso.example';
@@ -57,7 +58,7 @@ export async function dataverseCli(t, { origin, organisationId }) {
           ...args,
           '--json',
         ],
-        { cwd: directory, env, encoding: 'utf8', windowsHide: true },
+        { cwd: directory, env, encoding: 'utf8', windowsHide: HIDES_CHILD_WINDOW },
         (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }),
       );
     });

@@ -18,7 +18,7 @@ async function answer(run, ...args) {
 }
 
 test('one help text and one error document for both forms', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted: run, write } = smallPortal(t);
   write('broken.yml', 'version: 2\nbogus: 1\n');
   const linked = (project) => contosoCatalogue({ project }).sites.contoso;
   write('linked.yml', { sites: { gone: linked('gone.yml'), broken: linked('broken.yml') } });
@@ -53,7 +53,7 @@ test(
   'given sources are reported beside a catalogue that cannot be used',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
-    const { run, write } = smallPortal(t);
+    const { hosted: run, write } = smallPortal(t);
     write('multi.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
     const service = { mirage: { runtime: { kind: 'dataverse-api' } } };
     // Without a given source, a default site that has no portal is inspected itself; the other two cannot be used.
@@ -75,7 +75,11 @@ test(
 );
 
 test('a site with mirage.project reports that project', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
-  const { directory, write, run } = smallPortal(t, { catalogue: contosoCatalogue({ project: 'mirage.project.yml' }) });
+  const {
+    directory,
+    write,
+    hosted: run,
+  } = smallPortal(t, { catalogue: contosoCatalogue({ project: 'mirage.project.yml' }) });
   write('mirage.project.yml', { version: 2, portals: [{ id: 'main', path: './linked' }] });
   write('linked/website.yml', 'adx_name: Contoso\n');
   write(
@@ -94,7 +98,7 @@ test('a site with mirage.project reports that project', { timeout: SCENARIO_HANG
 });
 
 test('help lines of analyze and model-driven inspect say what the command does', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const [analyze, modelDriven] = await Promise.all([
     run('analyze', '--help'),
     run('lense', 'model-driven', 'inspect', '--help'),

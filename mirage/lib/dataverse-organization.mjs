@@ -1,5 +1,4 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
-import { randomUUID } from 'node:crypto';
 import {
   createPrincipals,
   ensureSecurityModel,
@@ -76,7 +75,7 @@ function seedRegistrations(store, settings, ids, clock) {
     const existing = entry.secrets.find((item) => verifySecret(secret, item));
     // A three-character hint would disclose a short local fixture credential, including on a reseed.
     const hint = secret.length > 3 ? secret.slice(0, 3) : null;
-    if (!existing) entry.secrets.push({ id: randomUUID(), ...hashSecret(secret), hint, expiresOn: null });
+    if (!existing) entry.secrets.push({ id: store.ids.uuid(), ...hashSecret(secret), hint, expiresOn: null });
     else if (existing.hint === secret) existing.hint = null;
   }
 }

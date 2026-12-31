@@ -2,21 +2,22 @@
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
 import { OverlaySession } from '../lense/session.mjs';
 import { attachSession } from '../lense/browser.mjs';
 import { enablePanel } from '../lense/panel.mjs';
 import { SITE } from '../test/fixture.mjs';
 import { personaFixture, contactId } from '../mirage/test/fixtures/persona-catalog.mjs';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { panelSession } from './helpers/panel-session.mjs';
 
+// One browser for the file; every test gets a context of its own.
+const shared = sharedBrowser({ headless: true });
+
 async function openCatalogue(t, tweaks) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   const origin = 'http://127.0.0.1:11114';
-  const { state, page } = await panelSession(t, browser, origin);
-  ownedFixture(t).add(() => browser.close());
+  const { state, page } = await panelSession(t, shared.browser, origin);
+  ownedFixture(t).add(() => page.context().close());
   await page.route('**/*', (route) =>
     route.request().resourceType() === 'document'
       ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
@@ -128,8 +129,7 @@ test('a partial subgroup shortcut filters to that subgroup, excluding siblings a
 
 // The panel of a real Mirage, on its Tweaks tab.
 async function openTweaks(t, { app, sourceDir, root: stateDir }) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true })),
-    context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  const context = await shared.browser.newContext({ viewport: { width: 1400, height: 1000 } });
   const session = new OverlaySession({
     sourceDir,
     origin: app.url,
@@ -154,7 +154,7 @@ async function openTweaks(t, { app, sourceDir, root: stateDir }) {
     await detach();
   });
   ownedFixture(t).add(async () => {
-    await browser.close();
+    await context.close();
   });
   page.on('pageerror', (e) => {
     errors.push(e.message);

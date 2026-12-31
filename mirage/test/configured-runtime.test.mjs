@@ -13,6 +13,7 @@ import { resolveSolutionRoots } from '../lib/solution-roots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { withoutToolkitEnvironment } from '../../test/fixture.mjs';
 import { ITEM_ENTITY } from './support/simulation-pack-fixture.mjs';
+import { repositoryFiles } from './support/repository-files.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -493,7 +494,7 @@ test('discovered Solutions keep their derived order when the site says explicit'
   const { root } = await sourceFixture(t, {
     prefix: 'paqvilo-discovered-',
     files: {
-      'site/.git/HEAD': 'ref: refs/heads/main',
+      ...repositoryFiles('site'),
       ...portalFiles('site/portal', '11111111-1111-4111-8111-111111111111'),
       'core/Other/Solution.xml': solution('Core'),
       'site/paqvilo.config.yml': JSON.stringify({

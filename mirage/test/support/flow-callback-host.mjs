@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { createSimulator } from '../../api.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 import { serveHandler } from './route-server.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { simulatorAdmin } from './simulator-admin.mjs';
 
 const APP = '77777777-7777-4777-8777-0000000000e4',
@@ -181,7 +182,7 @@ export async function callbackHost(t, flows, { portal = false, level = null, sch
       },
     },
   };
-  const sim = await createSimulator(settings);
+  const sim = await createSimulator(withTestSigningKey(settings));
   ownedFixture(t).add(() => sim.close());
   const admin = simulatorAdmin(sim);
   const application = await admin('/dataverse/applications', {
@@ -235,12 +236,14 @@ export async function callbackHost(t, flows, { portal = false, level = null, sch
       await fs.cp(path.dirname(stateFile), copy, { recursive: true, filter: (file) => !file.endsWith('.lock') });
       // The first host still runs, and a save of it would hold the lock of a data file that both write.
       for (const name of ['rows.json', 'pack.mjs']) await fs.copyFile(path.join(root, name), path.join(copy, name));
-      const next = await createSimulator({
-        ...settings,
-        projectRoot: copy,
-        dataPacks: [{ id: 'contoso-data', module: path.join(copy, 'pack.mjs') }],
-        stateFile: path.join(copy, 'state.json'),
-      });
+      const next = await createSimulator(
+        withTestSigningKey({
+          ...settings,
+          projectRoot: copy,
+          dataPacks: [{ id: 'contoso-data', module: path.join(copy, 'pack.mjs') }],
+          stateFile: path.join(copy, 'state.json'),
+        }),
+      );
       ownedFixture(t).add(() => next.close());
       return next;
     },

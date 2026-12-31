@@ -67,8 +67,9 @@ Firefox binary.
 | Command                                     | Runs                                                                                                |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `npm run format`                            | Prettier, writing each changed file atomically (temporary files under `.paqvilo/format/`)           |
+| `npm run format:check`                      | Prettier check of the formatted roots; passing files are kept by content under `.paqvilo/prettier/` |
 | `npm run quality`                           | `format:check`, `lint` (ESLint, no warnings), `check:workflows`, `review:code`                      |
-| `npm run check`                             | `node --check` on every first-party module, then `check:boundary` (`scripts/project-boundary.mjs`)  |
+| `npm run check`                             | Syntax check of every first-party module, then `check:boundary` (`scripts/project-boundary.mjs`)    |
 | `npm run check:workflows`                   | actionlint 1.7.12 and ShellCheck 0.12.0 over the workflows and Git hooks                            |
 | `npm run review:code`                       | Generated watcher drift, then dead-code and duplication review ([code review](docs/code-review.md)) |
 | `npm run check:sonar-rules -- --base <rev>` | Local approximation of the SonarQube rule profile on changed files                                  |
@@ -84,6 +85,37 @@ Firefox binary.
 releases API (other platforms stop with a message); `node scripts/check-workflows.mjs --provision` only downloads and
 verifies them. When `GITHUB_TOKEN` or `GH_TOKEN` is set, it is sent to `api.github.com` only, and a request refused with
 401 is repeated once without it.
+
+The Mirage unit suite (`npm test` in `mirage/`, its lanes and their shards) runs through `scripts/test-groups.mjs`.
+`node --test` still starts, limits and times every test process, but test files that can share a process run in groups:
+one process loads the modules once and runs up to 16 files (60 recorded seconds) one after another, each as a suite
+named after its file, with the environment, the working directory, `node:test` mocks and the globals put back between
+files. A file keeps a process of its own when `scripts/test-groups.json` lists it with a reason, or when it or a test
+helper it imports reads `process.argv[1]`, adds a process listener while it loads or looks at the modules or handles of
+its process, when it registers `node:test` hooks from a helper, or when it awaits a test at its top level. A test file
+whose assertions depend on what its process has loaded or done before says so in a line of its own,
+`// @test-process own: <reason>`: the line makes the file run alone, in a helper it does so for every file that imports
+the helper, and a file that the list names carries it too. From `mirage/`,
+`node ../scripts/test-groups.mjs --plan "test/*.test.mjs"` prints the groups and the reason of every file that runs
+alone.
+
+A file that fails in a group, or that its group process did not finish, runs again in a process of its own and the
+output says whether it also fails alone; the lane has failed either way, unless the group process ended early with exit
+code 0 and the files pass alone. A test file that changes a global and does not restore it is a defect of that file:
+the runner compares every own property of `globalThis` (names and symbols, values and descriptors) and `Date.now`
+before and after each file, puts back what the file removed or replaced, removes what it added, and fails the file
+under its own name with what it left, as it does for a `process.exitCode` left set. What a module registers for its
+process when it loads stays, as the module does: a registered symbol (`Symbol.for`), and a name that `moduleGlobals` in
+`scripts/test-groups.json` lists with the module. A file that is still loading after `--test-timeout` (a top-level
+await that does not settle) fails under its name and ends its group; the files after it run alone. An error that
+arrives outside the tests is reported under the file its stack names, else under the file that started the code it
+arrived in, else with the names of the files that ran until then. A process of either run that still runs
+`--test-timeout` after its last test ended is ended, and the output names its files.
+
+`node --test <file>` runs any file alone, as the changed-test repeats of local validation do, and a run with
+`--test-name-pattern`, `--test-skip-pattern` or `--test-only` has no groups. `PAQVILO_TEST_GROUPS=off` in the
+environment runs every file of a lane in a process of its own; the Linux unit lanes of a CI push run set it, so each
+file also passes when it starts a process. The Lense unit suite and the browser suites run one process per file.
 
 ## Git hooks
 
@@ -147,14 +179,33 @@ per job. The macOS rendering jobs run separately. See `node scripts/ci.mjs --hel
 
 **Parallelism.** Local validation prepares once, then runs its independent steps (each lane, each quality script,
 `check`, `release:check`, package smoke, site build) concurrently, each to its end, so one pass reports every failure.
-By default one step runs per four CPUs and per 4 GiB of memory. Set `git config paqvilo.ci.jobs <n>` or
+The dependency audits of a dependency change are one of these steps. By default one step runs per four CPUs and per
+4 GiB of memory. Set `git config paqvilo.ci.jobs <n>` or
 `PAQ_CI_JOBS=<n>`; `1` streams serial output. Parallel steps log to `.paqvilo/ci/runs/<run>/logs/<step>.log`, and a
 failed step's log tail is printed. Hosted CI runs one step at a time.
+
+Preparation installs the locked dependencies of the toolkit, Mirage, the SDK clients and the examples with `npm ci`.
+A local run starts the installs that do not read one another's folder side by side, and leaves an install out when
+its `node_modules` holds exactly the files and links the last install wrote, for the same manifest, lockfile, npm
+flags and configuration, Node.js and platform (`.paqvilo/ci/installs/` keeps a digest of the installed tree per
+project). An empty folder a tool left there is removed; any other difference installs again. Hosted jobs install each
+project in turn.
+
+With at least four parallel steps, a full local run splits each long lane (the Lense and Mirage unit suites and each
+browser channel of their browser suites) into the `local` shards of `SHARDS` in `.github/scripts/change-scope.mjs`.
+The shards share the existing worker limit and together run every file once; the last Mirage unit shard also runs
+the toolkit client and write-volume checks. A parallel run queues its steps longest first, by the time each took
+when it last passed in this checkout (`.paqvilo/ci/runs/step-times.json`); without a record it uses the listed
+order. Scoped runs keep each suite together so both changed-test repetitions follow the complete suite. Custom npm
+lifecycle hooks, a nonstandard test command and oversized Windows commands keep the whole-suite path.
 
 The commit hook selects scripts from staged paths and release metadata. Each push checks suite dependencies
 against the current checkout. Only tests comparing several changes against a fixed checkout share a dependency
 index. The commit hook runs up to two independent quality checks together. One job, custom quality commands or
-additional npm lifecycle hooks keep the serial chain.
+additional npm lifecycle hooks keep the serial chain. When the staged tree is the one a `--full` run passed (see
+Receipts), the worktree equals the index, nothing is untracked and the toolchain, dependencies and fixtures are still
+those of that run, the hook does not run `quality`, `release:check` and `site:build` again. It still checks the staged
+test kinds, and the receipt stays for the push.
 
 Local Lense and Mirage browser lanes run two test files at once. With at least four CPUs and 8 GiB of free
 memory per lane they can run two fixture processes per file. An inherited `PAQ_TEST_PROCESS_SLOTS` limit still
@@ -169,9 +220,11 @@ Sonar rules. A scoped run after a full pass also runs outstanding changed-test r
 the policy tests when the unit command includes every policy file. Single lanes and hosted runs never write local
 receipts. Dependency changes refresh audits and signatures before reuse. `--full` always runs fresh, and
 starting any validation revokes the previous receipt, so a failed rerun never leaves a qualifying pass. A `--full` run
-can qualify a fully staged tree before you split it into commits: worktree files must match the index and no non-ignored
-file may be untracked; the final clean `HEAD` tree must then match the receipt. A local pass qualifies that tree on that
-platform only; confirm hosted checks on the final pushed commit separately.
+can qualify a fully staged tree before you split it into commits. Worktree files must match the index and no non-ignored
+file may be untracked. The final clean `HEAD` tree must then match the receipt. The push rechecks committed test kinds
+after a staged run. It can reuse the local Sonar result when the merge base also matches, because Sonar reads
+the worktree. Outstanding range checks and test repetitions share the same worker limit. A local pass qualifies
+that tree on that platform only. Confirm hosted checks on the final pushed commit separately.
 
 **Workspace lease.** Validation and dependency preparation hold an exclusive lease (`.paqvilo/ci/workspace.lock`); a
 second independent run in the same checkout fails before changing dependencies. A lease left by a killed run is taken
@@ -186,41 +239,97 @@ If the record is incomplete, inspect the processes first and retain the lock unt
 For missing local CodeQL tools, verify `gh auth status` and access to the repository's code-scanning alerts.
 The normal scoped push uses hosted Security and does not need a local CodeQL installation.
 
+**Work folders.** The package smoke and the cache primer work in `.paqvilo/distribution/smoke-*` and `cache-*`
+folders and remove them when they end, also after a failure or an interruption; `PAQVILO_KEEP_WORK=1` keeps a folder
+until you delete it. A killed run cannot remove its folder: the next run of the same script removes it once the
+process recorded in its `owner.json` (PID and start time) has ended, and leaves the folder of a run that still
+works. A folder without a record stays while any other process runs that script. A run that holds the workspace
+lease keeps the five most recent `.paqvilo/ci/runs/<run>/` folders with their step logs and removes older ones; the
+receipt and the step times stay. Links inside these folders are removed as links.
+
 **What local validation adds to the hosted lanes:**
 
 - **CodeQL.** Scoped pre-push runs leave the scan to the hosted Security workflow. Explicit local source validation
   and `--full` run the same `security-extended` analysis for every language through `scripts/codeql.mjs`, using the
   bundle pinned by the workflow's `codeql-action`, downloaded once (digest-verified) into the main checkout's
-  `.paqvilo/tools/`. It needs the GitHub CLI signed in. Results are matched by fingerprint against alerts dismissed on
-  `main` and open PRs; any other result fails, as `Security gate` would. Runs are kept under
-  `.paqvilo/ci/codeql-runs/<run>/`. It runs alone before the other steps. For a machine with enough available RAM,
-  set `PAQ_CODEQL_THREADS` and `PAQ_CODEQL_RAM_MIB` to tune the local scan. Threads default to `0` for all available
-  cores. A negative value leaves that many cores unused. RAM defaults to the CodeQL CLI's automatic limit.
-  The run report records both values. These settings preserve the language and query suites.
-  Concurrent worktrees share the machine. The exclusive CodeQL step only pauses lanes in its own checkout.
+  `.paqvilo/tools/`. As in the workflow, the JavaScript analysis follows `.github/codeql/javascript.yml` of the
+  validated tree: it covers the code the package ships and the repository's own automation, and leaves out test code
+  ([security alerts](docs/repository-admin.md#security-alerts)). The local scan runs the JavaScript queries in one
+  analysis; the workflow runs the same queries in two jobs. It needs the GitHub CLI signed in. Results are
+  matched by fingerprint against alerts dismissed on `main` and open PRs; any other result fails, as `Security gate`
+  would. A scan works in `.paqvilo/ci/codeql-runs/<run>/` and leaves that folder for inspection: `report.json`, the
+  SARIF files, the databases with their logs and the exported source. One such folder stays: the next scan of the
+  checkout first removes the folders of the scans that have ended, never that of a scan that still runs. An
+  analysis runs in a fresh database. The
+  JavaScript and Actions analyses do not run when an earlier complete local analysis with the pinned bundle had the
+  same inputs: the exported files that language can read (every file except Markdown; for JavaScript also without
+  the paths its configuration ignores), the configuration, the bundle, the query suite, the analysis options and the
+  platform. The scan then reuses the SARIF kept under `.paqvilo/ci/codeql-results/`, matches it against the
+  currently dismissed alerts exactly as after a fresh analysis, and names the run it came from in its output and as
+  `reused` in `report.json`. A change to test code or Markdown alone therefore reuses the JavaScript result. C# is
+  analysed in every scan: it is extracted without a build, so its result also depends on the installed .NET SDK, the
+  NuGet packages that can be restored and MSBuild files outside the exported tree. An interrupted or failed analysis
+  is not kept, and a missing or damaged stored result is analysed again. `PAQ_CODEQL_REUSE=0` analyses every
+  language again. So does `PAQ_CODEQL`, which names a CodeQL CLI of the pinned version to run instead of the
+  downloaded bundle: its query packs can differ from the bundle's, so its results are neither kept nor taken from
+  the bundle's. The hosted workflow never reuses a result. The workflow's pinned `codeql-action` passes the same
+  `--expect-discarded-cache` flag to the analysis: it lets the evaluator optimize intermediate disk writes for a
+  single scan. The full query suites, SARIF files and database evidence remain available. In `report.json`, each
+  analysed language records `createMs` for database creation, `analyzeMs` for analysis and `elapsedMs` for the
+  time of both commands, without a wait between them.
+  `PAQ_CODEQL_THREADS` and `PAQ_CODEQL_RAM_MIB` set the limits of the local scan. Run on its own, the script
+  defaults threads to `0` for all available cores (a negative value leaves that many cores unused) and RAM to the
+  CodeQL CLI's automatic limit. The run report records both values. These settings preserve the language and query
+  suites. The languages share those limits. With two or more threads and no stored JavaScript result, the
+  JavaScript database is created and analysed with one thread fewer, and that thread creates the databases of the
+  other languages meanwhile: C# only once the JavaScript database exists, because its extractor restores packages
+  into the exported tree. Their analyses follow the JavaScript one with all threads, so no two analyses run at once
+  and the memory limit is never divided. Otherwise the languages run one after another. A language that fails ends
+  the commands that still run, and the scan fails with it.
+  Concurrent worktrees share the machine; a scan that runs alone pauses the lanes of its own checkout.
   Before starting another full run, check the active runs' `report.json` files and available memory. Divide
   available CPUs across simultaneous scans with `PAQ_CODEQL_THREADS` in each shell. For example, on a 20-CPU
   machine with three scans, six threads each leave two CPUs for other work. `PAQ_CI_JOBS` controls the other
   validation steps and does not limit CodeQL. `PAQ_CODEQL_RAM_MIB` applies to analysis, not database creation
   or the entire process tree. If scans compete for memory, stagger them before adding another scan.
-  For a single scan on a 20-CPU workstation with ample free memory, try `PAQ_CODEQL_THREADS=12` and
-  `PAQ_CODEQL_RAM_MIB=32768` in that shell. Compare the per-language times in `report.json` and the eviction
+  For a single scan on a 20-CPU workstation with 96 GiB of RAM and ample free memory, try `PAQ_CODEQL_THREADS=8`
+  and `PAQ_CODEQL_RAM_MIB=57344` in that shell. Compare the per-language times in `report.json` and the eviction
   rounds at the end of `db-javascript-typescript/log/execute-queries-*.log` on similar changes. Leave room for
   the OS and other checkouts. A larger analysis budget can slow a machine under memory pressure.
+  In a parallel full local run the scan shares the machine with other steps when it fits beside at least one of
+  them. Without the two settings it has two fifths of the CPUs as threads, eight at most (fewer than four make it
+  run alone): more threads keep more intermediate results in memory at once and make the JavaScript analysis
+  slower. It is counted as four CPUs, about what its analysis keeps busy. Each step beside it is counted as four
+  CPUs (more when the fixture budget allows multiple child processes) and 8 GiB of free memory, and 4 GiB stay
+  free. Beside other steps the scan needs at least 32 GiB: with less, its JavaScript analysis spends most of its
+  time writing intermediate results to disk. It gets the free memory those steps leave, up to 48 GiB. The steps
+  beside it are at most the configured job count minus one; once the scan finishes, all workers can take queued
+  steps. A machine without that room, a serial run and a scoped run with a local scan run the scan alone before
+  the other steps, with up to eight threads and the free memory beside those 4 GiB, up to 48 GiB; a machine that
+  has less than 16 GiB to give leaves the scan the script's own defaults. A set value is taken as given: the
+  threads of `PAQ_CODEQL_THREADS` are reserved whole, and `PAQ_CODEQL_RAM_MIB` (at least 4096 beside other steps)
+  is neither raised nor lowered.
+  `PAQ_CI_OVERLAP_CODEQL=0` runs the scan alone with the script's own defaults. These are scheduling estimates, not
+  OS resource limits: set `PAQ_CI_OVERLAP_CODEQL=0` on shared or memory-constrained machines.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
   the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the
   change adds (a moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule
   that requires an assertion in every test follows a helper only when it is a function declaration in the same file.
-  Justify a deliberate finding with `// NOSONAR: <reason>` on its line.
+  Justify a deliberate finding with `// NOSONAR: <reason>` on its line. The findings of the rule sets that read one
+  file are kept by file text under `.paqvilo/sonar-rules/`, for the rule set, plugin versions and Node.js that
+  produced them; the typed rules run every time. Lint threads follow the CPUs of the step, eight at most
+  (`PAQ_SONAR_RULES_THREADS` sets them).
 - **Test kinds.** `check-test-tags.mjs` compares committed `HEAD` with the selected merge base. By default this is
   the merge base with `origin/main`. An explicit `--base` or the release PR hook can change the comparison.
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.
 - **Runner environment.** Windows lanes see `TEMP` through an 8.3 short alias, as hosted runners do
-  (`C:\Users\RUNNER~1\…`); compare physical paths. The package smoke starts from an empty npm cache, so every offline
+  (`C:\Users\RUNNER~1\…`, or a `PAQVIL~1` folder on the work drive when the hosted job could move `TEMP` there with
+  an alias); compare physical paths. The package smoke starts from an empty npm cache, so every offline
   install must be primed by `cache:package`. Tests may not assume ignored folders such as `.paqvilo/` exist. Unit lanes
-  run under `NODE_V8_COVERAGE`, as the hosted SonarQube lanes do, writing to a directory under `.paqvilo/ci/runs/<run>/`
-  that is removed when the command ends (allow about 2 GB of free disk).
+  run under `NODE_V8_COVERAGE`, as the hosted SonarQube lanes do, writing to a directory in the temporary folder of
+  the run (on Windows the `TEMP` alias above), outside the checkout, that is removed when the command ends (allow
+  about 2 GB of free disk there).
 - **Changed tests.** Scoped validation reruns changed Lense and Mirage test files from unpushed commits twice more after
   their unit and Chromium browser lanes pass (not example tests or Edge lanes, and not with `--full`). Set
   `git config paqvilo.ci.repeat <n>` or `PAQ_CI_REPEAT=<n>`; `0` turns it off.
@@ -231,7 +340,9 @@ archives at pinned commits, verifies each SHA-256 and extracts only the needed s
 A direct `npm --prefix mirage test` without it skips those checks. CI preparation may read registry metadata for the
 example project's exact dependency pins (it has no lockfile); the example install and package smoke stay offline.
 `npm run ci:sdk:prepare` prepares the SDK client fixtures and `npm run ci:sdk` runs them; on Windows and Linux the
-ServiceClient gate needs loopback port 80 free.
+ServiceClient gate needs loopback port 80 free. That gate runs alone; the other gates then run side by side, one per
+two CPUs of the step (two on a 4-vCPU hosted runner). Every gate runs to its end, its output is printed in one piece,
+and the command names every gate that failed.
 
 ### Dependency audit
 
@@ -294,8 +405,23 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 - Lanes: Ubuntu 26.04 and Windows 2025 unit lanes, browser lanes on Linux Chromium, Windows Chromium and Windows Edge
   (`PAQ_CI_BROWSER`), Lense rendering lanes on macOS WebKit and Firefox when Lense changes, the SDK client gates on both
   platforms when Mirage or shared code changes, and the package smoke.
-  Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Mirage and example lanes
-  install the .NET SDK from `global.json`.
+  Long suites are split into `--shard <index>/<total>` jobs; the gate requires every shard. Each runner image and
+  browser channel has its own shard count (`SHARDS` in `.github/scripts/change-scope.mjs`; the `local` count is the split
+  of full local validation). A shard takes every file once. `scripts/shard-weights.json` records the seconds each test
+  file takes and the shards are levelled with it; a file without a record takes turns with the other new files, so a
+  stale table costs balance only. `node scripts/shard-weights.mjs --suite <lense|mirage> (--unit | --browser)`
+  measures a prepared lane again (`--only <text>` for single files). The SDK client gates run in one job for each
+  platform. Mirage and example lanes install the .NET SDK from `global.json`.
+- Caches: a PR run restores the Chromium, fixture archive, workflow tool and plug-in compile caches and saves none of
+  them, except the PR of a release line of this repository, whose keys are not on `main` before it merges. Pushes and
+  manual runs save them. A PR reads its own caches and those of its base branch and of `main`.
+  The SonarQube scanner cache is named by the downloads it holds: a run saves it only when the server gave it a
+  download that the restored cache did not have.
+  The Mirage and example unit lanes keep the checkout's plug-in compile cache (`.paqvilo/cache/compile`), whose entries
+  are named by the hash of their compiler, sources and references. CodeQL keeps no cache of extracted files. The Linux
+  and macOS test lanes share one Node compile cache per job (`NODE_COMPILE_CACHE`, in the runner's temporary folder);
+  a local run on Linux or macOS gives its test lanes that collect no coverage one per run and removes it at the end.
+  A browser lane uploads its `browser-evidence` artifact only when a test wrote evidence.
 - Documentation changes keep quality and applicable release checks. A guide that a test reads can also select its
   runtime suite. For PRs that omit the Lense suite, the static job checks the CLI commands and configuration samples
   of all guides, as a scoped local run does when a guide changed, and runs the site and guide tests for release-branch
@@ -303,17 +429,26 @@ an official fix is available, the advisory is withdrawn or a pinned input change
   Editing a PR's title, base or description reruns CI. The required `CI gate` name stays the same
   and accepts only successes or intended skips. Never use CI skip tokens to bypass required gates.
 - Security runs CodeQL (`security-extended`) for `actions`, `csharp` and `javascript-typescript` on every PR, including
-  documentation-only ones, and dependency review (moderate or higher fails) when dependencies change.
+  documentation-only ones, and dependency review (moderate or higher fails) when dependencies change. Two jobs run the
+  JavaScript queries, each a part of the suite (`CodeQL JavaScript (listed queries)` and
+  `CodeQL JavaScript (remaining queries)`); `CodeQL (javascript-typescript)` then uploads their results as one
+  analysis ([security alerts](docs/repository-admin.md#security-alerts)).
 - Fork PRs still need `CI gate` and `Security gate`. A maintainer may need to approve the workflow run.
   Repository secrets are unavailable to forks, so the SonarQube workflow skips its jobs. To check the upstream PR
   from a fork, run `npm run check:pr -- --repo maksii/paqvilo --pr <number>` at the pushed commit.
-- On eligible PRs, SonarQube collects every coverage shard for changes that affect analysis. `Sonar gate` also reports success for
-  a verified version-only or documentation change with no analysis inputs affected. On analysis failures the last
-  step prints the failed conditions, new-code issues and hotspots.
+- On eligible PRs, SonarQube collects every coverage shard for changes that affect analysis. Two jobs then analyse the
+  same head and coverage: all sources of the PR's source branch, and the PR's new code. `Sonar gate` requires both, and
+  also reports success for a verified version-only or documentation change with no analysis inputs affected. On analysis
+  failures the last step of the job prints the failed conditions, new-code issues and hotspots.
+  A push to a release line waits for the run of an open PR from that branch that analyses the same commit. It repeats no
+  analysis that passed there, fails when that analysis failed, and analyses the commit itself when no PR run did (none
+  started, or it was cancelled); pushes to `main` are always analysed. The scan jobs keep the scanner's downloads in an
+  Actions cache.
 - Before reporting a PR green, run `npm run check:pr -- --pr <number>` with the GitHub CLI signed in. It requires the PR
-  head to equal your checked-out `HEAD`, both gates and all three Security CodeQL jobs to pass, no pending or failed
-  checks, and merge state `CLEAN`. A matrix job cancelled by an edit right after a push counts as replaced once a
-  newer run of that workflow reports on the head.
+  head to equal your checked-out `HEAD`, both gates and every Security CodeQL job (the three languages and the two
+  JavaScript query jobs) to pass, no pending or failed checks, and merge state `CLEAN`. A matrix job cancelled by an
+  edit right after a push counts as replaced once a newer run of that workflow reports on the head. A run that skips a
+  job does not replace the failure of an earlier run that did the job.
 
 ### Docker image
 

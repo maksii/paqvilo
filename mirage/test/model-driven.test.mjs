@@ -75,7 +75,7 @@ test('lazy table bodies retain provenance without reopening every root client re
   );
 });
 before(async () => {
-  shared = await modelDrivenFixture({ after: (fn) => cleanup.push(fn) });
+  shared = await modelDrivenFixture({ after: (fn) => cleanup.push(fn) }, { stateFile: false });
 });
 after(async () => {
   for (const fn of cleanup) await fn();
@@ -613,7 +613,7 @@ test('grid runs saved FetchXML with search, filters, columns, sorting and paging
 });
 
 test('native text filter operations match literal substrings and retain explicit LIKE patterns', async (t) => {
-  const { origin, sim } = await modelDrivenFixture(t);
+  const { origin, sim } = await modelDrivenFixture(t, { stateFile: false });
   for (const x_name of ['Literal %_[box]', 'Literal AAbox', 'Other %_[box]']) {
     const response = await fetch(origin + '/_apps/api/tables/x_item', {
       method: 'POST',
@@ -641,7 +641,7 @@ test('native text filter operations match literal substrings and retain explicit
 
 // @test-kind security: grid query entries and member names fail as the shell's own invalid requests.
 test('grid queries refuse non-object filters and inherited member names with the shell own errors', async (t) => {
-  const { origin } = await modelDrivenFixture(t);
+  const { origin } = await modelDrivenFixture(t, { stateFile: false });
   const query = async (value) => {
     const response = await fetch(
       origin + '/_apps/api/tables/x_item?query=' + encodeURIComponent(JSON.stringify(value)),
@@ -665,7 +665,7 @@ test('grid queries refuse non-object filters and inherited member names with the
 
 // @test-kind security: a write without the CSRF token is refused
 test('local CRUD requires CSRF, validates values and rejects stale writes', async (t) => {
-  const { origin } = await modelDrivenFixture(t);
+  const { origin } = await modelDrivenFixture(t, { stateFile: false });
   const shell = await (await fetch(origin + '/main.aspx')).text(),
     csrf = /name="mirage-csrf" content="([^"]+)/.exec(shell)[1];
   const request = (method, suffix, values, etag) =>
@@ -716,7 +716,7 @@ test('management edits recompile the local portal, persist across restarts, and 
 });
 
 test('management creates related customization records and auxiliary websites without replacing the source website', async (t) => {
-  const { origin } = await modelDrivenFixture(t);
+  const { origin } = await modelDrivenFixture(t, { stateFile: false });
   const shell = await (await fetch(origin + '/main.aspx')).text(),
     csrf = /name="mirage-csrf" content="([^"]+)/.exec(shell)[1];
   const call = (method, entity, values, id, etag) =>

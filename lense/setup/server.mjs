@@ -1,4 +1,4 @@
-import http from 'node:http';
+import http from '../../mirage/lib/node-builtins.mjs';
 import fs from 'node:fs/promises';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { SetupStore, setupError, setupDocs, setupStages, setupVersion } from './store.mjs';

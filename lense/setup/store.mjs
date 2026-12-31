@@ -1,9 +1,10 @@
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { catalogueRoot, loadCatalogue, sourceRootVariable } from '../config.mjs';
 import { installedSchemaComment } from '../config-schema-comment.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
@@ -54,7 +55,8 @@ export { setupError } from './config-edit.mjs';
 
 const run = promisify(execFile);
 const LIMIT = 256 * 1024;
-const docs = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+// Read synchronously: an awaited read at the top level costs every importer a turn of the event loop.
+const docs = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 export const setupVersion = docs.version;
 /** `{ key: { href, path, label } }`, pinned to the installed release tag (mirage/lib/docs-links.mjs). */
 export const setupDocs = docsLinks(docs.version, docs.repository.url);

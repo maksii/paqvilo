@@ -2,7 +2,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
+import { debugMarkup, debugScript, exportFieldFile, sourceDebuggingOfNow } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
 import { fetchErrorFinding, renderedNode, sourcePlace } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
@@ -474,6 +474,49 @@ function debugTemplate(source, sourceRef, target) {
   }
   offsets.push({ start: parsed, end: parsed + source.length - original, sourceStart: original });
   return { text, sourceRef: { ...sourceRef, offsetMap: offsets, renderedText: text } };
+}
+// A site map holds a node for every page of the site, and a render reads the copy of few of them. Annotating a copy with
+// a script (debugTemplate) parses its markup and reads its export, so a node other than the current page and its
+// breadcrumbs is annotated when its `adx_copy` is first read, and is an ordinary object from then on. Nothing is kept
+// between renders: `annotated` belongs to one node of one render context.
+const pendingPageCopies = new WeakMap(); // a page node, or a copy of one -> () => { text, sourceRef }
+/** Makes `adx_copy` of `object` the annotated copy at its first read; `own` gives the member its source, as a node has. */
+function deferPageCopy(object, annotated, own) {
+  const settle = (value) => {
+    const { sourceRef } = annotated();
+    pendingPageCopies.delete(object);
+    Object.defineProperty(object, 'adx_copy', { value, writable: true, enumerable: true, configurable: true });
+    if (own) setObjectSource(object, ['adx_copy'], sourceRef);
+  };
+  pendingPageCopies.set(object, annotated);
+  Object.defineProperty(object, 'adx_copy', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const { text } = annotated();
+      settle(text);
+      return text;
+    },
+    set: settle,
+  });
+}
+/**
+ * `{ ...node, ...members }` for a page node. An object spread reads every member; a copy of a node whose copy was not
+ * read yet (its entity, a site marker) stays unread and shares the node's annotation.
+ */
+function copyPageNode(node, members) {
+  const annotated = pendingPageCopies.get(node);
+  if (!annotated) return { ...node, ...members };
+  const copy = {};
+  // The order of a spread: the enumerable names, then the enumerable symbols.
+  for (const key of Object.keys(node)) {
+    if (key === 'adx_copy') deferPageCopy(copy, annotated, false);
+    else if (key === '__proto__') Object.defineProperty(copy, key, { ...Object.getOwnPropertyDescriptor(node, key) });
+    else copy[key] = node[key];
+  }
+  for (const key of Object.getOwnPropertySymbols(node))
+    if (Object.prototype.propertyIsEnumerable.call(node, key)) copy[key] = node[key];
+  return Object.assign(copy, members);
 }
 const debugTarget = (ref, field, value) => {
   if (!ref?.file) return null;
@@ -2610,22 +2653,31 @@ export function createPortalRenderer(
           if (!(`${prefix}${key}` in attributes)) attributes[`${prefix}${key}`] = attributes[key];
   }
 
-  function decoratePageNode(base, isCurrent, languageId, pageEntityReference) {
-    const p = localizedPortalPage(base, languageId);
+  // The attributes of a page from its metadata: a reference for a column that names a record, under each prefix.
+  function pageAttributes(metadata, pageEntityReference) {
     const attributes = {};
-    for (const [key, value] of Object.entries(p.metadata ?? {})) {
+    for (const [key, value] of Object.entries(metadata ?? {})) {
       if (key.startsWith('_')) continue;
       const target = ENTITY_REFERENCE_FIELDS[key];
       attributes[key] = target && typeof value === 'string' ? pageEntityReference(value, target) : liquidValue(value);
     }
     addPageAttributePrefixes(attributes);
+    return attributes;
+  }
+
+  // `deferred`: a node of the site map annotates a copy with a script when it is first read (deferPageCopy).
+  function decoratePageNode(base, isCurrent, languageId, pageEntityReference, deferred = false) {
+    const p = localizedPortalPage(base, languageId);
+    const attributes = pageAttributes(p.metadata, pageEntityReference);
     const copy = sourceIndex(languageId).source(p.metadata, 'copy');
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
     // Only a copy with a script is annotated; the file of any other copy is not looked for.
     const scripted = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
-    const debuggedCopy = debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
+    const annotate = () => debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
+    const later = deferred && scripted ? sourceDebuggingOfNow() : null;
+    const debuggedCopy = later ? null : annotate();
     const node = {
       ...attributes,
       ...p,
@@ -2635,14 +2687,17 @@ export function createPortalRenderer(
       adx_webpageid: p.id,
       adx_name: p.name,
       adx_title: ownPageTitle(p),
-      adx_copy: debuggedCopy.text,
+      adx_copy: debuggedCopy?.text,
       adx_summary: p.summary,
       adx_entityform: p.formId ? pageEntityReference(p.formId, 'adx_entityform') : null,
       adx_entitylist: p.listId ? pageEntityReference(p.listId, 'adx_entitylist') : null,
       adx_webform: p.advancedFormId ? pageEntityReference(p.advancedFormId, 'adx_webform') : null,
     };
     setObjectSource(node, ['html', 'mspp_copy', 'copy'], copy);
-    setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
+    if (later) {
+      let annotated;
+      deferPageCopy(node, () => (annotated ??= later(annotate)), true);
+    } else setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
     setObjectSource(node, ['title', 'adx_title'], sourceIndex(languageId).source(p.metadata, 'title'));
     setRecordSources(node, [recordRef(p.metadata?.id ?? p.id, languageId)]);
     Object.defineProperty(node, LIQUID_PROPERTIES, { value: PAGE_PROPERTIES });
@@ -2709,7 +2764,8 @@ export function createPortalRenderer(
     const access = visitorAccess(portal, identity, accessOptions);
     const readable = (target) => access.target(target).allowed;
     const reference = pageEntityReferences(readable);
-    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, reference);
+    const decorate = (base, isCurrent = false, deferred = false) =>
+      decoratePageNode(base, isCurrent, languageId, reference, deferred);
     const current = decorate(page, true);
     current.breadcrumbs = [];
     const pagesById = portalPagesById(portal);
@@ -2812,11 +2868,11 @@ export function createPortalRenderer(
     const visible = (p) =>
       !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) && readable(p);
     const pagesByParent = Map.groupBy(portal.pages, (p) => p.parentId);
-    const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
+    const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p, false, true)]));
     for (const p of portal.pages) {
       const node = nodes.get(p.id);
       node.parent = nodes.get(readablePage(p.parentId)?.id) ?? null;
-      node.entity = { ...node, id: p.id, logical_name: 'adx_webpage' };
+      node.entity = copyPageNode(node, { id: p.id, logical_name: 'adx_webpage' });
       node.children = (pagesByParent.get(p.id) ?? []).filter(visible).map((c) => nodes.get(c.id));
     }
     // Shortcuts are sitemap children whose URLs point to existing pages/files;
@@ -2895,7 +2951,7 @@ export function createPortalRenderer(
       missing: nodes.get(services.notFound?.id),
     });
     const sitemapMarker = (target) => {
-      if (target?.id) return { ...nodes.get(target.id), url: target.url };
+      if (target?.id) return copyPageNode(nodes.get(target.id), { url: target.url });
       if (target?.url) return { url: target.url };
       return null;
     };

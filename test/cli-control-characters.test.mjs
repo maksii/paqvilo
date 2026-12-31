@@ -66,7 +66,7 @@ const REPORTS = [
 ];
 
 test('every text report of a source with control characters in its names prints none', async (t) => {
-  const { run, write } = smallPortal(t, { catalogue: contosoCatalogue({ port: 0 }) });
+  const { hosted: run, write } = smallPortal(t, { catalogue: contosoCatalogue({ port: 0 }) });
   const template = (id, source) =>
     `adx_name: "${YAML_NAME} ${id}"\nadx_webtemplateid: ${id}2222-2222-4222-8222-222222222222\nadx_source: "${source}"\n`;
   write('portal/web-templates/a/A.webtemplate.yml', template('2222', `{% ${YAML_NAME} %}`));

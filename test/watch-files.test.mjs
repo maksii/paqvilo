@@ -10,7 +10,7 @@ import { watchFiles } from '../lense/watch-files.mjs';
 import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createFixture } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { passFileTimes } from '../mirage/test/support/file-times.mjs';
+import { passFileClock, passFileTimes } from '../mirage/test/support/file-times.mjs';
 
 /** A folder with `files`; its path is the real one, as a watcher reports it. */
 function folder(t, files) {
@@ -49,6 +49,8 @@ test('a withheld change, addition, removal and replacement are each announced on
   inner.emit('ready');
   await watcher.check();
   taken();
+  // A new file dated up to a millisecond after the start of the watcher counts as one from before it.
+  passFileClock(Date.now() + 1);
   fs.writeFileSync(path.join(dir, 'sub/b.yml'), 'changed');
   fs.writeFileSync(path.join(dir, 'new.yml'), 'new');
   fs.rmSync(path.join(dir, 'c.yml'));

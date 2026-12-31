@@ -684,7 +684,8 @@ function listViews(list, metadata) {
   const ids = (Array.isArray(selectedViews) ? selectedViews : [])
     .map((view) => {
       const values = typeof view === 'string' ? [view] : [view?.ViewId, view?.viewId, view?.id, view?.value];
-      const identifiers = [...new Set(values.filter((value) => typeof value === 'string' && value).map(canonical))];
+      const strings = values.filter((value) => typeof value === 'string' && value);
+      const identifiers = [...new Set(strings.map((value) => canonical(value)))];
       return { id: identifiers.length === 1 ? identifiers[0] : '', displayName: localizedText(view?.DisplayName, '') };
     })
     .filter((view) => view.id);
@@ -4892,6 +4893,19 @@ export function antiForgeryCookie(csrf) {
  * Dispatch native portal services. Returns true when the request was handled.
  * The caller supplies the current portal, store, providers and persona.
  */
+/**
+ * A copy of `context` with `members`, like a spread, except that a member the caller computes on its first read (the
+ * model metadata and the component schemas of mirage/server.mjs) stays unread: every request passes handleNativeService,
+ * and only a route reads them.
+ */
+const contextWith = (context, members) =>
+  Object.defineProperties(
+    {},
+    { ...Object.getOwnPropertyDescriptors(context), ...Object.getOwnPropertyDescriptors(members) },
+  );
+/** The context of a route that is taken: its members are read now, before the route does anything. */
+const routeContext = (context) => ({ ...context });
+
 /* NOSONAR */ /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ export async function handleNativeService(
   req,
   res,
@@ -4911,13 +4925,13 @@ export function antiForgeryCookie(csrf) {
     return true;
   }
   if (context.config?.pageMode === 'live') return false;
-  context = { ...context, identity: throughService(context.identity) };
+  context = contextWith(context, { identity: throughService(context.identity) });
   const annotation = /^\/_entity\/annotation\/([0-9a-f-]{36})(?:\/(?:documentbody|[0-9a-f-]{36}))?\/?$/i.exec(
     url.pathname,
   );
   if (annotation) {
     try {
-      await handleAnnotation(req, res, annotation[1], context);
+      await handleAnnotation(req, res, annotation[1], routeContext(context));
     } catch (error) {
       sendError(res, error);
     }
@@ -4926,7 +4940,14 @@ export function antiForgeryCookie(csrf) {
   const websiteId = canonical(context.portal.website?.id);
   if (await serveNativeEquivalent(req, res, url, context, websiteId)) return true;
   if (await handleCalendarService(req, res, url, context, websiteId)) return true;
-  if (await handleODataFeed(req, res, url, { ...context, reportUncheckedRead: uncheckedReadReport(context, url) }))
+  if (
+    await handleODataFeed(
+      req,
+      res,
+      url,
+      contextWith(context, { reportUncheckedRead: uncheckedReadReport(context, url) }),
+    )
+  )
     return true;
   if (
     await handleImplicitGrant(req, res, url, {
@@ -4964,6 +4985,7 @@ export function antiForgeryCookie(csrf) {
   const activities = /^\/_portal\/([^/]+)\/EntityActivity\/GetActivities\/?$/i.exec(url.pathname);
   if (activities) {
     if (canonical(activities[1]) !== websiteId) return false;
+    const started = routeContext(context);
     const traces = context.store?.traces;
     const span = traces?.start({
       kind: 'native-service',
@@ -4971,7 +4993,7 @@ export function antiForgeryCookie(csrf) {
       module: 'native',
       operation: 'entity-activity-getactivities',
     });
-    const call = () => handleTimelineActivities(req, res, context).catch((error) => sendError(res, error));
+    const call = () => handleTimelineActivities(req, res, started).catch((error) => sendError(res, error));
     try {
       await (span ? traces.run(span, call) : call());
     } finally {
@@ -4982,6 +5004,7 @@ export function antiForgeryCookie(csrf) {
   const comment = /^\/_portal\/([^/]+)\/EntityActivity\/AddPortalComment\/?$/i.exec(url.pathname);
   if (comment) {
     if (canonical(comment[1]) !== websiteId) return false;
+    const started = routeContext(context);
     const traces = context.store?.traces;
     const span = traces?.start({
       kind: 'native-service',
@@ -4989,7 +5012,7 @@ export function antiForgeryCookie(csrf) {
       module: 'native',
       operation: 'entity-activity-addportalcomment',
     });
-    const call = () => handleAddPortalComment(req, res, context).catch((error) => sendError(res, error));
+    const call = () => handleAddPortalComment(req, res, started).catch((error) => sendError(res, error));
     try {
       await (span ? traces.run(span, call) : call());
     } finally {
@@ -5022,6 +5045,7 @@ export function antiForgeryCookie(csrf) {
     'entity-form-deletenote',
   ]);
   if (!handled.has(action.toLowerCase())) return false;
+  context = routeContext(context);
   // One native-service span per service call (docs/design/tracing.md); store reads inside it nest under it.
   const traces = context.store?.traces;
   const span = traces?.start({

@@ -4,7 +4,7 @@ import fsSync from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { loadCatalogue } from './config.mjs';
-import { samePath } from './local-file.mjs';
+import { samePath } from './command-answers.mjs';
 import {
   DEFAULT_PATHS,
   ownedSessions,

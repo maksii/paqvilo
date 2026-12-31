@@ -40,7 +40,6 @@ async function boxSite(t) {
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       observed: OBSERVED,
       initial: {

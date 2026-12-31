@@ -2350,6 +2350,10 @@
             "currencyCode": { "type": ["string", "null"], "pattern": "^[A-Z]{3}$" },
             "currencySymbol": { "type": ["string", "null"] },
             "localeId": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+            "languagePacks": {
+              "type": ["array", "null"],
+              "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            },
             "tds": {
               "type": ["object", "null"],
               "properties": {

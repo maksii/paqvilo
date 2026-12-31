@@ -2270,7 +2270,8 @@ test('SOAP Money and decimal values keep their digits, as the Web API write of t
     fee: '2.5',
     ratio: '1.5',
     count: '7',
-    amount: '12345678901234.56789',
+    // Within the range of a decimal column (100,000,000,000 at most), with more digits than a double keeps.
+    amount: '12345678901.56789',
     price: '922337203685477.5807',
   };
   const created = await t.send(
