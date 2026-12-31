@@ -91,12 +91,24 @@ async function open(
   // A response is announced before its request has finished, so a recorded request has its response at once.
   const requests = [];
   const responses = new Map();
+  let awaited = null;
   page.on('response', (response) => responses.set(response.request(), response));
   page.on('requestfinished', (request) => {
     const { pathname, search } = new URL(request.url());
     if (!pathname.includes('msdyn_richtextfiles')) return;
     requests.push({ request, method: request.method(), path: pathname + search, response: responses.get(request) });
+    if (awaited && requests.length >= awaited.count) awaited.resolve();
   });
+  /**
+   * Resolves when `count` requests are recorded. The page goes on at the answer of a request, before the browser
+   * reports the request finished, so what the page shows does not say that its request is recorded.
+   */
+  const recorded = async (count) => {
+    if (requests.length >= count) return;
+    awaited = { count, ...Promise.withResolvers() };
+    await awaited.promise;
+    awaited = null;
+  };
   await page.goto(site.app.url + (form === 'edit' ? `/?id=${RECORD}` : '/'));
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
   const body = page.locator('.ck-editor__editable');
@@ -136,7 +148,7 @@ async function open(
     await answered;
     return [...posted].find(([name]) => name.endsWith('$x_rich'))[1];
   };
-  return { site, page, body, requests, give, attach, save };
+  return { site, page, body, requests, recorded, give, attach, save };
 }
 
 const figure = (id) =>
@@ -153,7 +165,7 @@ for (const [form, ways] of [
 ])
   for (const [way, words] of ways)
     test(`an image ${words} the ${form} form is stored by two requests, read by a third and kept as a figure`, async (t) => {
-      const { site, page, body, requests, give, attach, save } = await open(t, form);
+      const { site, page, body, requests, recorded, give, attach, save } = await open(t, form);
       if (form === 'insert') {
         await body.click();
         await page.keyboard.type('Before');
@@ -169,6 +181,7 @@ for (const [form, ways] of [
       if (form === 'edit') parent.msdyn_parentid = RECORD;
 
       await page.waitForFunction(() => document.querySelector('.ck-editor__editable img')?.complete);
+      await recorded(3);
       assert.deepEqual(
         requests.map(({ method, path }) => [method, path]),
         [
@@ -214,7 +227,7 @@ const FILES = [
 for (const [form, way, name, mime] of FILES)
   // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs that agree: a text or PDF file attached to, or a text file pasted into, the rich text editor: the requests, the stored link and the answer of its address
   test(`${name} by ${way} on the ${form} form is stored in the file column and linked in the text`, async (t) => {
-    const { site, page, body, requests, give, attach, save } = await open(t, form);
+    const { site, page, body, requests, recorded, give, attach, save } = await open(t, form);
     const bytes = Buffer.from('<script>1</script>');
     if (form === 'insert') {
       await body.click();
@@ -225,6 +238,7 @@ for (const [form, way, name, mime] of FILES)
     if (way === 'attach') await attach({ name, mimeType: mime, buffer: bytes });
     else await give(way, { name, mime, bytes });
     await body.locator('a').waitFor();
+    await recorded(2);
     const [row] = site.rows(FILE_TABLE);
     const id = row.msdyn_richtextfileid;
     assert.deepEqual(
@@ -294,11 +308,12 @@ const MISSING = {
   type: 'ResourceDoesNotExists',
 };
 async function assertRefused(t, form, way, setUp, status, { type, ...error }) {
-  const { site, page, body, requests, give, attach, save } = await open(t, form, setUp);
+  const { site, page, body, requests, recorded, give, attach, save } = await open(t, form, setUp);
   if (way === 'attach') await attach({ name: IMAGE_NAME, mimeType: 'image/png', buffer: PNG });
   else await give(way);
   const notice = page.getByRole('alert').filter({ hasText: 'File upload failed. Please try again' });
   await notice.waitFor();
+  await recorded(1);
   assert.deepEqual(
     requests.map(({ method, path }) => [method, path]),
     [['POST', '/_api/msdyn_richtextfiles']],
