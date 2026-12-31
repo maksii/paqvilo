@@ -95,25 +95,32 @@ helper it imports reads `process.argv[1]`, adds a process listener while it load
 its process, when it registers `node:test` hooks from a helper, or when it awaits a test at its top level. A test file
 whose assertions depend on what its process has loaded or done before says so in a line of its own,
 `// @test-process own: <reason>`: the line makes the file run alone, in a helper it does so for every file that imports
-the helper, and a file that the list names carries it too. From `mirage/`,
+the helper, and a file that the list names by its path carries it too (a pattern of the list covers its files without
+the line). From `mirage/`,
 `node ../scripts/test-groups.mjs --plan "test/*.test.mjs"` prints the groups and the reason of every file that runs
 alone.
 
 A file that fails in a group, or that its group process did not finish, runs again in a process of its own and the
 output says whether it also fails alone; the lane has failed either way, unless the group process ended early with exit
-code 0 and the files pass alone. A test file that changes a global and does not restore it is a defect of that file:
-the runner compares every own property of `globalThis` (names and symbols, values and descriptors) and `Date.now`
-before and after each file, puts back what the file removed or replaced, removes what it added, and fails the file
-under its own name with what it left, as it does for a `process.exitCode` left set. What a module registers for its
-process when it loads stays, as the module does: a registered symbol (`Symbol.for`), and a name that `moduleGlobals` in
-`scripts/test-groups.json` lists with the module. A file that is still loading after `--test-timeout` (a top-level
-await that does not settle) fails under its name and ends its group; the files after it run alone. An error that
-arrives outside the tests is reported under the file its stack names, else under the file that started the code it
-arrived in, else with the names of the files that ran until then. A process of either run that still runs
-`--test-timeout` after its last test ended is ended, and the output names its files.
+code 0 and the files pass alone. In both runs a child or a worker that a test file starts is started as under
+`node --test <file>`: the runner adds nothing to its exec arguments or its environment. A test file that changes a
+global and does not restore it is a defect of that file: the runner compares every own property of `globalThis` (names
+and symbols, values and descriptors, and the value an accessor such as `localStorage` keeps for what was assigned to it)
+and `Date.now` before and after each file, puts back what the file removed or replaced, removes what it added, and fails
+the file under its own name with what it left, as it does for a `process.exitCode` left set. What a module registers for
+its process stays, as the module does: a registered symbol (`Symbol.for`) that is there when the file has loaded, and a
+name or a registered symbol (written `Symbol.for(<key>)`) that `moduleGlobals` in `scripts/test-groups.json` lists with
+the module, whenever the module registers it. A file that replaces one of these fails like a file that replaces any
+other global, and so does a file whose tests leave a registered symbol that is not listed. Two things the runner cannot
+tell from a module's registration, so a test file removes them itself: a listed global that a test sets before the
+module has registered it, and a registered symbol that the top level of a test file sets. A file that is still loading
+after `--test-timeout` (a top-level await that does not settle) fails under its name and ends its group; the files after
+it run alone. An error that arrives outside the tests is reported under the file its stack names, else under the file
+that started the code it arrived in, else with the names of the files that ran until then. A process of either run that
+still runs `--test-timeout` after its last test ended is ended, and the output names its files.
 
 `node --test <file>` runs any file alone, as the changed-test repeats of local validation do, and a run with
-`--test-name-pattern`, `--test-skip-pattern` or `--test-only` has no groups. `PAQVILO_TEST_GROUPS=off` in the
+`--test-name-pattern`, `--test-skip-pattern` or `--test-only` has no groups. `PAQ_TEST_GROUPS=off` in the
 environment runs every file of a lane in a process of its own; the Linux unit lanes of a CI push run set it, so each
 file also passes when it starts a process. The Lense unit suite and the browser suites run one process per file.
 
@@ -226,12 +233,20 @@ after a staged run. It can reuse the local Sonar result when the merge base also
 the worktree. Outstanding range checks and test repetitions share the same worker limit. A local pass qualifies
 that tree on that platform only. Confirm hosted checks on the final pushed commit separately.
 
+A receipt proves that the tree was the same before the lanes started and after they ended, and that no tracked file
+was written in between: the run compares the modification time and size of every tracked file, so a file that was
+edited and put back byte for byte fails the run like a changed one, and the message names it. It does not see an
+untracked file that was added and removed again, or a file put back with its earlier modification time.
+
 **Workspace lease.** Validation and dependency preparation hold an exclusive lease (`.paqvilo/ci/workspace.lock`); a
 second independent run in the same checkout fails before changing dependencies. A lease left by a killed run is taken
 over once neither its owner nor any of its worker processes runs; while a worker still runs it is refused, so stop those
 processes before deleting the lock by hand. A new run also ends lane process trees that an earlier run of the checkout
 left running and names each one. CI state must be physical directories inside the checkout. Do not edit tracked files
-while a push validates: a changed tree fails the run.
+while a run validates: a changed tree fails the run, and so does a tracked file that was written and has its earlier
+content again. A run that is interrupted, terminated or loses its terminal (SIGINT, SIGTERM, SIGHUP; on Windows also
+Ctrl+Break) ends its lanes and releases the lease before it exits. Windows ends a process a few seconds after its
+console closed; a lane that still runs then is ended by the next run.
 
 When a checkout is busy, use `git worktree list` to locate it and check the reported PID. Wait for the owner and
 workers to exit, then retry. A separate linked checkout with its own dependencies can validate independently.

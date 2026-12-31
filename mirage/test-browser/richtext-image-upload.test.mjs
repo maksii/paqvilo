@@ -88,13 +88,14 @@ async function open(
   });
   const page = await browser.page(t);
   await signInContext(page.context(), site.app, CONTACT, { roles: ['Member'] });
+  // A response is announced before its request has finished, so a recorded request has its response at once.
   const requests = [];
-  page.on('requestfinished', async (request) => {
+  const responses = new Map();
+  page.on('response', (response) => responses.set(response.request(), response));
+  page.on('requestfinished', (request) => {
     const { pathname, search } = new URL(request.url());
     if (!pathname.includes('msdyn_richtextfiles')) return;
-    const entry = { request, method: request.method(), path: pathname + search };
-    requests.push(entry);
-    entry.response = await request.response();
+    requests.push({ request, method: request.method(), path: pathname + search, response: responses.get(request) });
   });
   await page.goto(site.app.url + (form === 'edit' ? `/?id=${RECORD}` : '/'));
   await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();

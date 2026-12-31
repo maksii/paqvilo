@@ -401,7 +401,7 @@ test('an update joins the Solution, a managed one does not take the row, and a k
   assert.ok(!(await org.members(id('20'))).includes(`1 ${table}`));
 
   const fabrikam = org.sim.store.tableRows('solution').find((row) => row.solutionid === id('20'));
-  org.sim.store.transact(() => {
+  await org.sim.store.transact(() => {
     fabrikam.ismanaged = true;
   });
   const before = await org.members(id('20'));

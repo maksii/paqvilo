@@ -394,20 +394,21 @@ test('an XML event registration cannot publish to a JSON capture', async (t) => 
 test('TriggerServiceEndpointCheck accepts mapped queues and compatible local event captures', async () => {
   const store = await new DataStore({ state: emptyState() }).init();
   const bus = createLocalMessageBus({ store });
-  const action = (providers) => {
+  const action = async (providers) => {
     const ops = [];
-    installRegistration({
+    await installRegistration({
       store: new DataStore({ state: emptyState() }),
       recordHooks: { add() {} },
       registry: { register: (op) => ops.push(op) },
       principals: {},
-      settings: {},
+      // The registration seed makes its ids from the organization id.
+      settings: { organizationId: '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f' },
       providers,
     });
     const op = ops.find((item) => item.name === 'TriggerServiceEndpointCheck');
     return (row) => op.handle({ target: { id: 'row', row }, body: {}, user: { systemuserid: 'x' } });
   };
-  const probe = action({
+  const probe = await action({
     messaging: { bus, settings: messagingSettings({ endpoints: { [ENDPOINT]: 'local/x-queue' } }) },
   });
   for (const contract of [2, 5, 6])
@@ -418,14 +419,14 @@ test('TriggerServiceEndpointCheck accepts mapped queues and compatible local eve
   );
   await assert.rejects(probe({ serviceendpointid: ENDPOINT, contract: 7 }), (error) => error.status === 400);
   await assert.rejects(
-    action({ messaging: null })({ serviceendpointid: ENDPOINT, contract: 2 }),
+    (await action({ messaging: null }))({ serviceendpointid: ENDPOINT, contract: 2 }),
     (error) => error.status === 400,
   );
   assert.equal(bus.peek('x-queue').length, 0, 'the check sends nothing');
   const grid = { serviceendpointid: ENDPOINT, contract: 9, schematype: 2 };
   const hub = { serviceendpointid: ENDPOINT, contract: 7, messageformat: 2 };
-  const gridProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: gridMapping }) } });
-  const hubProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: hubMapping }) } });
+  const gridProbe = await action({ messaging: { bus, settings: messagingSettings({ endpoints: gridMapping }) } });
+  const hubProbe = await action({ messaging: { bus, settings: messagingSettings({ endpoints: hubMapping }) } });
   assert.deepEqual(await gridProbe(grid), { status: 204 });
   assert.deepEqual(await hubProbe(hub), { status: 204 });
   await assert.rejects(gridProbe(hub), /contract 7 is not supported/);
@@ -436,7 +437,9 @@ test('TriggerServiceEndpointCheck accepts mapped queues and compatible local eve
     send: () => assert.fail('no external send'),
     descriptor: { kind: 'servicebus-emulator' },
   };
-  const refused = action({ messaging: { bus: external, settings: messagingSettings({ endpoints: gridMapping }) } });
+  const refused = await action({
+    messaging: { bus: external, settings: messagingSettings({ endpoints: gridMapping }) },
+  });
   await assert.rejects(refused(grid), /contract 9 is not supported/);
   assert.deepEqual(bus.peek('event-grid/widgets'), []);
   assert.deepEqual(bus.peek('event-hub/widgets'), []);

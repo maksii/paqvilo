@@ -75,7 +75,7 @@ async function setup({ schema = null, rows = {}, mappings = {} } = {}) {
     schema: () => schema,
     principals: null,
   };
-  install(api);
+  await install(api);
   for (const [logical, list] of Object.entries(rows)) store.state.tables[logical] = list;
   await ensureSecurityModel(store, SETTINGS);
   api.principals = createPrincipals(store, SETTINGS);

@@ -1,4 +1,4 @@
-// @test-kind tooling: refused commands stop before runtime loading, while standalone inspection checks providers without Liquid.
+// @test-kind contract: the mirage command refuses a missing --project file and a --solution-order beside --project before it loads providers or the renderer, inspects a runtime without the renderer, and reads the project file once for data generate
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';

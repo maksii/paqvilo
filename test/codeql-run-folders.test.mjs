@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { tempDirSync } from './fixture.mjs';
 import { processIdentity } from '../lense/process-identity.mjs';
 import { codeqlGate, codeqlLanguages } from '../scripts/codeql.mjs';
@@ -15,7 +14,9 @@ function checkout(t) {
   return root;
 }
 const runsOf = (root) => path.join(root, '.paqvilo', 'ci', 'codeql-runs');
-const endedPid = () => spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+// The PID of an ended process that no process started meanwhile can get: a number above every PID that Linux (at
+// most 4194304), macOS (99999) and Windows give. The system answers for it as for the PID of any process that is gone.
+const ENDED_PID = 2 ** 31 - 1;
 /** One scan with a stand-in for the CodeQL CLI that writes a database and a SARIF file per language. */
 function scan(root, { failing, owners } = {}) {
   const logs = [];
@@ -90,7 +91,7 @@ test('the folder of the last scan stays for inspection and the next scan removes
 test('a scan removes the folders of killed scans and keeps the folder of a scan that still runs', async (t) => {
   const root = checkout(t);
   const runs = runsOf(root);
-  const dead = endedPid();
+  const dead = ENDED_PID;
   const owned = (name, record) => {
     const folder = legacyRun(root, name, 'running');
     fs.writeFileSync(path.join(folder, 'owner.json'), JSON.stringify(record));
@@ -125,7 +126,7 @@ test('a link among the run folders is removed as a link and its target stays unt
   const outside = path.join(root, 'outside');
   fs.mkdirSync(path.join(outside, 'deep'), { recursive: true });
   fs.writeFileSync(path.join(outside, 'deep', 'keep.txt'), 'outside the run state');
-  const dead = endedPid();
+  const dead = ENDED_PID;
   const killed = legacyRun(root, `run-${dead}-AbCdEf`, 'running');
   fs.symlinkSync(outside, path.join(killed, 'source'), linkType);
   fs.symlinkSync(outside, path.join(runsOf(root), `run-${dead}-LiNkEd`), linkType);

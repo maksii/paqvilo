@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { spawnSync } from 'node:child_process';
 import { tempDirSync } from './fixture.mjs';
 import { processIdentity } from '../lense/process-identity.mjs';
 import { withWorkDirectory } from '../scripts/package-smoke.mjs';
@@ -25,8 +24,9 @@ function leftover(parent, name, record) {
   if (record) fs.writeFileSync(path.join(folder, 'owner.json'), JSON.stringify(record));
   return folder;
 }
-/** The PID of a process that has ended. */
-const endedPid = () => spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
+// The PID of an ended process that no process started meanwhile can get: a number above every PID that Linux (at
+// most 4194304), macOS (99999) and Windows give. The system answers for it as for the PID of any process that is gone.
+const ENDED_PID = 2 ** 31 - 1;
 /** A stand-in for the process: it records the exit code instead of ending the test process. */
 function processEvents() {
   const events = new EventEmitter();
@@ -40,7 +40,7 @@ const idle = { processes: async () => [{ pid: process.pid, startedAt: 0, text: '
 
 test('a smoke run removes the work directory a dead owner left and keeps the one a live process owns', async (t) => {
   const { parent } = stateFolder(t);
-  const dead = endedPid();
+  const dead = ENDED_PID;
   const killed = leftover(parent, `smoke-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
   const live = leftover(parent, `smoke-${process.pid}-GhIjKl`, {
     pid: process.pid,
@@ -94,7 +94,7 @@ test('a directory without an owner record goes only when no other process runs t
     assert.equal(fs.existsSync(path.join(folder, 'project', 'node_modules', 'bulk.bin')), true, reason);
   }
   // A name that carries the PID of an ended process needs no listing.
-  const ended = leftover(parent, `smoke-${endedPid()}-AbCdEf`);
+  const ended = leftover(parent, `smoke-${ENDED_PID}-AbCdEf`);
   const reports = [];
   await withWorkDirectory(parent, async () => {}, {
     report: (text) => reports.push(text),
@@ -114,7 +114,7 @@ test('a link is removed as a link: neither a linked name nor a link inside a lef
   const outside = path.join(base, 'outside');
   fs.mkdirSync(path.join(outside, 'deep'), { recursive: true });
   fs.writeFileSync(path.join(outside, 'deep', 'keep.txt'), 'outside the state folder');
-  const dead = endedPid();
+  const dead = ENDED_PID;
   // A name of the tool that is a link, and a link below the folder of a dead owner.
   fs.symlinkSync(outside, path.join(parent, `smoke-${dead}-LiNkEd`), linkType);
   const killed = leftover(parent, `smoke-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
@@ -129,7 +129,7 @@ test('a state folder that is a link is swept only inside its real path', async (
   const { base } = stateFolder(t);
   const real = path.join(base, 'real-state');
   fs.mkdirSync(real);
-  const dead = endedPid();
+  const dead = ENDED_PID;
   const killed = leftover(real, `smoke-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
   const linked = path.join(base, 'linked-state');
   fs.symlinkSync(real, linked, linkType);
@@ -197,7 +197,7 @@ test('a failed smoke run removes its directory, and a kept one stays until the u
 test('the cache primer sweeps and removes its own directories by the same rule, and never those of the smoke', async (t) => {
   const { withPreparation } = await import('../scripts/prime-package-cache.mjs');
   const { parent } = stateFolder(t);
-  const dead = endedPid();
+  const dead = ENDED_PID;
   const killed = leftover(parent, `cache-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
   const legacy = leftover(parent, 'cache-AbC123');
   const smoke = leftover(parent, `smoke-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });

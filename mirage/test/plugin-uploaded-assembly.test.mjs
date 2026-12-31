@@ -523,7 +523,7 @@ describe('uploaded runtime release', () => {
     const step = '30000000-0000-4000-8000-0000000000c9',
       runtimes = new Map([[step, { uploaded: true, directory, descriptor: { cacheRoot: root } }]]),
       notes = [];
-    releaseUploadedRuntime(runtimes, step, (note) => notes.push(note), {
+    await releaseUploadedRuntime(runtimes, step, (note) => notes.push(note), {
       closeHostPool: () => ({ closed: 1, allAbsenceVerified: false }),
     });
     assert.equal(runtimes.has(step), false, 'the step no longer maps the runtime');

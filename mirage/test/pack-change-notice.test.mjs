@@ -18,7 +18,7 @@ function fakeWatch() {
   return { folders, watch };
 }
 
-test('each saved pack file is reported once; other files and unnamed events are not', () => {
+test('each saved pack file is reported once; other files and unnamed events are not', async () => {
   const { folders, watch } = fakeWatch();
   const packFolder = path.resolve('invented-project', 'pack');
   const otherFolder = path.resolve('invented-project', 'other-pack');
@@ -48,8 +48,9 @@ test('each saved pack file is reported once; other files and unnamed events are 
     path.join(packFolder, 'fixtures.json'),
     path.join(otherFolder, 'pack.mjs'),
   ]);
-  release();
+  const closing = release();
   assert.ok([...folders.values()].every(({ watcher }) => watcher.closed));
+  await closing;
 });
 
 test('a file that Mirage saved itself is not reported, and a later edit of it is', async () => {
@@ -77,10 +78,11 @@ test('a file that Mirage saved itself is not reported, and a later edit of it is
   listener('change', 'data.json');
   listener('change', 'pack.mjs');
   assert.equal(questions.length, 1, 'a reported file is not looked at again');
-  release();
+  const closing = release();
   questions.shift()(false);
   await settled();
   assert.deepEqual(changed, ['data.json'], 'nothing is reported after the end of the watch');
+  await closing;
 });
 
 test('closing a pack watch waits for every folder and retries only failed closes', async () => {

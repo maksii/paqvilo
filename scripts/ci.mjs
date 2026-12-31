@@ -29,7 +29,7 @@ import {
 import { stopCodeAppDevServer } from '../lense/code-app-dev-stop.mjs';
 import { childEnd } from './smoke-process.mjs';
 import { removeLink, removeTree } from './work-folders.mjs';
-import { guardShutdownSignals } from '../lense/signal-forwarding.mjs';
+import { exitStatus, guardShutdownSignals, onShutdownSignals } from '../lense/signal-forwarding.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Tests of the Lense suite that read every guide. They list the folders themselves, so no suite is selected for a guide
@@ -1331,6 +1331,13 @@ export function fixtureSlots(step, jobs, cpus, freeBytes, inherited) {
   return inherited === undefined ? slots : Math.min(slots, Number(inherited));
 }
 
+/** A job count that starts no worker would end a run that ran nothing as a pass, so anything but a positive integer is
+ * refused before a step, a reaper or a folder is touched. */
+function requireJobCount(jobs) {
+  if (!Number.isInteger(jobs) || jobs < 1)
+    throw new TypeError(`The number of steps at a time must be a positive integer, not ${String(jobs)}.`);
+}
+
 /**
  * Runs every step, at most `jobs` at a time, so one pass reports every failure. With one job the output streams as
  * before; otherwise each step writes its own log, and a failed step's log tail is printed when it ends.
@@ -1351,6 +1358,7 @@ export async function runSteps(
     platform = process.platform,
   } = {},
 ) {
+  requireJobCount(jobs);
   const parallel = jobs > 1 && steps.length > 1;
   const coverage = steps.some((step) => step.commands.some((command) => command.coverage))
     ? { temporary, prefix: coveragePrefix(cwd), remove: removeDirectory }
@@ -1488,6 +1496,7 @@ export function longestFirst(steps, times) {
 }
 
 export async function runStepBatches(steps, jobs, runStep) {
+  requireJobCount(jobs);
   let queued = [];
   const drain = async () => {
     const queue = queued;
@@ -1593,7 +1602,9 @@ async function executeStepCommands(step, output, cwd, logError, run, coverage, l
 
 /** What the run that holds the checkout's lease removes of earlier runs: the lane trees they left running, then
  * their run folders and coverage directories. The removal follows the reaper: a lane it ended can no longer write,
- * and a run folder whose lanes it could not end stays. A failed removal never fails the run. */
+ * and a run folder whose lanes it could not end stays with their logs. The coverage directories all go, also that of
+ * a lane that still runs: nothing reads them, the lane writes its own again when it exits, and the next run removes
+ * that. A failed removal never fails the run. */
 async function clearEarlierRuns(cwd, coverage, reaper) {
   const runs = assertOwnedCiState(cwd, 'runs');
   await reapLanes(runs, reaper);
@@ -1641,7 +1652,8 @@ function removeCoverage(directory, removeDirectory) {
 
 /** Coverage directories of earlier runs of this checkout in the temporary folder: an interrupted run leaves its own,
  * and a process that outlives its lane writes one again when it exits. The caller holds the checkout's validation
- * lease, so no other run of this checkout is writing them. */
+ * lease, so no lane of a run that still validates writes them; a lane left by an earlier run that could not be ended
+ * loses nothing that is read (clearEarlierRuns). */
 function removeLeftoverCoverage({ temporary, prefix, remove }) {
   for (const entry of fs.readdirSync(temporary, { withFileTypes: true }))
     if (entry.isDirectory() && entry.name.startsWith(prefix)) removeCoverage(path.join(temporary, entry.name), remove);
@@ -1689,14 +1701,18 @@ export function pruneRunFolders(runs, { keep = RUN_FOLDERS_KEPT, remove = remove
 }
 
 const LANE_RECORD = 'lanes.json';
-const SHUTDOWN_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 // The lane processes this process started and has not seen close, by PID.
 const liveLanes = new Map();
 // Closing a lane frees a worker. Once shutdown takes its snapshot no worker may start more work.
 let shutdown;
 
+/** A PID a lane record can name: an integer above 1. Zero and a negative number address a process group, and 1 is the
+ * first process of the system, whose group number addresses every process the user may signal. */
+const laneRecordPid = (pid) => Number.isSafeInteger(pid) && pid > 1;
+
 /** The root processes of one run folder's lanes with their start identities, until each lane closes. A record file
- * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. */
+ * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. So is
+ * every entry of a readable file that names no such PID (laneRecordPid); the other entries stay. */
 function laneRecords(file) {
   let text;
   try {
@@ -1710,7 +1726,19 @@ function laneRecords(file) {
   } catch {
     /* reported below as unreadable */
   }
-  if (Array.isArray(records)) return records.filter((record) => Number.isInteger(record?.pid) && record.pid > 0);
+  if (Array.isArray(records)) {
+    const named = records.filter((record) => laneRecordPid(record?.pid));
+    if (named.length === records.length) return named;
+    console.log(
+      `[ci] Lane record ${file} has ${records.length - named.length} entries that name no process by a valid PID; they are removed and nothing is ended from them.`,
+    );
+    try {
+      writeLaneRecords(file, named);
+    } catch {
+      /* the next run reports them again */
+    }
+    return named;
+  }
   console.log(`[ci] Lane record ${file} is unreadable; the processes it named cannot be identified, so none is ended.`);
   try {
     fs.rmSync(file, { force: true });
@@ -1795,8 +1823,10 @@ function spawnStepCommand(args, cwd, env, output, lane) {
   });
 }
 
-/** Ends the tree of a lane process that this run did not start, known only by its PID. */
-export function endLaneTree(pid) {
+/** Ends the tree of a lane process that this run did not start, known only by its PID. A number that is no PID of a
+ * lane (laneRecordPid) is refused before anything is signalled. */
+export async function endLaneTree(pid) {
+  if (!laneRecordPid(pid)) throw new TypeError(`Refusing to end the lane tree of pid ${String(pid)}.`);
   return stopCodeAppDevServer({ pid, exitCode: null, signalCode: null }, exitedPromise(pid));
 }
 
@@ -1837,9 +1867,18 @@ function laneRecordFiles(runs) {
   return files;
 }
 
-/** Ends one recorded lane tree when its PID still has the recorded start identity. Any other record is dropped without
- * signalling its PID: a record without an identity, a root that has already ended (its descendants cannot be identified
- * from the record) and a PID that now has another start identity. */
+/** Drops the record of a lane whose root has ended. */
+function forgetEndedLane(file, pid, label) {
+  console.log(
+    `[ci] lane "${label}" (pid ${pid}) left by an earlier run has already ended; any descendants it left running cannot be identified from its record`,
+  );
+  forgetLane(file, pid);
+}
+
+/** Ends one recorded lane tree when its PID still has the recorded start identity. A record is dropped without
+ * signalling its PID when it has no identity, when its root has already ended (its descendants cannot be identified
+ * from the record) and when its PID now has another start identity. A running process whose start identity cannot be
+ * read is neither: an unread identity is not a changed one, so its record stays and the next run reads again. */
 async function reapLane(file, { pid, identity, label }, { identityOf, stopTree, endRecorded, platform }) {
   if (liveLanes.has(pid)) return;
   if (typeof identity !== 'string') {
@@ -1848,17 +1887,24 @@ async function reapLane(file, { pid, identity, label }, { identityOf, stopTree, 
     return;
   }
   if (!isAlive(pid)) {
-    console.log(
-      `[ci] lane "${label}" (pid ${pid}) left by an earlier run has already ended; any descendants it left running cannot be identified from its record`,
-    );
-    forgetLane(file, pid);
+    forgetEndedLane(file, pid, label);
     return;
   }
   if (platform === 'win32' && identityOf === processIdentity && stopTree === endLaneTree) {
     await reapWindowsLane(file, pid, identity, label, endRecorded);
     return;
   }
-  if (identityOf(pid) !== identity) {
+  const current = identityOf(pid);
+  if (typeof current !== 'string') {
+    // The process can have ended while its identity was read: then nothing answers for the PID any more.
+    if (!isAlive(pid)) forgetEndedLane(file, pid, label);
+    else
+      console.log(
+        `[ci] lane "${label}" (pid ${pid}) left by an earlier run still runs, and its start identity cannot be read; it is not ended, and the next run reads it again.`,
+      );
+    return;
+  }
+  if (current !== identity) {
     console.log(`[ci] lane record "${label}" (pid ${pid}) names a process that has since changed; it is not ended`);
     forgetLane(file, pid);
     return;
@@ -1908,11 +1954,14 @@ async function endLiveLanes() {
   });
 }
 
-/** Until the returned function runs, SIGINT or SIGTERM ends this process's lane trees, then runs `release` (the
- * workspace lease) and exits with that signal's code. The first signal starts the stop; guardShutdownSignals absorbs
- * the signals that follow it. */
+/** Until the returned function runs, a shutdown signal ends this process's lane trees, then runs `release` (the
+ * workspace lease) and exits with that signal's code: SIGINT, SIGTERM, and SIGHUP for a terminal that closed (on
+ * Windows also SIGBREAK; onShutdownSignals). The lanes lead sessions of their own on POSIX, so a closing terminal
+ * reaches this process alone. Windows ends a process a few seconds after its console closed, whatever it still does:
+ * a lane that has not ended by then keeps its record, and the next run ends it. The first signal starts the stop;
+ * guardShutdownSignals absorbs the signals that follow it. */
 export function endOnShutdown(release) {
-  const onSignal = (signal) => {
+  return onShutdownSignals((signal) => {
     if (shutdown) return;
     // The process exits before a running SDK gate ends, so what the gate printed is shown now.
     showRunningSdkGates('interrupted');
@@ -1921,13 +1970,8 @@ export function endOnShutdown(release) {
       await release();
     })
       .catch((error) => console.log(`[ci] shutdown did not finish cleanly (${error.message})`))
-      .finally(() => process.exit(SHUTDOWN_EXIT_CODES[signal]));
-  };
-  const listeners = Object.keys(SHUTDOWN_EXIT_CODES).map((signal) => [signal, () => onSignal(signal)]);
-  for (const [signal, listener] of listeners) process.on(signal, listener);
-  return () => {
-    for (const [signal, listener] of listeners) process.off(signal, listener);
-  };
+      .finally(() => process.exit(exitStatus(null, signal)));
+  });
 }
 
 function reportStepResult(step, code, start, log, parallel, failed, timings) {
@@ -1987,6 +2031,55 @@ export function validationTree({ allowStaged = false, directory = root } = {}) {
   if (status.status !== 0 || status.stdout.trim()) return null;
   const tree = git(['rev-parse', 'HEAD^{tree}']);
   return tree.status === 0 ? tree.stdout.trim() : null;
+}
+
+/**
+ * The modification time and size of every tracked file, by path. The tree is compared before and after a run
+ * (validationTree); a file that was edited in between and put back byte for byte leaves the tree as it was, and the
+ * file with another modification time. The run keeps the stamps itself, so a Git command that refreshes the index
+ * meanwhile changes nothing here. Only tracked files are read, never what the lanes write (ignored state, coverage
+ * and temporary folders), and no change time, which the system also moves for an attribute or a link. A submodule is
+ * a folder and has no stamp; a file that is absent has the stamp of its absence.
+ */
+export function trackedFileStamps(directory = root) {
+  const listed = spawnSync(
+    'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    ['--no-optional-locks', 'ls-files', '--stage', '-z'],
+    { cwd: directory, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 },
+  );
+  if (listed.status !== 0)
+    throw new Error('Cannot list the tracked files; refusing to qualify validation.', { cause: listed.error });
+  const stamps = new Map();
+  for (const entry of listed.stdout.split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab === -1 || entry.startsWith('160000 ')) continue;
+    const name = entry.slice(tab + 1);
+    try {
+      const { mtimeNs, size } = fs.lstatSync(path.join(directory, name), { bigint: true });
+      stamps.set(name, `${mtimeNs}:${size}`);
+    } catch {
+      stamps.set(name, 'absent');
+    }
+  }
+  return stamps;
+}
+
+/** The tracked files that were written between two readings of their stamps (trackedFileStamps), by path. */
+export function rewrittenFiles(before, after) {
+  const names = new Set([...before.keys(), ...after.keys()]);
+  // Each path is named once, so two of them never compare equal.
+  return [...names].filter((name) => before.get(name) !== after.get(name)).sort((a, b) => (a < b ? -1 : 1));
+}
+
+/** Refuses a run during which a tracked file was written: its steps may have read another content than the tree has
+ * at the end, although the tree is the one the run began with. */
+function requireUnwrittenFiles(before, phase) {
+  const written = rewrittenFiles(before, trackedFileStamps());
+  if (!written.length) return;
+  const shown = written.slice(0, 5).join(', ') + (written.length > 5 ? ` and ${written.length - 5} more` : '');
+  throw new Error(
+    `Tracked files were written during ${phase} and have their earlier content again (${shown}); the steps may have read another content. Rerun validation and leave the tree as it is until the run ends.`,
+  );
 }
 
 function chromiumHeadlessExecutable() {
@@ -2383,9 +2476,11 @@ async function recheckReceipt(receipt, scope, suites, changed) {
     prepareLocalEnvironment(suites, { unit: true, browser: true });
     steps.push(...repeatSteps(suites, changed, scope.repeat));
   }
+  const stamps = trackedFileStamps();
   await runSteps(steps, validationJobs());
   if (!matchingVerification(receipt, await verificationIdentity(), scope))
     throw new Error('Source, toolchain or fixtures changed during range checks; rerun validation.');
+  requireUnwrittenFiles(stamps, 'range checks');
   if (needsRepeats) {
     receipt.repeated = scope.changedDigest;
     receipt.repeat = scope.repeat;
@@ -2476,10 +2571,11 @@ function runVerificationLanes({ suites, scope, changed, unit, browser, shard, se
   return runSteps(scope.dependencies && !securityChecked ? withOnlineChecks(steps) : steps, jobs);
 }
 
-async function completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile }) {
+async function completeVerification({ unit, browser, full, scope, baselineIdentity, baselineStamps, receiptFile }) {
   const completedIdentity = await verificationIdentity(Boolean(full));
   if (JSON.stringify(baselineIdentity) !== JSON.stringify(completedIdentity))
     throw new Error('Source, toolchain or fixtures changed during validation; review the tree and rerun.');
+  requireUnwrittenFiles(baselineStamps, 'validation');
   if (unit && browser && baselineIdentity && completedIdentity && process.env.GITHUB_ACTIONS !== 'true') {
     saveVerificationReceipt(receiptFile, {
       identity: completedIdentity,
@@ -2525,6 +2621,8 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
   if (preflight.reused) return;
   const preparation = prepareVerification({ values, suites, scope, browser, unit, shard: values.shard });
   if (preparation.shouldPrepare) await preparation.result;
+  // The stamps are read before the tree they belong to: a file written between the two readings is seen by one of them.
+  const baselineStamps = trackedFileStamps();
   const baselineIdentity = await verificationIdentity(Boolean(full));
   if (baselineIdentity?.tree !== startingTree)
     throw new Error('Source or toolchain changed during preparation; review the staged tree and rerun validation.');
@@ -2538,7 +2636,7 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
     securityChecked: preflight.securityChecked,
     base: values.base,
   });
-  await completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile });
+  await completeVerification({ unit, browser, full, scope, baselineIdentity, baselineStamps, receiptFile });
 }
 
 async function runMain() {

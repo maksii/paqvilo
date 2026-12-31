@@ -262,7 +262,8 @@ test('a stored record that was altered no longer accepts the secret it accepted'
 
 test('a changed or cleared password stops working at once', () => {
   const passwords = { user: hashSecret('invented-password-1') };
-  const signsIn = (password) => Boolean(passwords.user) && verifySecret(password, passwords.user);
+  // The check itself answers for a record that is gone: no guard of the caller stands in for it.
+  const signsIn = (password) => verifySecret(password, passwords.user);
   assert.equal(signsIn('invented-password-1'), true);
   assert.equal(signsIn('invented-password-1'), true);
   passwords.user = hashSecret('invented-password-2');

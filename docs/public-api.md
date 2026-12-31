@@ -346,9 +346,9 @@ await fs.writeFile(pageFile, edited);
 const { changed } = await simulator.sourcesSettled({ after: reloads });
 ```
 
-- Without options the promise resolves when no change that the watcher reported waits for its reload and no reload
-  runs, as `reloading` and `pendingReload` of `GET /_sim/api/status` show it on a portal. That is at once when nothing
-  waits.
+- Without options the promise resolves when no change that the watcher reported waits for its reload, no reload runs
+  and none that failed is tried again, as `reloading`, `pendingReload` and `failedReload.retrying` of
+  `GET /_sim/api/status` show it on a portal. That is at once when nothing waits.
 - The answer is `{ reloads, changed }`: `reloads` counts the reload passes that have ended since the start, and
   `changed` lists the files the watcher had reported for the last of them. A pass that `reload()` asked for counts too.
 - The watcher reports a save only after the file has stopped changing, so a call directly after a save can find nothing
@@ -359,8 +359,11 @@ const { changed } = await simulator.sourcesSettled({ after: reloads });
   the error of the reload, the one `reload()` throws, once no further attempt is to come: the sources from before the
   edit are then still in force. A later wait with a count from before that failure rejects in the same way until a
   pass publishes.
-- Without `after` the call asks about no edit and does not reject for a failed pass: it answers the count. The
-  `RELOAD_FAILED` diagnostic and `failedReload` in the status tell about the failure.
+- Without `after` the call asks about no edit and does not reject for a failed pass: it answers the count once no
+  further attempt is to come. The `RELOAD_FAILED` diagnostic and `failedReload` in the status tell about the failure.
+- A source file that another program holds, or that its permissions refuse, is looked at again every 30 seconds for as
+  long as it stays so, after the first attempts, and `failedReload.retrying` stays `true` meanwhile. With and without
+  `after` the promise waits through that: it does not settle while such a file stays held.
 - The promise has no time limit. It rejects with the code `HostEnded` when the runtime closes.
 
 ## Bind project packs once

@@ -67,6 +67,7 @@ const outside = (column, value, range) => ({
 });
 const SUPPORTED = '-100000000000 to 100000000000';
 
+// @test-kind compatibility+unproven: the range is the documented one of the type (file tag); no recording has a float column refuse a write, so the refusal's code and text are a local model: those recorded for a decimal column's declared range (mirage/test/dataverse-currency.test.mjs) with the type name System.Double and the value as .NET prints a double by default, and the portal's coercion is assumed to refuse as the Web API does
 test('a float column without a declared range refuses a value outside the range of the type', async () => {
   const t = await setup();
   for (const [value, shown] of [
@@ -91,6 +92,7 @@ test('a float column without a declared range refuses a value outside the range 
   );
 });
 
+// @test-kind compatibility+unproven: the range of the type bounds an update as it bounds a create; the refusal's code and text are the local model of the test above, which no recording of a refused float covers
 test('an update refuses the value as a create does, and the row keeps its value', async () => {
   const t = await setup();
   const created = await t.post({ contoso_free: 12.5 });
@@ -102,6 +104,7 @@ test('an update refuses the value as a create does, and the row keeps its value'
   assert.equal(t.rows()[0].contoso_free, 12.5);
 });
 
+// @test-kind compatibility+unproven: a declared MinValue and MaxValue bound a write and a bound left out is that of the type (DoubleAttributeMetadata); that a double beyond the exact-number representation (1e200) is compared with the range and not refused as a conversion, and the refusal's text, are a local model without a recording
 test('a declared range refuses a float beyond the exact-number representation as outside the range', async () => {
   const t = await setup();
   assert.deepEqual(
@@ -124,6 +127,7 @@ test('a declared range refuses a float beyond the exact-number representation as
   assert.equal(t.rows().length, 0);
 });
 
+// @test-kind compatibility+unproven: the range named for a column without a declared one is the documented range of the type; that Infinity is refused as outside the range and that the text shows it as the infinity sign is a local model, no recording has Infinity written to a float column
 test('Infinity names the range of the type where the definition declares none', async () => {
   const t = await setup();
   assert.deepEqual(await refusal(() => t.post({ contoso_free: 'Infinity' })), outside('contoso_free', '∞', SUPPORTED));

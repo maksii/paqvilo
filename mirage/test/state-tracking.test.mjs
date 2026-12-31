@@ -23,6 +23,7 @@ import {
   runOnStore,
   seedState,
 } from './support/generated-transactions.mjs';
+import { idsOf, rowOperations } from './support/row-operations.mjs';
 
 const plain = (value) => structuredClone(value);
 const descriptorKinds = (container) =>
@@ -498,7 +499,6 @@ const thingsStore = () =>
   new DataStore({
     state: { mappings: { things: { idColumn: 'id' } }, tables: { things: [{ id: 'a' }, { id: 'b' }] } },
   });
-const idsOf = (rows) => rows.map((row) => row.id);
 
 test('a table read without taking it is the committed one in an isolated transaction until the transaction writes it', async () => {
   const store = thingsStore(),
@@ -517,13 +517,6 @@ test('a table read without taking it is the committed one in an isolated transac
   assert.deepEqual(idsOf(store.state.tables.things), ['a', 'b', 'c']);
 });
 
-const rowOperations = {
-  writeRow: (store, rows) => store.writeRow('things', rows, 0, { id: 'z' }),
-  mutateRow: (store, rows) => store.mutateRow('things', rows, 0, { name: 'changed' }),
-  insertRow: (store, rows) => store.insertRow('things', rows, { id: 'c' }),
-  insertRowAt: (store, rows) => store.insertRowAt('things', rows, 0, { id: 'c' }),
-  removeRow: (store, rows) => store.removeRow('things', rows, 0),
-};
 for (const [name, operation] of Object.entries(rowOperations))
   for (const taken of [false, true])
     test(`${name} refuses the committed table in an isolated transaction that ${taken ? 'took' : 'did not take'} the table`, async () => {

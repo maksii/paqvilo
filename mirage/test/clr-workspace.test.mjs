@@ -93,8 +93,9 @@ async function probe(t, variant, { runner = false, inTest = false } = {}) {
     signal: t.signal,
   });
   let output = '';
-  child.stdout.on('data', (chunk) => (output += chunk));
-  child.stderr.on('data', (chunk) => (output += chunk));
+  // Each stream decodes its own bytes: a character that arrives in two chunks is put together before it is added.
+  for (const stream of [child.stdout, child.stderr])
+    stream.setEncoding('utf8').on('data', (chunk) => (output += chunk));
   const [code] = await once(child, 'close');
   const left = /^PROBE (.+)$/m.exec(output);
   return { code, output, left: left && JSON.parse(left[1]) };

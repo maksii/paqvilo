@@ -108,6 +108,73 @@ test('an identity that cannot name a process starts no helper and ends nothing',
   assert.deepEqual(starts, []);
 });
 
+/** Replaces the helper process of the identity module: none is started, and every script is answered with `answer`. */
+function helperAnswers(t, answer) {
+  const scripts = [];
+  const mock = t.mock.method(childProcess, 'execFile', (_file, args, _options, done) => {
+    scripts.push(args.at(-1));
+    const child = { stdout: null, stderr: null, once: () => child, on: () => child };
+    done(null, `${answer}\r\npaqvilo:end\r\n`);
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return scripts;
+}
+
+test('the first process of the system, and a number that names none, is never ended by a recorded PID', async (t) => {
+  // A helper that would end whatever it is asked to: only the refusal before it keeps a process from being ended.
+  const scripts = helperAnswers(t, 'ended');
+  const identities = [null, '637134336000000000', newStartIdentity('win32')];
+  for (const pid of [1, 0, -1, -4321, 1.5, '4', Number.NaN, Infinity])
+    for (const recorded of identities)
+      for (const tree of [true, false])
+        assert.equal(
+          await endRecordedWindowsProcess(pid, recorded, { tree }),
+          'unread',
+          `${String(pid)} ${recorded} ${tree}`,
+        );
+  assert.deepEqual(scripts, [], 'no helper was started');
+  // A PID above 1 is still ended: as a tree without an identity, and by its recorded identity.
+  assert.equal(await endRecordedWindowsProcess(2, null, { tree: true }), 'ended');
+  assert.equal(await endRecordedWindowsProcess(2, '637134336000000000'), 'ended');
+  assert.equal(scripts.length, 2);
+  assert.match(scripts[0], /taskkill \/pid 2 \/t \/f/);
+});
+
+test('a stop never signals a record that names the first process of the system, zero or a group, whatever identity it carries', async (t) => {
+  const recorded = 'the identity every process answers with';
+  const sessions = [1, 0, -4242, 4242].map((pid) => ({ pid, processIdentity: recorded, url: null, ready: true }));
+  const paths = await ownershipStore(t, sessions);
+  const signals = [];
+  const ended = new Set();
+  const report = await stopOwnedSessions({
+    paths,
+    pids: sessions.map(({ pid }) => pid),
+    deadline: 0,
+    // Every record passes for a running runtime of the recorded identity, so only its PID keeps it from a signal.
+    alive: (pid) => !ended.has(pid),
+    identityOf: async () => recorded,
+    kill: (pid, signal) => {
+      signals.push([pid, signal]);
+      ended.add(pid);
+    },
+  });
+  assert.deepEqual(signals, [[4242, 'SIGTERM']], 'only the PID of a process is signalled');
+  assert.deepEqual(
+    report.stopped.map(({ pid }) => pid),
+    [4242],
+  );
+  assert.deepEqual(
+    report.remaining.map(({ pid }) => pid),
+    [1, 0, -4242],
+    'what was not signalled is reported as still recorded',
+  );
+});
+
 test('a token recorded on Windows is unreadable elsewhere, so its PID is never signalled there', async (t) => {
   const starts = helperStarts(t);
   const recorded = newStartIdentity('win32');

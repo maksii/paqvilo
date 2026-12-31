@@ -627,14 +627,15 @@ export interface RuntimeHandle {
   /** Reads the sources again. `settle: false` does not wait for queued work first. */
   reload(options?: { settle?: boolean }): Promise<unknown>;
   /**
-   * Resolves when the source watcher has nothing left to apply: no change that it reported waits for its reload and no
-   * reload runs. That is at once when it is so already. With `after`, the `reloads` of an earlier answer, it also waits
+   * Resolves when the source watcher has nothing left to apply: no change that it reported waits for its reload, no
+   * reload runs and none that failed is tried again. That is at once when it is so already. With `after`, the `reloads` of an earlier answer, it also waits
    * until a later reload pass has ended: read the answer, edit a source, then wait with `after`, and the edit is in
    * force although the watcher had not reported it yet. With `after` a failed reload is not an answer: the promise
    * waits while the watcher tries the reload again, and rejects with the error of the reload (as `reload()` throws it)
    * once the last pass has failed and no further attempt is to come. Without `after` a failed pass counts as ended and
-   * the promise resolves. There is no time limit; the promise rejects with the code `HostEnded` when the runtime
-   * closes.
+   * the promise resolves. A source file that stays held by another program, or refused by its permissions, is looked
+   * at again every 30 seconds, and the promise waits for as long as it stays so. There is no time limit; the promise
+   * rejects with the code `HostEnded` when the runtime closes.
    */
   sourcesSettled(options?: { after?: number }): Promise<SourcesSettled>;
   /** Stops the listeners, the companion services and the queued work, and releases the state file. */

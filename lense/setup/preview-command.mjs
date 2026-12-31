@@ -143,21 +143,39 @@ export async function stopSelectedPreview(
 
 const notEnded = (pid) =>
   new Error(`The running start could not be ended. End process ${pid} yourself, then check the status of the preview.`);
+/** A PID a runner can have: an integer above 1. Zero and a negative number address a process group, and 1 is the first
+ * process of the system. */
+const runnerPid = (pid) => Number.isSafeInteger(pid) && pid > 1;
+const namesNoRunner = () =>
+  new Error(
+    'The record of the running start names no process that can be ended, so nothing was ended. Check the status of the preview.',
+  );
+const systemRunners = {
+  platform: process.platform,
+  identityOf: processIdentityAsync,
+  alive: isAlive,
+  endTree: endProcessTree,
+  endWindowsTree: endRecordedWindowsProcess,
+};
 
 /**
  * Ends the operation runner `pid`, recorded as the process `recorded`, with the start command, its preStart commands and
  * the runtime it is starting. A process that is gone, or another program that has its number now, is left alone. One
- * whose identity is not recorded or cannot be read is left alone too, and reported.
+ * whose identity is not recorded or cannot be read is left alone too, and reported. So is a record whose `pid` no
+ * runner can have (runnerPid): its identity is not read, and no process is named to the user. `overrides` replaces how
+ * the system is asked (systemRunners).
  */
-export async function endStart({ pid, process: recorded }) {
+export async function endStart({ pid, process: recorded }, overrides = {}) {
+  const system = { ...systemRunners, ...overrides };
+  if (!runnerPid(pid)) throw namesNoRunner();
   if (!recorded) throw notEnded(pid);
-  if (process.platform === 'win32') {
+  if (system.platform === 'win32') {
     // The identity is checked and the tree ended through one held handle.
-    const answer = await endRecordedWindowsProcess(pid, recorded, { tree: true });
+    const answer = await system.endWindowsTree(pid, recorded, { tree: true });
     if (!['ended', 'gone', 'other'].includes(answer)) throw notEnded(pid);
     return;
   }
-  const current = await processIdentityAsync(pid);
-  if (current === recorded) await endProcessTree(pid, { graceMs: END_START_GRACE_MS });
-  else if (!current && isAlive(pid)) throw notEnded(pid);
+  const current = await system.identityOf(pid);
+  if (current === recorded) await system.endTree(pid, { graceMs: END_START_GRACE_MS });
+  else if (!current && system.alive(pid)) throw notEnded(pid);
 }

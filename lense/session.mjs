@@ -1107,6 +1107,10 @@ export class OverlaySession extends EventEmitter {
       // How the ledger names this answer: a document of the portal, or the class of a data request's address.
       const answered = (fields) =>
         isDocument ? { class: 'document', ...fields } : { ...this.#classify(url, method, type), ...fields };
+      // The ledgers of the document that asks. A request that fails may end after the tab shows another document, and
+      // its failure is no request of that one.
+      const asking = this.#pageOf(route);
+      const asked = asking ? this.#ledgersOf(asking) : [];
       let response;
       try {
         // Bound stalled upstream work. A failed form post is aborted below and is never submitted twice.
@@ -1126,7 +1130,7 @@ export class OverlaySession extends EventEmitter {
         // The navigation was cancelled, the portal cannot be reached, or the response did not arrive in time: then the
         // request is with the portal, and its response goes on to the browser untouched when it arrives.
         if (navigation) this.#record(route, { type: 'html', url: url.pathname, sources: [], navigation }, fields);
-        else this.#ledger(route, fields);
+        else for (const ledger of asked) ledger.route({ url: ledgerUrl(request.url()), method, type, ...fields });
         return route.fallback().catch(() => {});
       }
       const contentType = response.headers()['content-type'] ?? '';

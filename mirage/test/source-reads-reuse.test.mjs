@@ -190,7 +190,11 @@ test('text of a file that changed too recently is read by every cache', async (t
   const root = folderWith(t, { 'a.yml': 'adx_name: A' });
   const files = [path.join(root, 'a.yml')];
   const reads = counted(t, fs.promises, 'readFile');
-  // No settled clock: the file was written a moment ago, so its stamp proves nothing about what is read after it.
+  // The clock stands at the time of the file, however long the reads take: the file was written a moment ago, so its
+  // stamp proves nothing about what is read after it.
+  const stat = fs.statSync(files[0]);
+  const written = Math.ceil(Math.max(stat.mtimeMs, stat.ctimeMs));
+  t.mock.method(Date, 'now', () => written);
   for (let attempt = 0; attempt < 3; attempt++)
     assert.deepEqual(await texts(new PortalSourceCache({ shared: true }), files), { [files[0]]: 'adx_name: A' });
   assert.equal(reads.targets.length, 3);

@@ -7,7 +7,8 @@ import { chromium } from 'playwright-core';
 import { OverlaySession } from '../lense/session.mjs';
 import { interceptOrigin } from '../lense/intercept.mjs';
 import { createFixture, SITE } from '../test/fixture.mjs';
-import { ownedFixture, drainFixture } from '../mirage/testing/owned-fixture.mjs';
+import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { loopbackServers } from './support/loopback-servers.mjs';
 
 const PIXEL = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -16,22 +17,7 @@ const PIXEL = Buffer.from(
 
 test('real browser: the ledger lists local, platform, external and worker requests, and a multipart post resets it', async (t) => {
   const owner = ownedFixture(t);
-  const servers = [];
-  owner.add(() =>
-    drainFixture(
-      servers.map((server) => async () => {
-        server.closeAllConnections();
-        await new Promise((resolve) => server.close(resolve));
-      }),
-    ),
-  );
-  const serve = async (handler) => {
-    const server = http.createServer(handler);
-    servers.push(server);
-    server.listen(0, '127.0.0.1');
-    await once(server, 'listening');
-    return `http://127.0.0.1:${server.address().port}`;
-  };
+  const serve = loopbackServers(owner);
   const external = await serve((_request, response) =>
     response.writeHead(200, { 'content-type': 'image/png' }).end(PIXEL),
   );

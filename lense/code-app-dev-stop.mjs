@@ -23,6 +23,13 @@ const defaultKillTree = (pid) =>
     killer.once('close', resolve);
   });
 
+/**
+ * Whether `pid` can be the process a stop addresses: an integer above 1. The stop signals the group of that number,
+ * and the group of 1 is every process the user may signal; zero and a negative number address other groups, and a
+ * text or a fraction is no process number.
+ */
+const stoppablePid = (pid) => Number.isSafeInteger(pid) && pid > 1;
+
 // Signals the child's process group; a group that already ended is not an error.
 function signalGroup(pid, signal, kill) {
   try {
@@ -66,7 +73,9 @@ async function groupEndedWithin(pid, ms, { members, schedule }) {
  * platforms send SIGTERM to the process group and wait GRACE_MS, then SIGKILL if the child has not closed or a process
  * of its group still runs: a descendant without an inherited stream is only seen in the group. GRACE_MS only decides
  * that escalation. The final wait (after the forced kill, or the only wait when nothing was signalled) is
- * bounded by STOP_HANG_GUARD_MS, so only that wait can fail the stop by elapsed time.
+ * bounded by STOP_HANG_GUARD_MS, so only that wait can fail the stop by elapsed time. A child that never started has
+ * no process number and is only waited for; any other number that is not one of a started process (stoppablePid) is
+ * refused before a signal is sent or a tree is addressed.
  */
 export async function stopCodeAppDevServer(
   child,
@@ -79,6 +88,8 @@ export async function stopCodeAppDevServer(
     members = groupMembers,
   } = {},
 ) {
+  if (child.pid !== undefined && child.pid !== null && !stoppablePid(child.pid))
+    throw new TypeError(`Refusing to stop pid ${String(child.pid)}: a started process has an integer above 1.`);
   const posixGroup = child.pid && platform !== 'win32';
   const groupEnded = () => groupEndedWithin(child.pid, GRACE_MS, { members, schedule });
   if (child.pid && platform === 'win32' && child.exitCode === null && child.signalCode === null) {

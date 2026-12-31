@@ -746,6 +746,52 @@ test('a stop ends only the recorded runner of a start, and never another stop', 
   );
 });
 
+test('a record whose PID no runner can have ends nothing, and names no process to end by hand', async () => {
+  // The identity that every PID answers with is the recorded one: only the PID keeps a tree from being ended.
+  const identity = 'an identity no process has';
+  const asked = [];
+  const system = (platform) => ({
+    platform,
+    identityOf: async (pid) => {
+      asked.push(['identity', pid]);
+      return identity;
+    },
+    alive: (pid) => {
+      asked.push(['alive', pid]);
+      return true;
+    },
+    endTree: async (pid) => {
+      asked.push(['tree', pid]);
+    },
+    endWindowsTree: async (pid) => {
+      asked.push(['windows tree', pid]);
+      return 'ended';
+    },
+  });
+  for (const platform of ['linux', 'darwin', 'win32'])
+    for (const pid of [1, 0, -1, -4321, 1.5, '4321', Number.NaN, 2 ** 53, null, undefined, {}]) {
+      const ending = endStart({ pid, process: identity }, system(platform));
+      await assert.rejects(
+        ending,
+        (error) => {
+          assert.match(error.message, /names no process that can be ended, so nothing was ended/);
+          assert.doesNotMatch(error.message, /End process/);
+          return true;
+        },
+        `${platform} ${String(pid)}`,
+      );
+    }
+  assert.deepEqual(asked, [], 'neither an identity is read nor a tree ended');
+  // A PID a runner can have is ended as before, on either kind of system.
+  await endStart({ pid: 4321, process: identity }, system('linux'));
+  await endStart({ pid: 4321, process: identity }, system('win32'));
+  assert.deepEqual(asked, [
+    ['identity', 4321],
+    ['tree', 4321],
+    ['windows tree', 4321],
+  ]);
+});
+
 /** Records an operation as its runner leaves it, by default one that has ended, and returns a read of it. */
 async function recorded(work, more) {
   const record = {

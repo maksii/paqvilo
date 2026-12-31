@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -35,6 +36,17 @@ const root = (port, host) =>
       .on('error', reject);
   });
 
+// Takes `port` of the loopback address until the test ends, so that the system gives it to no listener that starts
+// meanwhile. A port that something else has taken by then is as taken.
+async function keepTaken(t, port) {
+  const holder = net.createServer();
+  ownedFixture(t).add(() => new Promise((resolve) => holder.close(() => resolve())));
+  holder.listen({ host: '127.0.0.1', port });
+  await once(holder, 'listening').catch((error) => {
+    if (error.code !== 'EADDRINUSE') throw error;
+  });
+}
+
 test('the administration listener is recognised by its port each time it starts to listen', async (t) => {
   const app = await site(t);
   const admin = app.adminServer,
@@ -50,6 +62,7 @@ test('the administration listener is recognised by its port each time it starts 
   admin.close();
   admin.closeAllConnections();
   await once(admin, 'close');
+  await keepTaken(t, first);
   admin.listen({ host: '127.0.0.1', port: 0 });
   await once(admin, 'listening');
   const second = admin.address().port;
@@ -59,8 +72,11 @@ test('the administration listener is recognised by its port each time it starts 
 
   // Told to stop and to listen again at once, without waiting for the end of the earlier listening.
   admin.close();
+  // The earlier port is asked for before the listener asks for its new one, and both requests take the same steps: it is
+  // taken first.
+  const secondTaken = keepTaken(t, second);
   admin.listen({ host: '127.0.0.1', port: 0 });
-  await once(admin, 'listening');
+  await Promise.all([secondTaken, once(admin, 'listening')]);
   const third = admin.address().port;
   assert.notEqual(third, second);
   assert.deepEqual(await root(third, host), administration, 'after it stopped and started at once');

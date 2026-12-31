@@ -166,7 +166,7 @@ const entrySource = (files, index, total, options) =>
   `import { runGroup } from ${JSON.stringify(pathToFileURL(path.join(root, 'scripts/test-group-entry.mjs')).href)};\n` +
   `await runGroup(${JSON.stringify(files)}, ${JSON.stringify(options)});\n`;
 
-/** One entry file per group; `moduleGlobals` are the names (globs) of the globals that loaded modules keep. */
+/** One entry file per group; `moduleGlobals` are the names (globs) of the globals that modules register and keep. */
 function writeEntries(directory, groups, moduleGlobals) {
   const width = String(groups.length).length;
   return groups.map((files, index) => {
@@ -177,32 +177,54 @@ function writeEntries(directory, groups, moduleGlobals) {
   });
 }
 
-function readRecord(file) {
+/**
+ * The record of a run (test-groups-reporter.mjs): its `lines`, each an object, and what could not be read. A run that
+ * ended while it wrote leaves its last line without an end: `cut`. The lines before it stand, and a file the missing
+ * ones would have named has none. A line that ends and is no object is not expected: `damaged` counts them, and what
+ * such a line could have said is not taken as unsaid (groupOutcomes, secondRunReport). No record is an empty one.
+ */
+export function readRecord(file) {
+  const record = { lines: [], cut: false, damaged: 0 };
+  let rows;
   try {
-    return fs
-      .readFileSync(file, 'utf8')
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
+    rows = fs.readFileSync(file, 'utf8').split('\n');
   } catch {
-    return [];
+    return record;
   }
+  // What follows the last line end: nothing, when the last line was written whole.
+  const last = rows.length - 1;
+  rows.forEach((row, index) => {
+    if (!row) return;
+    let line = null;
+    try {
+      line = JSON.parse(row);
+    } catch {
+      // Counted below.
+    }
+    if (line !== null && typeof line === 'object' && !Array.isArray(line)) record.lines.push(line);
+    else if (index === last) record.cut = true;
+    else record.damaged += 1;
+  });
+  return record;
 }
 
 /**
- * What a run left to do, from its record (test-groups-reporter.mjs): for each group the files without a suite line
- * (`unreached`: the process ended before or while they ran), the files whose suite failed (`failed`), and whether the
- * process failed although every file ended and none failed (`unexplained`: an exit code a file set, or something left
- * open). node:test reports the exit of a process only when no top-level test of it failed.
+ * What a run left to do, from the lines of its record: for each group the files without a suite line (`unreached`: the
+ * process ended before or while they ran), the files whose suite failed (`failed`), and whether the process failed
+ * although every file ended and none failed (`unexplained`: an exit code a file set, or something left open).
+ * node:test reports the exit of a process only when no top-level test of it failed. `unreadable` says that the run
+ * failed and its record has a damaged line: that line may be the exit of any group none of whose tests failed, so each
+ * such group counts as unexplained. A lost suite line leaves its file unreached, and a lost failure a failed suite.
  */
-export function groupOutcomes(entries, record) {
+export function groupOutcomes(entries, lines, { unreadable = false } = {}) {
   const same = (a, b) => path.resolve(a) === path.resolve(b);
   return entries.map(({ entry, files }) => {
-    const lines = record.filter((line) => line.entry !== undefined && same(line.entry, entry));
-    const suites = new Map(lines.filter((line) => line.suite !== undefined).map((line) => [line.suite, line.failed]));
+    const own = lines.filter((line) => line.entry !== undefined && same(line.entry, entry));
+    const suites = new Map(own.filter((line) => line.suite !== undefined).map((line) => [line.suite, line.failed]));
     const unreached = files.filter((file) => !suites.has(file));
     const failed = files.filter((file) => suites.get(file) === true);
-    const ended = lines.some((line) => line.exit !== undefined);
+    const ended =
+      own.some((line) => line.exit !== undefined) || (unreadable && !own.some((line) => line.failure !== undefined));
     return { entry, files, unreached, failed, unexplained: ended && !unreached.length };
   });
 }
@@ -210,9 +232,12 @@ export function groupOutcomes(entries, record) {
 // Set when this process was told to stop: the run under way is ended and none is started after it.
 let stopped = false;
 
-function runNode(args, cwd) {
+// The mark of the second run in the environment: the test process that finds it takes it out (test-group-alone.mjs).
+const SECOND_RUN = 'PAQ_TEST_GROUPS_SECOND_RUN';
+
+function runNode(args, cwd, env = process.env) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd, stdio: 'inherit', windowsHide: true });
+    const child = spawn(process.execPath, args, { cwd, env, stdio: 'inherit', windowsHide: true });
     const end = () => {
       stopped = true;
       child.kill();
@@ -254,30 +279,58 @@ function failedTestLine({ failure, at, message, exit }) {
   return `  ✖ ${failure}${place}${ended} ${message}`;
 }
 
-/** After a second pass: what each of its files did in its group and alone, and every failed test of both passes. */
-function reportSecondPass(outcomes, again, { cwd, first, second }) {
-  const failedAlone = new Set(
-    second
+const UNKNOWN = 'whether it fails alone is not known: the record of the second run has a line that cannot be read';
+
+/**
+ * What the second run says of a file: 'failed', 'passed', or null where it cannot say. A file without a failed test in
+ * the record of that run passed alone only when the run passed (`alone`, its exit code, is 0) or the record is whole: a
+ * line that was cut off or cannot be read may be the file's failure.
+ */
+function aloneVerdicts(second, alone, cwd) {
+  const failed = new Set(
+    second.lines
       .filter((line) => line.failure !== undefined && line.entry !== undefined)
       .map((line) => path.resolve(line.entry)),
   );
-  const alone = (file) => (failedAlone.has(path.resolve(cwd, file)) ? 'failed' : 'passed');
-  for (const { entry, files, unreached, failed, unexplained } of outcomes) {
-    const group = path.basename(entry);
-    for (const file of failed)
-      say(
-        alone(file) === 'failed'
-          ? `${file} failed in ${group} and alone.`
-          : `${file} failed in ${group} and passed alone: a file before it in the group changed their process, or ` +
-              `the failure comes and goes. The group: ${files.join(', ')}.`,
-      );
-    for (const file of unreached) say(`${file} was not reached or did not end in ${group}; alone it ${alone(file)}.`);
-    if (unexplained)
-      for (const file of files) say(`${file} passed in ${group}, whose process failed; alone it ${alone(file)}.`);
-  }
-  const failures = [...first, ...second].filter((line) => line.failure !== undefined);
-  if (failures.length) say(`Failed tests of both runs (${again.length} files ran again, each in its own process):`);
-  for (const line of failures) say(failedTestLine(line));
+  const passed = alone === 0 || !(second.cut || second.damaged) ? 'passed' : null;
+  return (file) => (failed.has(path.resolve(cwd, file)) ? 'failed' : passed);
+}
+
+/** What the files of one group that ran again did in the group and alone. */
+function groupReport({ entry, files, unreached, failed, unexplained }, verdict) {
+  const group = path.basename(entry);
+  const aloneIt = (file) => (verdict(file) ? `alone it ${verdict(file)}` : UNKNOWN);
+  const failedInGroup = (file) => {
+    if (verdict(file) === 'failed') return `${file} failed in ${group} and alone.`;
+    if (verdict(file) === null) return `${file} failed in ${group}; ${UNKNOWN}.`;
+    return (
+      `${file} failed in ${group} and passed alone: a file before it in the group changed their process, or ` +
+      `the failure comes and goes. The group: ${files.join(', ')}.`
+    );
+  };
+  return [
+    ...failed.map(failedInGroup),
+    ...unreached.map((file) => `${file} was not reached or did not end in ${group}; ${aloneIt(file)}.`),
+    ...(unexplained ? files : []).map((file) => `${file} passed in ${group}, whose process failed; ${aloneIt(file)}.`),
+  ];
+}
+
+/**
+ * After a second run, as lines to say: what each of its files did in its group and alone, and every failed test of both
+ * runs. `first` and `second` are the records, `alone` the exit code of the second run. A record that lost a line says
+ * so, and what the second run cannot say of a file is said as not known (aloneVerdicts).
+ */
+export function secondRunReport(outcomes, again, { cwd, first, second, alone }) {
+  const verdict = aloneVerdicts(second, alone, cwd);
+  const report = outcomes.flatMap((outcome) => groupReport(outcome, verdict));
+  const failures = [...first.lines, ...second.lines].filter((line) => line.failure !== undefined);
+  if (failures.length)
+    report.push(`Failed tests of both runs (${again.length} files ran again, each in its own process):`);
+  report.push(...failures.map(failedTestLine));
+  const lost = Object.entries({ first, second }).filter(([, record]) => record.cut || record.damaged);
+  for (const [run] of lost)
+    report.push(`The record of the ${run} run has a line that cannot be read: a failed test of it may be missing.`);
+  return report;
 }
 
 // CreateProcessW takes 32,767 characters, quotes and terminator included.
@@ -288,11 +341,14 @@ const fitsCommandLine = (args) =>
 // A name or skip pattern is matched against a test's name with its suites, and a group adds the file's suite.
 const selectsTests = (flag) => /^--test-(?:name-pattern|skip-pattern|only)(?:=|$)/.test(flag);
 
-/** Whether PAQVILO_TEST_GROUPS=off asks for one process per file; any other value of it is refused. */
+/**
+ * Whether PAQ_TEST_GROUPS=off asks for one process per file; any other value of it is refused. Not a PAQVILO_ name:
+ * the toolkit refuses an unknown PAQVILO_ setting in every CLI that a test starts.
+ */
 export function groupsOff(env = process.env) {
-  const value = env.PAQVILO_TEST_GROUPS;
+  const value = env.PAQ_TEST_GROUPS;
   if (value === undefined || value === '') return false;
-  if (value !== 'off') throw new Error(`PAQVILO_TEST_GROUPS is "${value}": the only value is "off".`);
+  if (value !== 'off') throw new Error(`PAQ_TEST_GROUPS is "${value}": the only value is "off".`);
   return true;
 }
 
@@ -303,7 +359,7 @@ export function groupsOff(env = process.env) {
  * leaves the verdict on its unreached files to the second run, as their own processes always had it.
  *
  * Without groups this is `node --test <flags> <patterns>`, the files as the caller named them: a package without
- * settings, a run that selects tests by name, a run with PAQVILO_TEST_GROUPS=off in `env`, and a Windows command line
+ * settings, a run that selects tests by name, a run with PAQ_TEST_GROUPS=off in `env`, and a Windows command line
  * the files and groups would not fit.
  */
 export async function runTests(
@@ -335,7 +391,7 @@ export async function runTests(
     );
     const code = await runNode(args, cwd);
     const first = readRecord(record);
-    const outcomes = groupOutcomes(entries, first);
+    const outcomes = groupOutcomes(entries, first.lines, { unreadable: first.damaged > 0 && code !== 0 });
     const again = outcomes.flatMap(({ files: own, unreached, failed, unexplained }) =>
       unexplained ? own : [...failed, ...unreached],
     );
@@ -344,10 +400,12 @@ export async function runTests(
       `${again.length} files failed in a group process or were not reached by it. They run again, each in its own process:`,
     );
     const repeat = path.join(directory, 'second.jsonl');
-    // A file that left something open would keep its own process for ever: test-group-alone.mjs ends and names it.
+    // A file that left something open would keep its own process for ever: test-group-alone.mjs ends and names it,
+    // in the processes that find the mark.
     const guard = `--import=${pathToFileURL(path.join(root, 'scripts/test-group-alone.mjs')).href}`;
-    const alone = await runNode(['--test', ...flags, guard, ...reporterFlags(flags, repeat), ...again], cwd);
-    reportSecondPass(outcomes, again, { cwd, first, second: readRecord(repeat) });
+    const marked = { ...process.env, [SECOND_RUN]: '1' };
+    const alone = await runNode(['--test', ...flags, guard, ...reporterFlags(flags, repeat), ...again], cwd, marked);
+    for (const line of secondRunReport(outcomes, again, { cwd, first, second: readRecord(repeat), alone })) say(line);
     return code || alone;
   } finally {
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
@@ -381,13 +439,14 @@ if (isEntryPoint(import.meta.url)) {
 Runs the test files with \`node --test\` from the package folder it is started in. Files that can share a process run
 in groups, one process per group, one file after another, each as a suite named after the file; the others keep a
 process of their own. scripts/test-groups.json holds, per package folder, the size of a group (files and recorded
-seconds), the files that run alone with the reason, and the globals that its modules register when they load; a
-package without an entry runs every file alone. A file also runs alone when it, or a helper module its tests import,
+seconds), the files that run alone with the reason, and the globals that its modules register for their process (a
+registered symbol as Symbol.for(<key>)); a package without an entry runs every file alone. A file also runs alone when it, or a helper module its tests import,
 has a line \`// @test-process own: <reason>\`, reads process.argv[1], adds a process listener while it loads or looks at
 the modules or handles of its process, when a helper registers node:test hooks, and when the file awaits a test at its
-top level. \`node --test <file>\` runs one file as before, and with PAQVILO_TEST_GROUPS=off in the environment every
+top level. \`node --test <file>\` runs one file as before, and with PAQ_TEST_GROUPS=off in the environment every
 file runs alone. Between the files of a group the environment, the working directory, node:test mocks and the globals
-are put back; a file that left a global removed, replaced or added fails under its own name.
+are put back; a file that left a global removed, replaced or added fails under its own name. A registered symbol
+(Symbol.for) that is there when the file has loaded stays, and so does a listed global whenever its module registers it.
   --test-concurrency=<n>, --test-timeout=<ms>, --test-reporter=<name>, --test-reporter-destination=<path>,
   --test-name-pattern=<text>, --test-skip-pattern=<text>, --test-only, --import=<module>
                  passed to node --test; the concurrency counts processes, a group being one. A run with a name
@@ -396,7 +455,8 @@ are put back; a file that left a global removed, replaced or added fails under i
 A group process that fails, or ends before all its files ended, has those files run again in processes of their own,
 and the output says for each whether it also fails alone. The exit code is not 0 when either run failed. With
 --test-timeout, a file that is still loading after that time fails and ends its group, and a process that something
-keeps alive that long after its last test ended, in either run, says so and ends.`,
+keeps alive that long after its last test ended, in either run, says so and ends. A child or a worker that a test file
+starts is started as under \`node --test <file>\` in both runs.`,
   });
   try {
     await main(process.argv.slice(2));

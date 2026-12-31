@@ -94,6 +94,9 @@ const windowsScript = (script) => [...WINDOWS_SHELL_ARGUMENTS, `${script}; if (-
 const windowsExit = (answer) => `'${answer}'; '${WINDOWS_END}'; exit`;
 
 const validPid = (pid) => Number.isInteger(pid) && pid > 0;
+/** A PID that may be ended: above 1. The first process of a POSIX system is read like any other (a runtime that is the
+ * first process of its container records itself by that number), and no process is ended by it. */
+const endablePid = (pid) => validPid(pid) && pid > 1;
 // Our own PID cannot be reused while this module is running. Cache only a
 // successful self read; foreign PIDs and failed reads always need a fresh probe.
 let ownIdentity;
@@ -361,7 +364,7 @@ export function windowsOwnershipScript(pid, recorded) {
 /** The words a Windows script below prints as its last line. */
 const WINDOWS_ANSWERS = new Set(['ours', 'ended', 'other', 'gone', 'refused']);
 const windowsRecordable = (pid, recorded) =>
-  validPid(pid) && (startTokenOf(recorded) !== null || (typeof recorded === 'string' && /^\d+$/.test(recorded)));
+  endablePid(pid) && (startTokenOf(recorded) !== null || (typeof recorded === 'string' && /^\d+$/.test(recorded)));
 /** Runs a script that holds the handle of `pid` as `$p` and prints one of WINDOWS_ANSWERS; 'unread' otherwise. */
 async function windowsAnswer(pid, body, signal, env) {
   if (signal?.aborted) return 'unread';
@@ -415,10 +418,11 @@ export async function recordedIdentityNow(
  * 'gone' mean released. The wait has no time limit: a terminated process always ends; `signal` abandons it.
  * @returns {Promise<'ended'|'gone'|'other'|'refused'|'unread'>} 'other': another program holds the PID and was left
  *   alone; 'refused': the process is the recorded one and could not be ended; 'unread': nothing is known (PowerShell
- *   did not run, the process could not be opened, the wait was abandoned, or the arguments name no process).
+ *   did not run, the process could not be opened, the wait was abandoned, or the arguments name no process that may
+ *   be ended: a PID that is no integer above 1, or an identity that is none).
  */
 export async function endRecordedWindowsProcess(pid, recorded, { tree = false, signal } = {}) {
-  if (recorded === null ? !(tree && validPid(pid)) : !windowsRecordable(pid, recorded)) return 'unread';
+  if (recorded === null ? !(tree && endablePid(pid)) : !windowsRecordable(pid, recorded)) return 'unread';
   const ownership =
     recorded === null ? { body: '$ours = $true', env: undefined } : windowsOwnershipScript(pid, recorded);
   const kill = tree ? `taskkill /pid ${pid} /t /f 2>&1 | Out-Null; if ($LASTEXITCODE) { throw }` : '$p.Kill()';

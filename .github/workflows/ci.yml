@@ -193,7 +193,7 @@ jobs:
     timeout-minutes: 60
     env:
       # Nobody waits for a push run: there every Mirage unit file starts in a process of its own.
-      PAQVILO_TEST_GROUPS: ${{ github.event_name == 'push' && 'off' || '' }}
+      PAQ_TEST_GROUPS: ${{ github.event_name == 'push' && 'off' || '' }}
     strategy:
       fail-fast: false
       matrix:

@@ -162,13 +162,54 @@ test('a read that joins a read operation leaves it unmodified, and nothing is co
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
 });
 
-// The memo of the mapped tables as the runtime builds it (server.mjs): it trusts the data revision outside a transaction
-// and inside an unmodified read, and compares the mappings anywhere else.
+// The options the hosts give the metadata memos, stated here as their sources state them (the same names, so the
+// texts can be compared): the tests below run the memos with them, and the last test of this file fails when a host
+// states other options. No entry point of a runtime gives these options or the memos out.
+const HOST_OPTIONS = {
+  // The memo of the mapped tables: it trusts the data revision outside a transaction and inside an unmodified read, and
+  // compares the mappings anywhere else.
+  mappedTables: {
+    sources: ['../server.mjs'],
+    before: 'createMappedTables({',
+    options: (store, solutionMetadataOverlay) => ({
+      revision: () => (store.inTransaction() && !store.isUnmodifiedRead() ? null : store.dataRevision()),
+      readEpoch: () => solutionMetadataOverlay.readEpochToken(),
+      tracker: () => store.stateTracker,
+    }),
+  },
+  // The read epochs around a catalogue read and around a request: the overlay keeps its first projection while the
+  // epoch says it is valid. A request epoch ends with every commit as well, and the two hosts count the commits with
+  // different keys (`differs`): the test of the site tables below shows that both keys guard the same answers.
+  catalogueRead: {
+    sources: ['../server.mjs', '../lib/standalone-runtime.mjs'],
+    before: 'withReadEpoch(fn, {',
+    options: (store) => ({ valid: () => store.isUnmodifiedRead() }),
+  },
+  portalRequest: {
+    sources: ['../server.mjs'],
+    before: 'withReadEpoch(() => runWithRequest(requestContext, handleTraced), {',
+    differs:
+      'the data revision counts the commits and the site tables, so a portal request resolves once more when its portal is replaced, with the same answer',
+    options: (store) => ({
+      valid: () => !store.inTransaction() || store.isUnmodifiedRead(),
+      revision: () => store.dataRevision(),
+    }),
+  },
+  webApiRequest: {
+    sources: ['../lib/dataverse-api.mjs'],
+    before: 'd.api.readMetadata(fn, {',
+    differs:
+      'the revision counts the commits alone, which is all that changes what the overlay reads: the source metadata and the state, and no site table',
+    options: (store, d = { store }) => ({
+      valid: () => !d.store.inTransaction() || d.store.isUnmodifiedRead(),
+      revision: () => d.store.revision,
+    }),
+  },
+};
 const mappedTablesOf = (store) =>
-  createMappedTables({
-    revision: () => (store.inTransaction() && !store.isUnmodifiedRead() ? null : store.dataRevision()),
-    tracker: () => store.stateTracker,
-  });
+  createMappedTables(
+    HOST_OPTIONS.mappedTables.options(store, createSolutionMetadataOverlay({ tracker: () => store.stateTracker })),
+  );
 
 test('the mapped tables of a runtime follow a column that a write adds inside a read operation', async () => {
   const store = await new DataStore({ state: inventedState() }).init();
@@ -184,15 +225,12 @@ test('the mapped tables of a runtime follow a column that a write adds inside a 
   assert.deepEqual(columns(), ['x_name', 'x_added'], 'after the read operation');
 });
 
-// The read epochs the hosts open around a request or a catalogue read: the overlay keeps its first projection while the
-// epoch says it is valid (server.mjs and standalone-runtime.mjs readMetadata; the request epochs of server.mjs and
-// dataverse-api.mjs).
+// The read epochs the hosts open around a catalogue read or a request (server.mjs and standalone-runtime.mjs
+// readMetadata; the request epochs of server.mjs and dataverse-api.mjs).
 const EPOCHS = {
-  'a catalogue read (readMetadata)': (store) => ({ valid: () => store.isUnmodifiedRead() }),
-  'a request': (store) => ({
-    valid: () => !store.inTransaction() || store.isUnmodifiedRead(),
-    revision: () => store.dataRevision(),
-  }),
+  'a catalogue read (readMetadata)': HOST_OPTIONS.catalogueRead.options,
+  'a request': HOST_OPTIONS.portalRequest.options,
+  'a Web API request': HOST_OPTIONS.webApiRequest.options,
 };
 for (const [kind, options] of Object.entries(EPOCHS))
   test(`the Solution metadata of ${kind} follows a form that a write renames inside its read operation`, async () => {
@@ -214,3 +252,56 @@ for (const [kind, options] of Object.entries(EPOCHS))
     );
     assert.equal(name(), 'Renamed', 'after the read operation');
   });
+
+test('the request epochs of the two hosts differ in the site tables alone, which the Solution metadata does not read', async () => {
+  const store = await new DataStore({ state: inventedState() }).init();
+  // The site tables as a host derives them from its portal: a replaced portal gives other ones.
+  let site = { tables: {} };
+  store.setSiteTables(() => site);
+  const overlay = createSolutionMetadataOverlay({ tracker: () => store.stateTracker });
+  const read = () => ({ value: overlay(BASE, store.state), projection: overlay.readEpochToken() });
+  for (const [kind, resolvesAgain] of [
+    ['a request', true],
+    ['a Web API request', false],
+  ])
+    await overlay.withReadEpoch(async () => {
+      const first = read();
+      assert.equal(read().projection, first.projection, 'an epoch in which nothing changed keeps its projection');
+      const commits = store.revision,
+        data = store.dataRevision();
+      site = { tables: {} };
+      assert.equal(store.revision, commits, 'other site tables are no commit');
+      assert.notEqual(store.dataRevision(), data, 'and are another data revision');
+      const second = read();
+      assert.equal(second.projection !== first.projection, resolvesAgain, `${kind} resolves again`);
+      // Whichever key the epoch has, the answer is the one of an overlay that reads the same sources and state anew.
+      assert.deepEqual(second.value, first.value);
+      assert.deepEqual(second.value, createSolutionMetadataOverlay()(BASE, store.state));
+      // A commit ends the projection under both keys.
+      await store.transact(() => {
+        store.state.tables.systemform[0].name = `Renamed in ${kind}`;
+      });
+      const third = read();
+      assert.notEqual(third.projection, second.projection);
+      assert.equal(third.value.forms[0].name, `Renamed in ${kind}`);
+    }, EPOCHS[kind](store));
+});
+
+// @test-kind tooling: the options this file runs the metadata memos with are the ones the sources of the hosts state; a host that states others fails here, so the tests above never run with options no host has
+test('the hosts state the memo options that the tests of this file run with', () => {
+  const compact = (text) => text.replace(/\s+/g, '');
+  const store = {};
+  for (const [name, { sources, before, options, differs }] of Object.entries(HOST_OPTIONS)) {
+    // The options as a source file writes them, one after another behind the call that takes them.
+    const stated = Object.entries(options(store, {}))
+      .map(([option, value]) => `${option}:${value}`)
+      .join(',');
+    for (const source of sources) {
+      const text = compact(fs.readFileSync(new URL(source, import.meta.url), 'utf8'));
+      assert.ok(
+        text.includes(compact(before + stated)),
+        `${source} does not state the options of ${name} as this file does: ${before} ${stated}${differs ? ` (${differs})` : ''}`,
+      );
+    }
+  }
+});

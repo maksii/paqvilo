@@ -820,7 +820,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
     const id = await create({ name: 'iota', note: 'kept' });
     const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(45));
     assert.ok(definition, 'the real-time refusal workflow is seeded');
-    store.transact(() => {
+    await store.transact(() => {
       Object.assign(definition, { ondemand: true, syncworkflowlogonfailure: true });
     });
     try {
@@ -836,7 +836,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
       assert.equal(listed.status, 200, await listed.clone().text());
       assert.ok((await listed.json()).value.some((row) => row.comments === REFUSAL));
     } finally {
-      store.transact(() => {
+      await store.transact(() => {
         Object.assign(definition, { ondemand: false, syncworkflowlogonfailure: false });
       });
     }
@@ -844,7 +844,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
 
   it("a real-time trigger runs its mock inside the Web API write, and the write's log says so", async () => {
     const id = await create({ name: 'theta' });
-    store.transact(() => {
+    await store.transact(() => {
       store.state.dataverse.workflowOverrides = {
         [WF(47)]: { mode: 'mock', status: 30, message: 'Invented real-time mock' },
       };
@@ -857,7 +857,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
         .filter((log) => log.message === 'Invented real-time mock' && log.regardingobjectid?.id === id).length,
       1,
     );
-    store.transact(() => {
+    await store.transact(() => {
       delete store.state.dataverse.workflowOverrides[WF(47)];
     });
   });
@@ -865,7 +865,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
   it('a mocked real-time failure answers the real-time failure code, as a failing handler does', async () => {
     const id = await create({ name: 'lambda', note: 'kept' });
     const definition = store.tableRows('workflow').find((row) => row.workflowid === WF(45));
-    store.transact(() => {
+    await store.transact(() => {
       definition.ondemand = true;
       store.state.dataverse.workflowOverrides = { [WF(45)]: { mode: 'mock', status: 31, message: 'rt fail' } };
     });
@@ -878,7 +878,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
       const { error } = await response.json();
       assert.deepEqual([error.code, error.message], ['0x80040265', 'rt fail']);
     } finally {
-      store.transact(() => {
+      await store.transact(() => {
         definition.ondemand = false;
         delete store.state.dataverse.workflowOverrides[WF(45)];
       });
@@ -891,7 +891,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
     const filler = 5000;
     const rows = store.state.tables.contoso_widget;
     const before = rows.length;
-    store.transact(() => {
+    await store.transact(() => {
       for (let n = 0; n < filler; n++)
         rows.push({ contoso_widgetid: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, name: `filler ${n}` });
     });
@@ -917,7 +917,7 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
       assert.equal(widgetRow(id).status, 2);
     } finally {
       store.state.tables.contoso_widget = rows;
-      store.transact(() => {
+      await store.transact(() => {
         rows.splice(before, filler);
       });
     }
@@ -926,13 +926,13 @@ describe('dataverse workflows: classic triggers on Dataverse writes', () => {
   it("a user-scoped trigger starts jobs only for rows the definition's owner owns", async () => {
     const who = await (await call(webApi('WhoAmI'))).json();
     const definition = () => store.tableRows('workflow').find((row) => row.workflowid === WF(46));
-    store.transact(() => {
+    await store.transact(() => {
       definition().owninguser = { id: '99999999-9999-4999-8999-999999999999', logical_name: 'systemuser' };
     });
     const other = await create({ name: 'zeta' });
     await settled();
     assert.equal(jobsFor('Invented 46', other).length, 0);
-    store.transact(() => {
+    await store.transact(() => {
       definition().owninguser = { id: who.UserId, logical_name: 'systemuser' };
     });
     const own = await create({ name: 'eta' });
@@ -997,7 +997,7 @@ describe('dataverse workflows: a portal write is unchanged by a background trigg
         initial: { ...base, tables: { ...base.tables, workflow } },
       });
       try {
-        app.store.transact(() => {
+        await app.store.transact(() => {
           app.store.state.dataverse.workflowOverrides = overrides;
         });
         const headers = { 'content-type': 'application/json', __RequestVerificationToken: app.csrf };

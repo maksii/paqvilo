@@ -79,7 +79,14 @@ import {
 import { cascadeAction } from './relationship-cascade.mjs';
 import { ownershipOf, traceDecision } from './dataverse-security.mjs';
 import { countWork, trackWork, workOf } from './work-counter.mjs';
-import { mappingsChangedInPlace } from './metadata-version.mjs';
+import {
+  mappingsAdoptedSince,
+  mappingsChangedInPlace,
+  mappingsClock,
+  mappingsCommitted,
+  mappingsDigestedSince,
+  mappingsRestoredInPlace,
+} from './metadata-version.mjs';
 import { StateStorage, assertStateVersion } from './state-storage.mjs';
 import {
   lockCompanion,
@@ -362,6 +369,8 @@ const closeFrame = (frame) => {
   frame.closed = true;
   frame.working = frame.base = frame.tracker = frame.callbacks = frame.detach = frame.isolate = null;
 };
+// The sequence of the last logged metadata write (state.dataverse.metadataLog), which the metadata version is kept for.
+const lastMetadataSeq = (state) => state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
 const lazyBackup = (backup) => backup instanceof LazyBackup || backup instanceof PromotedBackup;
 // Closes the lazy backup a replaced rollback point held (a promoted one closes the backup it wraps); a whole copy has nothing to close.
 const closeBackup = (backup) => {
@@ -3744,6 +3753,39 @@ export class DataStore {
     if (backup instanceof LazyBackup) return !named && !backup.sameMembers('mappings', mappings);
     return !privateRecordEqual(mappings, backupView(backup).mappings);
   }
+  /**
+   * After the rollback of a failed transaction, with `logged`, the sequence of the last logged metadata write that the
+   * transaction saw when it failed. A write that the committed state does not have leaves its sequence to the next
+   * metadata write: the rollback took it back, or it was made on a private copy that is not published. The metadata
+   * version is kept by that sequence (metadata-version.mjs): the next read digests the mappings again.
+   */
+  #metadataWritesTakenBack(logged) {
+    if (lastMetadataSeq(this._state) !== logged) mappingsChangedInPlace(this);
+  }
+  /**
+   * At the commit of a transaction during which the version of some store came to know a member of its mappings by
+   * another object (frame.mappingsRead), before its tracking ends: the mappings that its code could change where they
+   * are after the metadata version was read in it are compared by their text with what the version knows of them
+   * (metadata-version.mjs mappingsCommitted). A transaction on a private copy has the mappings it took compared, once
+   * the version of this store came to know a member so while it ran: they are its copies. One that writes the state
+   * where it is (`inPlace`) has all of them compared once the mappings were digested while it ran, which follows a
+   * write that was logged or said: a later write can take that one back and say nothing, and the commit then finds the
+   * mappings as they began. Any other transaction compares nothing.
+   */
+  #settleMappings(frame, inPlace) {
+    const since = frame.mappingsRead,
+      mappings = this.state.mappings;
+    if (!mappings) return;
+    if (inPlace) {
+      if (mappingsDigestedSince(this, since)) mappingsCommitted(this, mappings);
+      return;
+    }
+    if (!mappingsAdoptedSince(this, since)) return;
+    const taken = frame.tracker?.reached('mappings') ?? null;
+    // The copies that an earlier working copy took are members of this one (#workingCopy).
+    const earlier = frame.takenMappings ?? [];
+    mappingsCommitted(this, mappings, taken && earlier.reduce((all, names) => all.union(names), taken));
+  }
   /** A rollback backup of the state as it is now: lazy while this transaction tracks the state, else a whole copy. */
   backupState() {
     const tracker = this.stateTracker;
@@ -3914,6 +3956,12 @@ export class DataStore {
   }
   // A private copy of `state` for the transaction to work on; `state` itself stays as it is (StateTracker.fork).
   #workingCopy(frame, state) {
+    // The copies of mappings that the working copy so far took stay members of the next one (#settleMappings).
+    const taken = frame.tracker?.reached('mappings');
+    if (taken?.size) {
+      frame.takenMappings ??= [];
+      frame.takenMappings.push(taken);
+    }
     frame.tracker?.release();
     frame.tracker = this.stateTracker = StateTracker.fork(state, this.#tracking());
     return frame.tracker?.state ?? this.copyState(state);
@@ -4042,6 +4090,7 @@ export class DataStore {
           this.stateTracker = null;
           frame.revision = this.revision;
           frame.recordCommits = this.#recordCommits;
+          frame.mappingsRead = mappingsClock();
           if (isolated && !privateInitialization) frame.base = this._state;
           if (privateInitialization) frame.working = this._state;
           else if (isolated) frame.working = this.#workingCopy(frame, this._state);
@@ -4145,6 +4194,10 @@ export class DataStore {
             this.companionScope?.assertState?.(this.state);
             this.restorePluginTraceLogs(boundary);
             const staged = this.stageOnCommit(this.committedEventCandidates);
+            // A stage of a private initialization writes the state where it is and keeps no copy of the mappings to
+            // compare them with: the next read of the metadata version digests them again.
+            if (privateInitialization) mappingsChangedInPlace(this);
+            else if (mappingsClock() !== frame.mappingsRead) this.#settleMappings(frame, writesInPlace);
             // The callback and the commit stagers have written everything: the containers are plain data for the save.
             frame.tracker?.release();
             // A result that cannot be detached must fail before any durable save or event publication.
@@ -4196,6 +4249,7 @@ export class DataStore {
               }
             return result;
           } catch (error) {
+            const logged = lastMetadataSeq(frame.working ?? this._state);
             if (!rowTransaction?.promoted) rowTransaction?.rollback();
             frame.tracker?.release();
             this.rowIndexes = null;
@@ -4215,6 +4269,7 @@ export class DataStore {
                 this.state = this.#workingCopy(frame, restoredBase(rollback));
               else this.state = restoreOf(rollback);
             }
+            this.#metadataWritesTakenBack(logged);
             if (retaining) this.#openRetention(frame, boundary);
             this.rollbacks++;
             this.afterTransactionRollback?.();
@@ -4240,6 +4295,7 @@ export class DataStore {
                 );
               } catch (saveError) {
                 if (!isolated) this.state = restoreOf(boundary.persistenceBackup);
+                this.#metadataWritesTakenBack(logged);
                 this.rowIndexes = null;
                 if (keepTraces) throw traceRetentionError(error, saveError);
                 throw saveError;
@@ -4888,6 +4944,7 @@ export class DataStore {
     const previousBoundary = this.pluginRollbackBoundary,
       previousRows = this.rowTransaction;
     const pluginCaller = Boolean(this.pluginParentContext || pluginInvocationDepth(this) > 0);
+    const mappingsRead = mappingsClock();
     const previousFailures = [];
     if (!pluginCaller || !joined)
       for (let parent = previousBoundary; parent; parent = parent.parent)
@@ -4929,6 +4986,8 @@ export class DataStore {
         if (boundary.backup !== null) restoreBackupInPlace(this.state, boundary.backup);
         else savepoint.rollback(this.state, restoreInPlace);
         this.stateTracker?.restored();
+        // The mappings are the same objects with what they held before the call (metadata-version.mjs).
+        mappingsRestoredInPlace(this, mappingsRead);
         this.rowIndexes = null;
         this.restorePluginTraceLogs(boundary);
         if (this.committedEventCandidates) this.committedEventCandidates.length = boundary.eventCount;

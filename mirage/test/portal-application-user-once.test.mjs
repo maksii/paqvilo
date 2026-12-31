@@ -104,21 +104,36 @@ test('portal writes that find no application user at the same time create it in 
   await dropApplicationUser(app, existing.systemuserid);
   const WRITES = 4;
   let looked = 0;
-  const everyWriteLooked = Promise.withResolvers(),
+  // The store is held until every write has looked for the user. A write that goes another way ends the wait as well,
+  // with what it did: it asks the store for a transaction before any write has looked, or it is answered while the store
+  // is held.
+  const EVERY_WRITE_LOOKED = 'every write looked for the user outside a transaction';
+  const waited = Promise.withResolvers(),
     held = Promise.withResolvers();
   const tableRows = store.tableRows;
   store.tableRows = function (table, ...rest) {
-    if (table === 'systemuser' && !this.inTransaction() && ++looked === WRITES) everyWriteLooked.resolve();
+    if (table === 'systemuser' && !this.inTransaction() && ++looked === WRITES) waited.resolve(EVERY_WRITE_LOOKED);
     return tableRows.call(this, table, ...rest);
   };
   t.after(() => delete store.tableRows);
   const holding = store.transact(() => held.promise, { skipSaveIfUnchanged: true });
+  const transact = store.transact;
+  store.transact = function (...args) {
+    if (!this.inTransaction() && looked === 0)
+      waited.resolve('a transaction was asked of the store before any write had looked for the user');
+    return transact.apply(this, args);
+  };
+  t.after(() => delete store.transact);
   before = await fs.readFile(stateFile);
   const revision = store.revision;
   const writes = Array.from({ length: WRITES }, () => refusedWrite(app));
-  await everyWriteLooked.promise;
+  const answered = () => waited.resolve('a write was answered while the store was held');
+  for (const write of writes) write.then(answered, answered);
+  const ended = await waited.promise;
   held.resolve();
   await holding;
+  delete store.transact;
+  assert.equal(ended, EVERY_WRITE_LOOKED);
   assert.deepEqual(await Promise.all(writes), Array(WRITES).fill(status));
   delete store.tableRows;
   assert.equal(looked, WRITES, 'each write looked for the user once, outside a transaction');

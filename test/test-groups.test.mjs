@@ -9,7 +9,16 @@ import { stripVTControlCharacters } from 'node:util';
 import { tempDirSync } from './fixture.mjs';
 import { packageTests } from '../scripts/ci.mjs';
 import { lateErrorReport } from '../scripts/test-group-entry.mjs';
-import { dealGroups, groupSettings, groupsOff, isolatedFiles, testPlan } from '../scripts/test-groups.mjs';
+import {
+  dealGroups,
+  groupOutcomes,
+  groupSettings,
+  groupsOff,
+  isolatedFiles,
+  readRecord,
+  secondRunReport,
+  testPlan,
+} from '../scripts/test-groups.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const script = (name) => pathToFileURL(path.join(root, 'scripts', name)).href;
@@ -17,8 +26,11 @@ const posix = (file) => file.replaceAll('\\', '/');
 // Hang guard only: a blocked synchronous child cannot be ended by the test runner.
 const HANG_GUARD_MS = 170_000;
 
-/** A package folder with the given files, and `run`: its test files through the groups, as a lane runs them. */
-function fixturePackage(t, files) {
+/**
+ * A package folder with the given files, and `run`: its test files through the groups, as a lane runs them.
+ * `moduleGlobals` adds to the globals that the settings of the package list for its modules.
+ */
+function fixturePackage(t, files, { moduleGlobals = {} } = {}) {
   const directory = tempDirSync('paqvilo-groups-');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   for (const [name, text] of Object.entries(files)) {
@@ -31,14 +43,14 @@ function fixturePackage(t, files) {
 const [flags, ...files] = process.argv.slice(2);
 process.exitCode = await runTests(files, JSON.parse(flags), {
   cwd: process.cwd(),
-  settings: { files: 8, seconds: 60, isolated: {}, moduleGlobals: { 'fixture{Config,Registry*}': 'a module of the fixture' } },
+  settings: { files: 8, seconds: 60, isolated: {}, moduleGlobals: ${JSON.stringify({ 'fixture{Config,Registry*}': 'a module of the fixture', ...moduleGlobals })} },
   weights: {},
 });
 `,
   );
   // A test run inside a test process reports to its parent instead of the terminal unless this is removed. The
   // switch that turns the groups off belongs to the run that sets it, not to these.
-  const { NODE_TEST_CONTEXT: _outer, PAQVILO_TEST_GROUPS: _switch, ...env } = process.env;
+  const { NODE_TEST_CONTEXT: _outer, PAQ_TEST_GROUPS: _switch, ...env } = process.env;
   const spawn = (args, variables = {}) => {
     const result = spawnSync(process.execPath, args, {
       cwd: directory,
@@ -431,15 +443,22 @@ test('leaves a server listening', async () => {
 
 test('an error that arrives after its file ended fails under that file, not under the file that runs by then', (t) => {
   const { run } = fixturePackage(t, {
+    // The files of a group share the modules: the second file opens what the first file waits for.
+    'lib/gate.mjs': 'export const gate = Promise.withResolvers();\n',
     'test/a-late.test.mjs': `import { test } from 'node:test';
-test('leaves a timer that rejects', () => {
-  setTimeout(() => Promise.reject(new Error('late from a')), 200);
+import { gate } from '../lib/gate.mjs';
+test('leaves work that rejects', () => {
+  gate.promise.then(() => Promise.reject(new Error('late from a')));
 });
 `,
-    // Its timer is due after the one the first file left, so the rejection arrives while this test waits.
+    // The rejection exists once this test opens the gate, and nobody handles it before the test goes on.
     'test/b-waits.test.mjs': `import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
-test('b waits', () => delay(600));
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { gate } from '../lib/gate.mjs';
+test('b waits', async () => {
+  gate.resolve();
+  await nextTurn();
+});
 `,
   });
   const { status, output } = run();
@@ -498,7 +517,467 @@ test('a late error belongs to the file its stack names, else to the file that st
   );
 });
 
-test('PAQVILO_TEST_GROUPS=off starts one process per file, and another value is refused', (t) => {
+test('a child and a worker that a file starts are started as under node --test, in its group and when it runs alone', (t) => {
+  const reads = `let said = '';
+  child.stdout.setEncoding('utf8').on('data', (text) => {
+    said += text;
+  });`;
+  const { directory, run, spawn } = fixturePackage(t, {
+    'lib/state.mjs': 'export const state = { files: 0 };\n',
+    // Its standard output is all its parent reads. What it was started with goes to a file of the package: the exec
+    // arguments, the names of the environment and the values a test runner sets.
+    'child.mjs': `import fs from 'node:fs';
+const env = Object.keys(process.env)
+  .sort()
+  .map((name) => (/^(?:NODE_OPTIONS$|NODE_TEST|PAQ)/.test(name) ? name + '=' + process.env[name] : name));
+fs.appendFileSync('children.jsonl', JSON.stringify({ execArgv: process.execArgv, env }) + '\\n');
+process.stdout.write('the child says this only\\n');
+`,
+    // A worker has the exec arguments its process was started with, whatever the process made of its own since.
+    'worker.mjs': `import { fork } from 'node:child_process';
+import { parentPort } from 'node:worker_threads';
+const child = fork('child.mjs', { stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+${reads}
+child.once('close', (code) => parentPort.postMessage({ code, said }));
+`,
+    'test/a-first.test.mjs': `import { test } from 'node:test';
+import { state } from '../lib/state.mjs';
+test('counts itself', () => {
+  state.files += 1;
+});
+`,
+    'test/b-starts.test.mjs': `import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
+import { state } from '../lib/state.mjs';
+// Fails behind another file, so that this file runs again alone.
+test('is the first file of its process', () => {
+  assert.equal(state.files, 0);
+});
+test('reads all that its child writes', async () => {
+  const child = fork('child.mjs', { stdio: ['ignore', 'pipe', 'inherit', 'ipc'] });
+  ${reads}
+  const code = await new Promise((resolve) => child.once('close', resolve));
+  assert.deepEqual({ code, said }, { code: 0, said: 'the child says this only\\n' });
+});
+test('reads all that its worker writes', async () => {
+  const worker = new Worker('./worker.mjs', { stdout: true });
+  const answered = new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject));
+  let written = '';
+  for await (const text of worker.stdout.setEncoding('utf8')) written += text;
+  assert.deepEqual(
+    { answer: await answered, written },
+    { answer: { code: 0, said: 'the child says this only\\n' }, written: '' },
+  );
+});
+`,
+  });
+  const children = () =>
+    fs
+      .readFileSync(path.join(directory, 'children.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  const plain = spawn(['--test', '--test-reporter=spec', '--test-timeout=60000', 'test/b-starts.test.mjs']);
+  assert.equal(plain.status, 0, plain.output);
+  const [underNode, ...others] = children();
+  assert.equal(others.length, 1);
+  assert.ok(underNode.execArgv.includes('--test-timeout=60000'));
+  // With --test-timeout the second run has its own module in the exec arguments of the test processes.
+  const { status, output } = run(['--test-timeout=60000']);
+  assert.equal(status, 1, output);
+  assert.match(output, /▶ test\/b-starts\.test\.mjs\n\s+✖ is the first file of its process/);
+  assert.match(
+    output,
+    /\[test-groups\] test\/b-starts\.test\.mjs failed in test-group-1-of-1\.mjs and passed alone: a file before it/,
+  );
+  // In its group and alone, the child of the file and the child of its worker.
+  assert.equal(output.match(/✔ reads all that its child writes/g)?.length, 2, output);
+  assert.equal(output.match(/✔ reads all that its worker writes/g)?.length, 2, output);
+  const started = children();
+  assert.equal(started.length, 6);
+  for (const child of started) assert.deepEqual(child, underNode);
+});
+
+test('a file that leaves a value in a global whose accessor keeps it fails under its name, and the next file starts clean', (t) => {
+  const { run } = fixturePackage(t, {
+    // Node keeps what is assigned to these behind the accessor: their descriptors stay as they were.
+    'test/a-storage.test.mjs': `import { test } from 'node:test';
+test('replaces the storages', () => {
+  globalThis.localStorage = { fake: 'local' };
+  globalThis.sessionStorage = { fake: 'session' };
+});
+`,
+    'test/b-clean.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+test('starts with the storages of a new process', () => {
+  assert.equal(globalThis.localStorage?.fake, undefined);
+  assert.equal(globalThis.sessionStorage?.fake, undefined);
+});
+`,
+    'test/c-restores.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+test('replaces the local storage for its own time', (t) => {
+  const fake = { fake: 'local' };
+  globalThis.localStorage = fake;
+  t.after(() => {
+    globalThis.localStorage = undefined;
+  });
+  assert.equal(globalThis.localStorage, fake);
+});
+`,
+  });
+  const { status, output } = run();
+  assert.equal(status, 1, output);
+  assert.match(output, /✖ test\/a-storage\.test\.mjs changed its process/);
+  assert.match(
+    output,
+    /test\/a-storage\.test\.mjs replaced (?:localStorage, sessionStorage|sessionStorage, localStorage) and did not put them back\./,
+  );
+  assert.match(output, /▶ test\/b-clean\.test\.mjs\n\s+✔ starts with the storages of a new process/);
+  assert.match(output, /▶ test\/c-restores\.test\.mjs\n\s+✔ replaces the local storage for its own time/);
+  assert.doesNotMatch(output, /(?:b-clean|c-restores)\.test\.mjs changed its process/);
+});
+
+test('a file that replaces what a module registered, or whose tests leave a registered symbol, fails under its name', (t) => {
+  const { run } = fixturePackage(
+    t,
+    {
+      // Registers when it loads: under a registered symbol, and under a name that the settings list.
+      'lib/registry.mjs': `export const shared = (globalThis[Symbol.for('paqvilo.fixture.shared')] ??= { module: true });
+export const listed = (globalThis.fixtureConfig ??= { module: true });
+`,
+      // Registers when it is first used, as the control registry of a page does: under a listed name and a listed symbol.
+      'lib/lazy.mjs': `export const start = () => ({
+  name: (globalThis.fixtureRegistryLazy ??= { module: true }),
+  symbol: (globalThis[Symbol.for('paqvilo.fixture.lazy')] ??= { module: true }),
+});
+`,
+      'test/a-leaves.test.mjs': `import { test } from 'node:test';
+import '../lib/registry.mjs';
+test('leaves a hook under a registered symbol', () => {
+  globalThis[Symbol.for('paqvilo.fixture.hook')] = () => {};
+});
+test('replaces what the module registered when it loaded', () => {
+  globalThis.fixtureConfig = { fake: true };
+  globalThis[Symbol.for('paqvilo.fixture.shared')] = { fake: true };
+});
+`,
+      'test/b-clean.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { start } from '../lib/lazy.mjs';
+import { listed, shared } from '../lib/registry.mjs';
+test('starts with what the module registered', () => {
+  assert.deepEqual([listed, shared], [{ module: true }, { module: true }]);
+  assert.equal(globalThis.fixtureConfig, listed);
+  assert.equal(globalThis[Symbol.for('paqvilo.fixture.shared')], shared);
+  assert.equal(Symbol.for('paqvilo.fixture.hook') in globalThis, false);
+});
+test('is the first to use a module that registers then', () => {
+  assert.deepEqual(start(), { name: { module: true }, symbol: { module: true } });
+});
+test('removes the hook it sets', (t) => {
+  globalThis[Symbol.for('paqvilo.fixture.hook')] = () => {};
+  t.after(() => delete globalThis[Symbol.for('paqvilo.fixture.hook')]);
+});
+`,
+      'test/c-replaces.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { start } from '../lib/lazy.mjs';
+test('replaces what the module registered at its first use', () => {
+  const { name, symbol } = start();
+  assert.equal(globalThis.fixtureRegistryLazy, name);
+  assert.equal(globalThis[Symbol.for('paqvilo.fixture.lazy')], symbol);
+  globalThis.fixtureRegistryLazy = { fake: true };
+  globalThis[Symbol.for('paqvilo.fixture.lazy')] = { fake: true };
+});
+`,
+      'test/d-clean.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+test('finds what the module registered', () => {
+  assert.deepEqual(globalThis.fixtureRegistryLazy, { module: true });
+  assert.deepEqual(globalThis[Symbol.for('paqvilo.fixture.lazy')], { module: true });
+});
+`,
+    },
+    {
+      moduleGlobals: {
+        'Symbol.for(paqvilo.fixture.lazy)': 'the module of the fixture that registers at its first use',
+      },
+    },
+  );
+  const { status, output } = run();
+  assert.equal(status, 1, output);
+  assert.match(output, /✖ test\/a-leaves\.test\.mjs changed its process/);
+  assert.match(
+    output,
+    /test\/a-leaves\.test\.mjs replaced fixtureConfig, Symbol\(paqvilo\.fixture\.shared\) and did not put them back, added Symbol\(paqvilo\.fixture\.hook\) to the globals and did not remove it\./,
+  );
+  assert.match(
+    output,
+    /▶ test\/b-clean\.test\.mjs\n\s+✔ starts with what the module registered .*\n\s+✔ is the first to use a module that registers then .*\n\s+✔ removes the hook it sets/,
+  );
+  assert.match(output, /✖ test\/c-replaces\.test\.mjs changed its process/);
+  assert.match(
+    output,
+    /test\/c-replaces\.test\.mjs replaced fixtureRegistryLazy, Symbol\(paqvilo\.fixture\.lazy\) and did not put them back\./,
+  );
+  assert.match(output, /▶ test\/d-clean\.test\.mjs\n\s+✔ finds what the module registered/);
+  assert.doesNotMatch(output, /(?:b-clean|d-clean)\.test\.mjs changed its process/);
+});
+
+test('a listed global that a test sets before its module, and a registered symbol of the top level of a file, pass for a registration', (t) => {
+  // Each leaves what a registration leaves, a module's at its first use or when the file loads: the globals after the
+  // file hold nothing that says who set them. CONTRIBUTING.md names both as the test file's to remove.
+  const { run } = fixturePackage(t, {
+    'lib/lazy.mjs': 'export const start = () => (globalThis.fixtureRegistryLazy ??= { module: true });\n',
+    'test/a-sets.test.mjs': `import { test } from 'node:test';
+globalThis[Symbol.for('paqvilo.fixture.top')] = { file: true };
+test('sets a listed global before its module', () => {
+  globalThis.fixtureRegistryLazy = { fake: true };
+});
+`,
+    'test/b-finds.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { start } from '../lib/lazy.mjs';
+test('finds both', () => {
+  assert.deepEqual(start(), { fake: true });
+  assert.deepEqual(globalThis[Symbol.for('paqvilo.fixture.top')], { file: true });
+});
+`,
+  });
+  const { status, output } = run();
+  assert.equal(status, 0, output);
+  assert.match(output, /▶ test\/b-finds\.test\.mjs\n\s+✔ finds both/);
+  assert.doesNotMatch(output, /changed its process/);
+});
+
+test('a global that is added and not listed fails its file with both remedies: restore it, or list it for its module', (t) => {
+  const { run } = fixturePackage(t, {
+    // A module of the package registers it; the file is only the first of its process to load the module.
+    'lib/unlisted.mjs': 'export const registry = (globalThis.fixtureUnlisted ??= { module: true });\n',
+    'test/a-loads.test.mjs': `import { test } from 'node:test';
+import '../lib/unlisted.mjs';
+test('loads the module', () => {});
+`,
+    'test/b-replaces.test.mjs': `import { test } from 'node:test';
+test('replaces a global', () => {
+  globalThis.structuredClone = () => null;
+});
+`,
+  });
+  const { status, output } = run();
+  assert.equal(status, 1, output);
+  assert.match(output, /✖ test\/a-loads\.test\.mjs changed its process/);
+  assert.match(
+    output,
+    /test\/a-loads\.test\.mjs added fixtureUnlisted to the globals and did not remove it\. The files after it in the group share that process: restore it in the file, or give the file a process of its own in scripts\/test-groups\.json\. A global that a module of the package registers for its process, when it loads or when it is first used, is not the file's to remove: list its name under "moduleGlobals" in scripts\/test-groups\.json with the module, a registered symbol as Symbol\.for\(<key>\)\./,
+  );
+  // Nothing to list where nothing was added.
+  assert.match(
+    output,
+    /test\/b-replaces\.test\.mjs replaced structuredClone and did not put it back\. The files after it in the group share that process: restore it in the file, or give the file a process of its own in scripts\/test-groups\.json\.\n/,
+  );
+});
+
+test('a global that is not configurable stays: a listed one silently, any other named as what the runner cannot take back', (t) => {
+  const { run } = fixturePackage(
+    t,
+    {
+      // A function of a page: it marks the document it has prepared, once and for good.
+      'lib/page-mark.mjs': `export function prepare(binding = 'fixtureMark') {
+  const installed = Symbol.for('paqvilo.' + binding);
+  if (globalThis[installed]) return false;
+  Object.defineProperty(globalThis, installed, { value: true });
+  return true;
+}
+`,
+      'test/a-reaches.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { prepare } from '../lib/page-mark.mjs';
+test('is the first to prepare its process as the document', () => {
+  assert.equal(prepare(), true);
+});
+`,
+      'test/b-later.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { prepare } from '../lib/page-mark.mjs';
+test('finds the document prepared', () => {
+  assert.equal(prepare(), false);
+});
+`,
+      'test/c-fixes.test.mjs': `import { test } from 'node:test';
+test('defines globals for good', () => {
+  Object.defineProperty(globalThis, 'fixtureFixed', { value: 1 });
+  Object.defineProperty(globalThis, Symbol.for('paqvilo.fixture.fixed'), { value: 1 });
+  Object.defineProperty(globalThis, 'atob', { value: () => 'fixed', writable: false, configurable: false });
+});
+`,
+      'test/d-after.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+test('starts with what could not be taken back', () => {
+  assert.equal(globalThis.fixtureFixed, 1);
+  assert.equal(globalThis[Symbol.for('paqvilo.fixture.fixed')], 1);
+  assert.equal(atob('eA=='), 'fixed');
+});
+`,
+    },
+    {
+      moduleGlobals: { 'Symbol.for(paqvilo.fixtureMark*)': 'the page function of the fixture that marks its document' },
+    },
+  );
+  const { status, output } = run();
+  assert.equal(status, 1, output);
+  assert.match(output, /▶ test\/a-reaches\.test\.mjs\n\s+✔ is the first to prepare its process as the document/);
+  assert.match(output, /▶ test\/b-later\.test\.mjs\n\s+✔ finds the document prepared/);
+  assert.match(output, /✖ test\/c-fixes\.test\.mjs changed its process/);
+  assert.match(
+    output,
+    /test\/c-fixes\.test\.mjs replaced atob and did not put it back, added fixtureFixed, Symbol\(paqvilo\.fixture\.fixed\) to the globals and did not remove them, left atob, fixtureFixed, Symbol\(paqvilo\.fixture\.fixed\) so that the runner cannot take them back either \(not configurable\): the files after it in the group start with them\. The files after it/,
+  );
+  // The file after it is not named for what it started with.
+  assert.match(output, /▶ test\/d-after\.test\.mjs\n\s+✔ starts with what could not be taken back/);
+  assert.doesNotMatch(output, /(?:a-reaches|b-later|d-after)\.test\.mjs changed its process/);
+});
+
+test('a record keeps the lines before a line that was cut off, and one damaged line costs only what it could have said', (t) => {
+  const directory = tempDirSync('paqvilo-groups-record-');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const entry = path.join(directory, 'test-group-1-of-2.mjs');
+  const other = path.join(directory, 'test-group-2-of-2.mjs');
+  const entries = [
+    { entry, files: ['test/a.test.mjs', 'test/b.test.mjs', 'test/c.test.mjs'] },
+    { entry: other, files: ['test/d.test.mjs', 'test/e.test.mjs'] },
+  ];
+  const suite = (of, name, failed = false) => JSON.stringify({ entry: of, suite: name, failed });
+  const failure = (of, name) => JSON.stringify({ entry: of, failure: name, message: 'broke' });
+  const record = (name, text) => {
+    fs.writeFileSync(path.join(directory, name), text);
+    return readRecord(path.join(directory, name));
+  };
+  const outcomes = (read, unreadable) =>
+    groupOutcomes(entries, read.lines, { unreadable }).map(({ unreached, failed, unexplained }) => ({
+      unreached,
+      failed,
+      unexplained,
+    }));
+  const whole = [
+    suite(entry, 'test/a.test.mjs'),
+    failure(entry, 'b breaks'),
+    suite(entry, 'test/b.test.mjs', true),
+    suite(other, 'test/d.test.mjs'),
+  ];
+
+  // The run ended while it wrote the line of test/e.test.mjs: the lines before it stand.
+  const cut = record('cut.jsonl', `${whole.join('\n')}\n${suite(other, 'test/e.test.mjs').slice(0, 30)}`);
+  assert.deepEqual(
+    { lines: cut.lines.length, cut: cut.cut, damaged: cut.damaged },
+    { lines: 4, cut: true, damaged: 0 },
+  );
+  assert.deepEqual(outcomes(cut, false), [
+    { unreached: ['test/c.test.mjs'], failed: ['test/b.test.mjs'], unexplained: false },
+    // test/d.test.mjs passed and does not run again; the file of the cut line has no line.
+    { unreached: ['test/e.test.mjs'], failed: [], unexplained: false },
+  ]);
+  // A last line that is whole but for its end counts.
+  assert.equal(record('open.jsonl', whole.join('\n')).lines.length, 4);
+  assert.deepEqual(readRecord(path.join(directory, 'none.jsonl')), { lines: [], cut: false, damaged: 0 });
+
+  // A line in the middle that is no record line: the suite line of test/e.test.mjs follows it.
+  const garbage = [...whole, '{"entry":"/tmp/x","sui\u0000te', '17', suite(other, 'test/e.test.mjs')].join('\n') + '\n';
+  const damaged = record('damaged.jsonl', garbage);
+  assert.deepEqual(
+    { lines: damaged.lines.length, cut: damaged.cut, damaged: damaged.damaged },
+    { lines: 5, cut: false, damaged: 2 },
+  );
+  // The lost line may be the exit of the group whose files all passed: when the run failed, that group runs again.
+  // The group with a failed test has no such line to lose.
+  assert.deepEqual(outcomes(damaged, true), [
+    { unreached: ['test/c.test.mjs'], failed: ['test/b.test.mjs'], unexplained: false },
+    { unreached: [], failed: [], unexplained: true },
+  ]);
+  assert.deepEqual(outcomes(damaged, false)[1], { unreached: [], failed: [], unexplained: false });
+
+  // The second run: a file without a failed test passed alone only where the record can say so.
+  const cwd = directory;
+  const alone = (name) => path.join(directory, name);
+  const again = ['test/b.test.mjs', 'test/c.test.mjs', 'test/d.test.mjs', 'test/e.test.mjs'];
+  const second = (text) => record('second.jsonl', text);
+  const report = (read, code) =>
+    secondRunReport(groupOutcomes(entries, damaged.lines, { unreadable: true }), again, {
+      cwd,
+      first: damaged,
+      second: read,
+      alone: code,
+    });
+  const failedC = failure(alone('test/c.test.mjs'), 'c breaks');
+  const unknown = 'whether it fails alone is not known: the record of the second run has a line that cannot be read';
+  assert.deepEqual(report(second(`${failedC}\n`), 1), [
+    'test/b.test.mjs failed in test-group-1-of-2.mjs and passed alone: a file before it in the group changed their ' +
+      'process, or the failure comes and goes. The group: test/a.test.mjs, test/b.test.mjs, test/c.test.mjs.',
+    'test/c.test.mjs was not reached or did not end in test-group-1-of-2.mjs; alone it failed.',
+    'test/d.test.mjs passed in test-group-2-of-2.mjs, whose process failed; alone it passed.',
+    'test/e.test.mjs passed in test-group-2-of-2.mjs, whose process failed; alone it passed.',
+    'Failed tests of both runs (4 files ran again, each in its own process):',
+    '  ✖ b breaks broke',
+    '  ✖ c breaks broke',
+    'The record of the first run has a line that cannot be read: a failed test of it may be missing.',
+  ]);
+  // The failed second run lost a line, cut off or damaged: it may be the failure of any file without one.
+  for (const text of [`${failedC}\n${failure(alone('test/d.test.mjs'), 'd breaks').slice(0, 20)}`, `${failedC}\n{{\n`])
+    assert.deepEqual(report(second(text), 1).slice(0, 4), [
+      `test/b.test.mjs failed in test-group-1-of-2.mjs; ${unknown}.`,
+      'test/c.test.mjs was not reached or did not end in test-group-1-of-2.mjs; alone it failed.',
+      `test/d.test.mjs passed in test-group-2-of-2.mjs, whose process failed; ${unknown}.`,
+      `test/e.test.mjs passed in test-group-2-of-2.mjs, whose process failed; ${unknown}.`,
+    ]);
+  // node --test passed the second run: every file passed alone, whatever its record lost.
+  assert.deepEqual(report(second('{{\n'), 0).slice(0, 2), [
+    'test/b.test.mjs failed in test-group-1-of-2.mjs and passed alone: a file before it in the group changed their ' +
+      'process, or the failure comes and goes. The group: test/a.test.mjs, test/b.test.mjs, test/c.test.mjs.',
+    'test/c.test.mjs was not reached or did not end in test-group-1-of-2.mjs; alone it passed.',
+  ]);
+  assert.equal(
+    report(second('{{\n'), 0).at(-1),
+    'The record of the second run has a line that cannot be read: a failed test of it may be missing.',
+  );
+});
+
+test('a failing test that is still to do is not a failed test of the second run', (t) => {
+  const { run } = fixturePackage(t, {
+    'lib/state.mjs': 'export const state = { files: 0 };\n',
+    'test/a-first.test.mjs': `import { test } from 'node:test';
+import { state } from '../lib/state.mjs';
+test('counts itself', () => {
+  state.files += 1;
+});
+`,
+    'test/b-todo.test.mjs': `import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { state } from '../lib/state.mjs';
+// Fails behind another file, so that this file runs again alone.
+test('is the first file of its process', () => {
+  assert.equal(state.files, 0);
+});
+test('still to do', { todo: true }, () => {
+  throw new Error('not built yet');
+});
+`,
+  });
+  const { status, output } = run();
+  assert.equal(status, 1, output);
+  // node --test reports the failure of such a test and passes its file.
+  assert.match(output, /not built yet/);
+  assert.match(
+    output,
+    /\[test-groups\] test\/b-todo\.test\.mjs failed in test-group-1-of-1\.mjs and passed alone: a file before it/,
+  );
+  assert.match(output, /\[test-groups\] {3}✖ is the first file of its process \(.*b-todo\.test\.mjs:5:1\)/);
+  assert.doesNotMatch(output, /\[test-groups\] {3}✖ still to do/);
+});
+
+test('PAQ_TEST_GROUPS=off starts one process per file, and another value is refused', (t) => {
   const { run } = fixturePackage(t, {
     'test/a-first.test.mjs': passing('first runs'),
     'test/b-second.test.mjs': passing('second runs'),
@@ -507,18 +986,18 @@ test('PAQVILO_TEST_GROUPS=off starts one process per file, and another value is 
   assert.equal(grouped.status, 0, grouped.output);
   assert.match(grouped.output, /\[test-groups\] 2 test files: 2 in 1 group processes/);
   assert.match(grouped.output, /▶ test\/a-first\.test\.mjs\n\s+✔ first runs/);
-  const alone = run([], { PAQVILO_TEST_GROUPS: 'off' });
+  const alone = run([], { PAQ_TEST_GROUPS: 'off' });
   assert.equal(alone.status, 0, alone.output);
   assert.match(alone.output, /^✔ first runs/m);
   assert.match(alone.output, /^✔ second runs/m);
   assert.doesNotMatch(alone.output, /\[test-groups\]|▶/);
-  const refused = run([], { PAQVILO_TEST_GROUPS: '0' });
+  const refused = run([], { PAQ_TEST_GROUPS: '0' });
   assert.equal(refused.status, 1, refused.output);
-  assert.match(refused.output, /PAQVILO_TEST_GROUPS is "0": the only value is "off"\./);
+  assert.match(refused.output, /PAQ_TEST_GROUPS is "0": the only value is "off"\./);
   assert.doesNotMatch(refused.output, /first runs/);
   assert.equal(groupsOff({}), false);
-  assert.equal(groupsOff({ PAQVILO_TEST_GROUPS: '' }), false);
-  assert.equal(groupsOff({ PAQVILO_TEST_GROUPS: 'off' }), true);
+  assert.equal(groupsOff({ PAQ_TEST_GROUPS: '' }), false);
+  assert.equal(groupsOff({ PAQ_TEST_GROUPS: 'off' }), true);
 });
 
 test('the Mirage unit script runs through the groups, the root script one process per file', () => {

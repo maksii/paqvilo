@@ -133,7 +133,8 @@ metadata and packs supply project behaviour. State writes follow the
   the `scope`: `portal-content`, `code-components` or `full`.
 - In a test, `await simulator.sourcesSettled()` resolves when the watcher has nothing left to apply. To wait for an edit,
   read its answer first and pass the `reloads` back as `after`: the promise then resolves when the edit is in force, and
-  rejects with the error of the reload when it failed and is not tried again
+  rejects with the error of the reload when it failed and is not tried again. While a source file stays held or
+  refused, the reload is tried again and the promise waits
   ([the simulator](../../docs/public-api.md#wait-for-a-source-edit)).
 
 - On both hosts a reload re-registers the Solution source modules (custom APIs, duplicate rules, classic workflows with

@@ -72,8 +72,9 @@ class Tracked {
     this.getters = new Map();
     this.handed = new Set();
     this.parts = new Set();
-    // stateTrackingChecks: what the other state holds for each member this fork took. The fork works on its copy.
-    this.originals = foreign && stateTrackingChecks.verify ? new Map() : null;
+    // What the other state holds for each member this fork took. The fork works on its copy: a row operation is never
+    // given the other state's member (StateTracker#reach), and that member never changes (stateTrackingChecks).
+    this.originals = foreign ? new Map() : null;
   }
   /** False when members cannot be tracked independently: the container is then copied as a whole. */
   install() {
@@ -561,7 +562,8 @@ export class StateTracker {
   /**
    * Hands a member out without reading it: a row operation is about to write the table, whoever holds its rows. In a
    * fork that holder must have the fork's copy: `rows` read without taking the table (untrackedMember) are those of the
-   * state the fork began on, which a write must never reach (checked with stateTrackingChecks).
+   * state the fork began on, which a write must never reach. Such a row operation fails here, before it writes, with
+   * or without stateTrackingChecks: the comparison is one of identity.
    */
   reach(key, name, rows) {
     const entry = this.tracked.get(key);

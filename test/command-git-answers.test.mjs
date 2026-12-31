@@ -405,7 +405,9 @@ test('a folder Git answers differently for is asked, whatever the checkout aroun
   const bare = home.fx.file('vendor/store.git');
   execFileSync('git', ['clone', '-q', '--bare', other.fx.dir, bare], { stdio: 'ignore', windowsHide: true });
   const inside = [path.join(bare, 'refs'), bare, home.fx.file('.git'), path.join(north, 'website.yml'), south];
-  // A folder longer than Windows starts a program in fails before Git is asked.
+  // A folder longer than Windows starts a program in fails before Git is asked. The length of its path decides
+  // that here (assertProcessFolder), not an attempt to start a program: the answer is the same on a volume whose
+  // short names would let Windows start one there.
   if (process.platform === 'win32') {
     const long = path.join(east, ...Array.from({ length: 6 }, () => 'a'.repeat(40)));
     fs.mkdirSync(long, { recursive: true });
@@ -445,19 +447,82 @@ test('a folder Git answers differently for is asked, whatever the checkout aroun
   assert.deepEqual(await withRepositoryAnswers(read), alone);
 });
 
+/** The HEAD commit the product reads in each folder, one after the other: null where Git answers that it reads none. */
+async function headsOf(folders) {
+  const commits = [];
+  for (const folder of folders) commits.push((await gitHead(folder))?.commit ?? null);
+  return commits;
+}
+
+/**
+ * Leaves the Git configuration of the user out of every Git process started until the test ends: Git reads it from
+ * HOME and XDG_CONFIG_HOME (git-config, FILES), which the product passes on. The product removes GIT_CONFIG_GLOBAL
+ * and GIT_CONFIG_NOSYSTEM from Git's environment, so they would reach only the test's own Git. The configuration
+ * of the system stays: no variable that the product passes on leaves it out.
+ */
+function withoutUserGitConfiguration(t) {
+  const home = tempDirSync('paqvilo-git-home-');
+  const before = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  t.after(() => {
+    for (const [name, value] of Object.entries(before))
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  process.env.HOME = home;
+  delete process.env.XDG_CONFIG_HOME;
+}
+
+/**
+ * Whether Git reads the repository at `cwd` for a user who does not own it, asked by the test's own Git command in
+ * the environment of this process: only where a configuration that is still read names the folder in safe.directory.
+ */
+function readForAnotherOwner(cwd) {
+  try {
+    execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd,
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+        GIT_TEST_ASSUME_DIFFERENT_OWNER: '1',
+      },
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return true;
+  } catch (error) {
+    assert.equal(error.status, 128, error.message);
+    assert.match(error.stderr, /safe\.directory/);
+    return false;
+  }
+}
+
 test('a repository Git refuses to read is asked again in the same command', async (t) => {
   const { fx, folders } = repositoryOfSites(t);
   const commit = headCommit(fx.dir);
-  const heads = async () => {
-    const commits = [];
-    for (const folder of folders) commits.push((await gitHead(folder))?.commit ?? null);
-    return commits;
-  };
+  const heads = () => headsOf(folders);
   // Git treats the repository as another user's, which safe.directory decides (git-config): a refusal where no
-  // configuration of this host allows every folder.
+  // configuration of this host allows every folder. The user's configuration is left out; the system's can allow
+  // it still, as the images of the hosted runners do.
+  withoutUserGitConfiguration(t);
+  const allowed = readForAnotherOwner(fx.dir);
   t.after(() => delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER);
   process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
   const refused = await heads();
+  if (allowed) {
+    t.diagnostic(
+      'the system configuration of Git allows a repository of any owner: Git refused nothing here, and the next test has a refusal that no configuration lifts',
+    );
+    assert.deepEqual(
+      refused,
+      SITES.map(() => commit),
+    );
+  } else {
+    assert.deepEqual(
+      refused,
+      SITES.map(() => null),
+    );
+  }
   const command = await withRepositoryAnswers(async () => {
     const during = await heads();
     delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
@@ -468,6 +533,40 @@ test('a repository Git refuses to read is asked again in the same command', asyn
     command.after,
     SITES.map(() => commit),
   );
+});
+
+test('a repository in a format Git does not read is asked again in the same command', async (t) => {
+  const { fx, folders } = repositoryOfSites(t);
+  const commit = headCommit(fx.dir);
+  const heads = () => headsOf(folders);
+  // Git reads no repository whose format version it does not know (gitrepository-layout, config): it ends with an
+  // error in every folder of the checkout, whatever the configuration of the host says.
+  const config = fx.file('.git/config');
+  const readable = fs.readFileSync(config, 'utf8');
+  const unreadable = readable.replace(/^(\s*repositoryformatversion\s*=\s*)\d+/m, (line, key) => `${key}99`);
+  assert.notEqual(unreadable, readable);
+  fs.writeFileSync(config, unreadable);
+  assert.throws(() => headCommit(fx.dir), { status: 128 });
+  const refused = await heads();
+  assert.deepEqual(
+    refused,
+    SITES.map(() => null),
+  );
+  const during = gitQuestions(t);
+  const command = await during(() =>
+    withRepositoryAnswers(async () => {
+      const unread = await heads();
+      fs.writeFileSync(config, readable);
+      return { during: unread, after: await heads() };
+    }),
+  );
+  assert.deepEqual(command.result.during, refused);
+  assert.deepEqual(
+    command.result.after,
+    SITES.map(() => commit),
+  );
+  // Every refusal was Git's own, and the first answer after them is kept for the other sites.
+  assert.deepEqual(command.asked, { head: SITES.length + 1 });
 });
 
 test('paqvilo lense doctor --all reports each site on the repository its source folder is in, through a link too', async (t) => {

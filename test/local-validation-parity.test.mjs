@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { ENV_SETTINGS, readEnvSettings } from '../lense/config.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ciLanes, classifyChanges, createChangeClassifier } from '../.github/scripts/change-scope.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
@@ -35,6 +37,7 @@ import {
   securitySuite,
   undismissedResults,
 } from '../scripts/codeql.mjs';
+import { groupsOff } from '../scripts/test-groups.mjs';
 
 const classifyCheckout = createChangeClassifier();
 // Plans compared here must not depend on this machine's free memory: the scan budget is asserted in ci-receipts.
@@ -683,6 +686,63 @@ test('a local step runs under the workflow-level environment of the hosted jobs'
   assert.equal(stepLogTail(log, true).split('\n').length, 200);
   assert.ok(stepLogTail(log, true).endsWith('\u001b[31m✖ failed\u001b[39m\n'));
   assert.ok(stepLogTail(log, false).endsWith('line\n✖ failed\n'));
+});
+
+// The toolkit refuses a PAQVILO_ variable that is neither a setting nor a tool variable, in every CLI a test starts.
+test('no workflow gives a job a PAQVILO_ variable that the toolkit refuses, on a push run either', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-workflow-env-'));
+  ownedFixture(t).remove(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  const refuses = (name) =>
+    name.startsWith('PAQVILO_') &&
+    !Object.hasOwn(ENV_SETTINGS, name) &&
+    Object.hasOwn(readEnvSettings(directory, { [name]: 'x' }).values, name);
+  assert.equal(refuses('PAQVILO_TEST_GROUPS'), true, 'the check sees a name outside the known ones');
+  assert.equal(refuses('PAQVILO_BROWSER'), false);
+
+  const workflows = new URL('../.github/workflows/', import.meta.url);
+  const refused = [];
+  const look = (where, env) => {
+    for (const name of Object.keys(env ?? {})) if (refuses(name)) refused.push(`${where}: ${name}`);
+  };
+  let unitJob;
+  for (const file of fs.readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+    const workflow = YAML.parse(fs.readFileSync(new URL(file, workflows), 'utf8'));
+    look(file, workflow.env);
+    for (const [id, job] of Object.entries(workflow.jobs ?? {})) {
+      look(`${file} ${id}`, job.env);
+      for (const [index, step] of (job.steps ?? []).entries()) look(`${file} ${id} step ${index + 1}`, step.env);
+    }
+    if (file === 'ci.yml') unitJob = { ...workflow.env, ...workflow.jobs.test.env };
+  }
+  assert.deepEqual(refused, []);
+
+  // The unit job as a push run has it: a value is a literal, or chosen by the event in this one form.
+  const onPush = (value) => {
+    const chosen = /^\$\{\{ github\.event_name == 'push' && '([^']+)' \|\| '[^']*' \}\}$/.exec(String(value));
+    if (chosen) return chosen[1];
+    assert.doesNotMatch(String(value), /\$\{\{/, 'an expression of the unit job that this test does not evaluate');
+    return String(value);
+  };
+  const env = { ...process.env };
+  for (const [name, value] of Object.entries(unitJob)) env[name] = onPush(value);
+  assert.equal(groupsOff(env), true, 'the unit job of a push run turns the groups off');
+
+  // What every test that starts the CLI depends on: a command reads its catalogue under that environment.
+  const config = path.join(directory, 'catalogue.json');
+  const source = path.join(directory, 'portal');
+  fs.mkdirSync(path.join(source, 'web-pages'), { recursive: true });
+  fs.writeFileSync(
+    config,
+    JSON.stringify({ sites: { invented: { source, environments: { dev: 'https://invented.example.test' } } } }),
+  );
+  const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+  const listed = spawnSync(process.execPath, [cli, 'lense', 'list', '--config', config, '--json'], {
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(listed.status, 0, listed.stdout + listed.stderr);
+  assert.match(listed.stdout, /"invented"/);
 });
 
 test('a step command may carry its own environment and working directory', async (t) => {

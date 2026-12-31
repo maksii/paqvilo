@@ -3372,7 +3372,10 @@ async function organizationRoute(d, c) {
 
 // One solution metadata epoch per request (api.readMetadata forwards these options to the overlay's withReadEpoch):
 // per-column field security and record checks resolve the overlay once. A resolution is reused only outside store
-// transactions or inside an unmodified read, and expires at every commit.
+// transactions or inside an unmodified read, and expires at every commit. store.revision counts the commits and is the
+// whole key: the overlay reads the source metadata and the state, which the epoch compares itself, and no site table, so
+// the site part of dataRevision() (the key of a portal request in server.mjs, which a replaced portal moves) guards
+// nothing here.
 const requestMetadata = (d, fn) =>
   d.api?.readMetadata && d.store
     ? d.api.readMetadata(fn, {

@@ -61,6 +61,7 @@ import { addStepMessages, registrationOrganization } from './dataverse-plugin-re
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { isPlatformColumn, rowOwners, tableBehaviors, takeoverRules } from './managed-takeover.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
@@ -2156,6 +2157,9 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
             ids: idsOf(api),
           });
+          // The import writes onto mappings where they are and logs nothing for it: the properties of a table that
+          // existed, the managed flags, and the columns and facts that the rows of a component table bring.
+          mappingsChangedInPlace(api.store);
           addStepMessages(api, plugins);
           writeJob(api, { jobId, archive, log, progress: 100 });
         },

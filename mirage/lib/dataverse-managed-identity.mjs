@@ -8,6 +8,7 @@ import { arcKeyFolder, privateKeyFolder } from './arc-key-folder.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
 import { resourceKey } from './dataverse-settings.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
 
 const APP_SERVICE_PATH = '/msi/token';
 const IMDS_PATH = '/metadata/identity/oauth2/token';
@@ -248,6 +249,8 @@ function legacySeedIds(rows, pending) {
 
 /** The table's mapping with its columns. A Solution's own mapping of the table gets the columns it lacks. */
 export function seedManagedIdentityMapping(store) {
+  const known = store.state.mappings.managedidentity,
+    columns = known && JSON.stringify(known.fields);
   const mapping = (store.state.mappings.managedidentity ??= {
     logicalName: 'managedidentity',
     entitySet: 'managedidentities',
@@ -266,6 +269,8 @@ export function seedManagedIdentityMapping(store) {
     const scope = options.find((option) => option.value === 1);
     if (scope?.label === 'EnvironmentScope') scope.label = 'EnviornmentScope';
   }
+  // A mapping that was there got columns or the label where it is, and nothing is logged.
+  if (known && JSON.stringify(mapping.fields) !== columns) mappingsChangedInPlace(store);
 }
 
 // Synchronize only simulator-owned ids. Dataverse plug-ins bind to independently created rows by managedidentityid,

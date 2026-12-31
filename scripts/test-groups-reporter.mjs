@@ -16,8 +16,9 @@ export default async function* record(source) {
     // The suite of a test file in a group: a top-level suite whose process was started for a group entry.
     if (data.nesting === 0 && data.details?.type === 'suite' && data.entryFile)
       yield JSON.stringify({ entry: data.entryFile, suite: data.name, failed }) + '\n';
-    // A suite or file that failed only because a test in it did adds nothing to the test's own line.
-    if (!failed || error?.failureType === 'subtestsFailed') continue;
+    // A suite or file that failed only because a test in it did adds nothing to the test's own line. A test marked
+    // as still to do reports its failure and fails nothing: not its suite, its file or the run.
+    if (!failed || error?.failureType === 'subtestsFailed' || data.todo !== undefined) continue;
     yield (
       JSON.stringify({
         entry: data.entryFile ?? data.file,

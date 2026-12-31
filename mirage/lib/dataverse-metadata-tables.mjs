@@ -487,6 +487,8 @@ function createdLookupOf(api, logical, mapping, name) {
 // transaction: a reloaded mapping has its Solution fields only, and the custom columns come back from customColumns.
 export function reapplyCustomColumns(store) {
   applyCustomColumns(store.state);
+  // The columns, labels and key facts are written onto the mappings where they are, and nothing is logged.
+  mappingsChangedInPlace(store);
 }
 
 // A body without a type is read as AttributeMetadata, a typed one as its type: its first property that type lacks is refused

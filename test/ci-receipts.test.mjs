@@ -946,6 +946,122 @@ test('default parallel logs belong to separate invocations and retain earlier ev
       assert.match(fs.readFileSync(path.join(parent, run, 'logs', label + '.log'), 'utf8'), /owned evidence/);
 });
 
+/**
+ * A committed checkout whose full validation has one step of its own, the quality script `step`: it does what
+ * FIXTURE_STEP names to the tracked file `tracked.txt`. The file was last written an hour before the run.
+ */
+function steppedValidationFixture(t) {
+  const fixture = ciFixture(t);
+  const { directory, write, env } = fixture;
+  write('.gitignore', '.paqvilo/\nnode_modules/\n');
+  const tracked = write('tracked.txt', 'original');
+  const anHourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(tracked, anHourAgo, anHourAgo);
+  write('package.json', JSON.stringify({ scripts: { quality: 'npm run step' } }));
+  write(
+    '.github/scripts/change-scope.mjs',
+    'export const classifyChanges = () => ({quality: true}); export const suitesForScope = () => []; export const classificationBase = (_root, base) => base; export const validationPolicyTests = []; export const ciLanes = () => [];',
+  );
+  write('scripts/check-test-tags.mjs', '');
+  write('node_modules/playwright-core/package.json', '{"version":"1.0.0"}');
+  write('node_modules/playwright-core/index.js', '');
+  env.npm_execpath = write(
+    'fixture-npm.mjs',
+    `
+    import fs from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    const args = process.argv.slice(2);
+    if (args[0] === '--version') console.log('1.0.0');
+    if (args[1] === 'step') {
+      const step = process.env.FIXTURE_STEP;
+      fs.mkdirSync('.paqvilo', { recursive: true });
+      fs.appendFileSync('.paqvilo/steps', step + ' read ' + fs.readFileSync('tracked.txt', 'utf8') + '\\n');
+      if (step !== 'reads') fs.writeFileSync('tracked.txt', 'edited by the step');
+      if (step === 'stages') execFileSync('git', ['add', 'tracked.txt']);
+      if (step === 'restores') fs.writeFileSync('tracked.txt', 'original');
+    }
+  `,
+  );
+  env.PAQ_CI_BROWSER = 'chromium';
+  env.PAQ_CI_JOBS = '1';
+  const git = commitReceiptFixture(fixture, 'test: stepped validation fixture');
+  const validate = (step) =>
+    boundedCommand(t, process.execPath, [path.join(directory, 'scripts/ci.mjs'), 'verify', '--full', '--prepared'], {
+      cwd: directory,
+      env: { ...env, FIXTURE_STEP: step },
+    });
+  const receipt = path.join(directory, '.paqvilo/ci/runs/verification.json');
+  const steps = () => fs.readFileSync(path.join(directory, '.paqvilo/steps'), 'utf8');
+  return { ...fixture, git, validate, receipt, steps, tracked };
+}
+
+test('a step that edits or stages a tracked file fails full validation and leaves no receipt', async (t) => {
+  for (const [step, status] of [
+    ['edits', 'M tracked.txt'],
+    ['stages', 'M  tracked.txt'],
+  ]) {
+    const { validate, receipt, steps, git } = steppedValidationFixture(t);
+    const result = await validate(step);
+    assert.equal(steps(), `${step} read original\n`, `${step}: the step ran`);
+    assert.equal(result.status, 1, `${step}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, /Source, toolchain or fixtures changed during validation/, step);
+    assert.doesNotMatch(result.stdout, /completed without errors/, step);
+    assert.equal(fs.existsSync(receipt), false, `${step}: no receipt is written`);
+    assert.equal(git('status', '--porcelain'), status, `${step}: the change is left for review`);
+  }
+});
+
+test('a step that edits a tracked file and puts it back byte for byte fails full validation; one that only reads passes', async (t) => {
+  const restoring = steppedValidationFixture(t);
+  const result = await restoring.validate('restores');
+  assert.equal(restoring.steps(), 'restores read original\n');
+  assert.equal(restoring.git('status', '--porcelain'), '', 'the tree is the one the run began with');
+  assert.equal(fs.readFileSync(restoring.tracked, 'utf8'), 'original');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Tracked files were written during validation .*\(tracked\.txt\)/);
+  assert.doesNotMatch(result.stdout, /completed without errors/);
+  assert.equal(fs.existsSync(restoring.receipt), false, 'no receipt is written for a tree the step did not read');
+
+  // A step that reads the tracked files and writes ignored state is an honest run: it passes and is receipted.
+  const reading = steppedValidationFixture(t);
+  const passed = await reading.validate('reads');
+  assert.equal(reading.steps(), 'reads read original\n');
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  assert.match(passed.stdout, /completed without errors/);
+  assert.equal(JSON.parse(fs.readFileSync(reading.receipt, 'utf8')).identity.tree, reading.git('write-tree'));
+});
+
+test('the stamps of the tracked files change with a write and with nothing else a run does', async (t) => {
+  const { trackedFileStamps, rewrittenFiles } = await import('../scripts/ci.mjs');
+  const fixture = ciFixture(t);
+  const { directory, write } = fixture;
+  write('.gitignore', 'ignored/\n');
+  const tracked = write('folder/tracked.txt', 'original');
+  const anHourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(tracked, anHourAgo, anHourAgo);
+  const git = commitReceiptFixture(fixture, 'test: stamps fixture');
+  const before = trackedFileStamps(directory);
+  assert.equal(before.has('folder/tracked.txt'), true);
+  // Reading a file, writing ignored and untracked files and a Git command that refreshes the index write no tracked file.
+  fs.readFileSync(tracked);
+  write('ignored/state.json', '{}');
+  write('folder/untracked.txt', 'new');
+  spawnSync('git', ['status'], { cwd: directory, env: fixture.env, windowsHide: true, timeout: COMMAND_HANG_GUARD_MS });
+  assert.deepEqual(rewrittenFiles(before, trackedFileStamps(directory)), []);
+  // The same bytes written again are a write: the content in between is not known.
+  fs.writeFileSync(tracked, 'original');
+  assert.equal(git('status', '--porcelain', '--untracked-files=no'), '');
+  assert.deepEqual(rewrittenFiles(before, trackedFileStamps(directory)), ['folder/tracked.txt']);
+  // A file removed and one staged since the first reading are named too.
+  fs.rmSync(path.join(directory, '.gitignore'));
+  git('add', 'folder/untracked.txt');
+  assert.deepEqual(rewrittenFiles(before, trackedFileStamps(directory)), [
+    '.gitignore',
+    'folder/tracked.txt',
+    'folder/untracked.txt',
+  ]);
+});
+
 test('SDK preparation command installs every npm client and invokes fixture preparation', async (t) => {
   const { directory, write, env } = ciFixture(t);
   const shared = path.dirname(write('shared/keep', 'shared dependencies'));
@@ -1371,6 +1487,34 @@ test('a worker error waits for the remaining scan before the lease can be releas
   await check;
 });
 
+test('a job count that is not a positive integer is refused before a step runs or a folder is made', async (t) => {
+  const { runStepBatches, runSteps } = await import('../scripts/ci.mjs');
+  const directory = tempDirSync('paq-ci-job-count-');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const refused = { name: 'TypeError', message: /must be a positive integer/ };
+  for (const jobs of [0, -1, 1.5, Number.NaN, Infinity, '2', null, undefined]) {
+    const ran = [];
+    // An exclusive step runs outside the workers, so it would run with any count.
+    const steps = [{ label: 'queued' }, { label: 'alone', exclusive: true }, { label: 'last' }];
+    await assert.rejects(
+      runStepBatches(steps, jobs, async (step) => ran.push(step.label)),
+      refused,
+      String(jobs),
+    );
+    assert.deepEqual(ran, [], String(jobs));
+    const command = ['-e', 'require("node:fs").writeFileSync("ran", "")'];
+    await assert.rejects(
+      runSteps([{ label: 'never', commands: [command] }], jobs, { cwd: directory }),
+      refused,
+      String(jobs),
+    );
+  }
+  assert.deepEqual(fs.readdirSync(directory), [], 'no step ran and no run folder was made');
+  const ran = [];
+  await runStepBatches([{ label: 'one' }, { label: 'two' }], 1, async (step) => ran.push(step.label));
+  assert.deepEqual(ran, ['one', 'two'], 'one job still runs every step');
+});
+
 test('all-CPU analysis drains other work and runs alone while ordinary lanes retain concurrency', async () => {
   const { runStepBatches, validationSteps } = await import('../scripts/ci.mjs');
   const plan = validationSteps({ localCodeql: true }, [], { browser: false, env: { GITHUB_ACTIONS: 'false' } });
@@ -1557,7 +1701,10 @@ test('run folders keep the logs of the five newest runs; older ones, coverage da
   const { pruneRunFolders } = await import('../scripts/ci.mjs');
   const { runs, outside, folders, linkType, assertKept } = earlierRuns(t);
   // A lane the reaper could not end keeps its record: its run folder stays whole, however old.
-  fs.writeFileSync(path.join(folders[1], 'lanes.json'), JSON.stringify([{ pid: 1, identity: 'x', label: 'unit' }]));
+  fs.writeFileSync(
+    path.join(folders[1], 'lanes.json'),
+    JSON.stringify([{ pid: process.pid, identity: 'x', label: 'unit' }]),
+  );
   fs.mkdirSync(path.join(folders[1], 'v8-coverage-live'));
   const link = path.join(runs, 'run-8-HHHHHH');
   fs.symlinkSync(outside, link, linkType);

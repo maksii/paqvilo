@@ -52,18 +52,28 @@ function inlineScript(run) {
   return script;
 }
 
-/** Fails unless the two jobs run every query of the suite, no other query, and none twice. */
+/**
+ * Fails unless the two jobs together run exactly the queries of the suite, each query once: the remaining side is
+ * the suite without the listed side. The order of the three lists does not count.
+ */
 function assertSplit({ suite, listed, remaining }) {
   const ran = new Set([...listed, ...remaining]);
+  const twice = (queries) => queries.filter((query, index) => queries.indexOf(query) !== index);
   assert.deepEqual(
     {
       'in both jobs': listed.filter((query) => remaining.includes(query)),
       'in neither job': suite.filter((query) => !ran.has(query)),
       'not in the suite': [...ran].filter((query) => !suite.includes(query)),
+      'twice in one list': [...twice(suite), ...twice(listed), ...twice(remaining)],
     },
-    { 'in both jobs': [], 'in neither job': [], 'not in the suite': [] },
+    { 'in both jobs': [], 'in neither job': [], 'not in the suite': [], 'twice in one list': [] },
   );
   assert.equal(listed.length + remaining.length, suite.length);
+  assert.deepEqual(
+    remaining.toSorted(),
+    suite.filter((query) => !listed.includes(query)).toSorted(),
+    'the remaining side is the suite without the listed side',
+  );
 }
 
 test('the hosted configurations are the local one plus one query list, selected by one job and left out by the other', () => {
@@ -111,6 +121,16 @@ test('the check of a split names a query that no job runs, that both run, or tha
   assert.deepEqual(failure({ listed: ['a'], remaining: ['b'] })['in neither job'], ['c']);
   assert.deepEqual(failure({ listed: ['a', 'b'], remaining: ['b', 'c'] })['in both jobs'], ['b']);
   assert.deepEqual(failure({ listed: ['a', 'd'], remaining: ['b', 'c'] })['not in the suite'], ['d']);
+  // A query counted twice on one side hides one that is missing from the sum of the two sides.
+  assert.deepEqual(failure({ listed: ['a', 'a'], remaining: ['b'] }), {
+    'in both jobs': [],
+    'in neither job': ['c'],
+    'not in the suite': [],
+    'twice in one list': ['a'],
+  });
+  assert.deepEqual(failure({ listed: ['a'], remaining: ['b', 'c', 'c'] })['twice in one list'], ['c']);
+  // The order in which a side or the suite is listed is no difference.
+  assert.doesNotThrow(() => assertSplit({ suite: ['c', 'a', 'b'], listed: ['a'], remaining: ['c', 'b'] }));
 });
 
 test('the Security workflow runs both query jobs on the local suite and uploads their results as one analysis', () => {
@@ -264,7 +284,11 @@ test('the Security gate fails unless both query jobs and the upload job succeede
   assert.equal(passes({ ...review, REVIEW: 'skipped' }), false);
 });
 
-/** The query files a suite resolves to with the CodeQL CLI, in its order. */
+/**
+ * The query files a suite resolves to with the CodeQL CLI, sorted. The CLI lists them as the file system lists the
+ * folders of a pack, which is by name on some systems and not on others, and nothing here or in the scan reads
+ * that order: the scan and the hosted jobs pass the suite to the CLI and never list its queries.
+ */
 function resolveQueries(codeql, suite) {
   const result = spawnSync(codeql, ['resolve', 'queries', '--format=json', suite], {
     encoding: 'utf8',
@@ -272,12 +296,19 @@ function resolveQueries(codeql, suite) {
     maxBuffer: 64 * 1024 * 1024,
   });
   assert.equal(result.status, 0, result.stderr);
-  return JSON.parse(result.stdout);
+  return JSON.parse(result.stdout).toSorted();
 }
+
+// The number of queries the suite of the local scan has in the query pack of a bundle, by bundle version: a fact of
+// that bundle. A new pinned bundle gets its number here, read from the diagnostic of the test below.
+const SUITE_QUERIES = { '2.27.7': 105 };
 
 // Hosted unit lanes have no CodeQL CLI of the scan: there the tests above hold the two configurations to one list.
 const NO_CLI =
-  'no CodeQL CLI is installed (scripts/codeql.mjs installs the pinned bundle): the queries of the suite were not resolved, only the relation of the two configurations was checked';
+  'no CodeQL CLI is installed (scripts/codeql.mjs installs the pinned bundle), so the suite was not resolved. Checked without it: ' +
+  'the two configurations filter by one list, one selecting it and one leaving it out. Not checked: that every listed id ' +
+  'is a query of the suite, that the CLI applies the two filters as each query of the suite in exactly one job, and ' +
+  'how many queries the suite has';
 
 test('with the CodeQL CLI: the two hosted jobs resolve to the queries of the local suite, each query in one job', async (t) => {
   const codeql = await installedCodeql();
@@ -299,7 +330,21 @@ test('with the CodeQL CLI: the two hosted jobs resolve to the queries of the loc
   const id = (file) => /^\s*\*\s*@id\s+(\S+)\s*$/m.exec(fs.readFileSync(file, 'utf8'))?.[1];
   assert.deepEqual(sides.listed.map(id).toSorted(), ids);
   assert.equal(sides.remaining.length, suite.length - ids.length);
+  // The two sides, told from the suite by the ids its query files declare: the queries of the list, and all others.
+  const isListed = (file) => ids.includes(id(file));
+  assert.deepEqual(sides.listed, suite.filter(isListed));
+  assert.deepEqual(
+    sides.remaining,
+    suite.filter((file) => !isListed(file)),
+  );
   t.diagnostic(`${suite.length} queries: ${sides.listed.length} listed, ${sides.remaining.length} remaining`);
+  // PAQ_CODEQL names a CLI of the pinned version whose query packs need not be those of the bundle.
+  if (process.env.PAQ_CODEQL) return;
+  assert.equal(
+    suite.length,
+    SUITE_QUERIES[CODEQL_BUNDLE.version],
+    `the suite of bundle ${CODEQL_BUNDLE.version} has ${suite.length} queries: SUITE_QUERIES records another number or none`,
+  );
 });
 
 test('with the CodeQL CLI: a query that a pack gains runs in the job of the remaining queries', async (t) => {

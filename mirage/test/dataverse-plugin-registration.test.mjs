@@ -2136,7 +2136,7 @@ describe('custom API messages and the steps registered on them', () => {
   it('removes a kept message and its filters after the last step on it is deleted', async () => {
     const created = await json(await call('POST', 'customapis', apiBody('new_e')), 201);
     const messageIdOfApi = messageNamed('new_e').sdkmessageid;
-    store.transact(() => {
+    await store.transact(() => {
       (store.state.tables.sdkmessageprocessingstep ??= []).push({
         sdkmessageprocessingstepid: '99999999-0000-4000-8000-000000000002',
         name: 'Invented step on the deleted API message',

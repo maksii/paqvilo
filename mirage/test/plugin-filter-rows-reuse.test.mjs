@@ -72,7 +72,7 @@ test('a later store is seeded with the rows of the first, and each store owns it
 
   // A reseed of a store finds its rows equal to the ones it would write, and keeps them.
   const kept = [...filters(third)];
-  third.store.transact(() => resyncMessageFilters(third.api));
+  await third.store.transact(() => resyncMessageFilters(third.api));
   assert.equal(seededRows(third), built);
   assert.ok(filters(third).every((row, at) => row === kept[at]));
 });

@@ -127,6 +127,10 @@ async function endWindowsTree(root, processes) {
     throw new Error(`The process tree of ${root} could not be ended (${answer}).`);
 }
 
+/** A PID that leads a tree: an integer above 1. Zero and a negative number address a process group, and 1 is the first
+ * process of the system, whose group number addresses every process the user may signal. */
+const treeRoot = (pid) => Number.isSafeInteger(pid) && pid > 1;
+
 /** The process table, or an error when it could not be read: an unread table must not pass as an ended tree. */
 async function readTable(root, first, environment, processes) {
   const table = await processes.table({ environment });
@@ -149,9 +153,11 @@ function signalEach(living, signal, { known, signalled, kill }) {
 /**
  * Ends the command `root`, the leader of its own process group, with every process it started; resolves once none of
  * them runs. POSIX sends SIGTERM and, after `graceMs`, SIGKILL. Windows ends the tree at once (`taskkill /t /f`).
- * `environment` is the "NAME=value" entry the tree was started with.
+ * `environment` is the "NAME=value" entry the tree was started with. A `root` that is no PID of a command (treeRoot) is
+ * refused before the process table is read or anything is signalled.
  */
 export async function endProcessTree(root, { environment, graceMs }, overrides = {}) {
+  if (!treeRoot(root)) throw new TypeError(`Refusing to end the process tree of pid ${String(root)}.`);
   const processes = { ...systemProcesses, ...overrides };
   if (processes.platform === 'win32') return endWindowsTree(root, processes);
   const sent = { known: new Map(), signalled: new Map(), kill: processes.kill };

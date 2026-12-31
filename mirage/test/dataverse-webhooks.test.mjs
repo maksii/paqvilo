@@ -11,8 +11,7 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DataStore, emptyState } from '../lib/data.mjs';
-import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
+import { probeServiceEndpoint } from './support/endpoint-check-probe.mjs';
 import {
   deliver,
   isLoopbackUrl,
@@ -587,18 +586,7 @@ describe('asynchronous web hooks', () => {
 });
 
 describe('TriggerServiceEndpointCheck probes loopback endpoints only', () => {
-  function action() {
-    const ops = [];
-    installRegistration({
-      store: new DataStore({ state: emptyState() }),
-      recordHooks: { add() {} },
-      registry: { register: (op) => ops.push(op) },
-      principals: {},
-      settings: {},
-    });
-    return ops.find((op) => op.name === 'TriggerServiceEndpointCheck');
-  }
-  const probe = (row) => action().handle({ target: { id: 'row', row }, body: {}, user: { systemuserid: 'x' } });
+  const probe = probeServiceEndpoint;
 
   // @test-kind contract+security: TriggerServiceEndpointCheck probes loopback endpoints only
   it('answers 204 for a loopback contract 8 endpoint that accepts the probe, and refuses the others', async () => {

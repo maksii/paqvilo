@@ -78,6 +78,7 @@ const range = (column, value, type, limits) => ({
   message: `A validation error occurred for xx_box.${column}. The value ${value} of type ${type} is outside the valid range(${limits}).`,
 });
 
+// @test-kind compatibility+observation+unproven: that the limits bound the write is the documented contract of the file tag. Recorded, and restated here on an invented table: the code and text of a decimal outside its declared range (a hosted organization, 2026-12-24, two agreeing runs, as dataverse-currency.test.mjs restates them for the rate of a currency), the text and the number 0x80044331 of a text longer than its MaxLength (replay case classic-workflow/hosted-f6: the failed background job, errorcode -2147204303 and friendlymessage), the code 0x80044330 that an infinite float is refused with (fixtures/webapi-native-input-errors.json, double.infinity.patch) and a decimal stored with the decimals of its Precision (live cov8-writes/1797664601445, as dataverse-ieee754.test.mjs restates it). Assumed, with no recording: the refusals of a currency, of a finite float and of a whole number outside their range (their texts, and the codes 0x80044330 and 0x8004432f), as the local model states them for a Solution column, and a float stored with the decimals of its Precision
 test('a column made through the metadata API refuses a value outside the limits it was made with', async (t) => {
   const fixture = await setup(t);
   assert.deepEqual(
@@ -119,6 +120,7 @@ test('a column made through the metadata API refuses a value outside the limits 
   );
 });
 
+// @test-kind compatibility+observation: a changed MaxValue bounds the next write (the documented contract of the file tag); the code and text of the refusal are those recorded for a decimal outside its declared range (a hosted organization, 2026-12-24, two agreeing runs, as dataverse-currency.test.mjs restates them for the rate of a currency), restated here on an invented table
 test('a limit changed through the metadata API bounds the next write', async (t) => {
   const fixture = await setup(t);
   assert.equal((await fixture.write({ xx_share: 50, xx_code: '01234' })).status, 204);

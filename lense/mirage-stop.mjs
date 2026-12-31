@@ -33,6 +33,9 @@ const STOP_DEADLINE = 5000;
 // one that takes longer is looked at ten times a second. The limits of the wait are times, not counts of looks.
 const EXIT_POLLS_MS = [10, 20, 40, 80, 100];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A PID that a stop may signal: an integer above 1. A record can name the first process of the system (a runtime that
+ * is the first process of its container): it is asked to shut down like any other, and never signalled. */
+const signalablePid = (pid) => Number.isSafeInteger(pid) && pid > 1;
 const anySignal = (...signals) => {
   const list = signals.filter(Boolean);
   return list.length ? AbortSignal.any(list) : undefined;
@@ -161,7 +164,8 @@ function requestSignal(signal, interrupt, graceMs) {
     return identity === entry.processIdentity;
   };
   const force = async (entry, name) => {
-    if (waitingSignal.aborted) return;
+    // Before its identity is asked about: no identity makes zero, 1 or a negative number the PID of a runtime to end.
+    if (waitingSignal.aborted || !signalablePid(entry.pid)) return;
     if (process.platform === 'win32' && identityOf === recordedIdentity) {
       // Another program holds the PID: asking again would start the helper for the same answer.
       if (foreign.has(entry)) return;

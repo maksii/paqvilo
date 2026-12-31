@@ -287,6 +287,7 @@ export async function interceptOrigins(
     }
     if (record.late) record.page.off('domcontentloaded', record.late);
     record.cdp.off('Fetch.requestPaused', record.onPaused);
+    if (record.onCancelled) record.cdp.off('Network.loadingFailed', record.onCancelled);
     record.navigations?.dispose();
     // A request whose response was asked for and has not arrived stops being waited for.
     for (const waiting of record.staged?.values() ?? []) waiting.reject(new Error('Browser page closed'));
@@ -307,7 +308,7 @@ export async function interceptOrigins(
       // A crashed renderer or detached frame cannot answer DevTools. Retire its local hooks and requests
       // without trying to restore browser settings or resume a paused request.
       if (record.crashed) {
-        for (const route of record.routes) {
+        for (const route of record.routes.keys()) {
           route.answered = true;
           route.disposeResponses().catch(() => {});
         }
@@ -318,7 +319,7 @@ export async function interceptOrigins(
       // Abort before disabling interception, so an in-flight POST cannot be resumed and repeated.
       await step('pending requests', () =>
         Promise.allSettled(
-          [...record.routes].map(async (route) => {
+          [...record.routes.keys()].map(async (route) => {
             await route.abort();
             await route.disposeResponses();
           }),
@@ -376,7 +377,7 @@ export async function interceptOrigins(
       return;
     }
     const isMainDocument = mainDocument(event);
-    const route = makeRoute({
+    const { route, end } = makeRoute({
       command: (method, params) =>
         record.crashed ? Promise.reject(new Error('Browser target is gone')) : cdp.send(method, params),
       context,
@@ -384,7 +385,10 @@ export async function interceptOrigins(
       event,
       isMainDocument,
       navigation: isMainDocument ? record.navigations?.of(event.networkId) : undefined,
-      stageResponse: (navigation) => waitForResponse(record.staged, event.requestId, navigation),
+      stageResponse: () =>
+        new Promise((resolve, reject) => {
+          record.staged.set(event.requestId, { resolve, reject });
+        }),
       unstageResponse: () => record.staged.delete(event.requestId),
       onFulfilled: (proof) => record.attachment?.publishProvenance?.(event, proof),
       onAnswerTooLarge: (size, released) =>
@@ -410,7 +414,7 @@ export async function interceptOrigins(
           ),
         ),
     });
-    record.routes.add(route);
+    record.routes.set(route, { end, networkId: event.networkId, main: isMainDocument });
     // whatever the handler does or fails to do, the request is not left paused
     Promise.resolve()
       .then(() => {
@@ -425,6 +429,20 @@ export async function interceptOrigins(
         await route.disposeResponses();
       })
       .catch(() => {});
+  };
+  // What asked for a request can give it up while it is paused or with the portal: a fetch is aborted, the page is
+  // stopped, a frame is removed, a navigation is superseded. Chromium reports that as a cancelled load. It refuses an
+  // answer for the request then or takes one to no effect, unless the request outlives its document (keepalive): that
+  // one goes on. A document that is replaced reports nothing for its requests, and the browser may keep it with them
+  // to show it again.
+  const watchCancelled = (record) => {
+    record.onCancelled = ({ requestId, errorText }) => {
+      if (!requestId || errorText !== 'net::ERR_ABORTED') return;
+      for (const paused of record.routes.values())
+        if (paused.networkId === requestId)
+          paused.end(new Error(paused.main ? 'Navigation cancelled' : 'Request cancelled'));
+    };
+    record.cdp.on('Network.loadingFailed', record.onCancelled);
   };
   // A tab or frame can disappear before any of its setup commands (even opening the session) answers.
   const setupFor = (signal) => async (phase, work) => {
@@ -502,7 +520,7 @@ export async function interceptOrigins(
       page: owner.page,
       cdp: child,
       frame: info,
-      routes: new Set(),
+      routes: new Map(),
       staged: new Map(),
       closed: false,
       ending: new AbortController(),
@@ -517,6 +535,7 @@ export async function interceptOrigins(
     });
     record.onPaused = pausedListener(record, () => false);
     child.on('Fetch.requestPaused', record.onPaused);
+    watchCancelled(record);
     const step = setupFor(record.ending.signal);
     const configure = (method, params) => step(method, () => child.send(method, params));
     await configure('Page.enable');
@@ -528,7 +547,8 @@ export async function interceptOrigins(
     attached.add(page);
     const record = {
       page,
-      routes: new Set(),
+      // paused requests whose handler has not finished, with what a cancelled load is matched against
+      routes: new Map(),
       // requests the browser sent itself whose response is to be paused (route.response()), by request id
       staged: new Map(),
       closed: false,
@@ -580,6 +600,7 @@ export async function interceptOrigins(
     });
     cdp.on('Fetch.requestPaused', record.onPaused);
     record.navigations = trackNavigations(cdp);
+    watchCancelled(record);
     const configure = (method, params) => setupStep(method, () => cdp.send(method, params));
     // Every initial-document warning of this tab goes through one latch: one tab, at most one warning.
     const warnOnce = () => {
@@ -806,24 +827,6 @@ export async function interceptOrigins(
   }
 }
 
-// Chromium may never pause the response after window.stop() or a superseding navigation.
-// Retire only that request. A late response is continued by the ordinary unclaimed-response path.
-function waitForResponse(staged, id, navigation) {
-  const { promise, resolve, reject } = Promise.withResolvers();
-  staged.set(id, { resolve, reject, navigation });
-  // Redirects can outlive an individual response. Look it up at cancellation instead of retaining it.
-  const ended = (state) => {
-    if (state !== 'cancelled') return;
-    const waiting = staged.get(id);
-    if (waiting?.navigation !== navigation) return;
-    staged.delete(id);
-    waiting.reject(new Error('Navigation cancelled'));
-  };
-  if (navigation?.state === 'pending') navigation.onEnd(ended);
-  else if (navigation) ended(navigation.state);
-  return promise;
-}
-
 function makeRoute({
   command,
   context,
@@ -841,6 +844,28 @@ function makeRoute({
   let fetched = false,
     staged = false,
     headersChanged = false;
+  // Why nothing waits for this request any more, and the wait of this route that ends with it.
+  let over = null,
+    interrupt = null;
+  const interruption = () => {
+    const ended = new Promise((_, reject) => {
+      interrupt = reject;
+    });
+    ended.catch(() => {});
+    return ended;
+  };
+  /**
+   * The browser reports the request cancelled. Chromium does not pause its response then, unless the request outlives
+   * its document: the wait for it ends here, and a response that still arrives goes on untouched. The request is
+   * answered as after any wait that failed: the browser refuses the answer or takes it, and a request that goes on
+   * needs it.
+   */
+  const end = (error) => {
+    if (route.answered || over) return;
+    over = error;
+    if (staged) unstageResponse?.();
+    interrupt?.(error);
+  };
   const responses = new Set();
   const headers = Object.fromEntries(Object.entries(request.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const send = (method, params) => {
@@ -908,11 +933,15 @@ function makeRoute({
     /** Asks the online portal, with the cookies of the browser. Redirects are not followed unless asked. */
     async fetch({ url, maxRedirects = 0, timeout = 120_000 } = {}) {
       if (route.answered) throw new Error('Request already answered');
-      const data = await postData();
+      const data = await postData().catch((error) => {
+        throw over ?? error;
+      });
+      // A request cancelled before this is not asked of the portal.
+      if (over) throw over;
       if (route.answered) throw new Error('Request already answered');
       const forwarded = Object.fromEntries(Object.entries(headers).filter(([name]) => !NOT_FORWARDED.has(name)));
       fetched = true;
-      const response = await context.request.fetch(url ?? request.url, {
+      const asked = context.request.fetch(url ?? request.url, {
         method: request.method,
         headers: forwarded,
         data,
@@ -920,6 +949,16 @@ function makeRoute({
         timeout,
         failOnStatusCode: false,
       });
+      let response;
+      try {
+        response = await Promise.race([asked, interruption()]);
+      } catch (error) {
+        // The portal's answer is not waited for any more; it is released when it arrives.
+        if (error === over) asked.then((late) => late.dispose?.()).catch(() => {});
+        throw error;
+      } finally {
+        interrupt = null;
+      }
       if (route.answered) {
         try {
           await response.dispose?.();
@@ -953,9 +992,13 @@ function makeRoute({
       if (route.answered || fetched || staged) throw new Error('Request already answered');
       if (!stageResponse) throw new Error('This request cannot be paused at its response');
       staged = true;
-      const arrival = stageResponse(navigation);
+      const arrival = stageResponse();
       // Observed here so an arrival that loses the race below is not an unhandled rejection.
       arrival.catch(() => {});
+      const ended = interruption();
+      // A request cancelled before this is sent on all the same, since one that outlives its document would stay
+      // paused. Its response is not waited for.
+      if (over) interrupt(over);
       try {
         await command('Fetch.continueRequest', {
           requestId,
@@ -966,13 +1009,16 @@ function makeRoute({
         });
       } catch (error) {
         unstageResponse?.();
-        throw error;
+        interrupt = null;
+        // The browser refuses a request that was cancelled; the report of that is the reason.
+        throw over ?? error;
       }
       let timer;
       let stage;
       try {
         stage = await Promise.race([
           arrival,
+          ended,
           new Promise((_, reject) => {
             timer = setTimeout(() => reject(new Error('The response did not arrive in time')), timeout);
             timer.unref?.();
@@ -985,6 +1031,7 @@ function makeRoute({
         throw error;
       } finally {
         clearTimeout(timer);
+        interrupt = null;
       }
       const names = Object.fromEntries((stage.responseHeaders ?? []).map((h) => [h.name.toLowerCase(), h.value]));
       let bytes;
@@ -1069,5 +1116,5 @@ function makeRoute({
       await Promise.allSettled(owned.map(async (response) => response.dispose?.()));
     },
   };
-  return route;
+  return { route, end };
 }

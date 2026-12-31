@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { globalMetadataVersion, mappingsChangedInPlace } from '../lib/metadata-version.mjs';
+import { untracked } from '../lib/state-tracking.mjs';
 import { presetLibrary } from '../lib/preset-registry.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { simulatorAdmin } from './support/simulator-admin.mjs';
@@ -484,4 +485,205 @@ test('a transaction that changes a mapping where it is and logs no metadata writ
       assert.equal(seen.at(-1), digestOf(store.state.mappings), `${what}: refused, the mappings as before`);
       await store.close?.();
     }
+});
+
+/**
+ * Reads the version inside every transaction of `store` from here on, around the transaction's own code. `before` is
+ * read once every mapping was taken, as a plug-in step or an earlier part of a request that reads the definitions takes
+ * them: the version then knows the mappings by the objects that the transaction works on. `after` is read when that code
+ * has ended, also with a failure, beside the digest of the mappings as they are then (`real`). Answers `take`, which
+ * gives the readings of the transactions that ended since it was last called.
+ */
+function versionsInside(store) {
+  const readings = [];
+  const transact = store.transact.bind(store);
+  store.transact = (fn, options) =>
+    transact(() => {
+      const taken = Object.values(store.state.mappings ?? {}).length;
+      const before = globalMetadataVersion(store);
+      const read = (failed) =>
+        readings.push({
+          taken,
+          before,
+          after: globalMetadataVersion(store),
+          real: digestOf(untracked(store.state.mappings ?? {})),
+          failed,
+        });
+      let result;
+      try {
+        result = fn();
+      } catch (error) {
+        read(true);
+        throw error;
+      }
+      if (typeof result?.then !== 'function') {
+        read(false);
+        return result;
+      }
+      return result.then(
+        (value) => {
+          read(false);
+          return value;
+        },
+        (error) => {
+          read(true);
+          throw error;
+        },
+      );
+    }, options);
+  return { take: () => readings.splice(0) };
+}
+
+/**
+ * The transactions of one operation read the version of the mappings as they were inside (`after` is `real`), and at
+ * least one of them changed a mapping. The version after the commit is the one of the committed mappings.
+ */
+function assertSeenInside(store, readings, what) {
+  assert.ok(readings.length > 0, `${what}: ran in a transaction`);
+  for (const { after, real } of readings)
+    assert.equal(after, real, `${what}: the version inside the transaction is the one of its mappings`);
+  const changing = readings.filter(({ before, real }) => real !== before);
+  assert.ok(changing.length > 0, `${what}: changed a mapping`);
+  for (const { before, after } of changing) assert.notEqual(after, before, `${what}: another version inside`);
+  assert.equal(globalMetadataVersion(store), digestOf(store.state.mappings), `${what}: the version after the commit`);
+}
+
+test('a definition write that puts the columns of the metadata API back onto a mapping reports their version inside its transaction', async (t) => {
+  const store = await new DataStore({ state: emptyState() }).init();
+  const { request } = await startAdminApi(t, store);
+  const made = async (path, body) => {
+    const response = await request('POST', path, body);
+    assert.ok(response.status < 300, `POST ${path}: ${response.status} ${JSON.stringify(response.json)}`);
+  };
+  await made('/EntityDefinitions', tableBody('xx_Box'));
+  await made(`${BOX}/Attributes`, stringColumn('xx_Colour', { MaxLength: 50 }));
+  // A mapping that a preset or a reload of the sources replaced is without the column that the metadata API created.
+  const withoutColumn = () =>
+    store.transact(() => {
+      delete store.state.mappings.xx_box.fields.xx_colour;
+    });
+  await withoutColumn();
+  assert.equal(globalMetadataVersion(store), digestOf(store.state.mappings));
+  const inside = versionsInside(store);
+  // Every definition write first puts such columns back. This one is then refused: the column is there again.
+  const refused = await request('POST', `${BOX}/Attributes`, stringColumn('xx_Colour', { MaxLength: 50 }));
+  assert.ok(refused.status >= 400, `a column that exists: ${refused.status}`);
+  const readings = inside.take();
+  assert.ok(
+    readings.some(({ failed }) => failed),
+    'the refused write ran in a transaction',
+  );
+  assertSeenInside(store, readings, 'a refused column');
+  assert.equal(store.state.mappings.xx_box.fields.xx_colour, undefined, 'the refused write is taken back');
+  // A write that is accepted puts the column back for good, beside its own.
+  await made(`${BOX}/Attributes`, stringColumn('xx_Size', { MaxLength: 50 }));
+  assertSeenInside(store, inside.take(), 'another column');
+  assert.ok(store.state.mappings.xx_box.fields.xx_colour, 'the column of the metadata API is back');
+});
+
+test('an imported Solution that changes a mapping where it is and logs no metadata write reports the version inside its transaction', async (t) => {
+  const source = await webApi(t);
+  const solution = async (name) => {
+    const publishers = "/publishers?$select=publisherid&$filter=uniquename eq 'xx_pub'";
+    if (!(await source.answered('GET', publishers)).value.length)
+      await source.answered('POST', '/publishers', {
+        uniquename: 'xx_pub',
+        friendlyname: 'XX',
+        customizationprefix: 'xx',
+        customizationoptionvalueprefix: 10000,
+      });
+    const [{ publisherid }] = (await source.answered('GET', publishers)).value;
+    await source.answered('POST', '/solutions', {
+      uniquename: name,
+      friendlyname: name,
+      version: '1.0.0.0',
+      'publisherid@odata.bind': `/publishers(${publisherid})`,
+    });
+    return { 'MSCRM.SolutionUniqueName': name };
+  };
+  const exported = async (SolutionName) =>
+    (await source.answered('POST', '/ExportSolution', { SolutionName, Managed: true })).ExportSolutionFile;
+  // Two managed Solutions with the same table, and a later version of the first with other table properties.
+  const first = await solution('xx_first');
+  await source.answered('POST', '/EntityDefinitions', tableBody('xx_Box'), first);
+  await source.answered('POST', `${BOX}/Attributes`, stringColumn('xx_Colour', { MaxLength: 50 }), first);
+  const lower = await exported('xx_first');
+  await solution('xx_second');
+  const { MetadataId } = await source.answered('GET', `${BOX}?$select=MetadataId`);
+  await source.answered('POST', '/AddSolutionComponent', {
+    ComponentId: MetadataId,
+    ComponentType: 1,
+    SolutionUniqueName: 'xx_second',
+    AddRequiredComponents: false,
+  });
+  const upper = await exported('xx_second');
+  await source.answered(
+    'PUT',
+    BOX,
+    { ...tableBody('xx_Box'), IsAuditEnabled: { Value: true, CanBeChanged: true }, ChangeTrackingEnabled: true },
+    { 'MSCRM.MergeLabels': 'true' },
+  );
+  const lowerAudited = await exported('xx_first');
+  // A Solution that brings one web resource and no table.
+  const resources = await solution('xx_resources');
+  await source.answered(
+    'POST',
+    '/webresourceset',
+    { name: 'xx_one.js', displayname: 'One', webresourcetype: 3, content: Buffer.from('1').toString('base64') },
+    resources,
+  );
+  const withResource = await exported('xx_resources');
+
+  const { store, answered } = await webApi(t);
+  const imported = (CustomizationFile, OverwriteUnmanagedCustomizations = false) =>
+    answered('POST', '/ImportSolution', {
+      OverwriteUnmanagedCustomizations,
+      PublishWorkflows: false,
+      ImportJobId: randomUUID(),
+      CustomizationFile,
+    });
+  await imported(lower);
+  await imported(upper);
+  assert.equal(globalMetadataVersion(store), digestOf(store.state.mappings));
+  const inside = versionsInside(store);
+  const logged = () => store.state.dataverse.metadataLog.length;
+
+  // The layer below the top one is imported again: its columns are kept, and its table properties are written.
+  let writes = logged();
+  await imported(lowerAudited, true);
+  assert.equal(logged(), writes, 'the import of the lower layer logs no metadata write');
+  assert.equal(store.state.mappings.xx_box.dataverseMetadata.ChangeTrackingEnabled, true);
+  assertSeenInside(store, inside.take(), 'the table properties of a lower layer');
+
+  // The mapping of the component table gets the facts of the table definition with the first row of a Solution.
+  writes = logged();
+  const facts = JSON.stringify(store.state.mappings.webresource);
+  await imported(withResource);
+  assert.equal(logged(), writes, 'the import of a web resource logs no metadata write');
+  assert.notEqual(JSON.stringify(store.state.mappings.webresource), facts, 'the mapping of the component table');
+  assertSeenInside(store, inside.take(), 'a web resource');
+});
+
+test('a managed identity that /_sim/ adds reports the version inside its transaction when the mapping of the table gets columns', async (t) => {
+  const { simulator } = await portalHost(t);
+  const store = simulator.store,
+    admin = simulatorAdmin(simulator);
+  assert.ok(store.state.mappings.managedidentity.fields.subjectscope, 'the organization seeded the table');
+  // A mapping of the table that a preset or a Solution brought is without columns of the platform's.
+  await store.transact(() => {
+    delete store.state.mappings.managedidentity.fields.subjectscope;
+  });
+  assert.equal(globalMetadataVersion(store), digestOf(store.state.mappings));
+  const inside = versionsInside(store);
+  const created = await admin('/dataverse/managed-identities', {
+    method: 'POST',
+    body: {
+      clientId: '77777777-7777-4777-8777-777777777777',
+      displayName: 'Invented',
+      roles: ['System Administrator'],
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.ok(store.state.mappings.managedidentity.fields.subjectscope, 'the column is back');
+  assertSeenInside(store, inside.take(), 'a managed identity more');
 });

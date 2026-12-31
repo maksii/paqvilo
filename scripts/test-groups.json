@@ -9,6 +9,11 @@
     },
     "moduleGlobals": {
       "ComponentFramework": "the PCF runtime of a model-driven page (lib/model-driven/pcf-runtime.mjs) installs its control registry there once, as a page has it",
+      "Symbol.for(paqvilo.__simObserveReadAbort*)": "lib/intentional-abort.mjs marks the document it has prepared, once and for good, per binding that lib/page-observer.mjs names; a test that runs that page function in its own process is the document",
+      "__paqviloDocumentReport*": "lib/document-commits.mjs gives the document its report function under the name of the observation, once and for good; a test that runs that page function in its own process is the document",
+      "Symbol.for(paqvilo.writerLockNonces)": "lib/transactional-files.mjs keeps the writer lock nonces its thread holds there for every copy of itself, also when a test is the first to import it",
+      "Symbol.for(graceful-fs.queue)": "graceful-fs keeps its queue of retried file operations there for every copy of itself in a process, from the first import, which a test can be the first to make",
+      "Symbol.for(signal-exit emitter)": "signal-exit keeps its one exit emitter there for every copy of itself in a process, from the first import, which a test can be the first to make",
       "__zod_*": "zod keeps its configuration and its registry of schemas there for every copy of itself in a process",
       "__{extends,assign,rest,decorate,param,esDecorate,runInitializers,propKey,setFunctionName,metadata,awaiter,generator,exportStar,createBinding,values,read,spread,spreadArrays,spreadArray,await,asyncGenerator,asyncDelegator,asyncValues,makeTemplateObject,importStar,importDefault,classPrivateFieldGet,classPrivateFieldSet,classPrivateFieldIn,addDisposableResource,disposeResources,rewriteRelativeImportExtension}": "tslib publishes its helpers there when it is first loaded, as the tedious client of mirage/test-sdk/tds loads it"
     }

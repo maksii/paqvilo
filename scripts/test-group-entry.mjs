@@ -25,9 +25,32 @@ function readGlobal(key) {
 }
 
 // An accessor with a setter may keep a replaced value behind an unchanged descriptor, as Node's `process` and
-// `performance` do: only reading it shows that. Not `localStorage`: without a storage file Node answers its first read
-// with a warning, in every process that reads it.
-const hidesValue = (key, descriptor) => Boolean(descriptor.get && descriptor.set) && key !== 'localStorage';
+// `performance` do: only its value shows that.
+const keepsValue = (descriptor) => Boolean(descriptor.get && descriptor.set);
+
+// The value of such an accessor is read, but not that of `localStorage`: without a storage file Node answers its first
+// read with a warning, in every process that reads it. What a file assigns to it is followed instead.
+const storage = { followed: false, assigned: undefined };
+
+/** Puts a setter before Node's own of `localStorage` that keeps what was assigned last; the getter stays Node's. */
+function followLocalStorage() {
+  const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  if (storage.followed || !descriptor || !keepsValue(descriptor) || !descriptor.configurable) return;
+  storage.followed = Reflect.defineProperty(globalThis, 'localStorage', {
+    ...descriptor,
+    set(value) {
+      storage.assigned = value;
+      Reflect.apply(descriptor.set, this, [value]);
+    },
+  });
+}
+
+/** The value a global holds: of a data property its value, of an accessor with a setter what it answers with. */
+function heldValue(key, descriptor) {
+  if (!keepsValue(descriptor)) return descriptor.value;
+  if (key === 'localStorage') return storage.followed ? storage.assigned : undefined;
+  return readGlobal(key);
+}
 
 /** Every own property of globalThis, names and symbols: its descriptor and the value it holds. */
 function globalsNow() {
@@ -36,7 +59,7 @@ function globalsNow() {
   const state = new Map();
   for (const key of Reflect.ownKeys(globalThis)) {
     const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, key);
-    state.set(key, { descriptor, value: hidesValue(key, descriptor) ? readGlobal(key) : descriptor.value });
+    state.set(key, { descriptor, value: heldValue(key, descriptor) });
   }
   return state;
 }
@@ -45,16 +68,20 @@ const sameGlobal = (a, b) =>
   Object.is(a.value, b.value) &&
   ['get', 'set', 'enumerable', 'configurable', 'writable'].every((part) => a.descriptor[part] === b.descriptor[part]);
 
-function putBackGlobal(key, { value, descriptor }) {
+/** Puts the global back as `was` has it; whether it is back. A file may leave a property that takes neither. */
+function putBackGlobal(key, was) {
   // A property that cannot be defined again still takes its value, where it takes one; so does a value an accessor
   // keeps.
-  const defined = Reflect.defineProperty(globalThis, key, descriptor);
-  if (defined && !hidesValue(key, descriptor)) return;
-  try {
-    Reflect.set(globalThis, key, value);
-  } catch {
-    // Its setter refuses: the file is named with what it left.
+  const defined = Reflect.defineProperty(globalThis, key, was.descriptor);
+  if (!defined || keepsValue(was.descriptor)) {
+    try {
+      Reflect.set(globalThis, key, was.value);
+    } catch {
+      // Its setter refuses: the file is named with what it left.
+    }
   }
+  const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, key);
+  return descriptor !== undefined && sameGlobal(was, { descriptor, value: heldValue(key, descriptor) });
 }
 
 /** A name with `*` and `{a,b}` as in a glob, as the pattern that matches the whole of a global's name. */
@@ -64,28 +91,63 @@ function namePattern(glob) {
 }
 const GLOB_SIGNS = { '*': '.*', '{': '(?:', '}': ')', ',': '|' };
 
+/** Whether `kept`, the patterns of scripts/test-groups.json, lists the key: a name, or `Symbol.for(<key>)`. */
+function listed(key, kept) {
+  if (typeof key !== 'symbol') return kept.some((pattern) => pattern.test(key));
+  const registered = Symbol.keyFor(key);
+  return registered !== undefined && kept.some((pattern) => pattern.test(`Symbol.for(${registered})`));
+}
+
 /**
- * Puts the globals back as `before` has them; what differed, by kind, as the names to report. A global that a module
- * registers when it loads stays, as the module does: `kept` are the patterns of those names.
+ * What a module may have registered for its process since `before`: the globals new since then under a registered
+ * symbol (Symbol.for), where a module keeps what every copy of it in the process shares, or under a listed name.
  */
-function restoreGlobals(before, kept) {
-  const now = globalsNow();
-  const left = { removed: [], replaced: [], added: [] };
+function registeredSince(before, kept) {
+  const state = new Map();
+  for (const key of Reflect.ownKeys(globalThis)) {
+    if (before.has(key)) continue;
+    if (typeof key === 'symbol' ? Symbol.keyFor(key) === undefined : !listed(key, kept)) continue;
+    const descriptor = Reflect.getOwnPropertyDescriptor(globalThis, key);
+    state.set(key, { descriptor, value: heldValue(key, descriptor) });
+  }
+  return state;
+}
+
+/** Puts back what the file removed or replaced of the globals it started with (`before`); `left` takes the names. */
+function putBackChanged(before, now, left) {
   for (const [key, was] of before) {
     const is = now.get(key);
     if (is && sameGlobal(was, is)) continue;
     (is ? left.replaced : left.removed).push(String(key));
-    putBackGlobal(key, was);
+    if (!putBackGlobal(key, was)) left.stays.push(String(key));
   }
-  for (const key of now.keys()) {
-    // A registered symbol (Symbol.for) is where a module keeps what every copy of it in the process shares, as
-    // Node's fetch keeps its dispatcher: it stays, as the loaded modules do.
+}
+
+/**
+ * Removes the globals the file added. A global that a module registered stays, as the module does: one of
+ * `registered`, which were there when the file had loaded, as it was then, and one that `kept` lists, whenever it came.
+ * The tests of a file leave no other, registered symbol or not.
+ */
+function removeAdded(before, now, registered, kept, left) {
+  for (const [key, is] of now) {
     if (before.has(key)) continue;
-    if (typeof key === 'symbol' ? Symbol.keyFor(key) !== undefined : kept.some((pattern) => pattern.test(key)))
-      continue;
-    left.added.push(String(key));
-    Reflect.deleteProperty(globalThis, key);
+    const was = registered.get(key);
+    if (was ? sameGlobal(was, is) : listed(key, kept)) continue;
+    (was ? left.replaced : left.added).push(String(key));
+    const back = was ? putBackGlobal(key, was) : Reflect.deleteProperty(globalThis, key);
+    if (!back) left.stays.push(String(key));
   }
+}
+
+/**
+ * Puts the globals back as `before` has them; what differed, by kind, as the names to report. `stays` are the globals
+ * that took neither: a property that is not configurable is not removed or defined again.
+ */
+function restoreGlobals(before, registered, kept) {
+  const now = globalsNow();
+  const left = { removed: [], replaced: [], added: [], stays: [] };
+  putBackChanged(before, now, left);
+  removeAdded(before, now, registered, kept, left);
   return left;
 }
 
@@ -99,14 +161,15 @@ function processState() {
  * replaced or added is put back too, whatever its name, but answered with a failure that says what the file left: code
  * that kept a replaced function still has it, and a file that changes a global without restoring it is wrong in a
  * process of its own as well. So the file fails under its name instead of the files after it failing under theirs.
+ * Returns what the file left, as the parts of a sentence, and whether a global it added is among them.
  */
-function settle(before, kept) {
+function settle(before, registered, kept) {
   const left = [];
   mock.reset();
   for (const name of Object.keys(process.env)) if (!Object.hasOwn(before.env, name)) delete process.env[name];
   for (const [name, value] of Object.entries(before.env)) if (process.env[name] !== value) process.env[name] = value;
   if (process.cwd() !== before.cwd) process.chdir(before.cwd);
-  const { removed, replaced, added } = restoreGlobals(before.globals, kept);
+  const { removed, replaced, added, stays } = restoreGlobals(before.globals, registered, kept);
   if (Date.now !== before.now) {
     replaced.push('Date.now');
     Date.now = before.now;
@@ -114,12 +177,18 @@ function settle(before, kept) {
   if (removed.length) left.push(`removed ${removed.join(', ')} and did not put ${them(removed)} back`);
   if (replaced.length) left.push(`replaced ${replaced.join(', ')} and did not put ${them(replaced)} back`);
   if (added.length) left.push(`added ${added.join(', ')} to the globals and did not remove ${them(added)}`);
+  // The files after it start with these: nothing the runner does changes a property that is not configurable.
+  if (stays.length)
+    left.push(
+      `left ${stays.join(', ')} so that the runner cannot take ${them(stays)} back either (not configurable): the ` +
+        `files after it in the group start with ${them(stays)}`,
+    );
   // In a process of its own this fails the file although every test passed.
   if (process.exitCode !== undefined && process.exitCode !== 0) {
     left.push(`set process.exitCode to ${process.exitCode}`);
     process.exitCode = undefined;
   }
-  return left;
+  return { left, added: added.length > 0 };
 }
 
 /** The `--test-timeout` of this process in milliseconds, or null. */
@@ -142,6 +211,12 @@ export function endWhenLeftOpen(wait, when, blame) {
     }, wait)
     .unref();
 }
+
+// The other remedy for an added global: the file may only have been the first to use the module that keeps it.
+const MODULE_GLOBAL =
+  ' A global that a module of the package registers for its process, when it loads or when it is first used, is not ' +
+  'the file\'s to remove: list its name under "moduleGlobals" in scripts/test-groups.json with the module, a ' +
+  'registered symbol as Symbol.for(<key>).';
 
 // The file whose import or tests started the code that runs: asynchronous work keeps it after the file ended.
 const started = new AsyncLocalStorage();
@@ -257,12 +332,13 @@ async function load(file, limit, onStuck) {
 }
 
 /**
- * `files` are paths from the working directory; `moduleGlobals` names (as globs) the globals that modules register when
- * they load (scripts/test-groups.json). Resolves when the last file has ended; the process then ends as a test file's
- * process does, when nothing keeps it alive.
+ * `files` are paths from the working directory; `moduleGlobals` names (as globs) the globals that modules register for
+ * their process (scripts/test-groups.json), a registered symbol as `Symbol.for(<key>)`. Resolves when the last file has
+ * ended; the process then ends as a test file's process does, when nothing keeps it alive.
  */
 export async function runGroup(files, { moduleGlobals = [] } = {}) {
   const kept = moduleGlobals.map(namePattern);
+  followLocalStorage();
   // node:test ends a run when the event loop empties. A file may wait on handles that do not keep the process alive,
   // and the files after it would never start.
   const keepAlive = timers.setInterval(() => {}, 2 ** 30);
@@ -274,6 +350,7 @@ export async function runGroup(files, { moduleGlobals = [] } = {}) {
     for (const file of files) {
       const before = processState();
       let loaded = false;
+      let registered = new Map();
       state.current = file;
       // No timeout of its own (Infinity keeps the root's, none): a file's process has none either, and its tests keep
       // --test-timeout each. Only the import has that time: nothing else ends a top-level await that never settles,
@@ -286,16 +363,19 @@ export async function runGroup(files, { moduleGlobals = [] } = {}) {
             });
           } finally {
             loaded = true;
+            // Its modules have run, its tests not yet.
+            registered = registeredSince(before.globals, kept);
           }
         }),
       );
       if (!loaded) throw new Error(`node:test went on before ${file} was loaded: its files would run together.`);
-      const left = settle(before, kept);
+      const { left, added } = settle(before, registered, kept);
       if (left.length)
         await test(`${file} changed its process`, () => {
           throw new Error(
             `${file} ${left.join(', ')}. The files after it in the group share that process: restore it in the ` +
-              'file, or give the file a process of its own in scripts/test-groups.json.',
+              'file, or give the file a process of its own in scripts/test-groups.json.' +
+              (added ? MODULE_GLOBAL : ''),
           );
         });
       await reportLateErrors(state);

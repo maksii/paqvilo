@@ -382,7 +382,7 @@ test('a SOAP Delete of a custom API with a step is a fault that deletes nothing;
     });
   });
   await installCustomApi(t.api).ready;
-  installRegistration(t.api);
+  await installRegistration(t.api);
   await t.store.transact(() => resyncMessageFilters(t.api));
   // The table's privileges, granted as a table's creation grants them, so the administrator may delete its rows.
   await t.store.transact(() => grantTablePrivileges(t.store, ORG, 'customapi'));

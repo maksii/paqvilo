@@ -301,13 +301,15 @@ describe('endpoint check and secret spans', () => {
     const ops = [];
     const store = new DataStore({ state: emptyState() });
     store.traces = createTraceStore({ settings: { level: 'full' } });
-    installRegistration({
+    await installRegistration({
       store,
       recordHooks: { add() {} },
       registry: { register: (op) => ops.push(op) },
       principals: {},
-      settings: {},
+      // The registration seed makes its ids from the organization id.
+      settings: { organizationId: '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f' },
     });
+    assert.ok(store.tableRows('sdkmessage').length > 0, 'the registration seeded its messages');
     const check = ops.find((op) => op.name === 'TriggerServiceEndpointCheck');
     const request = store.traces.start({ kind: 'http', name: 'POST /invented/check' });
     const answer = await store.traces.run(request, () =>

@@ -303,7 +303,7 @@ test('TriggerServiceEndpointCheck reaches a listed origin', async (t) => {
   const { store, api } = await widgetApi('contoso');
   ownedFixture(t).add(() => api.close());
   const operations = [];
-  installRegistration({
+  await installRegistration({
     store,
     recordHooks: { add() {} },
     registry: { register: (operation) => operations.push(operation) },

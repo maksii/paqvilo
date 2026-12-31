@@ -38,7 +38,7 @@ test('an organization that a former version filled with 256 imports takes the ne
   const org = await organization(t, [], { stateFile: true });
   await importZip(org, filesOf(1));
   const [{ ownerSolutionId: owner }] = layersOf(org);
-  org.sim.store.transact(() => {
+  await org.sim.store.transact(() => {
     for (let version = 2; version <= 256; version++)
       appendSolutionAssetLayer(org.sim.store.state, owner, filesOf(version), { uniqueName: 'Tools' });
   });
