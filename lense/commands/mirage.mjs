@@ -77,14 +77,7 @@ import { programNodeOptions } from '../program-node-options.mjs';
 import { runningLines } from '../running-report.mjs';
 import { ownedSessions, ownershipFolder, updateOwnedSessions, withOwnershipLock } from '../mirage-ownership.mjs';
 // Every identity read of a recorded PID is awaited, so a start keeps its heartbeat and cancellation responsive.
-import {
-  isAlive,
-  lockHost,
-  newStartIdentity,
-  processIdentityAsync,
-  START_TOKEN_OPTION,
-  startTokenOf,
-} from '../process-identity.mjs';
+import { isAlive, lockHost, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 
 import {
   adminUrlOf,
@@ -117,8 +110,8 @@ import { OUTSIDE_SELECTION, pruneStartupLogs, stopOwnedSessions } from '../mirag
 export { derivedSolutionOrder, portAvailable };
 export { mirageReadiness } from '../mirage-readiness.mjs';
 export { discoveries, mirageStatus, ownerScope, pruneStartupLogs, stopOwnedSessions };
-export { isAlive, processIdentityAsync };
-export { processIdentity } from '../process-identity.mjs';
+export { isAlive };
+export { processIdentity, processIdentityAsync } from '../process-identity.mjs';
 
 /**
  * How the lifecycle commands reach the operating system's processes, as one object a caller may replace in part:

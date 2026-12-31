@@ -3,10 +3,11 @@
 // eslint-plugin-sonarjs recommended rules whose SonarJS scope covers it: the scope each rule declares in the package's
 // generated metadata (Main for sources, Tests for test files, All for both), as the server applies a rule only to the
 // files of its scope. Sources also get the eslint-plugin-unicorn rules, a `typeof` check for S7764, the parameter limit
-// of S107, the typed promise, optional-chain and startsWith/endsWith rules that matched server findings on sources and
-// the array callback references of S7727. Only findings that exist in the current version alone are reported; the base
-// version (the renamed-from path for a rename) is linted only when the current version has findings. A finding is keyed
-// by its rule and the trimmed text of its line, so a moved line is not new.
+// of S107, the typed promise, optional-chain and startsWith/endsWith rules that matched server findings on sources,
+// the array callback references of S7727, the re-exports of S7763 name by name and the cognitive complexity of S3776 as
+// the server counts it. Only findings that exist in the current version alone are reported; the base version (the
+// renamed-from path for a rename) is linted only when the current version has findings. A finding is keyed by its rule
+// and the trimmed text of its line, so a moved line is not new.
 // A line carrying NOSONAR is skipped, as the server skips it. Rules that need the server's data-flow analysis have no
 // ESLint counterpart and stay server-only.
 // The findings of the 'tests' and 'main' profiles, for current and base versions alike, are kept by a digest of the
@@ -55,6 +56,7 @@ const UNICORN_RULES = [
   'prefer-math-trunc', // S7767
   'prefer-structured-clone', // S7784
   'no-thenable', // S7739
+  'prefer-single-call', // S7778
 ];
 
 /**
@@ -96,6 +98,110 @@ const arrayCallbackReference = {
       if (!finding.node || kept(finding.node)) context.report(finding);
     };
     return unicorn.rules['no-array-callback-reference'].create(Object.create(context, { report: { value: report } }));
+  },
+};
+
+/**
+ * S7763 is unicorn/prefer-export-from as the server applies it: name by name. Told to leave used variables alone, the
+ * plugin leaves a whole import declaration alone when the file uses one of its names; the server reported a name that
+ * is only exported again beside one that is used (`export { used, onlyExportedAgain }`). So the plugin checks every
+ * variable here, and a finding is kept when each use of its variable is an export.
+ */
+const exportFrom = {
+  meta: unicorn.rules['prefer-export-from'].meta,
+  create(context) {
+    const { sourceCode } = context;
+    const exports = (identifier) => {
+      const { parent } = identifier;
+      if (parent.type === 'ExportSpecifier' || parent.type === 'ExportDefaultDeclaration') return true;
+      return (
+        parent.type === 'VariableDeclarator' &&
+        parent.init === identifier &&
+        parent.parent.parent.type === 'ExportNamedDeclaration'
+      );
+    };
+    const within = (identifier, node) => node.range[0] <= identifier.range[0] && identifier.range[1] <= node.range[1];
+    const report = (finding) => {
+      const imported = sourceCode.scopeManager.scopes
+        .find((scope) => scope.type === 'module')
+        .variables.filter((variable) => variable.defs.some((definition) => definition.type === 'ImportBinding'));
+      const named = imported.filter((variable) =>
+        variable.references.some((reference) => within(reference.identifier, finding.node)),
+      );
+      if (named.every((variable) => variable.references.every((reference) => exports(reference.identifier))))
+        context.report(finding);
+    };
+    return unicorn.rules['prefer-export-from'].create(
+      Object.create(context, { options: { value: [{ checkUsedVariables: true }] }, report: { value: report } }),
+    );
+  },
+};
+
+/**
+ * S3776 as the server counts it. On the server a function that is a branch of a conditional expression raises the
+ * nesting of the function around it for the rest of that function: each `if` that is no `else if`, loop, `switch`,
+ * `catch` and conditional expression after it counts one more. The server reported a function at 20 with
+ * `+2 (incl. 1 for nesting)` on a loop directly in its body, after `flag ? () => true : other`; the plugin, which keeps
+ * a function node from changing the count of the function around it, counts 14 there. The count of the plugin is taken
+ * at a limit of 0, and what the server adds is added to it.
+ */
+const COGNITIVE_LIMIT = 15;
+const NESTED_STRUCTURES = [
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'DoWhileStatement',
+  'WhileStatement',
+  'SwitchStatement',
+  'CatchClause',
+  'ConditionalExpression',
+];
+const cognitiveComplexity = {
+  meta: sonarjs.rules['cognitive-complexity'].meta,
+  create(context) {
+    let counted;
+    const counting = sonarjs.rules['cognitive-complexity'].create(
+      Object.create(context, { options: { value: [0] }, report: { value: (finding) => (counted = finding) } }),
+    );
+    // Per function around the node: how far its nesting is raised, and what that added to its structures so far.
+    const functions = [];
+    const structure = () => {
+      const around = functions.at(-1);
+      if (around) around.added += around.raised;
+    };
+    const added = {
+      ':function'(node) {
+        const { parent } = node;
+        if (parent.type === 'ConditionalExpression' && parent.test !== node && functions.length)
+          functions.at(-1).raised++;
+        functions.push({ raised: 0, added: 0 });
+      },
+      IfStatement(node) {
+        if (node.parent.type !== 'IfStatement' || node.parent.alternate !== node) structure();
+      },
+      ...Object.fromEntries(NESTED_STRUCTURES.map((type) => [type, structure])),
+    };
+    return {
+      ...Object.fromEntries(
+        Object.entries(counting).map(([selector, count]) => [
+          selector,
+          (node) => {
+            count(node);
+            added[selector]?.(node);
+          },
+        ]),
+      ),
+      ':function:exit'(node) {
+        counted = undefined;
+        counting[':function:exit'](node);
+        const amount = (counted?.data.complexityAmount ?? 0) + functions.pop().added;
+        if (amount > COGNITIVE_LIMIT)
+          context.report({
+            loc: counted.loc,
+            message: `Refactor this function to reduce its Cognitive Complexity from ${amount} to the ${COGNITIVE_LIMIT} allowed.`,
+          });
+      },
+    };
   },
 };
 
@@ -213,7 +319,7 @@ function lintOptions(cwd, profile, concurrency = 'off') {
     main: () => ({
       ...sonarjsRules('Main', false),
       ...Object.fromEntries(UNICORN_RULES.map((rule) => [`unicorn/${rule}`, 'error'])),
-      'unicorn/prefer-export-from': ['error', { checkUsedVariables: false }], // S7763
+      'unicorn/prefer-export-from': 'error', // S7763, name by name (exportFrom)
       'unicorn/prefer-number-properties': ['error', { checkInfinity: false, checkNaN: true }], // S7773
       // S7721 reports function declarations and expressions only: the server left every arrow function alone.
       'unicorn/consistent-function-scoping': ['error', { checkArrowFunctions: false }],
@@ -265,8 +371,8 @@ function lintOptions(cwd, profile, concurrency = 'off') {
           }),
         },
         plugins: {
-          sonarjs,
-          unicorn,
+          sonarjs: { ...sonarjs, rules: { ...sonarjs.rules, 'cognitive-complexity': cognitiveComplexity } },
+          unicorn: { ...unicorn, rules: { ...unicorn.rules, 'prefer-export-from': exportFrom } },
           '@typescript-eslint': tseslint.plugin,
           paqvilo: { rules: { 'no-array-callback-reference': arrayCallbackReference } },
         },

@@ -55,8 +55,19 @@ function projectionStamp(relationships) {
   const stamp = [];
   for (const rel of relationships) {
     const r = rel ?? NOTHING;
-    stamp.push(r.entity, r.from, r.to, r.many, r.cascade, r.schemaName, r.polymorphic);
-    stamp.push(r.intersect?.entity, r.intersect?.from, r.intersect?.to);
+    const { intersect } = r;
+    stamp.push(
+      r.entity,
+      r.from,
+      r.to,
+      r.many,
+      r.cascade,
+      r.schemaName,
+      r.polymorphic,
+      intersect?.entity,
+      intersect?.from,
+      intersect?.to,
+    );
   }
   return stamp;
 }

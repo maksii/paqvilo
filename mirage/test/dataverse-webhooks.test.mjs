@@ -592,13 +592,14 @@ describe('TriggerServiceEndpointCheck probes loopback endpoints only', () => {
   it('answers 204 for a loopback contract 8 endpoint that accepts the probe, and refuses the others', async () => {
     const at = route();
     assert.deepEqual(await probe({ contract: 8, url: `${receiver.origin}${at}/status/200` }), { status: 204 });
+    // The refusals of the check itself: another failed request is a 400 too.
     await assert.rejects(
       probe({ contract: 8, url: 'https://hooks.contoso.invalid/hook' }),
-      (error) => error.status === 400,
+      (error) => error.status === 400 && /^The endpoint check reaches only loopback URLs/.test(error.message),
     );
     await assert.rejects(
       probe({ contract: 2, url: `${receiver.origin}${at}/status/200` }),
-      (error) => error.status === 400,
+      (error) => error.status === 400 && /endpoint contract 2 requires a messaging provider/.test(error.message),
     );
     assert.equal((await receiver.log(at)).length, 1, 'only the loopback probe reached the receiver');
   });

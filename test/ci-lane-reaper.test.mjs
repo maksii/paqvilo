@@ -318,6 +318,31 @@ test('a corrupt lane record is logged once and removed, and nothing is ended fro
   assert.equal(unreadable.length, 1, 'the corrupt record is reported once');
 });
 
+test('listing the run folders to remove changes no lane record and logs nothing', (t) => {
+  const { runs } = fixture(t);
+  const records = {
+    'run-11-corrup': '{"pid": ',
+    'run-12-nopids': JSON.stringify([{ pid: 1, identity: 'invented', label: 'unit' }]),
+  };
+  for (const [name, text] of Object.entries(records)) {
+    fs.mkdirSync(path.join(runs, name));
+    fs.writeFileSync(path.join(runs, name, 'lanes.json'), text);
+  }
+  const log = t.mock.method(console, 'log');
+  const listed = pruneRunFolders(runs, { keep: 0, list: true });
+  const logged = log.mock.callCount();
+  log.mock.restore();
+  for (const [name, text] of Object.entries(records)) {
+    assert.ok(listed.includes(path.join(runs, name)), `${name} names no lane, so it is listed`);
+    assert.equal(
+      fs.readFileSync(path.join(runs, name, 'lanes.json'), 'utf8'),
+      text,
+      `${name}: its record is as it was`,
+    );
+  }
+  assert.equal(logged, 0);
+});
+
 test('a member that inherited the lease does not reap the lanes of its owner', async (t) => {
   const { directory, runs } = fixture(t);
   const lane = startLane(directory, runs, 'owned');

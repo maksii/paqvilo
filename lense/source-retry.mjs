@@ -105,9 +105,12 @@ export function createSourceRetry({ run, files, delays = RETRY_DELAYS_MS, heldDe
   const look = async (next) => {
     const mine = turn;
     looking = mine;
-    const held = await heldFiles(files());
-    if (!closed && mine === turn) next(held.length > 0);
-    if (looking === mine) looking = null;
+    try {
+      const held = await heldFiles(files());
+      if (!closed && mine === turn) next(held.length > 0);
+    } finally {
+      if (looking === mine) looking = null;
+    }
   };
   return {
     /** A held file still delays the reload. Later the others are read without it, so it cannot block them for good. */

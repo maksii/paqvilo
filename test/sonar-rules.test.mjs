@@ -205,6 +205,78 @@ test('sources are checked by the sonarjs rules that need type information by the
   ]);
 });
 
+// @test-kind tooling: the S3776 and S7778 counterparts report a source as the hosted server reported it (pull request 145: a function of this shape at 20, the plugin counts 14)
+test('a function is counted as the server counts it after a function in a conditional expression, and two pushes in a row are reported', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  write('README.md', 'Fixture\n');
+  commit('base');
+  // `raised` and `level` differ only in the branch of the conditional expression: a function, or a name.
+  write(
+    'lib/search.mjs',
+    [
+      'export function raised(folder, device, ceilings, starts, io) {',
+      '  const repository = starts ? () => true : io.repository;',
+      '  for (let dir = folder; ;) {',
+      '    if (dir !== folder && io.device(dir) !== device) return undefined;',
+      '    const taken = io.marker(dir);',
+      "    if (taken === 'checkout') return { folder, entry: dir };",
+      "    if (taken === 'none') return { folder, entry: null };",
+      '    if (io.head(dir) && repository(dir)) return { folder, entry: dir };',
+      '    const parent = io.parent(dir);',
+      '    if (parent === dir || ceilings.some((ceiling) => io.same(ceiling, parent))) return { folder, entry: null };',
+      '    dir = parent;',
+      '  }',
+      '}',
+      'export function level(folder, device, ceilings, starts, io) {',
+      '  const repository = starts ? io.always : io.repository;',
+      '  for (let dir = folder; ;) {',
+      '    if (dir !== folder && io.device(dir) !== device) return undefined;',
+      '    const taken = io.marker(dir);',
+      "    if (taken === 'checkout') return { folder, entry: dir };",
+      "    if (taken === 'none') return { folder, entry: null };",
+      '    if (io.head(dir) && repository(dir)) return { folder, entry: dir };',
+      '    const parent = io.parent(dir);',
+      '    if (parent === dir || ceilings.some((ceiling) => io.same(ceiling, parent))) return { folder, entry: null };',
+      '    dir = parent;',
+      '  }',
+      '}',
+      'export function twice(items, more) {',
+      '  const all = [];',
+      '  all.push(...items);',
+      '  all.push(...more);',
+      '  return all;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+
+  const { report } = await scanned('HEAD', 1);
+  assert.deepEqual(report, [
+    'lib/search.mjs:1 sonarjs/cognitive-complexity Refactor this function to reduce its Cognitive Complexity from 20 to the 15 allowed.',
+    'lib/search.mjs:30 unicorn/prefer-single-call Do not call `Array#push()` multiple times.',
+  ]);
+});
+
+// @test-kind tooling: the S7763 counterpart reports a source as the hosted server reported it (pull request 145: one name of an import that is only exported again, beside a name the file uses)
+test('a name that is only exported again is reported beside names of its import that the file uses', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  write('README.md', 'Fixture\n');
+  write('lib/origin.mjs', 'export const used = 1;\nexport const again = 2;\nexport const both = 3;\n');
+  commit('base');
+  write(
+    'lib/passes.mjs',
+    [
+      "import { used, again, both } from './origin.mjs';",
+      'export const twice = used * 2 + both;',
+      'export { again, both };',
+      '',
+    ].join('\n'),
+  );
+
+  const { report } = await scanned('HEAD', 1);
+  assert.deepEqual(report, ['lib/passes.mjs:3 unicorn/prefer-export-from Use `export…from` to re-export `again`.']);
+});
+
 // @test-kind tooling: a function passed by name to an array method is reported where SonarQube S7727 reports it
 test('an imported function or one of several parameters passed by name to an array method is reported; other receivers and callbacks are not', async (t) => {
   const { write, commit, reported } = gitFixture(t);

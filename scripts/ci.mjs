@@ -1678,7 +1678,7 @@ export function pruneRunFolders(runs, { keep = RUN_FOLDERS_KEPT, remove = remove
     if (!RUN_FOLDER.test(entry.name)) continue;
     const folder = path.join(runs, entry.name);
     if (entry.isSymbolicLink()) leftovers.push({ target: folder, remove: removeLink });
-    else if (entry.isDirectory() && !laneRecords(path.join(folder, LANE_RECORD)).length)
+    else if (entry.isDirectory() && !laneRecords(path.join(folder, LANE_RECORD), { repair: !list }).length)
       folders.push({ folder, changed: fs.statSync(folder).mtimeMs });
   }
   folders.sort((a, b) => b.changed - a.changed);
@@ -1712,8 +1712,9 @@ const laneRecordPid = (pid) => Number.isSafeInteger(pid) && pid > 1;
 
 /** The root processes of one run folder's lanes with their start identities, until each lane closes. A record file
  * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. So is
- * every entry of a readable file that names no such PID (laneRecordPid); the other entries stay. */
-function laneRecords(file) {
+ * every entry of a readable file that names no such PID (laneRecordPid); the other entries stay. Without `repair` the
+ * file is only read: nothing is logged, written or removed. */
+function laneRecords(file, { repair = true } = {}) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -1728,7 +1729,7 @@ function laneRecords(file) {
   }
   if (Array.isArray(records)) {
     const named = records.filter((record) => laneRecordPid(record?.pid));
-    if (named.length === records.length) return named;
+    if (named.length === records.length || !repair) return named;
     console.log(
       `[ci] Lane record ${file} has ${records.length - named.length} entries that name no process by a valid PID; they are removed and nothing is ended from them.`,
     );
@@ -1739,6 +1740,7 @@ function laneRecords(file) {
     }
     return named;
   }
+  if (!repair) return [];
   console.log(`[ci] Lane record ${file} is unreadable; the processes it named cannot be identified, so none is ended.`);
   try {
     fs.rmSync(file, { force: true });

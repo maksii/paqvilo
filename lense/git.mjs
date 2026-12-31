@@ -170,19 +170,28 @@ function repositoryEntry(sourceDir, { ceilings = [], starts = true } = {}) {
  * the files throws: its caller answers that as undefined.
  */
 function entryAbove(folder, device, ceilings, starts) {
-  // The answers of a command are kept per entry: any HEAD entry may separate two of them. Read without Git, it must be Git's.
-  const repository = starts ? () => true : gitFolder;
   for (let dir = folder; ;) {
     if (dir !== folder && fs.statSync(dir).dev !== device) return undefined;
-    const marker = path.join(dir, '.git');
-    const taken = markerTaken(marker, starts);
-    if (taken === 'checkout') return { folder, entry: `entry\0${marker}` };
-    if (taken === 'none') return { folder, entry: null };
-    if (present(path.join(dir, 'HEAD')) && repository(dir)) return { folder, entry: `repository\0${dir}` };
+    const entry = entryAt(dir, starts);
+    if (entry !== undefined) return { folder, entry };
     const parent = path.dirname(dir);
     if (parent === dir || ceilings.some((ceiling) => sameFolderName(ceiling, parent))) return { folder, entry: null };
     dir = parent;
   }
+}
+
+/**
+ * What the search finds at `dir` itself: the entry of the repository there, null where the search ends without one, and
+ * undefined where it goes on above.
+ */
+function entryAt(dir, starts) {
+  const marker = path.join(dir, '.git');
+  const taken = markerTaken(marker, starts);
+  if (taken === 'checkout') return `entry\0${marker}`;
+  if (taken === 'none') return null;
+  // The answers of a command are kept per entry: any HEAD entry may separate two of them. Read without Git, it must be Git's.
+  if (present(path.join(dir, 'HEAD')) && (starts || gitFolder(dir))) return `repository\0${dir}`;
+  return undefined;
 }
 
 /**

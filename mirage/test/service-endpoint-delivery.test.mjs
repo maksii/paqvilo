@@ -413,14 +413,19 @@ test('TriggerServiceEndpointCheck accepts mapped queues and compatible local eve
   });
   for (const contract of [2, 5, 6])
     assert.deepEqual(await probe({ serviceendpointid: ENDPOINT, contract }), { status: 204 }, `contract ${contract}`);
+  // Each refusal is the check's own, named by its text: another failed request is a 400 too.
+  const refusedFor = (text) => (error) => error.status === 400 && error.message.includes(text);
   await assert.rejects(
     probe({ serviceendpointid: '77777777-7777-4777-8777-777777777700', contract: 2 }),
-    (error) => error.status === 400,
+    refusedFor('has no providers.messaging.endpoints mapping'),
   );
-  await assert.rejects(probe({ serviceendpointid: ENDPOINT, contract: 7 }), (error) => error.status === 400);
+  await assert.rejects(
+    probe({ serviceendpointid: ENDPOINT, contract: 7 }),
+    refusedFor('endpoint contract 7 is not supported without local/event-hub/<name>'),
+  );
   await assert.rejects(
     (await action({ messaging: null }))({ serviceendpointid: ENDPOINT, contract: 2 }),
-    (error) => error.status === 400,
+    refusedFor('endpoint contract 2 requires a messaging provider'),
   );
   assert.equal(bus.peek('x-queue').length, 0, 'the check sends nothing');
   const grid = { serviceendpointid: ENDPOINT, contract: 9, schematype: 2 };
