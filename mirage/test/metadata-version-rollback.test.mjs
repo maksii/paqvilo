@@ -2,7 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { globalMetadataVersion } from '../lib/metadata-version.mjs';
-import { current, edits, inPlace, kinds, logged, storeOf } from './support/metadata-version-stores.mjs';
+import { untracked } from '../lib/state-tracking.mjs';
+import { column, current, edits, inPlace, kinds, logged, storeOf } from './support/metadata-version-stores.mjs';
 
 /** One SDK call in its savepoint, which is rolled back after `fn`. */
 function rolledBack(store, fn) {
@@ -120,6 +121,27 @@ for (const [kind, options] of Object.entries(kinds)) {
     }
   });
 
+  test(`a ${kind} transaction reports the version of the mappings after a savepoint put back a column that its call removed`, async () => {
+    for (const promoted of [false, true]) {
+      const what = `a column removed${promoted ? ' in a call that may write any state' : ''}`;
+      const { store } = storeOf();
+      await store.transact(() => edits['logs a metadata write'](store, 'beta', 'second'));
+      const first = current(store, `${what}: two columns`),
+        text = JSON.stringify(store.state.mappings);
+      await store.transact(() => {
+        rolledBack(store, () => {
+          if (promoted) store.ensureReadSnapshot();
+          // The first column: put back at the end, the mapping would read as another text.
+          delete store.state.mappings.beta.fields.name;
+        });
+        assert.equal(JSON.stringify(untracked(store.state.mappings)), text, `${what}: the columns in their order`);
+        assert.equal(current(store, `${what}, in the transaction`), first, `${what}: the version before the call`);
+      }, options);
+      assert.equal(JSON.stringify(store.state.mappings), text, `${what}: the columns in their order`);
+      assert.equal(current(store, `${what}, after the commit`), first, `${what}: the version before the call`);
+    }
+  });
+
   test(`a ${kind} transaction has nothing digested again after a savepoint that took no mapping change back`, async () => {
     const { store, first } = storeOf();
     await store.transact(() => {
@@ -142,6 +164,35 @@ for (const [kind, options] of Object.entries(kinds)) {
     assert.equal(store.work.mappingDigests, digests, 'and after the commit');
   });
 }
+
+test('a transaction reports the version of the mappings after a savepoint put back a mapping that its call removed before anything read it', async () => {
+  for (const [kind, options] of Object.entries(kinds))
+    // The last mapping, and one whose place the rollback puts back.
+    for (const name of ['gamma', 'beta'])
+      for (const promoted of [false, true])
+        for (const fails of [false, true]) {
+          const what = `${kind}: ${name} removed${promoted ? ' in a call that may write any state' : ''}, then changed in a transaction that ${fails ? 'fails' : 'commits'}`;
+          const { store, first } = storeOf();
+          const run = store.transact(() => {
+            rolledBack(store, () => {
+              if (promoted) store.ensureReadSnapshot();
+              delete store.state.mappings[name];
+            });
+            assert.equal(current(store, `${what}: after the call`), first, `${what}: the version before the call`);
+            // The mapping is changed where it is, and no metadata write is logged or said.
+            column(store, name, 'added');
+            if (fails) throw new Error('refused');
+          }, options);
+          if (fails) {
+            await assert.rejects(run, /refused/, what);
+            assert.equal(store.state.mappings[name].fields.added, undefined, `${what}: taken back`);
+            assert.equal(current(store, `${what}: after the failure`), first, `${what}: the version before it`);
+          } else {
+            await run;
+            assert.notEqual(current(store, `${what}: after the commit`), first, `${what}: another version`);
+          }
+        }
+});
 
 // A private transaction that plug-ins do not see as one keeps what an SDK call committed on its own when it fails.
 const failing = {

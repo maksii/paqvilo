@@ -177,6 +177,18 @@ class Tracked {
     if (descriptor.get && descriptor.get === this.getters.get(name)) return this.value(name);
     return Object.hasOwn(descriptor, 'value') ? descriptor.value : this.container[name];
   }
+  /**
+   * Puts `value` back as the member `name` that was removed (`delete`) before it was ever handed out: every open backup
+   * still shares that object, so it is an accessor again and its first handout copies it. Assigned as plain data it would
+   * be read and changed without a handout, and adopted as handed out with the backups keeping the live object (sync).
+   * False, and nothing is put back, when `value` is not that member or this is a fork.
+   */
+  putBack(name, value) {
+    if (this.foreign || this.handed.has(name) || !this.values.has(name) || this.values.get(name) !== value)
+      return false;
+    this.accessor(name, value);
+    return true;
+  }
   /** The names of the members that may differ from when the tracking began: handed out, replaced, added or removed. */
   reached() {
     const keys = Object.keys(this.container);
@@ -689,10 +701,13 @@ export function restorePartInPlace(part, container, { fresh, restoreMember = nul
   restoreMemberOrder(part, container, tracked);
 }
 
-// Puts back a member the backup never copied, when something else took its place. A fork still shares it with another
-// state object: it takes a copy, as a handout does.
+// Puts back a member the backup never copied, when something else took its place or it was removed. A fork still shares
+// it with another state object: it takes a copy, as a handout does. Removed from the state itself before anything took
+// it, it is the object the open backups share: it is tracked again, not assigned as plain data (Tracked#putBack).
 function restoreShared(container, name, value, { tracked, fresh }) {
-  if (Object.hasOwn(container, name) && untrackedMember(container, name) === value) return;
+  const present = Object.hasOwn(container, name);
+  if (present && untrackedMember(container, name) === value) return;
+  if (!present && tracked instanceof Tracked && tracked.putBack(name, value)) return;
   container[name] = tracked?.foreign ? fresh(value) : value;
 }
 

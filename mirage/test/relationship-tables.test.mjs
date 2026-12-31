@@ -254,6 +254,14 @@ const CHANGES = {
   'a column takes the name of a projected inverse navigation': (state) => {
     state.mappings.x_node.fields.x_node_links = text;
   },
+  // The intersect columns of the relationship of x_node with itself are compared for a Web API caller alone
+  // (projectionStamp): its projected inverse is a copy that holds them the other way round.
+  'the first intersect column of a projected relationship changes in place': (state) => {
+    state.mappings.x_node.relationships.x_node_links_one.intersect.from = 'x_nodeidzero';
+  },
+  'the second intersect column of a projected relationship changes in place': (state) => {
+    state.mappings.x_node.relationships.x_node_links_one.intersect.to = 'x_nodeidthree';
+  },
   'the mappings are replaced by another object': (state) => {
     const { x_tag, ...rest } = state.mappings;
     state.mappings = { ...rest, x_tag: { ...x_tag, relationships: { ...state.mappings.x_item.relationships } } };

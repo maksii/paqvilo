@@ -72,7 +72,7 @@ Firefox binary.
 | `npm run check`                             | Syntax check of every first-party module, then `check:boundary` (`scripts/project-boundary.mjs`)    |
 | `npm run check:workflows`                   | actionlint 1.7.12 and ShellCheck 0.12.0 over the workflows and Git hooks                            |
 | `npm run review:code`                       | Generated watcher drift, then dead-code and duplication review ([code review](docs/code-review.md)) |
-| `npm run check:sonar-rules -- --base <rev>` | Local approximation of the SonarQube rule profile on changed files                                  |
+| `npm run check:sonar-rules -- --base <rev>` | Local SonarQube rule approximation on changed files; dropped promises in changed test files         |
 | `npm run check:test-tags -- <files>`        | Test-kind tags ([test kinds](docs/test-kinds.md))                                                   |
 | `npm run release:check`                     | Lockfile sync, package allowlist, documentation links and editor tasks                              |
 | `npm run audit:dependencies`                | `npm audit` for each project in `scripts/audit-dependencies.mjs`                                    |
@@ -328,13 +328,23 @@ receipt and the step times stay. Links inside these folders are removed as links
   OS resource limits: set `PAQ_CI_OVERLAP_CODEQL=0` on shared or memory-constrained machines.
 - **SonarQube rules.** `scripts/sonar-rules.mjs` runs the eslint-plugin-sonarjs recommended rules on changed source and
   test files (untracked included), each rule only on the scope (`Main` or `Tests`) its SonarJS metadata declares, plus
-  the unicorn, typed and parameter-count rules that matched server findings on sources. It fails only on findings the
-  change adds (a moved line is not new). Data-flow rules stay server-only; the hosted gate is authoritative. The rule
-  that requires an assertion in every test follows a helper only when it is a function declaration in the same file.
-  Justify a deliberate finding with `// NOSONAR: <reason>` on its line. The findings of the rule sets that read one
-  file are kept by file text under `.paqvilo/sonar-rules/`, for the rule set, plugin versions and Node.js that
-  produced them; the typed rules run every time. Lint threads follow the CPUs of the step, eight at most
-  (`PAQ_SONAR_RULES_THREADS` sets them).
+  the unicorn, typed and parameter-count rules that matched server findings on sources. Two rules follow the server
+  where it differs from the plugin: cognitive complexity counts one more for each structure after a function that is a
+  branch of a conditional expression, and a name that is only exported again is reported beside names of its import that
+  the file uses. It fails only on findings the change adds (a moved line is not new). Data-flow rules stay server-only;
+  the hosted gate is authoritative. The rule that requires an assertion in every test follows a helper only when it is a
+  function declaration in the same file. Justify a deliberate finding with `// NOSONAR: <reason>` on its line. The
+  findings of the rule sets that read one file are kept by file text under `.paqvilo/sonar-rules/`, for the rule set,
+  plugin versions and Node.js that produced them; the typed rules run every time. Lint threads follow the CPUs of the
+  step, eight at most (`PAQ_SONAR_RULES_THREADS` sets them).
+- **Dropped promises in tests.** The same script reports every promise that a changed test file or test helper starts
+  and drops (`@typescript-eslint/no-floating-promises`), on changed and unchanged lines of the file alike. It is a
+  local guard and no SonarQube rule: the server has no counterpart, and hosted CI does not run it. `await` or `return`
+  the promise, or give it a rejection handler (`.catch(handler)` or the second argument of `.then`); `.then(handler)`
+  alone drops the promise it returns. Mark a deliberate one with `void` and a comment that says why;
+  `// NOSONAR` does not excuse it. The rule knows a promise by its type: a call on a value whose type the checker
+  cannot tell (a variable that a hook assigns, a parameter, the result of such a call) is not reported, and neither
+  are the promises of Node.js modules, whose types are not installed.
 - **Test kinds.** `check-test-tags.mjs` compares committed `HEAD` with the selected merge base. By default this is
   the merge base with `origin/main`. An explicit `--base` or the release PR hook can change the comparison.
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.

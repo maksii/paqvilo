@@ -715,6 +715,17 @@ test('no workflow gives a job a PAQVILO_ variable that the toolkit refuses, on a
     if (file === 'ci.yml') unitJob = { ...workflow.env, ...workflow.jobs.test.env };
   }
   assert.deepEqual(refused, []);
+  // A script of a step can set a variable too (a line for GITHUB_ENV, an assignment): every such name, wherever a file
+  // under .github writes it, is one the toolkit takes.
+  const named = new Set();
+  const folder = fileURLToPath(new URL('../.github/', import.meta.url));
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+    for (const [name] of text.matchAll(/\bPAQVILO_[A-Z0-9_]+/g)) named.add(name);
+  }
+  assert.ok(named.has('PAQVILO_BROWSER'), 'the names of the workflow folder are read');
+  assert.deepEqual([...named].filter(refuses), []);
 
   // The unit job as a push run has it: a value is a literal, or chosen by the event in this one form.
   const onPush = (value) => {

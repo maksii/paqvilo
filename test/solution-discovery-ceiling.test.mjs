@@ -163,6 +163,44 @@ test('a .git entry that is no repository is not the checkout: the discovery look
   }
 });
 
+test('a HEAD entry above the portal separates the search only where Git takes its folder for a repository', async (t) => {
+  const fx = fixture(t);
+  const entry = (name) => path.join(fx.inner, name);
+  // [what the folder between the portal and the repository holds, the checkout Git finds]
+  const cases = [
+    // A HEAD entry alone makes no repository of its folder: Git goes on above it.
+    ['a HEAD file', () => fs.writeFileSync(entry('HEAD'), 'ref: refs/heads/main\n'), fx.outer],
+    ['a HEAD folder', () => fs.mkdirSync(entry('HEAD')), fx.outer],
+    [
+      'a HEAD file with objects alone',
+      () => {
+        fs.writeFileSync(entry('HEAD'), 'ref: refs/heads/main\n');
+        fs.mkdirSync(entry('objects'));
+      },
+      fx.outer,
+    ],
+    // With objects and refs the folder is a repository without a working tree: Git ends there, and finds no checkout.
+    [
+      'a HEAD file with objects and refs',
+      () => {
+        fs.writeFileSync(entry('HEAD'), 'ref: refs/heads/main\n');
+        for (const name of ['objects', 'refs']) fs.mkdirSync(entry(name));
+      },
+      null,
+    ],
+  ];
+  for (const [label, make, checkout] of cases) {
+    for (const name of ['HEAD', 'objects', 'refs']) fs.rmSync(entry(name), { recursive: true, force: true });
+    make();
+    await withCeilings(null, async () => {
+      assert.equal(gitToplevel(fx.portal), checkout, `${label}: Git's answer`);
+      assert.equal(repositoryFolder(fx.portal), checkout, `${label}: the checkout the discovery reads beside`);
+      const expected = checkout ? [fx.solution] : [];
+      assert.deepEqual(await discoverSolutionRoots(fx.portal), expected, `${label}: discovered roots`);
+    });
+  }
+});
+
 test('the extract listing starts at the checkout that Git finds under GIT_CEILING_DIRECTORIES', async (t) => {
   const fx = fixture(t);
   // Two extracts in the repository: the portal's own folder and one beside the folder that holds it.

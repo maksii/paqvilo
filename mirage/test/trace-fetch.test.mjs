@@ -162,7 +162,8 @@ test('at level full tracedFetch returns while the body is open, and the caller t
   const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.write('first ');
-    released.then(() => res.end('second'));
+    // A request handler cannot wait: the body ends once the test releases it.
+    void released.then(() => res.end('second'));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(() => {

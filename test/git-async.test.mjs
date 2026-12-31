@@ -33,7 +33,8 @@ function holdCommand(t, command) {
       if (!held && args.includes(command)) {
         held = true;
         reached();
-        gate.then(deliver);
+        // The callback of the held command is delivered once the test opens the gate.
+        void gate.then(deliver);
       } else deliver();
     });
   });

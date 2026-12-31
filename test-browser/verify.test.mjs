@@ -564,7 +564,8 @@ for (const [name, trail, gated] of [
         };
         const later = (listener) => (request) => {
           if (trail !== 'commit') setTimeout(() => listener(request), trail);
-          else if (mainDocument(request)) committed().then(() => listener(request));
+          // An event listener cannot wait: the request event is delivered once the document has committed.
+          else if (mainDocument(request)) void committed().then(() => listener(request));
           else listener(request);
         };
         page.on = (type, listener) => on(type, type === 'request' ? later(listener) : listener);

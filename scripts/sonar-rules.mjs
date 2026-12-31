@@ -13,6 +13,15 @@
 // The findings of the 'tests' and 'main' profiles, for current and base versions alike, are kept by a digest of the
 // text under the repository's ignored .paqvilo/sonar-rules/: their rules read the file and the dependency manifests
 // above it, nothing else. The typed rules read other files' types, so both versions are linted on every run.
+// The 'promises' profile is a guard of this repository and no server rule: SonarQube has no counterpart for it. It
+// reports every promise a changed test file starts and drops (@typescript-eslint/no-floating-promises), on changed and
+// unchanged lines alike and whatever the base version held: a dropped promise that rejects fails no test. A promise is
+// kept by `await`, `return`, a rejection handler (`.catch(handler)`, the second argument of `.then`) or, for a
+// deliberate one, `void` with a comment that says why; `.then(handler)` alone still drops the promise it returns, and
+// NOSONAR does not apply. Test helpers count as test files. The rule sees a promise where the checker knows the type:
+// those of this repository's code and of packages with types, not those of Node.js modules (their types are not
+// installed), so the declarations of node:test are not reported; they are named as safe calls for a checkout that has
+// the types. The files are checked in programs of their own, one for at most 200 files.
 //   node scripts/sonar-rules.mjs [--base <rev>]   the repository of the working directory against <rev> (merge base;
 //                                                 default origin/main)
 //   PAQ_SONAR_RULES_THREADS=<n>                   lint threads; default four per PAQ_TEST_PROCESS_SLOTS (the share
@@ -30,6 +39,7 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { ESLint } from 'eslint';
 import sonarjs from 'eslint-plugin-sonarjs';
 import unicorn from 'eslint-plugin-unicorn';
+import ts from 'typescript';
 import tseslint from 'typescript-eslint';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,35 +115,42 @@ const arrayCallbackReference = {
  * S7763 is unicorn/prefer-export-from as the server applies it: name by name. Told to leave used variables alone, the
  * plugin leaves a whole import declaration alone when the file uses one of its names; the server reported a name that
  * is only exported again beside one that is used (`export { used, onlyExportedAgain }`). So the plugin checks every
- * variable here, and a finding is kept when each use of its variable is an export.
+ * variable here, and the findings of a variable are kept when the plugin has one for each of its uses: its own test of
+ * a variable that is only exported again, applied to one name.
  */
 const exportFrom = {
   meta: unicorn.rules['prefer-export-from'].meta,
   create(context) {
     const { sourceCode } = context;
-    const exports = (identifier) => {
-      const { parent } = identifier;
-      if (parent.type === 'ExportSpecifier' || parent.type === 'ExportDefaultDeclaration') return true;
-      return (
-        parent.type === 'VariableDeclarator' &&
-        parent.init === identifier &&
-        parent.parent.parent.type === 'ExportNamedDeclaration'
-      );
-    };
-    const within = (identifier, node) => node.range[0] <= identifier.range[0] && identifier.range[1] <= node.range[1];
-    const report = (finding) => {
-      const imported = sourceCode.scopeManager.scopes
-        .find((scope) => scope.type === 'module')
-        .variables.filter((variable) => variable.defs.some((definition) => definition.type === 'ImportBinding'));
-      const named = imported.filter((variable) =>
-        variable.references.some((reference) => within(reference.identifier, finding.node)),
-      );
-      if (named.every((variable) => variable.references.every((reference) => exports(reference.identifier))))
-        context.report(finding);
-    };
-    return unicorn.rules['prefer-export-from'].create(
-      Object.create(context, { options: { value: [{ checkUsedVariables: true }] }, report: { value: report } }),
+    const findings = [];
+    const checking = unicorn.rules['prefer-export-from'].create(
+      Object.create(context, {
+        options: { value: [{ checkUsedVariables: true }] },
+        report: { value: (finding) => findings.push(finding) },
+      }),
     );
+    if (!checking['Program:exit']) throw new Error('unicorn/prefer-export-from no longer reports as the file ends.');
+    const within = (identifier, node) => node.range[0] <= identifier.range[0] && identifier.range[1] <= node.range[1];
+    return {
+      ...checking,
+      'Program:exit'(program) {
+        checking['Program:exit'](program);
+        const imported = sourceCode.scopeManager.scopes
+          .find((scope) => scope.type === 'module')
+          .variables.filter((variable) => variable.defs.some((definition) => definition.type === 'ImportBinding'));
+        const variableOf = (finding) =>
+          imported.find((variable) =>
+            variable.references.some((reference) => within(reference.identifier, finding.node)),
+          );
+        const found = new Map();
+        for (const finding of findings) {
+          const variable = variableOf(finding);
+          found.set(variable, [...(found.get(variable) ?? []), finding]);
+        }
+        for (const [variable, own] of found)
+          if (variable?.references.length === own.length) for (const finding of own) context.report(finding);
+      },
+    };
   },
 };
 
@@ -143,7 +160,8 @@ const exportFrom = {
  * `catch` and conditional expression after it counts one more. The server reported a function at 20 with
  * `+2 (incl. 1 for nesting)` on a loop directly in its body, after `flag ? () => true : other`; the plugin, which keeps
  * a function node from changing the count of the function around it, counts 14 there. The count of the plugin is taken
- * at a limit of 0, and what the server adds is added to it.
+ * at a limit of 0, and what the server adds is added to it. That one finding is the evidence: where the server comes to
+ * count as the plugin does, this reports a function the server accepts, and the addition is removed here.
  */
 const COGNITIVE_LIMIT = 15;
 const NESTED_STRUCTURES = [
@@ -181,6 +199,11 @@ const cognitiveComplexity = {
       },
       ...Object.fromEntries(NESTED_STRUCTURES.map((type) => [type, structure])),
     };
+    const unknown = Object.keys(added).filter((selector) => !counting[selector]);
+    if (unknown.length || !counting[':function:exit'])
+      throw new Error(
+        `sonarjs/cognitive-complexity no longer listens to ${[...unknown, ':function:exit'].join(', ')}.`,
+      );
     return {
       ...Object.fromEntries(
         Object.entries(counting).map(([selector, count]) => [
@@ -306,14 +329,23 @@ function changedPaths(cwd, mergeBase) {
   return paths;
 }
 
+const TYPED_SETTINGS = path.join(root, 'scripts/sonar-rules.tsconfig.json');
 // Directory depths a changed file may sit at, for the typed rules' default project (typescript-eslint refuses `**`).
 const DEPTHS = Array.from({ length: 12 }, (_, depth) => `${'*/'.repeat(depth)}*.{mjs,cjs,js}`);
 
+// The calls of node:test that declare a test or a suite return a promise the runner keeps.
+const TEST_DECLARATIONS = {
+  from: 'package',
+  package: 'node:test',
+  name: ['test', 'it', 'describe', 'suite', 'skip', 'todo', 'only'],
+};
+
 /**
- * ESLint options of one rule profile: 'tests', 'main' or 'typed'. Lint workers read them from this module.
- * `concurrency` is the number of ESLint worker threads for the current versions, or 'off'.
+ * ESLint options of one rule profile: 'tests', 'main', 'typed' or 'promises'. Lint workers read them from this module.
+ * `concurrency` is the number of ESLint worker threads for the current versions, or 'off'. `program` is the TypeScript
+ * program that holds the files of the 'promises' profile.
  */
-function lintOptions(cwd, profile, concurrency = 'off') {
+function lintOptions(cwd, profile, concurrency = 'off', program = undefined) {
   const rules = {
     tests: () => sonarjsRules('Tests'),
     main: () => ({
@@ -343,7 +375,14 @@ function lintOptions(cwd, profile, concurrency = 'off') {
       '@typescript-eslint/prefer-string-starts-ends-with': 'error', // S6557
       'paqvilo/no-array-callback-reference': 'error', // S7727
     }),
+    promises: () => ({
+      '@typescript-eslint/no-floating-promises': ['error', { allowForKnownSafeCalls: [TEST_DECLARATIONS] }],
+    }),
   }[profile]();
+  const typedParser = (parserOptions) => ({
+    parser: tseslint.parser,
+    parserOptions: { ...parserOptions, tsconfigRootDir: cwd },
+  });
   return {
     cwd,
     overrideConfigFile: true,
@@ -357,18 +396,16 @@ function lintOptions(cwd, profile, concurrency = 'off') {
         languageOptions: {
           ecmaVersion: 'latest',
           sourceType: 'module',
-          ...(profile === 'typed' && {
-            parser: tseslint.parser,
-            parserOptions: {
+          ...(profile === 'typed' &&
+            typedParser({
               projectService: {
                 // The compiler settings of a changed file that no tsconfig.json covers.
-                defaultProject: path.join(root, 'scripts/sonar-rules.tsconfig.json'),
+                defaultProject: TYPED_SETTINGS,
                 allowDefaultProject: DEPTHS,
                 maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: Number.MAX_SAFE_INTEGER,
               },
-              tsconfigRootDir: cwd,
-            },
-          }),
+            })),
+          ...(profile === 'promises' && typedParser({ programs: [program] })),
         },
         plugins: {
           sonarjs: { ...sonarjs, rules: { ...sonarjs.rules, 'cognitive-complexity': cognitiveComplexity } },
@@ -590,6 +627,25 @@ export function findingCache(cwd) {
 
 const LINT_JOB = 'paqviloSonarLintJob';
 
+/** Runs `job` on a lint thread of this module and passes `receive` each message it posts before it is done. */
+function lintThread(job, receive) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { [LINT_JOB]: job } });
+    let done = false;
+    worker.on('message', (message) => {
+      if (message.done) {
+        done = true;
+        // The project service may keep the thread alive.
+        worker.terminate().then(resolve, reject);
+      } else receive(message);
+    });
+    worker.on('error', reject);
+    worker.on('exit', (code) => {
+      if (!done) reject(new Error(`A lint thread of the ${job.name} profile ended early (${code}).`));
+    });
+  });
+}
+
 /**
  * Lints `items` ({ absolute, text }) with profile `name` on `threads` threads of this module and returns their brief
  * findings in order. `ordered` is for the base versions of the typed profile: its project service keeps every text it
@@ -606,23 +662,7 @@ async function lintOnThreads(name, cwd, items, threads, ordered) {
       const sequence = ordered
         ? numbered.slice(0, ends[slot]).map((entry) => ({ ...entry, lint: entry.index >= (ends[slot - 1] ?? 0) }))
         : numbered.filter(({ index }) => index % threads === slot);
-      return new Promise((resolve, reject) => {
-        const worker = new Worker(fileURLToPath(import.meta.url), {
-          workerData: { [LINT_JOB]: { name, cwd, sequence } },
-        });
-        let done = false;
-        worker.on('message', (message) => {
-          if (message.done) {
-            done = true;
-            // The project service may keep the thread alive.
-            worker.terminate().then(resolve, reject);
-          } else findings[message.index] = message.findings;
-        });
-        worker.on('error', reject);
-        worker.on('exit', (code) => {
-          if (!done) reject(new Error(`A lint thread of the ${name} profile ended early (${code}).`));
-        });
-      });
+      return lintThread({ name, cwd, sequence }, (message) => (findings[message.index] = message.findings));
     }),
   );
   const missing = items.findIndex((_item, index) => findings[index] === undefined);
@@ -647,6 +687,71 @@ async function lintSequence({ name, cwd, sequence }) {
     if (lint) parentPort.postMessage({ index, findings });
   }
   parentPort.postMessage({ done: true });
+}
+
+// A program checks at most this many test files: its thread holds about 1.1 GiB for the sources the first files
+// import and about 3 MiB for each further file.
+const TEST_FILES_PER_PROGRAM = 200;
+// A further program on a thread of its own pays from about a hundred files: each program first reads the sources its
+// files import (one program took 3.7 s for 100 files and 6.5 s for 200; two took as long as one for 82).
+const TEST_FILES_PER_THREAD = 100;
+
+/** The brief findings of the 'promises' profile in `files` (absolute paths), in order: one program checks them all. */
+async function programFindings(cwd, files) {
+  const settings = JSON.parse(fs.readFileSync(TYPED_SETTINGS, 'utf8')).compilerOptions;
+  const { options, errors } = ts.convertCompilerOptionsFromJson(settings, root);
+  if (errors.length)
+    throw new Error(`${TYPED_SETTINGS}: ${ts.flattenDiagnosticMessageText(errors[0].messageText, ' ')}`);
+  const program = ts.createProgram({ rootNames: files, options });
+  const eslint = new ESLint(lintOptions(cwd, 'promises', 'off', program));
+  const linted = new Map((await eslint.lintFiles(files)).map((lint) => [lint.filePath, lint.messages]));
+  return files.map((file) => brief(linted.get(file) ?? []));
+}
+
+/**
+ * Every promise the changed test files `selected` start and drop, in whole files: a guard, no server rule, so nothing
+ * of the base version is taken off. The files are dealt in path order to programs, one per TEST_FILES_PER_THREAD files
+ * while threads are left and enough for TEST_FILES_PER_PROGRAM; one program runs here, several on a thread each.
+ */
+async function promiseFindings(selected, { cwd, threads }) {
+  const start = performance.now();
+  const files = selected.map(({ absolute }) => absolute);
+  const programs = Math.max(
+    Math.ceil(files.length / TEST_FILES_PER_PROGRAM),
+    threadCount(files.length, TEST_FILES_PER_THREAD, threads) || 1,
+  );
+  const size = Math.ceil(files.length / programs);
+  const parts = Array.from({ length: programs }, (_, part) => files.slice(part * size, (part + 1) * size)).filter(
+    (part) => part.length,
+  );
+  const pool = parts.length > 1 ? Math.min(threads, parts.length) : 0;
+  const findings = new Array(parts.length);
+  if (pool) {
+    let next = 0;
+    const take = async () => {
+      while (next < parts.length) {
+        const part = next++;
+        await lintThread(
+          { name: 'promises', cwd, files: parts[part] },
+          (message) => (findings[part] = message.findings),
+        );
+        if (!findings[part]) throw new Error(`No findings for the test files from ${parts[part][0]}.`);
+      }
+    };
+    await Promise.all(Array.from({ length: pool }, take));
+  } else findings[0] = await programFindings(cwd, files);
+  debug(
+    'promises: %d whole test files in %d program(s) on %d thread(s) in %s',
+    files.length,
+    parts.length,
+    pool || 1,
+    seconds(start),
+  );
+  return findings
+    .flat()
+    .flatMap((list, index) =>
+      list.map(({ ruleId, line, message }) => ({ file: selected[index].file, line, rule: ruleId ?? 'parse', message })),
+    );
 }
 
 /** Findings in `after` that `before` does not have, matched by rule and trimmed line text. */
@@ -765,8 +870,9 @@ async function profileFindings(name, selected, scope, { cwd, threads, cache }) {
   return result;
 }
 
-/** The changed JavaScript files of `cwd` against the merge base of `base` and HEAD, with their new findings. Run it
- * once per process: typescript-eslint keeps the first project service of a thread. */
+/** The changed JavaScript files of `cwd` against the merge base of `base` and HEAD, with their new findings and the
+ * `dropped` promises of the changed test files. Run it once per process: typescript-eslint keeps the first project
+ * service of a thread. */
 async function sonarRuleFindings({ cwd, base = 'origin/main' }) {
   const mergeBase = git(cwd, ['merge-base', base, 'HEAD']).trim();
   const scope = sonarScope();
@@ -774,7 +880,9 @@ async function sonarRuleFindings({ cwd, base = 'origin/main' }) {
   const tests = files.filter(({ test }) => test),
     sources = files.filter(({ test }) => !test);
   const options = { cwd, threads: threadBudget(), cache: findingCache(cwd) };
-  const result = [];
+  // Before the typed profile, whose project service stays on this thread: a program can go once its files are checked.
+  const dropped = tests.length ? await promiseFindings(tests, options) : [];
+  const result = [...dropped];
   for (const [name, selected] of [
     ['tests', tests],
     ['main', sources],
@@ -783,7 +891,7 @@ async function sonarRuleFindings({ cwd, base = 'origin/main' }) {
     if (selected.length) result.push(...(await profileFindings(name, selected, scope, options)));
   options.cache.save();
   result.sort((a, b) => a.file.localeCompare(b.file, 'en') || a.line - b.line);
-  return { files: files.length, findings: result };
+  return { files: files.length, findings: result, dropped: dropped.length };
 }
 
 async function main(args) {
@@ -792,7 +900,8 @@ async function main(args) {
   --base <rev>   lint the JavaScript files that differ between the merge base with <rev> and the working tree
                  (untracked files included) of the working directory's repository; default origin/main
   --help         print this help
-Reports new findings of the local SonarQube rule approximation; exits 1 when there are any.`);
+Reports new findings of the local SonarQube rule approximation and every promise a changed test file starts and
+drops; exits 1 when there are any.`);
     return 0;
   }
   if (args.length && args[0] !== '--base') {
@@ -805,17 +914,24 @@ Reports new findings of the local SonarQube rule approximation; exits 1 when the
   }
   const report = await sonarRuleFindings({ cwd: process.cwd(), base: args[1] });
   for (const { file, line, rule, message } of report.findings) console.log(`${file}:${line} ${rule} ${message}`);
+  const added = report.findings.length - report.dropped;
   console.log(
-    `${report.files} changed JavaScript file(s); ${report.findings.length} new finding(s) of the local SonarQube rule approximation.`,
+    `${report.files} changed JavaScript file(s); ${added} new finding(s) of the local SonarQube rule approximation, ${report.dropped} dropped promise(s) in changed test files.`,
   );
-  if (report.findings.length)
-    console.log('Fix each finding, or justify a deliberate one with `// NOSONAR: <reason>` on its line.');
+  if (added) console.log('Fix each finding, or justify a deliberate one with `// NOSONAR: <reason>` on its line.');
+  if (report.dropped)
+    console.log(
+      'In a test file, await or return each promise, or mark a deliberate one with `void` and a comment that says why (no NOSONAR).',
+    );
   return report.findings.length ? 1 : 0;
 }
 
 // A lint thread of this module carries its job. The options module instances that ESLint imports carry a profile and
 // never run the command.
 const lintJob = isMainThread ? undefined : workerData?.[LINT_JOB];
-if (lintJob) await lintSequence(lintJob);
+if (lintJob?.files) {
+  parentPort.postMessage({ findings: await programFindings(lintJob.cwd, lintJob.files) });
+  parentPort.postMessage({ done: true });
+} else if (lintJob) await lintSequence(lintJob);
 else if (!profile && isMainThread && isEntryPoint(import.meta.url))
   process.exitCode = await main(process.argv.slice(2));

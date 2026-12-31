@@ -363,7 +363,8 @@ test('an explicit timeoutMs is the only bound of a silent probe: it is pending a
   await withTimerSpy(async ({ delays, armedCount }) => {
     let settled = false;
     const probe = preflightProvider({ preflight: () => new Promise(() => {}) }, { timeoutMs: 60000 });
-    probe.then(() => {
+    // Only notes that the probe has ended; the test awaits `probe` itself below.
+    void probe.then(() => {
       settled = true;
     });
     t.mock.timers.tick(31000);

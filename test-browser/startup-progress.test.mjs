@@ -32,7 +32,8 @@ test('startup separates delayed navigation, delayed usable application, failures
     }
     if (req.url === '/hang') return hangReceived();
     if (req.url === '/app-data' || req.url === '/app-ready') {
-      reported.then(() => res.end('Invented data'));
+      // A request handler cannot wait: the answer is sent once the progress has been reported.
+      void reported.then(() => res.end('Invented data'));
       return;
     }
     const page = () =>
@@ -41,7 +42,8 @@ test('startup separates delayed navigation, delayed usable application, failures
         .end(
           `<!doctype html><p id="notice">${req.url === '/main.aspx?error' ? 'Invented catalogue failure' : ''}</p>${req.url.startsWith('/main.aspx') ? `<script>fetch('/app-ready').then(() => document.documentElement.dataset.mirageAppState = '${req.url.includes('error') ? 'error' : 'ready'}')</script>` : req.url === '/slow-app' ? '<script>fetch("/app-data")</script>' : ''}`,
         );
-    if (req.url === '/slow-origin') reported.then(page);
+    // As above: the slow page is sent once the progress has been reported.
+    if (req.url === '/slow-origin') void reported.then(page);
     else page();
   });
   server.listen(0, '127.0.0.1');
@@ -234,7 +236,8 @@ test('real browser detached frame orphan cannot hide current parent fetch', asyn
       return res.end();
     }
     if (req.url === '/parent-essential') {
-      removed.then(() => {
+      // A request handler cannot wait: the answer is sent once the frame has been removed.
+      void removed.then(() => {
         parentFinished = true;
         res.end('data');
       });

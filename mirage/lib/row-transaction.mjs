@@ -92,7 +92,14 @@ const ROWS_ADDED = { insert: 1, delete: -1 };
  * this relies on sections changing only inside store transactions.
  *
  * While the store tracks its state for the running transaction (state-tracking.mjs), `mappings`, nearly all of
- * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out. */
+ * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out.
+ *
+ * What a rollback takes back: the row operations of the store (DataStore#insertRow, insertRowAt, mutateRow, writeRow,
+ * removeRow), every section but `tables`, and a table that was added. No table is copied, so a table that is removed
+ * from `state.tables` or replaced there, and a row that is changed, added or removed without a row operation, stay
+ * as that code left them. Code that may write any state therefore never runs on a journal: the store makes a whole
+ * rollback point of it first (DataStore#promoteRowTransaction), before a handler, a mutation observer or a CLR step
+ * runs and when an SDK call begins inside it. */
 export class RowTransaction {
   constructor(store, { reuse = false, state = store.state } = {}) {
     this.store = store;

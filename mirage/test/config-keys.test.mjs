@@ -587,7 +587,8 @@ function serve(t, args, cwd) {
       }
     };
     child.stdout.on('data', check);
-    closed.then(() => reject(new Error(`CLI exited.\nstdout: ${stdout}\nstderr: ${stderr}`)));
+    // Only turns the exit into the rejection of the promise that is returned.
+    void closed.then(() => reject(new Error(`CLI exited.\nstdout: ${stdout}\nstderr: ${stderr}`)));
   });
 }
 

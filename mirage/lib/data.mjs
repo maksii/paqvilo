@@ -1209,7 +1209,22 @@ const keySegmentBucket = (value, collation, kind) => {
   if (guidKey(folded)) return undefined;
   return `t${folded}`;
 };
-/** Restore `current` to `saved` in place, keeping the identity of tables, rows and sections that callers hold. */
+// A key that was removed and is put back stands at the end: the own properties of `current` go back in the order of
+// `keys`, which are its keys. A row facade and an object with a fixed property keep the order they have.
+const restoreKeyOrder = (current, keys) => {
+  const now = Object.keys(current);
+  let index = now.length === keys.length ? 0 : -1;
+  while (index >= 0 && index < keys.length && now[index] === keys[index]) index++;
+  if (index < 0 || index === keys.length || utilTypes.isProxy(current)) return;
+  const members = keys.map((key) => Object.getOwnPropertyDescriptor(current, key));
+  if (!members.every((member) => member?.configurable)) return;
+  for (let moved = index; moved < keys.length; moved++) delete current[keys[moved]];
+  for (let moved = index; moved < keys.length; moved++) Object.defineProperty(current, keys[moved], members[moved]);
+};
+/**
+ * Restore `current` to `saved` in place, keeping the identity of tables, rows and sections that callers hold, and the
+ * order of the keys of `saved`.
+ */
 const restoreInPlace = (current, saved) => {
   if (Array.isArray(current) && Array.isArray(saved)) {
     for (let i = 0; i < saved.length; i++) current[i] = restoreInPlace(current[i], saved[i]);
@@ -1225,7 +1240,9 @@ const restoreInPlace = (current, saved) => {
     !Array.isArray(saved)
   ) {
     for (const key of Object.keys(current)) if (!own(saved, key)) delete current[key];
-    for (const [key, value] of Object.entries(saved)) current[key] = restoreInPlace(current[key], value);
+    const keys = Object.keys(saved);
+    for (const key of keys) current[key] = restoreInPlace(current[key], saved[key]);
+    restoreKeyOrder(current, keys);
     return current;
   }
   return clone(saved);
@@ -1263,6 +1280,7 @@ const restoreSectionInPlace = (state, key, saved) => {
   const restoreTable = restoreTableInPlace(state);
   for (const table of Object.keys(tables)) if (!own(saved, table)) delete tables[table];
   for (const [table, rows] of Object.entries(saved)) tables[table] = restoreTable(tables[table], rows, table);
+  restoreKeyOrder(tables, Object.keys(saved));
   return tables;
 };
 // Every section of `saved` restored in place; a section that is not in it is removed.
@@ -3996,6 +4014,11 @@ export class DataStore {
    * a row, table or mapping kept from before the transaction is outside that backup, so a callback that may use one
    * must not ask for it. Use a plain transaction when different tables or mappings share mutable nested objects
    * in memory. A plain transaction copies the whole state first.
+   * `incremental: true` is for a callback that writes tables only through the row operations of this store (insertRow,
+   * insertRowAt, mutateRow, writeRow, removeRow): its rollback point is a journal of them, with copies of the other
+   * sections (row-transaction.mjs). A table that the callback removes from `state.tables` or replaces there, and a row
+   * that it changes without a row operation, is not taken back when it fails; code that may write so runs after
+   * promoteRowTransaction, or in a transaction without this option.
    * `checkpoint: true` is for one that replaces the state: the commit writes the new state whole, so the file does not
    * keep the replaced rows. Inside another transaction it is the outer one's commit.
    * `derivedTables` (a Set, with `incremental`) names tables whose rows every start derives from the sources again: a
@@ -4951,7 +4974,8 @@ export class DataStore {
         previousFailures.push([parent, parent.transactionFailure]);
     // A nested RowTransaction is the call's savepoint: it journals the call's row writes instead of copying the
     // whole state first. Handler code that may write arbitrary state promotes it (promoteRowTransaction), which
-    // fills boundary.backup with the complete pre-call copy.
+    // fills boundary.backup with the complete pre-call copy. Without that the call's rollback takes back what a
+    // journal does (row-transaction.mjs): no table removed or replaced, no row changed without a row operation.
     const savepoint = new RowTransaction(this);
     const boundary = {
       backup: null,

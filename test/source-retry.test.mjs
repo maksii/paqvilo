@@ -137,6 +137,20 @@ test('a file that stays held is only looked at, and read once it is released', a
   assert.equal(retry.pending, true);
 });
 
+test('a look that cannot list its files is not left pending', async (t) => {
+  const retry = createSourceRetry({
+    run() {},
+    files() {
+      throw new Error('unlisted');
+    },
+    delays: [],
+  });
+  t.after(() => retry.close());
+  await assert.rejects(retry.failed([]), /unlisted/);
+  // What waits for the sources ends: no look is still to come.
+  assert.equal(retry.pending, false);
+});
+
 test('a model-driven reload waits for a held file, says so once and reads it after its release', async (t) => {
   const { files } = await folder(t, 'busy.js', 'free.js');
   const release = holdFile(t, files[0]);

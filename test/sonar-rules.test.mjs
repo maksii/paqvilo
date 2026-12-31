@@ -39,7 +39,8 @@ function gitFixture(t) {
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', message);
   };
   // Runs the script in the fixture repository; each run is its own process, as validation runs it. `settings` are
-  // extra environment variables; the run's debug report (NODE_DEBUG=paqvilo-sonar-rules) is returned as `work`.
+  // extra environment variables; the run's debug report (NODE_DEBUG=paqvilo-sonar-rules) is returned as `work`, its
+  // line about the whole test files as `programs`, and the summary with what follows it as `summary`.
   const scanned = async (base, files, settings = {}) => {
     const child = spawn(process.execPath, [script, '--base', base], {
       cwd: repository,
@@ -62,7 +63,14 @@ function gitFixture(t) {
         /PAQVILO-SONAR-RULES \d+: (\w+: \d+ \w+ versions kept, \d+ linted on \d+ thread)/g,
       ),
     ];
-    return { findings, report: lines.slice(0, summary), work: work.map((match) => match[1]) };
+    const programs = /PAQVILO-SONAR-RULES \d+: (promises: [^\n]+ thread\(s\))/.exec(stripVTControlCharacters(stderr));
+    return {
+      findings,
+      report: lines.slice(0, summary),
+      work: work.map((match) => match[1]),
+      programs: programs?.[1],
+      summary: lines.slice(summary),
+    };
   };
   const reported = async (base, files) => (await scanned(base, files)).findings;
   git('init', '-q');
@@ -618,4 +626,161 @@ test('lint threads follow the CPUs a validation step is given, eight at most, an
   assert.deepEqual(typedBaseEnds(28, 3), [17, 25, 28]);
   assert.deepEqual(typedBaseEnds(9, 2), [6, 9]);
   assert.deepEqual(typedBaseEnds(3, 3), [1, 2, 3]);
+});
+
+const DROPPED = '@typescript-eslint/no-floating-promises';
+const WORK = 'export async function work() {\n  return 1;\n}\nexport function plain() {\n  return 1;\n}\n';
+const IMPORTS = [
+  "import assert from 'node:assert/strict';",
+  "import test from 'node:test';",
+  "import { plain, work } from '../lib/work.mjs';",
+];
+// A test file whose line 5 drops a promise.
+const DROPS = [...IMPORTS, "test('drops', async () => {", '  work();', '  assert.equal(await work(), plain());', '});'];
+
+// @test-kind tooling: the guard against dropped promises in changed test files, on an invented Git repository fixture
+test('a promise that a changed test file starts and drops is reported on any line, a kept or discarded one is not', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  write('lib/work.mjs', WORK);
+  write('test/old.test.mjs', [...DROPS, ''].join('\n'));
+  write('test/untouched.test.mjs', [...DROPS, ''].join('\n'));
+  commit('base');
+  // The dropped promise of the base version stays on its line: the change is the line after the test. The file that
+  // is not changed drops the same promise and is not looked at.
+  write('test/old.test.mjs', [...DROPS, 'export const changed = true;', ''].join('\n'));
+  write(
+    'test/shapes.test.mjs',
+    [
+      ...IMPORTS,
+      "test('keeps or discards every promise', async () => {",
+      '  await work();',
+      '  const kept = work();',
+      '  work().catch(() => {});',
+      '  work().then(',
+      '    () => {},',
+      '    () => {},',
+      '  );',
+      '  void work();',
+      '  plain();',
+      '  assert.equal(await kept, 1);',
+      '  return work();',
+      '});',
+      "test('drops', async () => {",
+      '  work();',
+      '  work().then((value) => assert.equal(value, 1));',
+      '  work().finally(() => {});',
+      '  (async () => {',
+      '    await work();',
+      '  })();',
+      '  work(); // NOSONAR: no server rule, so this does not excuse it',
+      '  assert.equal(plain(), 1);',
+      '});',
+      '',
+    ].join('\n'),
+  );
+  // The test declarations themselves are not reported: without the types of Node.js the checker does not know what
+  // they return. Sources keep the rule of the typed profile: only what the change adds, and NOSONAR excuses a line.
+  write('lib/source.mjs', "import { work } from './work.mjs';\nwork();\nwork(); // NOSONAR: invented\n");
+
+  const { findings, summary } = await scanned('HEAD', 3);
+  assert.deepEqual(findings, [
+    `lib/source.mjs:2 ${DROPPED}`,
+    `test/old.test.mjs:5 ${DROPPED}`,
+    ...[18, 19, 20, 21, 24].map((line) => `test/shapes.test.mjs:${line} ${DROPPED}`),
+  ]);
+  assert.match(summary[0], /; 1 new finding\(s\) of the local SonarQube rule approximation, 6 dropped promise\(s\) in/);
+  assert.match(summary.at(-1), /mark a deliberate one with `void` and a comment that says why \(no NOSONAR\)/);
+});
+
+// @test-kind tooling: test helpers count as test files for the guard against dropped promises (invented repository)
+test('a dropped promise in a test helper is reported as in a test file', async (t) => {
+  const { write, commit, reported } = gitFixture(t);
+  write('lib/work.mjs', WORK);
+  write('mirage/lib/work.mjs', WORK);
+  commit('base');
+  const helper = (lib) =>
+    `import { work } from '${lib}';\nexport function start() {\n  work();\n}\nexport const started = () => work();\n`;
+  write('test/helpers/start.mjs', helper('../../lib/work.mjs'));
+  write('mirage/test/support/start.mjs', helper('../../lib/work.mjs'));
+
+  assert.deepEqual(await reported('HEAD', 2), [
+    `mirage/test/support/start.mjs:3 ${DROPPED}`,
+    `test/helpers/start.mjs:3 ${DROPPED}`,
+  ]);
+});
+
+// @test-kind tooling: the declarations of node:test are safe calls for the guard where the types of Node.js are present (an invented declaration file stands for them)
+test('test, it and describe declarations are not reported as dropped promises where the types of node:test are present', async (t) => {
+  const { write, commit, reported } = gitFixture(t);
+  write('lib/work.mjs', WORK);
+  commit('base');
+  // What the types of Node.js declare for these calls: each returns a promise. Without them, as in the fixtures of the
+  // tests above, the checker does not know what the calls return.
+  write(
+    'types/node-test.d.ts',
+    [
+      "declare module 'node:test' {",
+      '  function test(name: string, fn?: () => unknown): Promise<void>;',
+      '  namespace test {',
+      '    function skip(name: string, fn?: () => unknown): Promise<void>;',
+      '    function todo(name: string, fn?: () => unknown): Promise<void>;',
+      '    function only(name: string, fn?: () => unknown): Promise<void>;',
+      '  }',
+      '  function suite(name: string, fn?: () => unknown): Promise<void>;',
+      '  export { test as default, test, test as it, suite, suite as describe };',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  const declarations = [
+    '/// <reference path="../types/node-test.d.ts" />',
+    "import assert from 'node:assert/strict';",
+    "import test, { describe, it, suite } from 'node:test';",
+    "import { work } from '../lib/work.mjs';",
+    "describe('a suite', () => {",
+    "  it('awaits', async () => {",
+    '    assert.equal(await work(), 1);',
+    '  });',
+    "  it('drops', () => {",
+    '    work();',
+    '    assert.ok(true);',
+    '  });',
+    '});',
+    "suite('another', () => {",
+    "  test('top', async () => {",
+    '    assert.equal(await work(), 1);',
+    '  });',
+    '});',
+    "test.skip('skipped', () => assert.ok(true));",
+    "test.todo('later');",
+    "test.only('alone', () => assert.ok(true));",
+    '',
+  ];
+  write('test/typed.test.mjs', declarations.join('\n'));
+
+  // The test rules of SonarQube report the exclusive test and the assertions of a constant: they are not the subject.
+  const dropped = (await reported('HEAD', 1)).filter((finding) => finding.endsWith(DROPPED));
+  assert.deepEqual(dropped, [`test/typed.test.mjs:10 ${DROPPED}`]);
+});
+
+// @test-kind tooling: the programs and threads of the guard against dropped promises, on an invented Git repository fixture
+test('many changed test files are checked in several programs, on threads when there are any, with one report', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  write('lib/work.mjs', WORK);
+  commit('base');
+  const names = Array.from({ length: 201 }, (_, index) => `test/t${String(index).padStart(3, '0')}.test.mjs`);
+  for (const name of names) write(name, [...DROPS, ''].join('\n'));
+
+  // Both scans only read the fixture repository, so they run concurrently.
+  const [single, pooled] = await Promise.all([
+    scanned('HEAD', 201, { PAQ_SONAR_RULES_THREADS: '1' }),
+    scanned('HEAD', 201, { PAQ_SONAR_RULES_THREADS: '4' }),
+  ]);
+  assert.equal(single.programs, 'promises: 201 whole test files in 2 program(s) on 1 thread(s)');
+  assert.equal(pooled.programs, 'promises: 201 whole test files in 3 program(s) on 3 thread(s)');
+  assert.deepEqual(pooled.report, single.report);
+  assert.deepEqual(
+    single.findings,
+    names.map((name) => `${name}:5 ${DROPPED}`),
+  );
 });

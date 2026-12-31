@@ -207,14 +207,16 @@ for (const reconcileFirst of [true, false])
         follow(directories);
         located.open(directories);
       };
-      if (reconcileFirst) reconciled.opened.then(followNow);
+      // The mocked method returns at once; its work follows the gate of the reconcile.
+      if (reconcileFirst) void reconciled.opened.then(followNow);
       else followNow();
     });
     const reconcile = s.reconcile.bind(s);
     t.mock.method(s, 'reconcile', () => {
       const reconcileNow = () => reconciled.open(reconcile());
       if (reconcileFirst) reconcileNow();
-      else located.opened.then(reconcileNow);
+      // As above: the reconcile follows the gate of the repository search.
+      else void located.opened.then(reconcileNow);
     });
     // No repository watcher and no poll: every Git process counted below belongs to the reconcile or the save.
     const watcher = watchSources(

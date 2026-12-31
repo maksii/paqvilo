@@ -708,7 +708,8 @@ test('an owned runtime whose status answers late is reused, not launched a secon
   const url = await probedRuntime(t, (res) => {
     if (++requests === 1) return failProbe(res);
     held.resolve();
-    release.promise.then(() => answerReady(res));
+    // A request handler cannot wait: the status is answered once the test releases it.
+    void release.promise.then(() => answerReady(res));
   });
   await ownRuntime(paths, INJECTED_IDENTITY, url);
   const launch = ownedLaunch(paths);

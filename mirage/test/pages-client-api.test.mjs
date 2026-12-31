@@ -995,7 +995,8 @@ function gatedTokenFetch(window, requests) {
           once: true,
         },
       );
-      gate.then(resolve);
+      // Only passes the opened gate on to the promise that is awaited here.
+      void gate.then(resolve);
     });
     return new Response('<input value="tok">');
   };

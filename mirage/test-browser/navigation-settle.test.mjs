@@ -113,7 +113,8 @@ async function fixture(t, { holdWrite = true, pause = true, timeout = 60_000, sy
   if (pause) {
     cdp.on('Fetch.requestPaused', (event) => {
       if (new URL(event.request.url).pathname === '/b') documentPaused.resolve();
-      awaitWritesBeforeDocument(
+      // An event handler cannot wait: the wait is recorded in `waits` and the request continues when it has ended.
+      void awaitWritesBeforeDocument(
         event.frameId,
         () => [...records.values()],
         () => parents,

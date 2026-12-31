@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import {
   StateTracker,
+  restorePartInPlace,
   stateTrackingChecks,
   untracked,
   untrackedEntries,
@@ -142,6 +143,43 @@ test('members replaced, removed and assigned again are restored, and reading cod
   });
   tracker.release();
   assert.deepEqual(backup.restore(), before);
+});
+
+test('a member removed before it was handed out and put back by a restore in place is copied when it is handed out afterwards', () => {
+  const clone = (value) => cloneStateData(value, { forkTables: true });
+  for (const key of ['tables', 'mappings'])
+    // The last member, and one whose place the restore puts back.
+    for (const name of ['c', 'b']) {
+      const state = {
+          mappings: { a: { fields: {} }, b: { fields: {} }, c: { fields: {} } },
+          tables: { a: [{ aid: 1 }], b: [{ bid: 1 }], c: [{ cid: 1 }] },
+        },
+        before = plain(state),
+        what = `${key}.${name}`,
+        { tracker, copies } = trackerOf(state);
+      const backup = tracker.backup(),
+        savepoint = tracker.backup(),
+        member = untrackedMember(state[key], name);
+      delete state[key][name];
+      restorePartInPlace(savepoint.parts.get(key), state[key], { fresh: clone });
+      savepoint.close();
+      assert.equal(untrackedMember(state[key], name), member, `${what}: the object every backup shares`);
+      assert.deepEqual(Object.keys(state[key]), ['a', 'b', 'c'], what);
+      assert.deepEqual(copies, [], `${what}: nothing was handed out`);
+      assert.deepEqual([...tracker.reached(key)], [], what);
+
+      // Changed where it is, through the state.
+      if (key === 'tables') state.tables[name].push({ added: true });
+      else state.mappings[name].fields.added = { type: 'string' };
+      assert.equal(copies.length, 1, `${what}: copied at its first handout`);
+      assert.deepEqual([...tracker.reached(key)], [name], what);
+      assert.equal(backup.equals(state), false, what);
+      assert.equal(backup.sameMembers(key, state[key]), false, what);
+      if (key === 'tables') assert.deepEqual([...backup.changedTables(state)], [name], what);
+      assert.deepEqual(backup.restore(), before, what);
+      tracker.release();
+      assert.deepEqual(backup.restore(), before, `${what}: after the tracking ended`);
+    }
 });
 
 test('a tracking names every member that can differ since it began, and nothing after its state was restored in place', () => {
@@ -470,6 +508,157 @@ for (const [name, options, journaled] of [
     }
   });
 }
+
+// The transactions that copy the whole state first or work on a private copy are the oracle of the other two.
+const KINDS = {
+  plain: {},
+  tracked: { tracked: true },
+  journaled: { incremental: true },
+  private: { isolated: true },
+  'private and journaled': { isolated: true, incremental: true },
+};
+const threeTables = () => {
+  const state = emptyState();
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    state.mappings[name] = {
+      logicalName: name,
+      entitySet: name + 's',
+      idColumn: name + 'id',
+      fields: { name: { type: 'string' } },
+    };
+    state.tables[name] = [{ [name + 'id']: name + '-0', name: 'row 0' }];
+  }
+  return state;
+};
+/** One SDK call in its savepoint: `fn`, then the call fails (its savepoint is rolled back) or commits. */
+function sdkCall(store, { joined = true, fails = false, anyState = false }, fn) {
+  const savepoint = store.sdkSavepoint({ joined });
+  try {
+    // A handler that may write any state has the journal of the call made a whole rollback point.
+    if (anyState) store.ensureReadSnapshot();
+    fn();
+    if (fails) savepoint.rollback();
+    else savepoint.commit();
+  } finally {
+    savepoint.close();
+  }
+}
+// What a failed call removes without reading it first, and the changes made afterwards (`tag` tells them apart). A
+// removed table comes back only with a whole rollback point: the journal of a call records row operations.
+const REMOVALS = [
+  {
+    what: 'a mapping',
+    key: 'mappings',
+    anyState: [false, true],
+    changes: {
+      'changed where it is': (store, name, tag) => (store.state.mappings[name].fields[tag] = { type: 'string' }),
+    },
+    expect: (state, name, tag) => (state.mappings[name].fields[tag] = { type: 'string' }),
+  },
+  {
+    what: 'a table',
+    key: 'tables',
+    anyState: [true],
+    changes: {
+      'changed where it is': (store, name, tag) => store.state.tables[name].push({ [name + 'id']: tag }),
+      'written by a row operation': (store, name, tag) =>
+        store.insertRow(name, store.tableRows(name), { [name + 'id']: tag }),
+    },
+    expect: (state, name, tag) => state.tables[name].push({ [name + 'id']: tag }),
+  },
+];
+// Where the failed call runs and where the changes follow: in the transaction, or in a call around it. `left` names the
+// changes the transaction then holds, `own` those a call committed on its own: a transaction that writes the state where
+// it is keeps them when it fails.
+const AROUND = {
+  'in the transaction': {
+    left: ['first'],
+    run: (store, call, change) => {
+      call();
+      change('first');
+    },
+  },
+  'in a call that commits': {
+    left: ['first'],
+    run: (store, call, change) =>
+      sdkCall(store, {}, () => {
+        call();
+        change('first');
+      }),
+  },
+  'in a call that fails': {
+    left: [],
+    run: (store, call, change) =>
+      sdkCall(store, { fails: true }, () => {
+        call();
+        change('first');
+      }),
+  },
+  'in a call that commits on its own, and after it': {
+    left: ['first', 'second'],
+    own: ['first'],
+    run: (store, call, change) => {
+      sdkCall(store, { joined: false }, () => {
+        call();
+        change('first');
+      });
+      change('second');
+    },
+  },
+};
+// The kinds that write the state where it is.
+const KEEPS_OWN = new Set(['plain', 'tracked', 'journaled']);
+
+test('a transaction of any kind rolls back a change to a table or mapping that a failed SDK call removed before anything read it', async () => {
+  const failure = new Error('the transaction failed');
+  const cases = [];
+  for (const [kind, options] of Object.entries(KINDS))
+    for (const removal of REMOVALS)
+      for (const [how, change] of Object.entries(removal.changes))
+        for (const [where, around] of Object.entries(AROUND))
+          for (const name of ['gamma', 'beta'])
+            for (const anyState of removal.anyState)
+              for (const joined of [true, false])
+                for (const fails of [true, false])
+                  cases.push({ kind, options, removal, how, change, where, around, name, anyState, joined, fails });
+  for (const { kind, options, removal, how, change, where, around, name, anyState, joined, fails } of cases) {
+    const { key } = removal,
+      what = `${kind}: ${removal.what} (${name}) removed by a call ${joined ? 'in' : 'with a rollback point outside'} the transaction${anyState ? ' that may write any state' : ''}, then ${how} ${where}; the transaction ${fails ? 'fails' : 'commits'}`;
+    const store = new DataStore({ state: threeTables() }),
+      before = store.snapshot();
+    const stateWith = (tags) => {
+      const state = plain(before);
+      for (const tag of tags) removal.expect(state, name, tag);
+      return state;
+    };
+    const made = [];
+    const run = store.transact(() => {
+      around.run(
+        store,
+        () =>
+          sdkCall(store, { joined, fails: true, anyState }, () => {
+            delete store.state[key][name];
+          }),
+        (tag) => {
+          if (!made.length) {
+            assert.deepEqual(untracked(store.state[key]), before[key], `${what}: put back by the call`);
+            assert.deepEqual(Object.keys(store.state[key]), Object.keys(before[key]), what);
+          }
+          change(store, name, tag);
+          made.push(tag);
+          assert.deepEqual(untracked(store.state[key]), stateWith(made)[key], `${what}: changed`);
+        },
+      );
+      assert.deepEqual(untracked(store.state[key]), stateWith(around.left)[key], what);
+      if (fails) throw failure;
+    }, options);
+    if (fails) await assert.rejects(run, failure, what);
+    else await run;
+    const kept = fails ? (KEEPS_OWN.has(kind) && around.own) || [] : around.left;
+    assert.deepEqual(store.snapshot(), stateWith(kept), what);
+    assert.deepEqual(Object.keys(store.state[key]), Object.keys(before[key]), what);
+  }
+});
 
 test('a journaled state file replays the mapping changes a transaction made, and none it rolled back', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'state-tracking-'));
