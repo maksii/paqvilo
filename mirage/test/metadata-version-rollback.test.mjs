@@ -1,6 +1,8 @@
 // @test-kind contract: Paqvilo's synthetic global metadata version is the digest of the table mappings as they are; a rollback that puts mappings back where they are (the savepoint of an SDK call) or takes a logged metadata write back leaves no version of what it took back, and one that took nothing back has nothing digested again
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { types as utilTypes } from 'node:util';
+import { DataStore } from '../lib/data.mjs';
 import { globalMetadataVersion } from '../lib/metadata-version.mjs';
 import { untracked } from '../lib/state-tracking.mjs';
 import { column, current, edits, inPlace, kinds, logged, storeOf } from './support/metadata-version-stores.mjs';
@@ -140,6 +142,87 @@ for (const [kind, options] of Object.entries(kinds)) {
       assert.equal(JSON.stringify(store.state.mappings), text, `${what}: the columns in their order`);
       assert.equal(current(store, `${what}, after the commit`), first, `${what}: the version before the call`);
     }
+  });
+
+  test(`a ${kind} transaction reports the version of the mappings after a savepoint took back a member that its call removed and added again`, async () => {
+    // Equal to what the call found, in another order: the member stands at the end until it is taken back.
+    const again = {
+      'a column': (store) => {
+        const { fields } = store.state.mappings.beta,
+          first = fields.name;
+        delete fields.name;
+        fields.name = { ...first };
+      },
+      'a mapping': (store) => {
+        const first = structuredClone(untracked(store.state.mappings).alpha);
+        delete store.state.mappings.alpha;
+        store.state.mappings.alpha = first;
+      },
+    };
+    for (const [member, edit] of Object.entries(again))
+      for (const promoted of [false, true]) {
+        const what = `${member} removed and added again${promoted ? ' in a call that may write any state' : ''}`;
+        const { store } = storeOf();
+        await store.transact(() => edits['logs a metadata write'](store, 'beta', 'second'));
+        const first = current(store, `${what}: before the call`),
+          text = JSON.stringify(store.state.mappings);
+        await store.transact(() => {
+          rolledBack(store, () => {
+            if (promoted) store.ensureReadSnapshot();
+            edit(store);
+            assert.notEqual(JSON.stringify(untracked(store.state.mappings)), text, `${what}: another order`);
+          });
+          assert.equal(JSON.stringify(untracked(store.state.mappings)), text, `${what}: the order before the call`);
+          assert.equal(current(store, `${what}, in the transaction`), first, `${what}: the version before the call`);
+        }, options);
+        assert.equal(JSON.stringify(store.state.mappings), text, `${what}: the order before the call`);
+        assert.equal(current(store, `${what}, after the commit`), first, `${what}: the version before the call`);
+      }
+  });
+
+  test(`a ${kind} transaction takes back a column that its call removed beside a column that cannot be moved`, async () => {
+    const { store } = storeOf();
+    // A member that cannot be removed cannot be put behind another one: the column that is put back stays behind it.
+    const fields = untracked(store.state.mappings).beta.fields;
+    Object.defineProperty(fields, 'fixed', { value: { dataverseType: 'int' }, enumerable: true, writable: true });
+    const before = structuredClone(untracked(store.state.mappings));
+    await store.transact(() => {
+      rolledBack(store, () => {
+        store.ensureReadSnapshot();
+        delete store.state.mappings.beta.fields.name;
+      });
+      assert.deepEqual(structuredClone(untracked(store.state.mappings)), before, 'every column is back');
+    }, options);
+    assert.deepEqual(structuredClone(store.state.mappings), before, 'every column is back after the commit');
+    if (inPlace.includes(kind)) assert.deepEqual(Object.keys(fields), ['fixed', 'name']);
+  });
+
+  test(`a ${kind} transaction takes back a column that its call removed from a stored row, in its place`, async (t) => {
+    const store = await new DataStore().init();
+    t.after(() => store.close());
+    const rows = [
+      { x_itemid: 'i-1', x_name: 'Item 1', x_last: 'z' },
+      { x_itemid: 'i-2', x_name: 'Item 2', x_last: 'z' },
+    ];
+    await store.transact(() => {
+      store.state.mappings.x_item = { logicalName: 'x_item', entitySet: 'x_items', idColumn: 'x_itemid', fields: {} };
+      store.state.tables.x_item = store.ensureRecordSession().from(rows, { primaryKey: 'x_itemid' });
+    });
+    await store.transact(() => {
+      rolledBack(store, () => {
+        store.ensureReadSnapshot();
+        const row = store.state.tables.x_item[0];
+        assert.equal(utilTypes.isProxy(row), true, 'a row of a stored table');
+        delete row.x_name;
+        assert.equal(JSON.stringify(row), '{"x_itemid":"i-1","x_last":"z"}');
+      });
+      assert.equal(JSON.stringify(store.state.tables.x_item), JSON.stringify(rows), 'the row as it was');
+    }, options);
+    assert.equal(
+      JSON.stringify(store.state.tables.x_item),
+      JSON.stringify(rows),
+      'the row as it was, after the commit',
+    );
   });
 
   test(`a ${kind} transaction has nothing digested again after a savepoint that took no mapping change back`, async () => {

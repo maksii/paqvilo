@@ -189,8 +189,11 @@ function entryAt(dir, starts) {
   const taken = markerTaken(marker, starts);
   if (taken === 'checkout') return `entry\0${marker}`;
   if (taken === 'none') return null;
-  // The answers of a command are kept per entry: any HEAD entry may separate two of them. Read without Git, it must be Git's.
-  if (present(path.join(dir, 'HEAD')) && (starts || gitFolder(dir))) return `repository\0${dir}`;
+  // The answers of a command are kept per entry: any HEAD entry may separate two of them. Read without Git, it must be
+  // Git's. A folder where Git ends with an error ends the search as a repository does: no checkout is found. A HEAD
+  // that is a link to nothing is an entry too.
+  const head = fs.lstatSync(path.join(dir, 'HEAD'), { throwIfNoEntry: false }) !== undefined;
+  if (head && (starts || gitFolder(dir) !== false)) return `repository\0${dir}`;
   return undefined;
 }
 
@@ -203,19 +206,87 @@ function markerTaken(marker, starts) {
   return starts ? 'checkout' : gitMarker(marker);
 }
 
-/** Whether Git takes `dir` for a repository (setup.c is_git_directory): a HEAD file with objects and refs, or with the
- * commondir file of a linked worktree. */
+// An entry that is a pipe is opened without waiting for a writer: it is no file, like a folder.
+const GITFILE_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+// Git reads no more of a HEAD file (setup.c validate_headref).
+const HEAD_LIMIT = 255;
+/**
+ * Whether the HEAD entry `file` is one Git takes for the HEAD of a repository (setup.c validate_headref): a symbolic
+ * link into `refs/`, or a file whose text names a ref under `refs/` or begins with the 40 hexadecimal digits of a
+ * commit. An entry that is not there or cannot be read (a folder) is none.
+ */
+function headNames(file) {
+  // The entry is asked for what it links to and then opened, never looked at first: nothing can take its place between.
+  try {
+    return fs.readlinkSync(file).startsWith('refs/');
+  } catch {
+    // No link: its text says.
+  }
+  try {
+    const fd = fs.openSync(file, GITFILE_READ);
+    try {
+      const start = Buffer.alloc(HEAD_LIMIT);
+      const text = start.toString('latin1', 0, fs.readSync(fd, start, 0, HEAD_LIMIT, 0));
+      return /^ref:[ \t\n\r]*refs\//.test(text) || /^[0-9a-f]{40}/i.test(text);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+// The name that `text` holds from `start`: the line ends after it are no part of it.
+function nameIn(text, start = 0) {
+  let end = text.length;
+  while (end > start && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+  return text.slice(start, end);
+}
+
+/**
+ * The folder that holds the objects and refs of the Git folder `dir` (setup.c get_common_dir_noenv): the one its
+ * commondir file names (a linked worktree), `dir` itself without such an entry. Null where Git ends with an error: a
+ * commondir entry that it cannot read or that is empty.
+ */
+function commonFolder(dir) {
+  const file = path.join(dir, 'commondir');
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    // Nothing to read: no entry at all, or one that Git finds and cannot read (a link to nothing).
+    const none = error.code === 'ENOENT' && fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
+    return none ? dir : null;
+  }
+  if (!text) return null;
+  return path.resolve(dir, nameIn(text));
+}
+
+// Whether Git may enter `entry` (access(2) with X_OK, as setup.c asks for objects and refs).
+function entered(entry) {
+  try {
+    fs.accessSync(entry, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Git takes `dir` for a repository (setup.c is_git_directory): a HEAD that names a ref or a commit, with
+ * objects and refs it may enter, in `dir` or in the folder the commondir file of a linked worktree names. Null where
+ * Git ends with an error instead of an answer (commonFolder): it looks no further, and finds no repository.
+ */
 function gitFolder(dir) {
-  const entry = (name) => fs.statSync(path.join(dir, name), { throwIfNoEntry: false });
-  if (!entry('HEAD')?.isFile()) return false;
-  return Boolean(entry('commondir')) || Boolean(entry('objects')?.isDirectory() && entry('refs')?.isDirectory());
+  if (!headNames(path.join(dir, 'HEAD'))) return false;
+  const common = commonFolder(dir);
+  if (common === null) return null;
+  return entered(path.join(common, 'objects')) && entered(path.join(common, 'refs'));
 }
 
 // Git reads no more of a `.git` file (setup.c read_gitfile_gently).
 const GITFILE_LIMIT = 1 << 20;
 const GITFILE_PREFIX = 'gitdir: ';
-// An entry that is a pipe is opened without waiting for a writer: it is no file, like a folder.
-const GITFILE_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
 /**
  * The text of the `.git` entry `marker` when it is a file, read through one handle: what says that it is a file, its
  * size and its text are of the same file, whatever is put under the name meanwhile. Undefined for an entry that is no
@@ -245,14 +316,13 @@ function gitFileText(marker) {
  * anything else that is no file, where Git goes on in the parent folder; 'none' for a file that names no repository,
  * where Git ends with an error and looks no further.
  */
+// What a `.git` folder is to the search, by Git's answer for it (gitFolder).
+const FOLDER_MARKER = { true: 'checkout', false: 'above', null: 'none' };
 function gitMarker(marker) {
   const text = gitFileText(marker);
-  if (text === undefined) return gitFolder(marker) ? 'checkout' : 'above';
+  if (text === undefined) return FOLDER_MARKER[gitFolder(marker)];
   if (text === null || !text.startsWith(GITFILE_PREFIX)) return 'none';
-  // The line ends after the name are no part of it.
-  let end = text.length;
-  while (end > GITFILE_PREFIX.length && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
-  const named = text.slice(GITFILE_PREFIX.length, end);
+  const named = nameIn(text, GITFILE_PREFIX.length);
   if (!named) return 'none';
   return gitFolder(path.resolve(path.dirname(marker), named)) ? 'checkout' : 'none';
 }

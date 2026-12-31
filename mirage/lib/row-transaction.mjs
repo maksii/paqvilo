@@ -20,6 +20,9 @@ import {
 
 const cloneSection = (value) => cloneStateData(value, { forkTables: true });
 const sectionEqual = (left, right) => privateRecordEqual(left, right, { symbolFreeRight: true });
+// As it was, to the order of its members: one that a call removed and added again stands at the end, which reads as
+// another text and gives the mappings another version.
+const sectionAsItWas = (now, saved) => privateRecordEqual(now, saved, { symbolFreeRight: true, ordered: true });
 
 export function validateRowIndex(rows, index, insertion = false) {
   if (
@@ -54,8 +57,7 @@ function restoreTransactionSections(transaction, target, restoreSection) {
   if (part) restoreMappings(transaction, part, target, restoreSection);
   for (const [key, value] of Object.entries(transaction.metadata)) {
     if (restoreSection && Object.hasOwn(target, key)) {
-      if (!privateRecordEqual(target[key], value, { symbolFreeRight: true }))
-        target[key] = restoreSection(target[key], value);
+      if (!sectionAsItWas(target[key], value)) target[key] = restoreSection(target[key], value);
       continue;
     }
     // Another state object gets its own copy: this transaction can be undone on it again.
@@ -319,7 +321,8 @@ export class RowTransaction {
   }
   /**
    * Undo every row operation and restore the sections. `restoreSection(current, saved)` (a savepoint
-   * inside a running pipeline) restores only changed sections, in place, so held references stay valid.
+   * inside a running pipeline) restores only changed sections, in place, so held references stay valid. A section
+   * whose members only changed their order is a changed one.
    */
   rollback(target = this.state, restoreSection = null) {
     for (let i = this.undo.length - 1; i >= 0; i--) this.undo[i](target);

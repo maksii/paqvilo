@@ -282,12 +282,15 @@ const ordinaryPrototypes = () =>
  * by isDeepStrictEqual when its subtree holds no records, ancestors or shared
  * objects; otherwise, and for very deep or cyclic graphs, the whole comparison
  * falls back to projectedEqual. `symbolFreeRight` states that every ordinary
- * object on the right was created by a copy that never defines symbol keys. */
+ * object on the right was created by a copy that never defines symbol keys.
+ * `ordered`: objects that name equal members in another order are different,
+ * as their text is (isDeepStrictEqual takes them for equal). */
 class Comparison {
-  constructor(left, right, { symbolFreeRight = false } = {}) {
+  constructor(left, right, { symbolFreeRight = false, ordered = false } = {}) {
     this.left = left;
     this.right = right;
     this.symbolFreeRight = symbolFreeRight;
+    this.ordered = ordered;
     this.as = [];
     this.bs = [];
     this.keys = [];
@@ -352,7 +355,7 @@ class Comparison {
   }
   delegate(a, b) {
     if (!this.isolated(a) || !this.isolated(b)) return GENERAL;
-    return isDeepStrictEqual(a, b) ? 1 : 0;
+    return isDeepStrictEqual(a, b) && (!this.ordered || sameKeyOrder(a, b)) ? 1 : 0;
   }
   // A delegated subtree must hold no record, no current ancestor and no object twice.
   isolated(value) {
@@ -373,7 +376,10 @@ class Comparison {
   finish(outcome) {
     this.as.length = this.bs.length = this.keys.length = this.next.length = 0;
     this.top = -1;
-    this.result = outcome === GENERAL ? projectedEqual(this.left, this.right) : outcome === 1;
+    this.result =
+      outcome === GENERAL
+        ? projectedEqual(this.left, this.right) && (!this.ordered || sameKeyOrder(this.left, this.right))
+        : outcome === 1;
     return this.result;
   }
   /** Compare until `budget` more objects have been visited; undefined while unfinished. */
@@ -433,6 +439,36 @@ function enqueueComparisonChildren(item, pending) {
       const descriptor = Object.getOwnPropertyDescriptor(item, key);
       if (descriptor && Object.hasOwn(descriptor, 'value')) pending.push(descriptor.value);
     }
+}
+
+// Whether two objects name their members in the same order; the values of those members are put on `pending`, in pairs.
+function sameKeys(value, other, pending) {
+  const keys = keysOf(value),
+    others = keysOf(other);
+  if (keys.length !== others.length) return false;
+  for (const [index, key] of keys.entries()) {
+    if (key !== others[index]) return false;
+    const member = Object.getOwnPropertyDescriptor(value, key),
+      otherMember = Object.getOwnPropertyDescriptor(other, key);
+    if (Object.hasOwn(member, 'value') && Object.hasOwn(otherMember, 'value'))
+      pending.push(member.value, otherMember.value);
+  }
+  return true;
+}
+const entered = (value) => value !== null && typeof value === 'object' && !types.isProxy(value);
+// Whether two equal values also name their members in the same order, at every depth. Records and paged tables are
+// not entered: their content has no order of its own here.
+function sameKeyOrder(left, right) {
+  const pending = [left, right],
+    seen = new Set();
+  while (pending.length) {
+    const other = pending.pop(),
+      value = pending.pop();
+    if (!entered(value) || !entered(other) || seen.has(value)) continue;
+    seen.add(value);
+    if (!sameKeys(value, other, pending)) return false;
+  }
+  return true;
 }
 
 /** isDeepStrictEqual, except that paged tables compare by their immutable

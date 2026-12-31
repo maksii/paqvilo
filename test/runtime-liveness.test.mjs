@@ -90,7 +90,7 @@ test('an idle connection the running runtime drops is opened again and is not an
     },
   );
   let gone = false;
-  // Only notes that the runtime was reported gone; the test awaits `watched.gone` itself below.
+  // Only notes that the runtime was reported gone: this test asserts that it is not, and stops the watch.
   void watched.gone.then(() => (gone = true));
   await once(server, 'connection');
   const reopened = once(server, 'connection');

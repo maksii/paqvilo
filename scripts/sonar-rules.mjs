@@ -18,18 +18,29 @@
 // unchanged lines alike and whatever the base version held: a dropped promise that rejects fails no test. A promise is
 // kept by `await`, `return`, a rejection handler (`.catch(handler)`, the second argument of `.then`) or, for a
 // deliberate one, `void` with a comment that says why; `.then(handler)` alone still drops the promise it returns, and
-// NOSONAR does not apply. Test helpers count as test files. The rule sees a promise where the checker knows the type:
-// those of this repository's code and of packages with types, not those of Node.js modules (their types are not
-// installed), so the declarations of node:test are not reported; they are named as safe calls for a checkout that has
-// the types. The files are checked in programs of their own, one for at most 200 files.
+// NOSONAR does not apply. Test helpers count as test files, and so does every *.test.mjs, *.test.cjs and *.test.js file
+// that the server analyses as a source: it keeps the server's rules for sources, and its dropped promises are the
+// guard's findings, not the typed profile's. Only the findings of the guard's rule count: a file that does not parse
+// is a finding of the profile that lints it. The rule sees a promise where the checker knows the type: those of this
+// repository's code and of packages with types, not those of Node.js modules (their types are not installed), except
+// `rejects` and `doesNotReject` of node:assert, which the guard declares itself. So the declarations of node:test are
+// not reported (they are named as safe calls for a checkout that has the types), and neither is a subtest (`t.test`)
+// that is not awaited, which the runner waits for. Only changed files are read: when a function of a source becomes
+// asynchronous, its calls in unchanged test files are not checked.
+// The test files are checked in programs of their own, one for at most 200 files. More than 100 files are checked on
+// threads with a heap limit of 2,560 MiB each, and no more programs run at once than keep those limits together within
+// three quarters of the machine's memory (two on a machine with 8 GiB; a machine with less than one such limit to give
+// runs one program with what it has).
 //   node scripts/sonar-rules.mjs [--base <rev>]   the repository of the working directory against <rev> (merge base;
 //                                                 default origin/main)
 //   PAQ_SONAR_RULES_THREADS=<n>                   lint threads; default four per PAQ_TEST_PROCESS_SLOTS (the share
 //                                                 of a validation step), else one per CPU, eight at most
+//   NODE_OPTIONS=--max-old-space-size=<MiB>       the heap limit of every thread, in place of the limit above
+//   PAQ_TEST_SONAR_RULES_MEMORY_MIB=<n>           for tests: stands for the machine's memory
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { availableParallelism } from 'node:os';
+import { availableParallelism, totalmem } from 'node:os';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -114,45 +125,44 @@ const arrayCallbackReference = {
 /**
  * S7763 is unicorn/prefer-export-from as the server applies it: name by name. Told to leave used variables alone, the
  * plugin leaves a whole import declaration alone when the file uses one of its names; the server reported a name that
- * is only exported again beside one that is used (`export { used, onlyExportedAgain }`). So the plugin checks every
- * variable here, and the findings of a variable are kept when the plugin has one for each of its uses: its own test of
- * a variable that is only exported again, applied to one name.
+ * is only exported again beside one that is used (`export { used, onlyExportedAgain }`). So the plugin, told to leave
+ * used variables alone, is shown the names of an import declaration one at a time: its own test of a declaration
+ * whose every reference is an export, applied to one name. `rule` is the plugin's rule.
  */
-const exportFrom = {
-  meta: unicorn.rules['prefer-export-from'].meta,
-  create(context) {
-    const { sourceCode } = context;
-    const findings = [];
-    const checking = unicorn.rules['prefer-export-from'].create(
-      Object.create(context, {
-        options: { value: [{ checkUsedVariables: true }] },
-        report: { value: (finding) => findings.push(finding) },
-      }),
-    );
-    if (!checking['Program:exit']) throw new Error('unicorn/prefer-export-from no longer reports as the file ends.');
-    const within = (identifier, node) => node.range[0] <= identifier.range[0] && identifier.range[1] <= node.range[1];
-    return {
-      ...checking,
-      'Program:exit'(program) {
-        checking['Program:exit'](program);
-        const imported = sourceCode.scopeManager.scopes
-          .find((scope) => scope.type === 'module')
-          .variables.filter((variable) => variable.defs.some((definition) => definition.type === 'ImportBinding'));
-        const variableOf = (finding) =>
-          imported.find((variable) =>
-            variable.references.some((reference) => within(reference.identifier, finding.node)),
-          );
-        const found = new Map();
-        for (const finding of findings) {
-          const variable = variableOf(finding);
-          found.set(variable, [...(found.get(variable) ?? []), finding]);
-        }
-        for (const [variable, own] of found)
-          if (variable?.references.length === own.length) for (const finding of own) context.report(finding);
-      },
-    };
-  },
-};
+export function exportFrom(rule = unicorn.rules['prefer-export-from']) {
+  return {
+    meta: rule.meta,
+    create(context) {
+      const { sourceCode } = context;
+      // The source as the plugin reads it: an import declaration declares the one name that is shown.
+      let shown;
+      const oneName = Object.create(sourceCode, {
+        getDeclaredVariables: {
+          value(node) {
+            const variables = sourceCode.getDeclaredVariables(node);
+            return node.type === 'ImportDeclaration' ? variables.filter((variable) => variable === shown) : variables;
+          },
+        },
+      });
+      const checking = rule.create(
+        Object.create(context, {
+          options: { value: [{ checkUsedVariables: false }] },
+          sourceCode: { value: oneName },
+          report: { value: (finding) => context.report(finding) },
+        }),
+      );
+      if (!checking['Program:exit']) throw new Error('unicorn/prefer-export-from no longer reports as the file ends.');
+      return {
+        ...checking,
+        'Program:exit'(program) {
+          for (const node of program.body)
+            if (node.type === 'ImportDeclaration')
+              for (shown of sourceCode.getDeclaredVariables(node)) checking['Program:exit'](program);
+        },
+      };
+    },
+  };
+}
 
 /**
  * S3776 as the server counts it. On the server a function that is a branch of a conditional expression raises the
@@ -161,7 +171,8 @@ const exportFrom = {
  * `+2 (incl. 1 for nesting)` on a loop directly in its body, after `flag ? () => true : other`; the plugin, which keeps
  * a function node from changing the count of the function around it, counts 14 there. The count of the plugin is taken
  * at a limit of 0, and what the server adds is added to it. That one finding is the evidence: where the server comes to
- * count as the plugin does, this reports a function the server accepts, and the addition is removed here.
+ * count as the plugin does, this reports a function the server accepts, and the addition is removed here. `rule` is the
+ * plugin's rule.
  */
 const COGNITIVE_LIMIT = 15;
 const NESTED_STRUCTURES = [
@@ -174,11 +185,11 @@ const NESTED_STRUCTURES = [
   'CatchClause',
   'ConditionalExpression',
 ];
-const cognitiveComplexity = {
-  meta: sonarjs.rules['cognitive-complexity'].meta,
-  create(context) {
+export function cognitiveComplexity(rule = sonarjs.rules['cognitive-complexity']) {
+  return { meta: rule.meta, create };
+  function create(context) {
     let counted;
-    const counting = sonarjs.rules['cognitive-complexity'].create(
+    const counting = rule.create(
       Object.create(context, { options: { value: [0] }, report: { value: (finding) => (counted = finding) } }),
     );
     // Per function around the node: how far its nesting is raised, and what that added to its structures so far.
@@ -199,11 +210,8 @@ const cognitiveComplexity = {
       },
       ...Object.fromEntries(NESTED_STRUCTURES.map((type) => [type, structure])),
     };
-    const unknown = Object.keys(added).filter((selector) => !counting[selector]);
-    if (unknown.length || !counting[':function:exit'])
-      throw new Error(
-        `sonarjs/cognitive-complexity no longer listens to ${[...unknown, ':function:exit'].join(', ')}.`,
-      );
+    const missing = [...Object.keys(added), ':function:exit'].filter((selector) => !counting[selector]);
+    if (missing.length) throw new Error(`sonarjs/cognitive-complexity no longer listens to ${missing.join(', ')}.`);
     return {
       ...Object.fromEntries(
         Object.entries(counting).map(([selector, count]) => [
@@ -225,8 +233,8 @@ const cognitiveComplexity = {
           });
       },
     };
-  },
-};
+  }
+}
 
 /** The SonarJS key (S<number>) of a sonarjs rule, from its documentation link; undefined for other plugins. */
 const sonarKey = (name) =>
@@ -333,6 +341,7 @@ const TYPED_SETTINGS = path.join(root, 'scripts/sonar-rules.tsconfig.json');
 // Directory depths a changed file may sit at, for the typed rules' default project (typescript-eslint refuses `**`).
 const DEPTHS = Array.from({ length: 12 }, (_, depth) => `${'*/'.repeat(depth)}*.{mjs,cjs,js}`);
 
+const PROMISE_RULE = '@typescript-eslint/no-floating-promises';
 // The calls of node:test that declare a test or a suite return a promise the runner keeps.
 const TEST_DECLARATIONS = {
   from: 'package',
@@ -369,14 +378,14 @@ function lintOptions(cwd, profile, concurrency = 'off', program = undefined) {
     }),
     typed: () => ({
       ...sonarjsRules('Main', true),
-      '@typescript-eslint/no-floating-promises': 'error',
+      [PROMISE_RULE]: 'error',
       '@typescript-eslint/await-thenable': 'error', // S4123
       '@typescript-eslint/prefer-optional-chain': 'error',
       '@typescript-eslint/prefer-string-starts-ends-with': 'error', // S6557
       'paqvilo/no-array-callback-reference': 'error', // S7727
     }),
     promises: () => ({
-      '@typescript-eslint/no-floating-promises': ['error', { allowForKnownSafeCalls: [TEST_DECLARATIONS] }],
+      [PROMISE_RULE]: ['error', { allowForKnownSafeCalls: [TEST_DECLARATIONS] }],
     }),
   }[profile]();
   const typedParser = (parserOptions) => ({
@@ -408,8 +417,8 @@ function lintOptions(cwd, profile, concurrency = 'off', program = undefined) {
           ...(profile === 'promises' && typedParser({ programs: [program] })),
         },
         plugins: {
-          sonarjs: { ...sonarjs, rules: { ...sonarjs.rules, 'cognitive-complexity': cognitiveComplexity } },
-          unicorn: { ...unicorn, rules: { ...unicorn.rules, 'prefer-export-from': exportFrom } },
+          sonarjs: { ...sonarjs, rules: { ...sonarjs.rules, 'cognitive-complexity': cognitiveComplexity() } },
+          unicorn: { ...unicorn, rules: { ...unicorn.rules, 'prefer-export-from': exportFrom() } },
           '@typescript-eslint': tseslint.plugin,
           paqvilo: { rules: { 'no-array-callback-reference': arrayCallbackReference } },
         },
@@ -627,10 +636,17 @@ export function findingCache(cwd) {
 
 const LINT_JOB = 'paqviloSonarLintJob';
 
-/** Runs `job` on a lint thread of this module and passes `receive` each message it posts before it is done. */
-function lintThread(job, receive) {
+/**
+ * Runs `job` on a lint thread of this module and passes `receive` each message it posts before it is done. `heap` is
+ * the limit of the thread's heap in MiB; without it the thread has the limit Node.js gives the process. Either is
+ * replaced by --max-old-space-size, which a thread that ran out of memory asks for.
+ */
+function lintThread(job, receive, heap = undefined) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { [LINT_JOB]: job } });
+    const worker = new Worker(fileURLToPath(import.meta.url), {
+      workerData: { [LINT_JOB]: job },
+      ...(heap && { resourceLimits: { maxOldGenerationSizeMb: heap } }),
+    });
     let done = false;
     worker.on('message', (message) => {
       if (message.done) {
@@ -639,7 +655,17 @@ function lintThread(job, receive) {
         worker.terminate().then(resolve, reject);
       } else receive(message);
     });
-    worker.on('error', reject);
+    worker.on('error', (error) => {
+      if (error.code !== 'ERR_WORKER_OUT_OF_MEMORY') return reject(error);
+      const limit = heap ? `its heap limit of ${heap} MiB` : 'the heap limit of the process';
+      reject(
+        new Error(
+          `A lint thread of the ${job.name} profile ran out of memory at ${limit}. ` +
+            'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.',
+          { cause: error },
+        ),
+      );
+    });
     worker.on('exit', (code) => {
       if (!done) reject(new Error(`A lint thread of the ${job.name} profile ended early (${code}).`));
     });
@@ -689,42 +715,93 @@ async function lintSequence({ name, cwd, sequence }) {
   parentPort.postMessage({ done: true });
 }
 
-// A program checks at most this many test files: its thread holds about 1.1 GiB for the sources the first files
-// import and about 3 MiB for each further file.
+// A program checks at most this many test files. With this repository's test files the thread of a program of 50 ran
+// out of memory at a heap limit of 1,024 MiB, one of 100 at 1,280 and one of 200 at 1,536, and each passed with 256 MiB
+// more: most of the heap is the sources the files import, which every program reads again, so 200 files took 6 s in
+// one program and 10 s in two.
 const TEST_FILES_PER_PROGRAM = 200;
+// The heap limit of a program's thread, 768 MiB above the limit a program of 200 files passed at. Without it Node.js
+// gives the thread the limit of the process, about 2 GiB on a machine with less than 15 GiB of memory.
+const PROGRAM_HEAP_MIB = 2560;
+// The part of the machine's memory that the heap limits of the programs running at once may add up to.
+const PROGRAM_MEMORY_SHARE = 0.75;
 // A further program on a thread of its own pays from about a hundred files: each program first reads the sources its
-// files import (one program took 3.7 s for 100 files and 6.5 s for 200; two took as long as one for 82).
+// files import (one program took 3.7 s for 100 files and 6.5 s for 200; two took as long as one for 82). The calling
+// thread, whose heap limit is that of the process, runs one program of at most as many files.
 const TEST_FILES_PER_THREAD = 100;
 
-/** The brief findings of the 'promises' profile in `files` (absolute paths), in order: one program checks them all. */
+/**
+ * What the programs get of a machine with `memory` bytes. `heap` is the heap limit of a program's thread in MiB:
+ * PROGRAM_HEAP_MIB, or the programs' share of the memory where that is less. `atOnce` is how many programs run at
+ * once: one per thread of the budget while their heap limits together stay within that share, and one at least.
+ */
+export function programLimits(threads, memory = totalmem()) {
+  const share = Math.max(1, Math.floor((memory * PROGRAM_MEMORY_SHARE) / 2 ** 20));
+  const heap = Math.min(PROGRAM_HEAP_MIB, share);
+  return { heap, atOnce: Math.min(threads, Math.floor(share / heap)) };
+}
+
+// What the 'promises' profile is told of node:assert, whose types are not installed: its two assertions that return a
+// promise. The checker knows no other member. The file exists in the programs only.
+const ASSERT_TYPES = path.join(root, 'scripts', 'sonar-rules.assert.d.ts');
+const ASSERT_DECLARATIONS = `declare module 'node:assert' {
+  interface Assert {
+    rejects(...values: unknown[]): Promise<void>;
+    doesNotReject(...values: unknown[]): Promise<void>;
+    strict: Assert;
+    [member: string]: any;
+  }
+  const assert: Assert;
+  export default assert;
+  export const rejects: Assert['rejects'];
+  export const doesNotReject: Assert['doesNotReject'];
+  export const strict: Assert;
+}
+declare module 'node:assert/strict' {
+  export * from 'node:assert';
+  export { default } from 'node:assert';
+}
+`;
+
+/**
+ * The dropped promises of the 'promises' profile in `files` (absolute paths), in order: one program checks them all.
+ * Only the findings of its rule count: a file that does not parse is a finding of the profile that lints it.
+ */
 async function programFindings(cwd, files) {
   const settings = JSON.parse(fs.readFileSync(TYPED_SETTINGS, 'utf8')).compilerOptions;
   const { options, errors } = ts.convertCompilerOptionsFromJson(settings, root);
   if (errors.length)
     throw new Error(`${TYPED_SETTINGS}: ${ts.flattenDiagnosticMessageText(errors[0].messageText, ' ')}`);
-  const program = ts.createProgram({ rootNames: files, options });
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile;
+  host.getSourceFile = (name, version, ...rest) =>
+    path.resolve(name) === ASSERT_TYPES
+      ? ts.createSourceFile(name, ASSERT_DECLARATIONS, version)
+      : read(name, version, ...rest);
+  const program = ts.createProgram({ rootNames: [...files, ASSERT_TYPES], options, host });
   const eslint = new ESLint(lintOptions(cwd, 'promises', 'off', program));
   const linted = new Map((await eslint.lintFiles(files)).map((lint) => [lint.filePath, lint.messages]));
-  return files.map((file) => brief(linted.get(file) ?? []));
+  return files.map((file) => brief(linted.get(file) ?? []).filter(({ ruleId }) => ruleId === PROMISE_RULE));
 }
 
 /**
  * Every promise the changed test files `selected` start and drop, in whole files: a guard, no server rule, so nothing
  * of the base version is taken off. The files are dealt in path order to programs, one per TEST_FILES_PER_THREAD files
- * while threads are left and enough for TEST_FILES_PER_PROGRAM; one program runs here, several on a thread each.
+ * while more may run at once and enough for TEST_FILES_PER_PROGRAM. One program of at most TEST_FILES_PER_THREAD files
+ * runs here; any other runs on a thread with a heap limit of `heap` MiB, `atOnce` at a time (see programLimits).
  */
-async function promiseFindings(selected, { cwd, threads }) {
+async function promiseFindings(selected, { cwd, atOnce, heap }) {
   const start = performance.now();
   const files = selected.map(({ absolute }) => absolute);
   const programs = Math.max(
     Math.ceil(files.length / TEST_FILES_PER_PROGRAM),
-    threadCount(files.length, TEST_FILES_PER_THREAD, threads) || 1,
+    threadCount(files.length, TEST_FILES_PER_THREAD, atOnce) || 1,
   );
   const size = Math.ceil(files.length / programs);
   const parts = Array.from({ length: programs }, (_, part) => files.slice(part * size, (part + 1) * size)).filter(
     (part) => part.length,
   );
-  const pool = parts.length > 1 ? Math.min(threads, parts.length) : 0;
+  const pool = files.length > TEST_FILES_PER_THREAD ? Math.min(atOnce, parts.length) : 0;
   const findings = new Array(parts.length);
   if (pool) {
     let next = 0;
@@ -734,6 +811,7 @@ async function promiseFindings(selected, { cwd, threads }) {
         await lintThread(
           { name: 'promises', cwd, files: parts[part] },
           (message) => (findings[part] = message.findings),
+          heap,
         );
         if (!findings[part]) throw new Error(`No findings for the test files from ${parts[part][0]}.`);
       }
@@ -750,7 +828,7 @@ async function promiseFindings(selected, { cwd, threads }) {
   return findings
     .flat()
     .flatMap((list, index) =>
-      list.map(({ ruleId, line, message }) => ({ file: selected[index].file, line, rule: ruleId ?? 'parse', message })),
+      list.map(({ ruleId, line, message }) => ({ file: selected[index].file, line, rule: ruleId, message })),
     );
 }
 
@@ -870,6 +948,9 @@ async function profileFindings(name, selected, scope, { cwd, threads, cache }) {
   return result;
 }
 
+// A test file by its name, in whichever scope sonar-project.properties puts it.
+const TEST_FILE = /\.test\.(?:mjs|cjs|js)$/;
+
 /** The changed JavaScript files of `cwd` against the merge base of `base` and HEAD, with their new findings and the
  * `dropped` promises of the changed test files. Run it once per process: typescript-eslint keeps the first project
  * service of a thread. */
@@ -879,16 +960,25 @@ async function sonarRuleFindings({ cwd, base = 'origin/main' }) {
   const files = changedFiles(cwd, mergeBase, scope);
   const tests = files.filter(({ test }) => test),
     sources = files.filter(({ test }) => !test);
-  const options = { cwd, threads: threadBudget(), cache: findingCache(cwd) };
+  // The guard also takes a test file that the server analyses as a source.
+  const guarded = files.filter(({ file, test }) => test || TEST_FILE.test(file));
+  const guardedFiles = new Set(guarded.map(({ file }) => file));
+  const threads = threadBudget();
+  const memory = Number(process.env.PAQ_TEST_SONAR_RULES_MEMORY_MIB) * 2 ** 20 || totalmem();
+  const options = { cwd, threads, ...programLimits(threads, memory), cache: findingCache(cwd) };
   // Before the typed profile, whose project service stays on this thread: a program can go once its files are checked.
-  const dropped = tests.length ? await promiseFindings(tests, options) : [];
+  const dropped = guarded.length ? await promiseFindings(guarded, options) : [];
   const result = [...dropped];
   for (const [name, selected] of [
     ['tests', tests],
     ['main', sources],
     ['typed', sources],
-  ])
-    if (selected.length) result.push(...(await profileFindings(name, selected, scope, options)));
+  ]) {
+    if (!selected.length) continue;
+    const found = await profileFindings(name, selected, scope, options);
+    // The dropped promises of a guarded file are the guard's findings: those of the typed profile are among them.
+    result.push(...found.filter(({ file, rule }) => rule !== PROMISE_RULE || !guardedFiles.has(file)));
+  }
   options.cache.save();
   result.sort((a, b) => a.file.localeCompare(b.file, 'en') || a.line - b.line);
   return { files: files.length, findings: result, dropped: dropped.length };

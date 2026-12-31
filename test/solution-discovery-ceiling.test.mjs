@@ -201,6 +201,160 @@ test('a HEAD entry above the portal separates the search only where Git takes it
   }
 });
 
+test('a folder above the portal is a repository to the search exactly where it is one to Git', async (t) => {
+  const fx = fixture(t);
+  const common = path.join(fx.work, 'common');
+  const REF = 'ref: refs/heads/main\n';
+  const posix = process.platform !== 'win32';
+  // What a layout puts into the folder `at`: a HEAD, then objects and refs unless it says otherwise.
+  const withHead = (text) => (at) => {
+    fs.writeFileSync(path.join(at, 'HEAD'), text);
+    for (const name of ['objects', 'refs']) fs.mkdirSync(path.join(at, name));
+  };
+  const withEntries = (entries) => (at) => {
+    fs.writeFileSync(path.join(at, 'HEAD'), REF);
+    for (const [name, make] of Object.entries(entries)) make(path.join(at, name));
+  };
+  const folder = (entry) => fs.mkdirSync(entry);
+  const file = (mode) => (entry) => fs.writeFileSync(entry, '', { mode });
+  const shared = (names) => () => {
+    for (const name of names) fs.mkdirSync(path.join(common, name), { recursive: true });
+  };
+  const names = (text) => (at) => (entry) => fs.writeFileSync(entry, text(at));
+  const worktree =
+    (text, make = shared(['objects', 'refs'])) =>
+    (at) => {
+      make();
+      fs.writeFileSync(path.join(at, 'HEAD'), REF);
+      names(text)(at)(path.join(at, 'commondir'));
+    };
+  // [the layout, how it is made in a folder, what Git makes of that folder]: 'repository', 'nothing' (Git goes on
+  // above it) or 'error' (Git ends without an answer).
+  const layouts = [
+    ['a HEAD that names a ref', withHead(REF), 'repository'],
+    ['a HEAD that names a ref without a space', withHead('ref:refs/heads/main'), 'repository'],
+    ['a HEAD that names a ref after tabs', withHead('ref:\t \trefs/heads/main\n'), 'repository'],
+    ['a HEAD of a commit', withHead(`${'a'.repeat(40)}\n`), 'repository'],
+    [
+      'a HEAD of a commit in capitals, without a line end',
+      withHead('0123456789ABCDEF0123456789ABCDEF01234567'),
+      'repository',
+    ],
+    ['a HEAD of a commit with text after it', withHead(`${'a'.repeat(40)} trailing\n`), 'repository'],
+    ['a HEAD of a longer commit name', withHead(`${'a'.repeat(64)}\n`), 'repository'],
+    ['a HEAD of other text', withHead('garbage\n'), 'nothing'],
+    ['an empty HEAD', withHead(''), 'nothing'],
+    ['a HEAD that names a ref outside refs', withHead('ref: heads/main\n'), 'nothing'],
+    ['a HEAD that begins with a space', withHead(` ${REF}`), 'nothing'],
+    ['a HEAD of 39 digits', withHead(`${'a'.repeat(39)}\n`), 'nothing'],
+    [
+      'a HEAD that names its ref after more than Git reads',
+      withHead(`ref:${' '.repeat(300)}refs/heads/main\n`),
+      'nothing',
+    ],
+    [
+      'a HEAD folder',
+      (at) => ['HEAD', 'objects', 'refs'].forEach((name) => fs.mkdirSync(path.join(at, name))),
+      'nothing',
+    ],
+    ['no objects', withEntries({ refs: folder }), 'nothing'],
+    ['no refs', withEntries({ objects: folder }), 'nothing'],
+    [
+      'no refs in the folder a worktree shares',
+      worktree((at) => `${path.relative(at, common)}\n`, shared(['objects'])),
+      'nothing',
+    ],
+    [
+      'a worktree that shares a folder which is not there',
+      worktree(
+        () => '../nowhere\n',
+        () => {},
+      ),
+      'nothing',
+    ],
+    [
+      'a worktree that shares a folder, named from its own',
+      worktree((at) => `${path.relative(at, common)}\r\n`),
+      'repository',
+    ],
+    ['a worktree that shares a folder, named in full', worktree(() => common), 'repository'],
+    ['a worktree whose commondir file is empty', worktree(() => ''), 'error'],
+    [
+      'a commondir folder',
+      (at) =>
+        ['objects', 'refs', 'commondir'].forEach((name) => fs.mkdirSync(path.join(at, name))) ?? withEntries({})(at),
+      'error',
+    ],
+    // What a file system without links and modes cannot hold.
+    ...(posix
+      ? [
+          [
+            'a HEAD link into refs',
+            withEntries({ HEAD: (entry) => relink(entry, 'refs/heads/main'), objects: folder, refs: folder }),
+            'repository',
+          ],
+          [
+            'a HEAD link to another file that names a ref',
+            withEntries({
+              real: (entry) => fs.writeFileSync(entry, REF),
+              HEAD: (entry) => relink(entry, 'real'),
+              objects: folder,
+              refs: folder,
+            }),
+            'nothing',
+          ],
+          [
+            'a commondir link to nothing',
+            withEntries({ objects: folder, refs: folder, commondir: (entry) => fs.symlinkSync('nowhere', entry) }),
+            'error',
+          ],
+          ['objects that is a file', withEntries({ objects: file(0o644), refs: folder }), 'nothing'],
+          ['objects that is a file one may run', withEntries({ objects: file(0o755), refs: folder }), 'repository'],
+          ['refs that is a file one may run', withEntries({ objects: folder, refs: file(0o755) }), 'repository'],
+        ]
+      : []),
+    // The administrator may enter any folder.
+    ...(posix && process.getuid() !== 0
+      ? [
+          [
+            'objects that nobody may enter',
+            withEntries({ objects: (entry) => fs.mkdirSync(entry, { mode: 0o600 }), refs: folder }),
+            'nothing',
+          ],
+        ]
+      : []),
+  ];
+  // A link replaces the HEAD file that every layout begins with.
+  function relink(entry, target) {
+    fs.rmSync(entry, { force: true });
+    fs.symlinkSync(target, entry);
+  }
+  // Where the layout stands: in the folder between the portal and the repository, or in its `.git` folder.
+  const places = {
+    'the folder itself': { at: fx.inner, found: { repository: null, nothing: fx.outer, error: null } },
+    'its .git folder': {
+      at: path.join(fx.inner, '.git'),
+      found: { repository: fx.inner, nothing: fx.outer, error: null },
+    },
+  };
+  const clear = (entry) => {
+    if (fs.lstatSync(entry, { throwIfNoEntry: false })?.isDirectory()) fs.chmodSync(entry, 0o755);
+    fs.rmSync(entry, { recursive: true, force: true });
+  };
+  for (const [place, { at, found }] of Object.entries(places))
+    for (const [layout, make, kind] of layouts) {
+      const label = `${layout}, in ${place}`;
+      for (const name of ['HEAD', 'objects', 'refs', 'commondir', 'real', '.git']) clear(path.join(fx.inner, name));
+      clear(common);
+      fs.mkdirSync(at, { recursive: true });
+      make(at);
+      await withCeilings(null, async () => {
+        assert.equal(gitToplevel(fx.portal), found[kind], `${label}: Git's answer`);
+        assert.equal(repositoryFolder(fx.portal), found[kind], `${label}: the checkout the discovery reads beside`);
+      });
+    }
+});
+
 test('the extract listing starts at the checkout that Git finds under GIT_CEILING_DIRECTORIES', async (t) => {
   const fx = fixture(t);
   // Two extracts in the repository: the portal's own folder and one beside the folder that holds it.

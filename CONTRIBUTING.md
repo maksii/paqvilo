@@ -342,9 +342,26 @@ receipt and the step times stay. Links inside these folders are removed as links
   local guard and no SonarQube rule: the server has no counterpart, and hosted CI does not run it. `await` or `return`
   the promise, or give it a rejection handler (`.catch(handler)` or the second argument of `.then`); `.then(handler)`
   alone drops the promise it returns. Mark a deliberate one with `void` and a comment that says why;
-  `// NOSONAR` does not excuse it. The rule knows a promise by its type: a call on a value whose type the checker
-  cannot tell (a variable that a hook assigns, a parameter, the result of such a call) is not reported, and neither
-  are the promises of Node.js modules, whose types are not installed.
+  `// NOSONAR` does not excuse it. A test file here is a file of the server's test folders or any `*.test.mjs`,
+  `*.test.cjs` or `*.test.js` file: the example tests that the server analyses as sources
+  (`examples/company-operations/portal-harness/*.test.mjs`, `examples/implicit-grant/*.test.mjs`) keep the rules for
+  sources and get the guard as well. A file that does not parse is a finding of the SonarQube rules, not of the guard.
+  What the guard does not see:
+  - The rule knows a promise by its type: a call on a value whose type the checker cannot tell (a variable that a hook
+    assigns, a parameter, the result of such a call) is not reported, and neither are the promises of Node.js modules,
+    whose types are not installed. The exceptions are `rejects` and `doesNotReject` of `node:assert` and
+    `node:assert/strict`, which the guard declares itself: such an assertion that is not awaited is reported (on an
+    added line the server's rule for it, S8780, reports it too).
+  - A subtest that is not awaited (`t.test(...)`) is not reported: the runner waits for it.
+  - Only changed test files are read. When a function of a source becomes asynchronous, its calls in test files that
+    the change does not touch are not checked.
+
+  The test files are type-checked in programs of at most 200 files; more than 100 files are checked on threads with a
+  heap limit of 2,560 MiB each. No more programs run at once than keep those limits together within three quarters of
+  the machine's memory (two on a machine with 8 GiB; one, with what the machine has, where that is less than one
+  limit), whatever `PAQ_SONAR_RULES_THREADS` allows. A thread that runs out of memory names its profile and its limit;
+  `NODE_OPTIONS=--max-old-space-size=<MiB>` gives every thread a larger heap.
+
 - **Test kinds.** `check-test-tags.mjs` compares committed `HEAD` with the selected merge base. By default this is
   the merge base with `origin/main`. An explicit `--base` or the release PR hook can change the comparison.
 - **Browser channels.** On Windows every browser lane runs in Chromium and Edge, as the hosted Windows matrix does.

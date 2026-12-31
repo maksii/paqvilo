@@ -8,6 +8,9 @@ import { once } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
+import { Linter } from 'eslint';
+import sonarjs from 'eslint-plugin-sonarjs';
+import unicorn from 'eslint-plugin-unicorn';
 import { makeTemporaryDirectorySync, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
 
 const script = fileURLToPath(new URL('../scripts/sonar-rules.mjs', import.meta.url));
@@ -281,8 +284,140 @@ test('a name that is only exported again is reported beside names of its import 
     ].join('\n'),
   );
 
-  const { report } = await scanned('HEAD', 1);
-  assert.deepEqual(report, ['lib/passes.mjs:3 unicorn/prefer-export-from Use `export…from` to re-export `again`.']);
+  // An export with a documentation comment is an export that is not reported: the name beside it is only exported
+  // again. A namespace that is also the default export, and a name that a `let` takes, are used.
+  write(
+    'lib/shapes.mjs',
+    [
+      "import { documented } from './origin.mjs';",
+      "import * as space from './origin.mjs';",
+      "import { taken } from './origin.mjs';",
+      '/** Kept under its old name. */',
+      'export const former = documented;',
+      'export { documented };',
+      'export default space;',
+      'export { space };',
+      'export let changing = taken;',
+      'export { taken };',
+      '',
+    ].join('\n'),
+  );
+
+  const { report } = await scanned('HEAD', 2);
+  assert.deepEqual(report, [
+    'lib/passes.mjs:3 unicorn/prefer-export-from Use `export…from` to re-export `again`.',
+    'lib/shapes.mjs:6 unicorn/prefer-export-from Use `export…from` to re-export `documented`.',
+  ]);
+});
+
+/** The findings (`<line> <message>`) of `rule` with `options` in the module `code`. */
+function ruleFindings(rule, options, code) {
+  const config = {
+    languageOptions: { ecmaVersion: 'latest', sourceType: 'module' },
+    plugins: { fixture: { rules: { rule } } },
+    rules: { 'fixture/rule': ['error', ...options] },
+  };
+  return new Linter().verify(code, [config], 'lib/fixture.mjs').map(({ line, message }) => `${line} ${message}`);
+}
+
+// @test-kind tooling: the S7763 counterpart beside the plugin's rule in both of its modes, on invented modules
+test('a name is reported for export…from exactly when the plugin, shown that name alone, reports it', async () => {
+  const { exportFrom } = await import('../scripts/sonar-rules.mjs');
+  const again = (line, name) => `${line} Use \`export…from\` to re-export \`${name}\`.`;
+  // Per shape: the module, then what the plugin reports when it leaves used variables alone, when it checks them, and
+  // what the counterpart reports.
+  const shapes = [
+    ["import { a } from 'x';\nexport { a };", [again(2, 'a')], [again(2, 'a')], [again(2, 'a')]],
+    [
+      "import { used, a } from 'x';\nexport const twice = used * 2;\nexport { a };",
+      [],
+      [again(3, 'a')],
+      [again(3, 'a')],
+    ],
+    [
+      "import { a } from 'x';\n/** Documented. */\nexport const b = a;\nexport { a };",
+      [again(4, 'a')],
+      [again(4, 'a')],
+      [again(4, 'a')],
+    ],
+    [
+      "import { used, a } from 'x';\n/** Documented. */\nexport const b = a;\nexport { a };\nused();",
+      [],
+      [again(4, 'a')],
+      [again(4, 'a')],
+    ],
+    ["import { a } from 'x';\n/** Documented. */\nexport const b = a;", [], [], []],
+    [
+      "import { a } from 'x';\n/* A note. */\nexport const b = a;\nexport { a };",
+      [again(3, 'b'), again(4, 'a')],
+      [again(3, 'b'), again(4, 'a')],
+      [again(3, 'b'), again(4, 'a')],
+    ],
+    ["import * as ns from 'x';\nexport default ns;\nexport { ns };", [], [again(3, 'ns')], []],
+    ["import * as ns from 'x';\nexport { ns };", [again(2, 'ns')], [again(2, 'ns')], [again(2, 'ns')]],
+    ["import { a } from 'x';\nexport let b = a;\nexport { a };", [], [again(3, 'a')], []],
+    ["import { a } from 'x';\na();\nexport { a };", [], [again(3, 'a')], []],
+    ["import d, { used } from 'x';\nused();\nexport default d;", [], [again(3, 'default')], [again(3, 'default')]],
+    [
+      "import { a } from 'x';\nimport { b } from 'y';\nb();\nexport { a, b };",
+      [again(4, 'a')],
+      [again(4, 'a'), again(4, 'b')],
+      [again(4, 'a')],
+    ],
+  ];
+  const plugin = unicorn.rules['prefer-export-from'];
+  for (const [code, leavingUsed, checkingUsed, counterpart] of shapes) {
+    assert.deepEqual(ruleFindings(plugin, [{ checkUsedVariables: false }], code), leavingUsed, code);
+    assert.deepEqual(ruleFindings(plugin, [{ checkUsedVariables: true }], code), checkingUsed, code);
+    assert.deepEqual(ruleFindings(exportFrom(), [], code), counterpart, code);
+    // With one name to an import declaration the counterpart is the plugin that leaves used variables alone.
+    if (!/import [^;]*,/.test(code)) assert.deepEqual(counterpart, leavingUsed, code);
+  }
+});
+
+// @test-kind tooling: the S7763 and S3776 counterparts stop when the plugin rule they wrap lost a listener they need
+test('a counterpart whose plugin rule lost a listener stops and names exactly what is missing', async () => {
+  const { cognitiveComplexity, exportFrom } = await import('../scripts/sonar-rules.mjs');
+  const without = (rule, ...selectors) => ({
+    meta: rule.meta,
+    create(context) {
+      const listeners = { ...rule.create(context) };
+      for (const selector of selectors) {
+        assert.equal(typeof listeners[selector], 'function', `the plugin rule listens to ${selector}`);
+        delete listeners[selector];
+      }
+      return listeners;
+    },
+  });
+  const code = 'export function f(a) {\n  if (a) return 1;\n  return 0;\n}\n';
+  const stopped = (rule) => {
+    try {
+      ruleFindings(rule, [], code);
+    } catch (error) {
+      return error.message.split('\n').find((line) => line.includes('no longer'));
+    }
+    return 'not stopped';
+  };
+  const complexity = sonarjs.rules['cognitive-complexity'];
+  const listens = 'sonarjs/cognitive-complexity no longer listens to';
+  assert.deepEqual(ruleFindings(cognitiveComplexity(), [], code), []);
+  assert.match(
+    stopped(cognitiveComplexity(without(complexity, 'IfStatement'))),
+    new RegExp(`${listens} IfStatement\\.$`),
+  );
+  assert.match(
+    stopped(cognitiveComplexity(without(complexity, ':function:exit'))),
+    new RegExp(`${listens} :function:exit\\.$`),
+  );
+  assert.match(
+    stopped(cognitiveComplexity(without(complexity, ':function', 'ForOfStatement', ':function:exit'))),
+    new RegExp(`${listens} :function, ForOfStatement, :function:exit\\.$`),
+  );
+  assert.deepEqual(ruleFindings(exportFrom(), [], code), []);
+  assert.match(
+    stopped(exportFrom(without(unicorn.rules['prefer-export-from'], 'Program:exit'))),
+    /unicorn\/prefer-export-from no longer reports as the file ends\.$/,
+  );
 });
 
 // @test-kind tooling: a function passed by name to an array method is reported where SonarQube S7727 reports it
@@ -765,22 +900,151 @@ test('test, it and describe declarations are not reported as dropped promises wh
 
 // @test-kind tooling: the programs and threads of the guard against dropped promises, on an invented Git repository fixture
 test('many changed test files are checked in several programs, on threads when there are any, with one report', async (t) => {
-  const { write, commit, scanned } = gitFixture(t);
+  const { write, commit, scanned, repository, env } = gitFixture(t);
   write('lib/work.mjs', WORK);
   commit('base');
   const names = Array.from({ length: 201 }, (_, index) => `test/t${String(index).padStart(3, '0')}.test.mjs`);
   for (const name of names) write(name, [...DROPS, ''].join('\n'));
 
-  // Both scans only read the fixture repository, so they run concurrently.
+  // Both scans only read the fixture repository, so they run concurrently. The memory is that of a machine with room
+  // for a program on every thread, then that of one with 8 GiB, whose four threads may run two programs at once.
+  const large = { PAQ_TEST_SONAR_RULES_MEMORY_MIB: '32768' };
   const [single, pooled] = await Promise.all([
-    scanned('HEAD', 201, { PAQ_SONAR_RULES_THREADS: '1' }),
-    scanned('HEAD', 201, { PAQ_SONAR_RULES_THREADS: '4' }),
+    scanned('HEAD', 201, { ...large, PAQ_SONAR_RULES_THREADS: '1' }),
+    scanned('HEAD', 201, { ...large, PAQ_SONAR_RULES_THREADS: '4' }),
   ]);
+  const small = await scanned('HEAD', 201, { PAQ_TEST_SONAR_RULES_MEMORY_MIB: '8192', PAQ_SONAR_RULES_THREADS: '4' });
   assert.equal(single.programs, 'promises: 201 whole test files in 2 program(s) on 1 thread(s)');
   assert.equal(pooled.programs, 'promises: 201 whole test files in 3 program(s) on 3 thread(s)');
+  assert.equal(small.programs, 'promises: 201 whole test files in 2 program(s) on 2 thread(s)');
   assert.deepEqual(pooled.report, single.report);
+  assert.deepEqual(small.report, single.report);
+
+  // A program's thread is given its heap limit, 48 MiB of a machine with 64 MiB: loading the linter takes more.
+  const starved = spawnSync(process.execPath, [script, '--base', 'HEAD'], {
+    cwd: repository,
+    env: { ...env, PAQ_TEST_SONAR_RULES_MEMORY_MIB: '64' },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(starved.status, 1, starved.stderr);
+  const stopped =
+    'Error: A lint thread of the promises profile ran out of memory at its heap limit of 48 MiB. ' +
+    'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.';
+  assert.ok(starved.stderr.split(/\r?\n/).includes(stopped), starved.stderr);
+  assert.equal(starved.stdout, '');
   assert.deepEqual(
     single.findings,
     names.map((name) => `${name}:5 ${DROPPED}`),
   );
+});
+
+// @test-kind tooling: the memory bound of the guard against dropped promises
+test('the heap limits of the programs at once stay within three quarters of the memory, a thread to each', async () => {
+  const { programLimits } = await import('../scripts/sonar-rules.mjs');
+  const GIB = 2 ** 30;
+  assert.deepEqual(
+    [4, 6, 7.6, 8, 12, 16, 34].map((memory) => programLimits(8, memory * GIB)),
+    [1, 1, 2, 2, 3, 4, 8].map((atOnce) => ({ heap: 2560, atOnce })),
+  );
+  assert.deepEqual(programLimits(4, 8 * GIB), { heap: 2560, atOnce: 2 });
+  assert.deepEqual(programLimits(4, 64 * GIB), { heap: 2560, atOnce: 4 });
+  assert.deepEqual(programLimits(1, 64 * GIB), { heap: 2560, atOnce: 1 });
+  // A machine with less to give than one heap limit runs one program with what it has.
+  assert.deepEqual(programLimits(4, 2 * GIB), { heap: 1536, atOnce: 1 });
+  assert.deepEqual(programLimits(4, 64 * 2 ** 20), { heap: 48, atOnce: 1 });
+  assert.deepEqual(programLimits(4, 1), { heap: 1, atOnce: 1 });
+  assert.equal(programLimits(1).atOnce, 1, 'this machine runs one program at least');
+});
+
+// @test-kind tooling: a test file that does not parse is a finding of the test rules alone (invented repository)
+test('a test file that does not parse is reported once, by the test rules, and is no dropped promise', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  const broken = [...IMPORTS, "test('broken', () => {", '  assert.equal(plain(), 1;', '});'];
+  write('lib/work.mjs', WORK);
+  write('test/old.test.mjs', [...broken, ''].join('\n'));
+  commit('base');
+  // The base version of old.test.mjs does not parse either: what a version of the server's rules held is not new.
+  write('test/old.test.mjs', [...broken, 'export const changed = true;', ''].join('\n'));
+  write('test/new.test.mjs', [...broken, ''].join('\n'));
+  write('test/drops.test.mjs', [...DROPS, ''].join('\n'));
+
+  const { findings, summary } = await scanned('HEAD', 3);
+  assert.deepEqual(findings, [`test/drops.test.mjs:5 ${DROPPED}`, 'test/new.test.mjs:5 parse']);
+  assert.match(summary[0], /; 1 new finding\(s\) of the local SonarQube rule approximation, 1 dropped promise\(s\) in/);
+});
+
+// @test-kind tooling: the guard against dropped promises reads a test file that the server analyses as a source
+test('a test file outside the test folders keeps the source rules, and the guard reads it whole', async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  const flow = [
+    "import assert from 'node:assert/strict';",
+    "import test from 'node:test';",
+    "import { work } from '../../lib/work.mjs';",
+    "test('drops', async () => {",
+    '  work();',
+    '  assert.equal(await work(), 1);',
+    '});',
+  ];
+  write('lib/work.mjs', WORK);
+  write('examples/flow/run.test.mjs', [...flow, ''].join('\n'));
+  commit('base');
+  // Line 5 is the base version's, line 8 carries NOSONAR: the typed profile reports neither in a source. Line 9 is a
+  // finding of the rules for sources, which a file of the test folders does not get.
+  write(
+    'examples/flow/run.test.mjs',
+    [...flow, 'work(); // NOSONAR: no server rule, so this does not excuse it', 'export const n = isNaN(1);', ''].join(
+      '\n',
+    ),
+  );
+  // A source that is no test file keeps the typed profile's rule: only what the change adds.
+  write('examples/flow/run.mjs', "import { work } from '../../lib/work.mjs';\nwork();\n");
+
+  const { findings, summary } = await scanned('HEAD', 2);
+  assert.deepEqual(findings, [
+    `examples/flow/run.mjs:2 ${DROPPED}`,
+    `examples/flow/run.test.mjs:5 ${DROPPED}`,
+    `examples/flow/run.test.mjs:8 ${DROPPED}`,
+    'examples/flow/run.test.mjs:9 unicorn/prefer-number-properties',
+  ]);
+  assert.match(summary[0], /; 2 new finding\(s\) of the local SonarQube rule approximation, 2 dropped promise\(s\) in/);
+});
+
+// @test-kind tooling: the guard against dropped promises knows the asynchronous assertions of node:assert
+test("an asynchronous assertion that is not awaited is a dropped promise; a subtest is the runner's", async (t) => {
+  const { write, commit, scanned } = gitFixture(t);
+  const assertions = [
+    "import assert, { doesNotReject, strict } from 'node:assert';",
+    "import * as every from 'node:assert/strict';",
+    "import test from 'node:test';",
+    "import { work } from '../lib/work.mjs';",
+    "test('asserts', async (t) => {",
+    '  assert.rejects(work());',
+    '  doesNotReject(work());',
+    '  strict.rejects(work());',
+    '  every.doesNotReject(work());',
+    '  await assert.rejects(work());',
+    '  assert.equal(await work(), 1);',
+    "  t.test('a subtest', async () => {",
+    '    assert.equal(await work(), 1);',
+    '  });',
+    '  return assert.doesNotReject(work());',
+    '});',
+  ];
+  write('lib/work.mjs', WORK);
+  write('test/asserts.test.mjs', [...assertions, ''].join('\n'));
+  write('test/required.test.cjs', "const assert = require('node:assert/strict');\nassert.rejects(Promise.reject());\n");
+  commit('base');
+  // The assertions are the base version's: the server's rule for them (S8780, new lines only) is not the subject.
+  write('test/asserts.test.mjs', [...assertions, 'export const changed = true;', ''].join('\n'));
+  write(
+    'test/required.test.cjs',
+    "const assert = require('node:assert/strict');\nassert.rejects(Promise.reject());\nmodule.exports = 1;\n",
+  );
+
+  const { findings } = await scanned('HEAD', 2);
+  assert.deepEqual(findings, [
+    ...[6, 7, 8, 9].map((line) => `test/asserts.test.mjs:${line} ${DROPPED}`),
+    `test/required.test.cjs:2 ${DROPPED}`,
+  ]);
 });

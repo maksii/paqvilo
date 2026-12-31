@@ -722,7 +722,7 @@ test('no workflow gives a job a PAQVILO_ variable that the toolkit refuses, on a
   for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
-    for (const [name] of text.matchAll(/\bPAQVILO_[A-Z0-9_]+/g)) named.add(name);
+    for (const [name] of text.matchAll(/\bPAQVILO_\w+/g)) named.add(name);
   }
   assert.ok(named.has('PAQVILO_BROWSER'), 'the names of the workflow folder are read');
   assert.deepEqual([...named].filter(refuses), []);
