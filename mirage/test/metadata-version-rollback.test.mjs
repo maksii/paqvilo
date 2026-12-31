@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { types as utilTypes } from 'node:util';
 import { DataStore } from '../lib/data.mjs';
+import { pagedRecordsOf } from '../lib/record-tables.mjs';
 import { globalMetadataVersion } from '../lib/metadata-version.mjs';
 import { untracked } from '../lib/state-tracking.mjs';
 import { column, current, edits, inPlace, kinds, logged, storeOf } from './support/metadata-version-stores.mjs';
@@ -197,17 +198,21 @@ for (const [kind, options] of Object.entries(kinds)) {
     if (inPlace.includes(kind)) assert.deepEqual(Object.keys(fields), ['fixed', 'name']);
   });
 
-  test(`a ${kind} transaction takes back a column that its call removed from a stored row, in its place`, async (t) => {
+  test(`a ${kind} transaction takes back a column that its call removed from a stored row, and the table keeps its key index`, async (t) => {
     const store = await new DataStore().init();
     t.after(() => store.close());
+    // The removed column stands before the key: put back in its place, the key would be moved with it.
     const rows = [
-      { x_itemid: 'i-1', x_name: 'Item 1', x_last: 'z' },
-      { x_itemid: 'i-2', x_name: 'Item 2', x_last: 'z' },
+      { x_name: 'Item 1', x_itemid: 'i-1', x_last: 'z' },
+      { x_name: 'Item 2', x_itemid: 'i-2', x_last: 'z' },
     ];
     await store.transact(() => {
       store.state.mappings.x_item = { logicalName: 'x_item', entitySet: 'x_items', idColumn: 'x_itemid', fields: {} };
       store.state.tables.x_item = store.ensureRecordSession().from(rows, { primaryKey: 'x_itemid' });
     });
+    const stored = () => untracked(untracked(store.state).tables).x_item;
+    const indexed = () => Boolean(pagedRecordsOf(stored()).keyTree);
+    assert.equal(indexed(), true, 'the stored table has a key index');
     await store.transact(() => {
       rolledBack(store, () => {
         store.ensureReadSnapshot();
@@ -216,13 +221,10 @@ for (const [kind, options] of Object.entries(kinds)) {
         delete row.x_name;
         assert.equal(JSON.stringify(row), '{"x_itemid":"i-1","x_last":"z"}');
       });
-      assert.equal(JSON.stringify(store.state.tables.x_item), JSON.stringify(rows), 'the row as it was');
+      assert.deepEqual(JSON.parse(JSON.stringify(stored())), rows, 'the row as it was');
     }, options);
-    assert.equal(
-      JSON.stringify(store.state.tables.x_item),
-      JSON.stringify(rows),
-      'the row as it was, after the commit',
-    );
+    assert.deepEqual(JSON.parse(JSON.stringify(stored())), rows, 'the row as it was, after the commit');
+    assert.equal(indexed(), true, 'the key index is kept');
   });
 
   test(`a ${kind} transaction has nothing digested again after a savepoint that took no mapping change back`, async () => {

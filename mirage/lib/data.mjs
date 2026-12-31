@@ -1210,13 +1210,13 @@ const keySegmentBucket = (value, collation, kind) => {
   return `t${folded}`;
 };
 // A key that was removed and is put back stands at the end: the own properties of `current` go back in the order of
-// `keys`, which are its keys: of a section, a mapping and a row alike. An object with a fixed property keeps the order
-// it has.
+// `keys`, which are its keys. An object with a fixed property keeps the order it has, and so does a stored row: each
+// change of one is stored at once, and a row stored without its key column costs its table the key index.
 const restoreKeyOrder = (current, keys) => {
   const now = Object.keys(current);
   let index = now.length === keys.length ? 0 : -1;
   while (index >= 0 && index < keys.length && now[index] === keys[index]) index++;
-  if (index < 0 || index === keys.length) return;
+  if (index < 0 || index === keys.length || utilTypes.isProxy(current)) return;
   const members = keys.map((key) => Object.getOwnPropertyDescriptor(current, key));
   if (!members.every((member) => member?.configurable)) return;
   for (let moved = index; moved < keys.length; moved++) delete current[keys[moved]];

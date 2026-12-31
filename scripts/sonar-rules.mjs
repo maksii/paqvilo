@@ -637,6 +637,20 @@ export function findingCache(cwd) {
 const LINT_JOB = 'paqviloSonarLintJob';
 
 /**
+ * The error of a lint thread of the profile `name` as it is reported. One that ran out of memory says at which limit
+ * (`heap` MiB, or that of the process without one) and what to set; any other error is passed on as it is.
+ */
+export function threadFailure(error, name, heap = undefined) {
+  if (error.code !== 'ERR_WORKER_OUT_OF_MEMORY') return error;
+  const limit = heap ? `its heap limit of ${heap} MiB` : 'the heap limit of the process';
+  return new Error(
+    `A lint thread of the ${name} profile ran out of memory at ${limit}. ` +
+      'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.',
+    { cause: error },
+  );
+}
+
+/**
  * Runs `job` on a lint thread of this module and passes `receive` each message it posts before it is done. `heap` is
  * the limit of the thread's heap in MiB; without it the thread has the limit Node.js gives the process. Either is
  * replaced by --max-old-space-size, which a thread that ran out of memory asks for.
@@ -655,17 +669,7 @@ function lintThread(job, receive, heap = undefined) {
         worker.terminate().then(resolve, reject);
       } else receive(message);
     });
-    worker.on('error', (error) => {
-      if (error.code !== 'ERR_WORKER_OUT_OF_MEMORY') return reject(error);
-      const limit = heap ? `its heap limit of ${heap} MiB` : 'the heap limit of the process';
-      reject(
-        new Error(
-          `A lint thread of the ${job.name} profile ran out of memory at ${limit}. ` +
-            'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.',
-          { cause: error },
-        ),
-      );
-    });
+    worker.on('error', (error) => reject(threadFailure(error, job.name, heap)));
     worker.on('exit', (code) => {
       if (!done) reject(new Error(`A lint thread of the ${job.name} profile ended early (${code}).`));
     });

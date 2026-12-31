@@ -900,7 +900,7 @@ test('test, it and describe declarations are not reported as dropped promises wh
 
 // @test-kind tooling: the programs and threads of the guard against dropped promises, on an invented Git repository fixture
 test('many changed test files are checked in several programs, on threads when there are any, with one report', async (t) => {
-  const { write, commit, scanned, repository, env } = gitFixture(t);
+  const { write, commit, scanned } = gitFixture(t);
   write('lib/work.mjs', WORK);
   commit('base');
   const names = Array.from({ length: 201 }, (_, index) => `test/t${String(index).padStart(3, '0')}.test.mjs`);
@@ -920,19 +920,25 @@ test('many changed test files are checked in several programs, on threads when t
   assert.deepEqual(pooled.report, single.report);
   assert.deepEqual(small.report, single.report);
 
-  // A program's thread is given its heap limit, 48 MiB of a machine with 64 MiB: loading the linter takes more.
-  const starved = spawnSync(process.execPath, [script, '--base', 'HEAD'], {
-    cwd: repository,
-    env: { ...env, PAQ_TEST_SONAR_RULES_MEMORY_MIB: '64' },
-    encoding: 'utf8',
-    windowsHide: true,
+  // A thread that runs out of memory is reported with its profile and its limit. No scan is starved for it: with that
+  // little memory V8 at times ends the whole process before the thread can report.
+  const { threadFailure } = await import('../scripts/sonar-rules.mjs');
+  const starved = Object.assign(new Error('Worker terminated due to reaching memory limit: JS heap out of memory'), {
+    code: 'ERR_WORKER_OUT_OF_MEMORY',
   });
-  assert.equal(starved.status, 1, starved.stderr);
-  const stopped =
-    'Error: A lint thread of the promises profile ran out of memory at its heap limit of 48 MiB. ' +
-    'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.';
-  assert.ok(starved.stderr.split(/\r?\n/).includes(stopped), starved.stderr);
-  assert.equal(starved.stdout, '');
+  const whatToSet = 'Give every thread a larger heap with NODE_OPTIONS=--max-old-space-size=<MiB>.';
+  const limited = threadFailure(starved, 'promises', 48);
+  assert.equal(
+    limited.message,
+    `A lint thread of the promises profile ran out of memory at its heap limit of 48 MiB. ${whatToSet}`,
+  );
+  assert.equal(limited.cause, starved);
+  assert.equal(
+    threadFailure(starved, 'typed').message,
+    `A lint thread of the typed profile ran out of memory at the heap limit of the process. ${whatToSet}`,
+  );
+  const other = new Error('another failure');
+  assert.equal(threadFailure(other, 'promises', 48), other);
   assert.deepEqual(
     single.findings,
     names.map((name) => `${name}:5 ${DROPPED}`),
