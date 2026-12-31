@@ -384,10 +384,7 @@ export async function interceptOrigins(
       event,
       isMainDocument,
       navigation: isMainDocument ? record.navigations?.of(event.networkId) : undefined,
-      stageResponse: () =>
-        new Promise((resolve, reject) => {
-          record.staged.set(event.requestId, { resolve, reject });
-        }),
+      stageResponse: (navigation) => waitForResponse(record.staged, event.requestId, navigation),
       unstageResponse: () => record.staged.delete(event.requestId),
       onFulfilled: (proof) => record.attachment?.publishProvenance?.(event, proof),
       onAnswerTooLarge: (size, released) =>
@@ -809,6 +806,24 @@ export async function interceptOrigins(
   }
 }
 
+// Chromium may never pause the response after window.stop() or a superseding navigation.
+// Retire only that request. A late response is continued by the ordinary unclaimed-response path.
+function waitForResponse(staged, id, navigation) {
+  const { promise, resolve, reject } = Promise.withResolvers();
+  staged.set(id, { resolve, reject, navigation });
+  // Redirects can outlive an individual response. Look it up at cancellation instead of retaining it.
+  const ended = (state) => {
+    if (state !== 'cancelled') return;
+    const waiting = staged.get(id);
+    if (waiting?.navigation !== navigation) return;
+    staged.delete(id);
+    waiting.reject(new Error('Navigation cancelled'));
+  };
+  if (navigation?.state === 'pending') navigation.onEnd(ended);
+  else if (navigation) ended(navigation.state);
+  return promise;
+}
+
 function makeRoute({
   command,
   context,
@@ -938,7 +953,7 @@ function makeRoute({
       if (route.answered || fetched || staged) throw new Error('Request already answered');
       if (!stageResponse) throw new Error('This request cannot be paused at its response');
       staged = true;
-      const arrival = stageResponse();
+      const arrival = stageResponse(navigation);
       // Observed here so an arrival that loses the race below is not an unhandled rejection.
       arrival.catch(() => {});
       try {

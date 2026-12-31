@@ -1707,6 +1707,54 @@ test('a request that must not be sent twice is sent by the browser itself and on
   );
 });
 
+test('a stopped navigation releases only its own response wait and forwards any late answer untouched', async (t) => {
+  const fake = fakeBrowser(),
+    tab = fake.openTab();
+  const send = tab.cdp.send;
+  const pending = [];
+  tab.cdp.send = async (method, params) => {
+    if (method === 'Fetch.continueRequest' && params.interceptResponse) {
+      pending.push(params.requestId);
+      return {};
+    }
+    return send(method, params);
+  };
+  const results = [];
+  t.after(
+    await interceptOrigin(fake.context, ORIGIN, async (route) => {
+      try {
+        const response = await route.response();
+        results.push(response.status());
+      } catch (error) {
+        results.push(error.message);
+      }
+    }),
+  );
+  tab.pause('first', URL, { type: 'Document', networkId: 'stopped' });
+  tab.pause('second', URL, { type: 'Document', networkId: 'continuing' });
+  await setImmediate();
+  assert.deepEqual(pending, ['first', 'second']);
+  tab.cdp.emit('Network.loadingFailed', { requestId: 'stopped', errorText: 'net::ERR_ABORTED' });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled']);
+  assert.deepEqual(fake.answers('first'), [], 'the stopped request was not sent again');
+  for (const [requestId, responseStatusCode] of [
+    ['first', 200],
+    ['second', 302],
+  ])
+    pause(tab, { requestId, responseStatusCode });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled', 302]);
+  for (const id of ['first', 'second'])
+    assert.deepEqual(fake.answers(id), [{ method: 'Fetch.continueRequest', requestId: id }]);
+  // Redirects keep the network id. A cancellation can also overtake the route handler itself.
+  tab.pause('redirected', URL, { type: 'Document', networkId: 'continuing' });
+  tab.cdp.emit('Network.loadingFailed', { requestId: 'continuing', errorText: 'net::ERR_ABORTED' });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled', 302, 'Navigation cancelled']);
+  assert.deepEqual(fake.answers('redirected'), []);
+});
+
 test('a paused response that is left alone, or that nobody waits for any more, goes on to the browser as the portal sent it', async () => {
   const fake = fakeBrowser({ [URL]: { status: 302, headers: { location: '/next' }, body: '' } }),
     tab = fake.openTab();
