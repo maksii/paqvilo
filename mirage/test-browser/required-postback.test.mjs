@@ -1,10 +1,11 @@
 // @test-kind observation: hosted Power Pages capture (2026-12-22, recorded twice, signed-in contact): an untouched form sends no post and lists both required columns in its client summary; with a column's row hidden and its Page_Validators entries removed by page script, the post is refused for the text column only and saved without the lookup, on a basic form and on a multistep form; restated on an invented table.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { SUMMARY, requiredColumnsSite } from '../test/support/required-columns-site.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const TEXT = 'Depot code is a required field.';
 const LOOKUP = 'Depot is a required field.';
@@ -12,9 +13,7 @@ const ROUTES = { basic: ['/', '#InsertButton'], multistep: ['/steps/', '#NextBut
 
 async function openForm(t, route) {
   const { app, orders } = await requiredColumnsSite(t);
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const posts = [];
   page.on('response', (response) => {
     if (response.request().method() === 'POST' && response.request().isNavigationRequest())

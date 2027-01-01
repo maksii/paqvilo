@@ -1,10 +1,9 @@
 // What `paqvilo mirage time` accepts, and the request of /_sim/api/time that it stands for.
 import { unknownNameError } from '../lense/cli-contract.mjs';
-import { TOOL_ACTIONS } from './tool-options.mjs';
+import { checkRuntimeSelection, RUNTIME_SELECTION, TOOL_ACTIONS } from './tool-options.mjs';
 
 const MOVES = ['shift', 'newest', 'at', 'spread', 'undo'];
-const SELECTORS = ['config', 'site', 'env', 'repo', 'source-profile'];
-const RUNTIME = [...SELECTORS, 'origin', 'project', 'json', 'help'];
+const RUNTIME = [...Object.keys(RUNTIME_SELECTION), 'json', 'help'];
 const CHOICE = ['table', 'id', 'filter', 'column', 'only', 'exclude', 'no-history', 'label', 'dry-run'];
 /** The options of each action besides those that select the runtime. */
 const OPTIONS = {
@@ -117,10 +116,7 @@ export function timeRequest([action = 'show', ...values], options) {
   const allowed = new Set([...RUNTIME, ...(OPTIONS[name] ?? CHOICE)]);
   const foreign = Object.keys(options).find((option) => !allowed.has(option));
   if (foreign) throw new Error(`--${foreign} is not an option of time ${name}.`);
-  const selector = SELECTORS.find((option) => options[option] !== undefined);
-  if (selector && (options.origin || options.project))
-    throw new Error(`Use --origin, --project or the catalogue site; --${selector} selects a catalogue site.`);
-  if (options.origin && options.project) throw new Error('Use either --origin or --project.');
+  checkRuntimeSelection(options);
   if (action === 'show') {
     none('show', values);
     return null;

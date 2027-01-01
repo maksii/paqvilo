@@ -1,14 +1,15 @@
 import { inspectionEvidenceRuntime, resolveInspectionEvidence } from './inspection-evidence.mjs';
-import { renderInspectionEvidence } from './inspection-evidence-ui.mjs';
+import { inspectionUiSource, renderInspectionEvidence } from './inspection-evidence-ui.mjs';
 import { lenseUiKit } from './ui-kit.mjs';
 import { observePortalNode } from './portal-node-observation.mjs';
 import { definitionQuery } from './definition-query.mjs';
 import { chooseXrayReport } from './xray-report-choice.mjs';
 
 // All embedded source is owned code; page data is passed as a separate argument.
+export const xrayUiSource = `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); const chooseXrayReport=(${chooseXrayReport.toString()}); const drawXray=(${xrayBrowserImpl.toString()});`;
 /* NOSONAR: intentional local script execution or generated handler */ export const xrayUi = new Function(
   'data',
-  `const {resolveInspectionEvidence}=(${inspectionEvidenceRuntime.toString()})(); const renderInspectionEvidence=(${renderInspectionEvidence.toString()}); const lenseUiKit=(${lenseUiKit.toString()}); const observePortalNode=(${observePortalNode.toString()}); const definitionQuery=(${definitionQuery.toString()}); const chooseXrayReport=(${chooseXrayReport.toString()}); return (${xrayBrowserImpl.toString()})(data);`,
+  `${inspectionUiSource}${xrayUiSource}return drawXray(data);`,
 );
 
 // Self-contained browser function, like panelUi. Never reads page text or input values.

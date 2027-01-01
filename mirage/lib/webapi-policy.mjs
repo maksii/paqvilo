@@ -1,7 +1,8 @@
-import { assertRelatedRecords, parseFetchXml, DataError } from './data.mjs';
-import { portalField } from './importer.mjs';
+import { WEBAPI_UNSUPPORTED_TABLES } from './platform-tables.mjs';
+import { DataError } from './data-error.mjs';
+import { portalField } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
-import { planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
+import { parseFetchXml, planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
 import { recordedTextJoins } from './webapi-text-joins.mjs';
 import {
   fieldKind,
@@ -17,7 +18,7 @@ import { isExactNumeric } from './exact-numeric.mjs';
 import { OWNER_COLUMNS, SYSTEM_COLUMNS, ownershipKind, standardTableDef } from './dataverse-standard.mjs';
 import { untrackedValues } from './state-tracking.mjs';
 import { attachODataReaderDetails, odataConversionDetails } from './webapi-error-details.mjs';
-import { navigationValueMessage } from './dataverse-payload-reader.mjs';
+import { assertRelatedRecords, navigationValueMessage } from './dataverse-payload-reader.mjs';
 import {
   applyPaths,
   expressionPaths,
@@ -68,106 +69,6 @@ const notEnabled = (column, table, code = 'WebApiFieldNotEnabled') =>
     attribute: column,
     table,
   });
-
-/**
- * Configuration tables the portals Web API never serves, whatever the site
- * settings say (web-api-overview: "Unsupported configuration tables").
- */
-export const WEBAPI_UNSUPPORTED_TABLES = new Set([
-  'adx_contentaccesslevel',
-  'adx_contentsnippet',
-  'adx_entityform',
-  'adx_entityformmetadata',
-  'adx_entitylist',
-  'adx_entitypermission',
-  'adx_entitypermission_webrole',
-  'adx_externalidentity',
-  'adx_pagealert',
-  'adx_pagenotification',
-  'adx_pagetag',
-  'adx_pagetag_webpage',
-  'adx_pagetemplate',
-  'adx_portallanguage',
-  'adx_publishingstate',
-  'adx_publishingstatetransitionrule',
-  'adx_publishingstatetransitionrule_webrole',
-  'adx_redirect',
-  'adx_setting',
-  'adx_shortcut',
-  'adx_sitemarker',
-  'adx_sitesetting',
-  'adx_urlhistory',
-  'adx_webfile',
-  'adx_webfilelog',
-  'adx_webform',
-  'adx_webformmetadata',
-  'adx_webformsession',
-  'adx_webformstep',
-  'adx_weblink',
-  'adx_weblinkset',
-  'adx_webnotificationentity',
-  'adx_webnotificationurl',
-  'adx_webpage',
-  'adx_webpage_tag',
-  'adx_webpageaccesscontrolrule',
-  'adx_webpageaccesscontrolrule_webrole',
-  'adx_webpagehistory',
-  'adx_webpagelog',
-  'adx_webrole_systemuser',
-  'adx_website',
-  'adx_website_list',
-  'adx_website_sponsor',
-  'adx_websiteaccess',
-  'adx_websiteaccess_webrole',
-  'adx_websitebinding',
-  'adx_websitelanguage',
-  'adx_webtemplate',
-]);
-
-/**
- * Power Pages tables that exist in every Dataverse environment, by entity set name
- * (Learn, "Enhanced data model": the system tables "present in all Dataverse
- * environments" and the virtual tables of the Power Pages Management app, "installed by
- * default on all instances of Microsoft Dataverse"). Entity set names are the logical
- * names with "s" (mspp_websiteaccesses), as the Dataverse table reference lists them.
- * A request for one that the local data doesn't hold answers like any table that isn't
- * enabled (e.g. /_api/mspp_webpages answers 404 9004010C, segment mspp_webpage).
- */
-export const POWER_PAGES_TABLES = new Map(
-  [
-    'powerpagesite',
-    'powerpagecomponent',
-    'powerpagesitelanguage',
-    'mspp_website',
-    'mspp_websitelanguage',
-    'mspp_columnpermission',
-    'mspp_columnpermissionprofile',
-    'mspp_contentsnippet',
-    'mspp_entityform',
-    'mspp_entityformmetadata',
-    'mspp_entitylist',
-    'mspp_entitypermission',
-    'mspp_pagetemplate',
-    'mspp_pollplacement',
-    'mspp_publishingstate',
-    'mspp_publishingstatetransitionrule',
-    'mspp_redirect',
-    'mspp_shortcut',
-    'mspp_sitemarker',
-    'mspp_sitesetting',
-    'mspp_webfile',
-    'mspp_webform',
-    'mspp_webformmetadata',
-    'mspp_webformstep',
-    'mspp_weblink',
-    'mspp_weblinkset',
-    'mspp_webpage',
-    'mspp_webpageaccesscontrolrule',
-    'mspp_webrole',
-    'mspp_websiteaccess',
-    'mspp_webtemplate',
-  ].map((logical) => [logical === 'mspp_websiteaccess' ? 'mspp_websiteaccesses' : `${logical}s`, logical]),
-);
 
 /* NOSONAR */ function configuredWebApiFields(
   portal,

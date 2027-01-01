@@ -3,7 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 import { interceptOrigin, interceptOrigins, MAX_ANSWER_BYTES } from '../lense/intercept.mjs';
-import { fakeBrowser } from './fake-browser.mjs';
+import { createInspectionProvenanceTransport } from '../lense/inspection-provenance-transport.mjs';
+import { OverlaySession } from '../lense/session.mjs';
+import { fakeBrowser, pausedAnswers } from './fake-browser.mjs';
+import { createFixture, SITE } from './fixture.mjs';
 import { liveTimers } from './helpers/live-timers.mjs';
 
 const INTERCEPT = import.meta.resolve('../lense/intercept.mjs');
@@ -771,6 +774,290 @@ function ownedClock() {
   return { guards, clock };
 }
 
+test('a closed, crashed or timed out initial tab stops waiting for CDP and never starts late setup', async () => {
+  for (const event of ['close', 'crash', 'timeout']) {
+    const { guards, clock } = ownedClock();
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    const session = Promise.withResolvers();
+    let detached = 0;
+    b.context.newCDPSession = () => session.promise;
+    tab.cdp.detach = async () => void detached++;
+    const opening = interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), { clock });
+    assert.deepEqual(
+      [...guards].map(({ ms }) => ms),
+      [30_000],
+    );
+    if (event === 'timeout') {
+      [...guards][0].fire();
+      await assert.rejects(opening, /CDP attachment did not answer within 30000 ms/);
+    } else {
+      tab.page.emit(event);
+      const stop = await opening;
+      await stop();
+    }
+    assert.equal(tab.page.listenerCount('close') + tab.page.listenerCount('crash'), 0);
+    assert.equal(b.context.listenerCount('page'), 0);
+    assert.equal(guards.size, 0);
+    session.resolve(tab.cdp);
+    await setImmediate();
+    assert.equal(detached, event === 'crash' ? 0 : 1);
+    assert.deepEqual(b.sent, []);
+  }
+});
+
+test('interrupted Fetch and frame registration release local provenance and listeners before the late reply', async () => {
+  for (const [phase, event] of [
+    ['Fetch.enable', 'crash'],
+    ['Target.setAutoAttach', 'close'],
+    ['Target.setAutoAttach', 'crash'],
+    ['Target.setAutoAttach', 'timeout'],
+  ]) {
+    const { guards, clock } = ownedClock();
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    const command = Promise.withResolvers(),
+      entered = Promise.withResolvers();
+    const answer = tab.cdp.send;
+    tab.cdp.send = (method, params) => {
+      if (method !== phase || params?.autoAttach === false) return answer(method, params);
+      entered.resolve();
+      return command.promise;
+    };
+    const provenance = createInspectionProvenanceTransport(b.context, [{ origin: ORIGIN }]);
+    const opening = interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+      clock,
+      onAttach: provenance.onAttach,
+    });
+    await entered.promise;
+    const before = b.sent.length;
+    if (event === 'timeout') {
+      [...guards][0].fire();
+      await assert.rejects(opening, /Target.setAutoAttach did not answer/);
+    } else {
+      tab.page.emit(event);
+      const stop = await opening;
+      await stop();
+    }
+    assert.deepEqual(tab.cdp.eventNames(), [], phase);
+    assert.equal(tab.page.listenerCount('crash'), 0);
+    assert.equal(guards.size, 0);
+    const sent = b.sent.length;
+    if (event === 'crash') assert.equal(sent, before);
+    command.resolve({});
+    await setImmediate();
+    assert.equal(b.sent.length, sent);
+  }
+});
+
+function answerFrameCommands(tab, refused = {}) {
+  const resumed = [];
+  const answer = tab.cdp.send;
+  tab.cdp.send = async (method, params) => {
+    const result = await answer(method, params);
+    if (method === 'Target.sendMessageToTarget') {
+      const { sessionId, message } = params;
+      const child = JSON.parse(message);
+      if (child.method === 'Runtime.runIfWaitingForDebugger') resumed.push(sessionId);
+      const reply = child.method === 'Page.getFrameTree' ? { frameTree: { frame: { id: sessionId } } } : {};
+      const payload =
+        refused[sessionId] === child.method ? { error: { message: 'Refused ' + child.method } } : { result: reply };
+      tab.cdp.emit('Target.receivedMessageFromTarget', {
+        sessionId,
+        message: JSON.stringify({ id: child.id, ...payload }),
+      });
+    }
+    return result;
+  };
+  return resumed;
+}
+
+test('a failed frame resumes and rolls back while a sibling without nested frame support keeps serving', async (t) => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const { clock, guards } = ownedClock();
+  const retired = [],
+    errors = [];
+  const resumed = answerFrameCommands(tab, { broken: 'Fetch.enable', sibling: 'Target.setAutoAttach' });
+  const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+    clock,
+    onError: (error) => errors.push(error.message),
+    onAttach({ frame }) {
+      return () => retired.push(frame?.targetId ?? 'tab');
+    },
+  });
+  t.after(stop);
+  for (const sessionId of ['broken', 'sibling']) {
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', targetId: sessionId },
+      waitingForDebugger: true,
+    });
+    await setImmediate();
+  }
+  assert.deepEqual(errors, ['Refused Fetch.enable', 'Refused Target.setAutoAttach']);
+  assert.deepEqual(resumed, ['broken', 'sibling']);
+  assert.deepEqual(retired, ['broken']);
+  const commands = b.sent
+    .filter((item) => item.sessionId === 'broken' && item.message)
+    .map((item) => JSON.parse(item.message));
+  const resume = commands.findIndex(({ method }) => method === 'Runtime.runIfWaitingForDebugger');
+  assert.ok(commands.findIndex(({ method }) => method === 'Fetch.disable') > resume);
+  assert.ok(commands.some(({ params }) => params?.cacheDisabled === false));
+  assert.ok(commands.some(({ params }) => params?.bypass === false));
+  assert.ok(b.sent.some((item) => item.sessionId === 'broken' && item.method === 'Target.detachFromTarget'));
+  tab.cdp.emit('Target.receivedMessageFromTarget', {
+    sessionId: 'sibling',
+    message: JSON.stringify({ method: 'Fetch.requestPaused', params: { requestId: 'active', request: { url: URL } } }),
+  });
+  await setImmediate();
+  assert.equal(JSON.parse(b.sent.at(-1).message).method, 'Fetch.continueRequest');
+  await stop();
+  assert.deepEqual(retired.sort(), ['broken', 'sibling', 'tab']);
+  assert.equal(guards.size, 0);
+});
+
+test('a late frame attachment is disposed silently after the tab closes or interception stops', async () => {
+  for (const event of ['close', 'stop']) {
+    const b = fakeBrowser(),
+      tab = b.openTab();
+    answerFrameCommands(tab);
+    const errors = [];
+    const entered = Promise.withResolvers(),
+      attachment = Promise.withResolvers();
+    let disposed = 0;
+    const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+      onError: (error) => errors.push(error.message),
+      onAttach({ frame }) {
+        if (!frame) return;
+        entered.resolve();
+        return attachment.promise;
+      },
+    });
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId: 'pending',
+      targetInfo: { type: 'iframe', targetId: 'pending' },
+      waitingForDebugger: true,
+    });
+    await entered.promise;
+    if (event === 'close') tab.page.emit(event);
+    await stop();
+    const before = b.sent.length;
+    attachment.resolve({ dispose: () => disposed++ });
+    await setImmediate();
+    assert.equal(disposed, 1);
+    assert.deepEqual(errors, []);
+    assert.equal(b.sent.length, before);
+  }
+});
+
+test('a detached frame retires its own provenance while a sibling and the tab keep serving requests', async () => {
+  const { guards, clock } = ownedClock();
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const provenance = createInspectionProvenanceTransport(b.context, [{ origin: ORIGIN }]);
+  const retired = [],
+    errors = [];
+  const resumed = answerFrameCommands(tab);
+  const stop = await interceptOrigin(b.context, ORIGIN, (route) => route.fallback(), {
+    clock,
+    onError: (error) => errors.push(error),
+    async onAttach(options) {
+      const attachment = await provenance.onAttach(options);
+      return {
+        async dispose() {
+          await attachment.dispose();
+          retired.push(options.frame?.targetId ?? 'tab');
+        },
+      };
+    },
+  });
+  for (const sessionId of ['first', 'second']) {
+    tab.cdp.emit('Target.attachedToTarget', {
+      sessionId,
+      targetInfo: { type: 'iframe', targetId: sessionId },
+      waitingForDebugger: true,
+    });
+    await setImmediate();
+  }
+  assert.deepEqual(resumed, ['first', 'second']);
+  const before = b.sent.length;
+  tab.cdp.emit('Target.detachedFromTarget', { sessionId: 'first' });
+  await setImmediate();
+  assert.deepEqual(retired, ['first']);
+  assert.equal(b.sent.length, before);
+  pause(tab);
+  tab.cdp.emit('Target.receivedMessageFromTarget', {
+    sessionId: 'second',
+    message: JSON.stringify({ method: 'Fetch.requestPaused', params: { requestId: 'child', request: { url: URL } } }),
+  });
+  await setImmediate();
+  assert.deepEqual(
+    b.sent.slice(before).map(({ method, message }) => (message ? JSON.parse(message).params.requestId : method)),
+    ['Fetch.continueRequest', 'child'],
+  );
+  const throughCrash = b.sent.length;
+  tab.page.emit('crash');
+  await stop();
+  assert.deepEqual(retired.sort(), ['first', 'second', 'tab']);
+  assert.equal(b.sent.length, throughCrash);
+  assert.deepEqual(tab.cdp.eventNames(), []);
+  assert.deepEqual(errors, []);
+  assert.equal(guards.size, 0);
+});
+
+test('a handler released after a crash cannot fetch or answer the dead request', async () => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const entered = Promise.withResolvers(),
+    resume = Promise.withResolvers(),
+    result = Promise.withResolvers();
+  const stop = await interceptOrigin(b.context, ORIGIN, async (route) => {
+    entered.resolve();
+    await resume.promise;
+    result.resolve(route.fetch());
+  });
+  pause(tab);
+  await entered.promise;
+  const before = b.sent.length;
+  tab.page.emit('crash');
+  resume.resolve();
+  await assert.rejects(result.promise, /Request already answered/);
+  await stop();
+  assert.deepEqual(b.fetched, []);
+  assert.equal(b.sent.length, before);
+});
+
+test('a crash and a finishing handler release their response only once', async () => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  const fetched = Promise.withResolvers(),
+    resume = Promise.withResolvers(),
+    release = Promise.withResolvers();
+  let disposals = 0;
+  b.context.request.fetch = async () => ({
+    dispose() {
+      disposals++;
+      return release.promise;
+    },
+  });
+  const stop = await interceptOrigin(b.context, ORIGIN, async (route) => {
+    await route.fetch();
+    fetched.resolve();
+    await resume.promise;
+  });
+  pause(tab);
+  await fetched.promise;
+  tab.page.emit('crash');
+  await setImmediate();
+  assert.equal(disposals, 1);
+  resume.resolve();
+  await setImmediate();
+  release.resolve();
+  await stop();
+  assert.equal(disposals, 1);
+});
+
 test('the setup hang guard runs on the clock its caller passes', async () => {
   const { guards, clock } = ownedClock();
   const b = fakeBrowser();
@@ -1388,15 +1675,16 @@ test('a request that must not be sent twice is sent by the browser itself and on
     }),
     tab = fake.openTab();
   let seen;
+  let attached;
   const done = new Promise((resolve) => {
-    interceptOrigin(fake.context, ORIGIN, async (route) => {
+    attached = interceptOrigin(fake.context, ORIGIN, async (route) => {
       const response = await route.response();
       seen = { status: response.status(), type: response.headers()['content-type'], text: await response.text() };
       await route.fulfill({ response, body: seen.text.replace('saved', 'saved, with local sources') });
       resolve();
     });
   });
-  await setImmediate();
+  await attached;
   tab.pause('upload', URL, {
     type: 'Document',
     method: 'POST',
@@ -1422,18 +1710,343 @@ test('a request that must not be sent twice is sent by the browser itself and on
   );
 });
 
+/** The portal has not answered these addresses yet: no response is paused until the test pauses one. */
+const held = (...names) => Object.fromEntries(names.map((name) => [`${ORIGIN}/${name}`, { held: true }]));
+const asked = (requestId) => ({ method: 'Fetch.continueRequest', requestId, interceptResponse: true });
+const letOn = (requestId) => ({ method: 'Fetch.continueRequest', requestId });
+/** What a request the browser holds no longer is still sent, each refused: its answer, then an attempt to fail it. */
+const refused = (requestId) => [letOn(requestId), { method: 'Fetch.failRequest', requestId, errorReason: 'Failed' }];
+/** Asks the portal itself for a POST and the browser for the response of anything else; keeps what came of each address. */
+const outcomes = (seen) => async (route) => {
+  const name = route
+    .request()
+    .url()
+    .slice(ORIGIN.length + 1);
+  try {
+    const response = await (route.request().method() === 'POST' ? route.fetch() : route.response());
+    seen.push([name, response.status()]);
+  } catch (error) {
+    seen.push([name, error.message]);
+  }
+};
+
+test('a stopped navigation releases only its own response wait and forwards any late answer untouched', async (t) => {
+  const fake = fakeBrowser({ [URL]: { held: true } }),
+    tab = fake.openTab();
+  const results = [];
+  t.after(
+    await interceptOrigin(fake.context, ORIGIN, async (route) => {
+      try {
+        const response = await route.response();
+        results.push(response.status());
+      } catch (error) {
+        results.push(error.message);
+      }
+    }),
+  );
+  tab.pause('first', URL, { type: 'Document', networkId: 'stopped' });
+  tab.pause('second', URL, { type: 'Document', networkId: 'continuing' });
+  await setImmediate();
+  assert.deepEqual(
+    fake.staged.map(({ requestId }) => requestId),
+    ['first', 'second'],
+  );
+  tab.cdp.emit('Network.loadingFailed', { requestId: 'stopped', errorText: 'net::ERR_ABORTED' });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled']);
+  assert.deepEqual(fake.answers('first'), [asked('first')], 'the stopped request was not sent again');
+  for (const [requestId, responseStatusCode] of [
+    ['first', 200],
+    ['second', 302],
+  ])
+    pause(tab, { requestId, responseStatusCode });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled', 302]);
+  for (const id of ['first', 'second']) assert.deepEqual(fake.answers(id), [asked(id), letOn(id)]);
+  // Redirects keep the network id. A cancellation can also overtake the route handler itself.
+  tab.pause('redirected', URL, { type: 'Document', networkId: 'continuing' });
+  tab.cdp.emit('Network.loadingFailed', { requestId: 'continuing', errorText: 'net::ERR_ABORTED' });
+  await setImmediate();
+  assert.deepEqual(results, ['Navigation cancelled', 302, 'Navigation cancelled']);
+  assert.deepEqual(fake.finalAnswers('redirected'), []);
+  // It is sent on once, in case the browser still holds it, and its response is not waited for.
+  assert.deepEqual(fake.answers('redirected'), [asked('redirected')]);
+});
+
+test('a cancelled request stops being waited for, whatever asked for it, and one that outlives its page goes on', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const live = liveTimers(t, INTERCEPT);
+  const fake = fakeBrowser(held('data', 'inner', 'beacon')),
+    tab = fake.openTab();
+  const seen = [];
+  const stop = await interceptOrigin(fake.context, ORIGIN, outcomes(seen));
+  t.after(stop);
+  tab.pause('data', `${ORIGIN}/data`, { type: 'Fetch', networkId: 'net-data' });
+  tab.pause('inner', `${ORIGIN}/inner`, { type: 'Document', frameId: 'child', networkId: 'net-inner' });
+  tab.pause('beacon', `${ORIGIN}/beacon`, { type: 'Fetch', networkId: 'net-beacon' });
+  await setImmediate();
+  assert.equal(live.size, 3, 'each wait has its own time limit');
+  // A fetch is aborted, and a frame is removed while its page loads: the frame is reported after its request.
+  tab.cancel('data', 'net-data');
+  tab.cancel('inner', 'net-inner');
+  tab.cdp.emit('Page.frameDetached', { frameId: 'child', reason: 'remove' });
+  // The page is stopped. A request that outlives it is reported cancelled like any other, and its response is still
+  // paused when the portal answers: here before the handler has heard of the end.
+  tab.cancel('beacon', 'net-beacon', { outlives: true });
+  pause(tab, { requestId: 'beacon', responseStatusCode: 200 });
+  await setImmediate();
+  assert.deepEqual(seen, [
+    ['data', 'Request cancelled'],
+    ['inner', 'Request cancelled'],
+    ['beacon', 'Request cancelled'],
+  ]);
+  assert.equal(live.size, 0, 'no time limit is left armed');
+  // Nothing more is sent for a request that is with the portal; the response that arrived went on as the portal sent it.
+  for (const id of ['data', 'inner']) assert.deepEqual(fake.answers(id), [asked(id)]);
+  assert.deepEqual(fake.answers('beacon'), [asked('beacon'), letOn('beacon')]);
+  t.mock.timers.tick(120_000);
+  await setImmediate();
+  assert.equal(seen.length, 3);
+  await stop();
+  assert.deepEqual(tab.cdp.eventNames(), []);
+});
+
+test('a replaced document takes no request with it: the browser may keep the document and show it again', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fake = fakeBrowser(held('kept', 'kept-frame', 'dropped', 'early', 'first')),
+    tab = fake.openTab();
+  const seen = [];
+  t.after(await interceptOrigin(fake.context, ORIGIN, outcomes(seen)));
+  const ask = (name, options) =>
+    tab.pause(name, `${ORIGIN}/${name}`, { type: 'Fetch', networkId: `net-${name}`, ...options });
+  const answer = (requestId) => pause(tab, { requestId, responseStatusCode: 200 });
+  ask('kept');
+  ask('kept-frame', { frameId: 'child' });
+  ask('dropped');
+  await setImmediate();
+  // The tab opens a document this session does not intercept. Chromium reports nothing for what the document before
+  // asked for, in the tab or in a frame, and a first request of the new document can be paused before the report that
+  // the document opened.
+  ask('early');
+  tab.cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'elsewhere' }, type: 'Navigation' });
+  ask('first');
+  tab.cdp.emit('Page.navigatedWithinDocument', { frameId: 'main', url: `${ORIGIN}/elsewhere#part` });
+  await setImmediate();
+  assert.deepEqual(seen, []);
+  answer('early');
+  answer('first');
+  await setImmediate();
+  assert.deepEqual(seen, [
+    ['early', 200],
+    ['first', 200],
+  ]);
+  // The browser kept the document before: its requests are answered while it is away, and after it is shown again.
+  answer('kept-frame');
+  tab.cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId: 'before' }, type: 'BackForwardCacheRestore' });
+  answer('kept');
+  await setImmediate();
+  assert.deepEqual(seen.slice(2), [
+    ['kept-frame', 200],
+    ['kept', 200],
+  ]);
+  for (const id of ['early', 'first', 'kept-frame', 'kept']) assert.deepEqual(fake.answers(id), [asked(id), letOn(id)]);
+  // A request the browser did not keep never has its response paused: its wait ends at its limit, with nothing sent.
+  tab.drop('dropped');
+  t.mock.timers.tick(120_000);
+  await setImmediate();
+  assert.deepEqual(seen.slice(4), [['dropped', 'The response did not arrive in time']]);
+  assert.deepEqual(fake.answers('dropped'), [asked('dropped')]);
+});
+
+test('a request cancelled before its handler asks is sent on without a wait for its response, and not asked of the portal', async (t) => {
+  const fake = fakeBrowser(held('beacon')),
+    tab = fake.openTab();
+  const seen = [];
+  const portal = Promise.withResolvers();
+  let released = 0;
+  fake.context.request.fetch = (url, options) => {
+    fake.fetched.push({ url, ...options });
+    return portal.promise;
+  };
+  // This one is cancelled while the command that sends it on is under way.
+  const send = tab.cdp.send;
+  tab.cdp.send = async (method, params) => {
+    if (params?.requestId === 'racing' && params.interceptResponse) tab.cancel('racing', 'net-racing');
+    return send(method, params);
+  };
+  t.after(await interceptOrigin(fake.context, ORIGIN, outcomes(seen)));
+  const ask = (name, options) => tab.pause(name, `${ORIGIN}/${name}`, { networkId: `net-${name}`, ...options });
+  // A navigation is stopped while it is paused: the browser holds it no longer and refuses what is sent for it.
+  ask('stopped', { type: 'Document' });
+  tab.cancel('stopped', 'net-stopped');
+  ask('posted', { type: 'Document', method: 'POST' });
+  tab.cancel('posted', 'net-posted');
+  // One that outlives its page is still held: it goes to the portal, and its response is not waited for.
+  ask('beacon', { type: 'Fetch' });
+  tab.cancel('beacon', 'net-beacon', { outlives: true });
+  ask('racing', { type: 'Document' });
+  await setImmediate();
+  assert.equal(seen.length, 4);
+  assert.deepEqual(Object.fromEntries(seen), {
+    stopped: 'Navigation cancelled',
+    posted: 'Navigation cancelled',
+    beacon: 'Request cancelled',
+    racing: 'Navigation cancelled',
+  });
+  for (const id of ['stopped', 'racing']) assert.deepEqual(fake.answers(id), [asked(id), ...refused(id)]);
+  assert.deepEqual(fake.answers('posted'), refused('posted'));
+  assert.deepEqual(fake.fetched, []);
+  assert.deepEqual(fake.answers('beacon'), [asked('beacon')]);
+  pause(tab, { requestId: 'beacon', responseStatusCode: 200 });
+  await setImmediate();
+  assert.deepEqual(fake.answers('beacon'), [asked('beacon'), letOn('beacon')]);
+  // Cancelled while the portal is being asked: the wait ends at once, and the portal's late answer is released.
+  ask('upload', { type: 'Document', method: 'POST' });
+  await setImmediate();
+  assert.equal(fake.fetched.length, 1);
+  tab.cancel('upload', 'net-upload');
+  await setImmediate();
+  assert.deepEqual(seen.at(-1), ['upload', 'Navigation cancelled']);
+  portal.resolve({ status: () => 200, dispose: async () => void released++ });
+  await setImmediate();
+  assert.equal(released, 1);
+  // A post the portal was asked for is failed, never sent again.
+  assert.deepEqual(fake.answers('upload'), [
+    { method: 'Fetch.failRequest', requestId: 'upload', errorReason: 'Aborted' },
+  ]);
+  assert.equal(seen.length, 5);
+});
+
+test('an out-of-process frame gives up the request its own session reports cancelled, and no other', async (t) => {
+  const b = fakeBrowser(),
+    tab = b.openTab();
+  answerFrameCommands(tab);
+  const seen = [];
+  t.after(await interceptOrigin(b.context, ORIGIN, outcomes(seen)));
+  tab.cdp.emit('Target.attachedToTarget', {
+    sessionId: 'frame',
+    targetInfo: { type: 'iframe', targetId: 'frame' },
+    waitingForDebugger: true,
+  });
+  await setImmediate();
+  const fromFrame = (method, params) =>
+    tab.cdp.emit('Target.receivedMessageFromTarget', {
+      sessionId: 'frame',
+      message: JSON.stringify({ method, params }),
+    });
+  const ask = (name, resourceType) =>
+    fromFrame('Fetch.requestPaused', {
+      requestId: name,
+      networkId: `net-${name}`,
+      frameId: 'frame',
+      resourceType,
+      request: { url: `${ORIGIN}/${name}`, method: 'GET', headers: {} },
+    });
+  const answer = (name) =>
+    fromFrame('Fetch.requestPaused', {
+      requestId: name,
+      frameId: 'frame',
+      request: { url: `${ORIGIN}/${name}` },
+      responseStatusCode: 200,
+    });
+  const commands = (id) =>
+    b.sent
+      .filter((item) => item.sessionId === 'frame' && item.message)
+      .map((item) => JSON.parse(item.message))
+      .filter((message) => message.params?.requestId === id)
+      .map(({ method, params }) => ({ method, ...params }));
+  ask('aborted', 'Fetch');
+  ask('left', 'XHR');
+  ask('page', 'Document');
+  await setImmediate();
+  // The frame aborts a fetch, then opens another page: Chromium reports the first and nothing for what the page before
+  // asked for.
+  fromFrame('Network.loadingFailed', { requestId: 'net-aborted', errorText: 'net::ERR_ABORTED', canceled: true });
+  fromFrame('Page.frameNavigated', { frame: { id: 'frame', parentId: 'main', loaderId: 'net-page' } });
+  await setImmediate();
+  assert.deepEqual(seen, [['aborted', 'Request cancelled']]);
+  answer('page');
+  await setImmediate();
+  assert.deepEqual(seen.slice(1), [['page', 200]]);
+  for (const id of ['aborted', 'left']) assert.deepEqual(commands(id), [asked(id)]);
+  assert.deepEqual(commands('page'), [asked('page'), letOn('page')]);
+});
+
+test('waiting for the response of a navigation leaves nothing on the navigation or the session, hop after hop', async (t) => {
+  const fake = fakeBrowser(held('hop')),
+    tab = fake.openTab();
+  const navigations = [];
+  t.after(
+    await interceptOrigin(fake.context, ORIGIN, async (route) => {
+      navigations.push(route.navigation);
+      await route.response();
+    }),
+  );
+  const listeners = () =>
+    ['Network.loadingFailed', 'Page.frameNavigated', 'Page.frameDetached'].map((name) => tab.cdp.listenerCount(name));
+  const idle = listeners();
+  for (const hop of ['hop-1', 'hop-2', 'hop-3']) {
+    tab.pause(hop, `${ORIGIN}/hop`, { type: 'Document', networkId: 'navigation' });
+    await setImmediate();
+    assert.equal(navigations.at(-1).listeners.length, 0);
+    assert.deepEqual(listeners(), idle);
+    pause(tab, { requestId: hop, responseStatusCode: 302 });
+    await setImmediate();
+    assert.deepEqual(fake.answers(hop), [asked(hop), letOn(hop)]);
+  }
+  assert.equal(new Set(navigations).size, 1, 'redirects keep their navigation');
+});
+
+// @test-kind contract: a ledger row of lense/session.mjs names a request of the document it is listed under, shown with invented pages on a fake portal
+test('a frame page cancelled as its document is replaced is no request of the document the tab shows next', async (t) => {
+  const fx = createFixture();
+  t.after(() => fx.cleanup());
+  const session = new OverlaySession({
+    origin: ORIGIN,
+    sourceDir: fx.dir,
+    site: structuredClone(SITE),
+    sourceMaps: false,
+  });
+  const html = { headers: { 'content-type': 'text/html' } };
+  const b = fakeBrowser({
+    [`${ORIGIN}/`]: { ...html, body: '<!doctype html><title>Home</title>' },
+    [`${ORIGIN}/next`]: { ...html, body: '<!doctype html><title>Next</title>' },
+    [`${ORIGIN}/inner`]: { held: true },
+  });
+  const tab = b.openTab(`${ORIGIN}/`);
+  t.after(await interceptOrigin(b.context, ORIGIN, session.route));
+  const answered = pausedAnswers(tab);
+  const shows = (loaderId) => tab.cdp.emit('Page.frameNavigated', { frame: { id: 'main', loaderId } });
+  const listed = () =>
+    session.requestSummary(tab.page).items.map((item) => new globalThis.URL(item.url, ORIGIN).pathname);
+  await answered('/', `${ORIGIN}/`, { type: 'Document', networkId: 'home' });
+  shows('home');
+  tab.pause('inner', `${ORIGIN}/inner`, { type: 'Document', frameId: 'child', networkId: 'net-inner' });
+  await setImmediate();
+  assert.deepEqual(b.answers('inner'), [asked('inner')]);
+  // The tab's next page is answered. As the browser opens it, it cancels the page a frame of the document before was
+  // loading, and reports that before the new document.
+  await answered('/next', `${ORIGIN}/next`, { type: 'Document', networkId: 'next' });
+  tab.cancel('inner', 'net-inner');
+  shows('next');
+  await setImmediate();
+  assert.deepEqual(listed(), ['/next']);
+  assert.deepEqual(b.answers('inner'), [asked('inner')]);
+});
+
 test('a paused response that is left alone, or that nobody waits for any more, goes on to the browser as the portal sent it', async () => {
   const fake = fakeBrowser({ [URL]: { status: 302, headers: { location: '/next' }, body: '' } }),
     tab = fake.openTab();
+  let attached;
   const done = new Promise((resolve) => {
-    interceptOrigin(fake.context, ORIGIN, async (route) => {
+    attached = interceptOrigin(fake.context, ORIGIN, async (route) => {
       const response = await route.response();
       assert.equal(response.status(), 302);
       await route.fallback();
       resolve();
     });
   });
-  await setImmediate();
+  await attached;
   tab.pause('redirected', URL, { type: 'Document', method: 'POST' });
   await done;
   assert.deepEqual(

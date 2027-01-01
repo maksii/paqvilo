@@ -7,6 +7,8 @@ export function fakeBrowser(online = {}) {
   // requests the browser itself sent to the portal with their response paused (Fetch.continueRequest interceptResponse)
   const staged = [];
   const pausedUrls = new Map();
+  // requests the browser holds no longer: it refuses every command for one of them
+  const gone = new Set();
   const context = Object.assign(new EventEmitter(), {
     tabs: [],
     pages: () => context.tabs.map((t) => t.page),
@@ -31,11 +33,14 @@ export function fakeBrowser(online = {}) {
     const cdp = Object.assign(new EventEmitter(), {
       send: async (method, params) => {
         sent.push({ method, ...params });
+        if (method.startsWith('Fetch.') && gone.has(params?.requestId)) throw new Error('Invalid InterceptionId.');
         // The browser sends the request itself and pauses once more when the portal has answered.
         if (method === 'Fetch.continueRequest' && params.interceptResponse) {
           const url = pausedUrls.get(params.requestId);
           const answer = online[url];
           staged.push({ url, requestId: params.requestId });
+          // `held`: the portal has not answered yet. No response is paused until the test pauses one itself.
+          if (answer?.held) return {};
           queueMicrotask(() =>
             cdp.emit('Fetch.requestPaused', {
               requestId: params.requestId,
@@ -109,6 +114,21 @@ export function fakeBrowser(online = {}) {
           request: { url, method, headers, postData, hasPostData: postData != null },
         });
       },
+      /**
+       * What asked for a request gives it up (an aborted fetch, a stopped page, a removed frame, a superseded
+       * navigation): Chromium reports its load cancelled and holds the request no longer. One that outlives its
+       * document (`outlives`: keepalive) is reported the same and stays with the browser.
+       */
+      cancel: (requestId, networkId, { outlives = false } = {}) => {
+        if (!outlives) gone.add(requestId);
+        return cdp.emit('Network.loadingFailed', {
+          requestId: networkId,
+          errorText: 'net::ERR_ABORTED',
+          canceled: true,
+        });
+      },
+      /** The document that asked is replaced and not kept: Chromium reports nothing and holds the request no longer. */
+      drop: (requestId) => void gone.add(requestId),
     };
     context.tabs.push(tab);
     return tab;

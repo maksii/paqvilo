@@ -1,10 +1,8 @@
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 export { drivePluginIo };
-import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { designedWait } from './project-code-watch.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { companionReader } from './companion-credentials.mjs';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import syncFs from 'node:fs';
 import path from 'node:path';
@@ -18,20 +16,17 @@ import { letOutFault, pluginFailure, SANDBOX_WORKER_CRASH } from './plugin-fault
 import { pluginAssemblyName } from './plugin-trace.mjs';
 import { currentRequest } from './request-context.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
-import { pluginInvocationDepth, pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import {
-  asyncMultipleJobParent,
-  asynchronousParentChain,
-  clrSdkEntryContext,
-  mainOperationParent,
-  observedParentChain,
-  selectSdkEntryParent,
-  asyncOriginParent,
-  workflowOperationParent,
-} from './plugin-sdk-parent.mjs';
-import { delegatedPluginParent } from './plugin-delegation.mjs';
-import { internalStageContext, internalStageSource, internalStepReference } from './plugin-internal-stage.mjs';
-import { standardFieldDefinition } from './dataverse-standard.mjs';
+  atPluginExecutionDepth,
+  enterPluginExecution,
+  leavePluginExecution,
+  nextOperationDepth,
+  pluginDepthFault,
+  pluginDepthLimit,
+  pluginExecutionDepth,
+  pluginInvocationSdkParent,
+} from './plugin-execution-lifetime.mjs';
+import { clrSdkEntryContext, selectSdkEntryParent, asyncOriginParent } from './plugin-sdk-parent.mjs';
 import { fileColumnKind } from './dataverse-file-columns.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
@@ -48,33 +43,19 @@ import { runSync } from '../../lense/child-output.mjs';
 import { systemLink } from './system-link.mjs';
 import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
 import { makeClrDirectory, releaseClrDirectory } from './clr-cache-owner.mjs';
-import {
-  localOrganizationService,
-  validateServiceProfile,
-  sdkValueToRecord,
-  sdkFetchTables,
-} from './local-organization-service.mjs';
-import {
-  queryExpressionToFetch,
-  prepareFetchForSdk,
-  fetchResultToSdkCollection,
-  sdkReadColumns,
-} from './plugin-sdk-query.mjs';
+import { localOrganizationService, validateServiceProfile, sdkFetchTables } from './local-organization-service.mjs';
+import { queryExpressionToFetch, prepareFetchForSdk, fetchResultToSdkCollection } from './plugin-sdk-query.mjs';
 import { labelledSdkAnswer } from './plugin-sdk-labels.mjs';
-import { isExactNumeric } from './exact-numeric.mjs';
-import { dateTimeBehavior } from './dataverse-values.mjs';
-import {
-  BUSINESS_ENTITY_IMAGE,
-  PRIMARY_NAME_IMAGE,
-  imageAttributes,
-  isPrivateRowColumn,
-  primaryNameAttributes,
-  primaryNameSide,
-  stageImageSet,
-} from './plugin-images.mjs';
-import { captureSdkResponse, captureSdkResponseAsync, upsertOutputs, upsertResponse } from './plugin-response.mjs';
+import { captureSdkResponse, captureSdkResponseAsync, upsertResponse } from './plugin-response.mjs';
 import { convertSdkQuery } from './plugin-query-conversion.mjs';
-import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
+import {
+  canonicalSdkId as canon,
+  sdkGuidPattern as uuid,
+  sdkValueToRecord,
+  typedSdkValue as typed,
+} from './plugin-sdk-values.mjs';
+import { recordToSdkEntity, recordToSdkReadEntity } from './plugin-sdk-entity.mjs';
+import { sdkQueryParameters } from './plugin-query.mjs';
 import { runtimeConstructorSettings } from './plugin-constructor-configuration.mjs';
 import { validateSdkTag, canonicalTagParent } from './plugin-request-tag.mjs';
 import {
@@ -88,30 +69,28 @@ import {
   organizationApiOf,
   sdkFault,
 } from './plugin-sdk-messages.mjs';
-import { formatPipelineTargets, pipelineFormattedValues } from './plugin-formatted-values.mjs';
 import { assertUserEnabled, privilegeDeniedError } from './dataverse-security.mjs';
-import { bridgeTargetInputs, bulkTargetsCollection, writesTargets } from './plugin-single-multiple.mjs';
-const sha = (value) => createHash('sha256').update(value).digest('hex'),
-  uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+export {
+  atPluginExecutionDepth,
+  enterPluginExecution,
+  leavePluginExecution,
+  nextOperationDepth,
+  pluginDepthFault,
+  pluginDepthLimit,
+  pluginExecutionDepth,
+  recordToSdkEntity,
+  recordToSdkReadEntity,
+  sdkQueryParameters,
+};
+export { clrContext, deleteExecutionUser } from './plugin-sdk-context.mjs';
+export { PLUGIN_MAX_DEPTH, WORKFLOW_JOB_MAX_DEPTH, pluginOperationDepth } from './plugin-execution-lifetime.mjs';
+
+const sha = (value) => createHash('sha256').update(value).digest('hex');
 const fail = (message, code = 'LocalPluginClrConfiguration', status = 409) => {
   throw new DataError(message, status, code);
 };
-const canon = (id) =>
-  String(id ?? '')
-    .replace(/[{}]/g, '')
-    .toLowerCase();
 const hostSource = fileURLToPath(new URL('./plugin-clr-host.cs', import.meta.url));
 const sandboxCulturesSource = fileURLToPath(new URL('./clr-sandbox-cultures.json', import.meta.url));
-const executionDepths = new AsyncLocalStorage();
-const rootDepth = { value: 0 };
-const executionDepth = () => executionDepths.getStore() ?? rootDepth;
-// The nested plug-in Depth cap. Native depth39 and asyncLoop (two captures each): synchronous and asynchronous Create
-// chains run to Depth 12, and the operation that would start Depth 13 fails with 0x80044182 (the whole synchronous
-// chain rolls back).
-export const PLUGIN_MAX_DEPTH = 12;
-// Inside a background workflow job, its synchronous plug-ins and real-time children included, an operation at Depth 16
-// runs and one at Depth 17 is refused (hosted workflow depth, two captures).
-export const WORKFLOW_JOB_MAX_DEPTH = 16;
 // An invocation's deadline includes its nested SDK calls (and their plug-ins). Native plug-in execution and the whole
 // message operation are limited to 2 minutes (Learn: Analyze plug-in performance), so a descriptor may ask up to that.
 const CLR_MAX_TIMEOUT_MS = 120_000;
@@ -126,11 +105,6 @@ const CLR_HOST_START_GUARD_MS = 120_000;
 // Learn (Troubleshoot Dataverse plug-ins): a context above 116.85 MB fails "Message size exceeded when sending context to
 // Sandbox" (-2147220970). ponytail: measured on the local wire JSON, not the platform's serialization.
 const SANDBOX_MESSAGE_LIMIT = Math.floor(116.85 * 1024 * 1024);
-const PLUGIN_DEPTH_MESSAGE =
-  'This workflow job was canceled because the workflow that started it included an infinite loop. Correct the workflow logic and try again. For information about workflow logic, see Help.';
-/** The platform's infinite-loop fault for an operation past the Depth limit (code LocalPluginDepth for local callers). */
-export const pluginDepthFault = () =>
-  new DataError(PLUGIN_DEPTH_MESSAGE, 400, 'LocalPluginDepth', { innerCode: '0x80044182' });
 const pooledHosts = new Map();
 // Hosts a stop could not verify stopped, by runtime directory. A close of that runtime stays unverified while one may still
 // run: a pid the system no longer has (ESRCH) is forgotten; a host without a known pid is never forgotten. The directory is
@@ -159,32 +133,6 @@ function unverifiedHostRemains(directory) {
 let pooledSessionCount = 0;
 // Pooled hosts are not signalled when this process exits: a host exits by itself when its input closes, and only this
 // process holds the input's write end (plugin-clr-host.cs).
-// One Depth per synchronous execution chain, shared by CLR steps and JavaScript handlers (exported-plugins.mjs), so an
-// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. The CLR driver
-// carries the counter through awaited SDK calls without sharing it with unrelated requests.
-export const pluginExecutionDepth = () => executionDepth().value;
-export const enterPluginExecution = () => ++executionDepth().value;
-export const leavePluginExecution = () => {
-  executionDepth().value--;
-};
-/** The Depth of a record operation or message that starts here: 1 for a request, one more below a plug-in step or workflow run. */
-export const pluginOperationDepth = (store) =>
-  Math.max(
-    pluginExecutionDepth(),
-    pluginInvocationDepth(store),
-    Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
-  ) + 1;
-/** The highest Depth of an operation here. */
-export const pluginDepthLimit = () => executionDepth().limit ?? PLUGIN_MAX_DEPTH;
-/** pluginOperationDepth of an operation that starts here; one past the limit is refused, whether or not a step runs on it. */
-export function nextOperationDepth(store) {
-  const depth = pluginOperationDepth(store);
-  if (depth > pluginDepthLimit()) throw pluginDepthFault();
-  return depth;
-}
-/** Runs `fn`, whose operations start one below `depth` (a classic workflow run at that Depth), also after it awaits. */
-export const atPluginExecutionDepth = (depth, fn, limit = executionDepth().limit) =>
-  executionDepths.run({ value: depth, limit }, fn);
 function clrTimeout(descriptor) {
   const value = descriptor.timeoutMs;
   if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0))
@@ -494,20 +442,21 @@ const isSettledFile = (stat, readAtNs) =>
   [stat.mtimeNs, stat.ctimeNs].every((time) => time < readAtNs - FILE_TIME_STEP_NS);
 // The digests read for one owner (a runtime's file list, a pooled session), by path, with the file's state at that time.
 const clrDigests = new WeakMap();
-/** The SHA-256 of a file, read again only when the file system reports another state than when it was last read here. The
- * change time is part of it, so a rewrite that restores the size and the modification time is read again. */
-function clrDigestSync(owner, file) {
+/** A host start always reads the bytes for its new copy, seeding only the digest for later calls.
+ * A running host checks the change time too, so a rewrite that restores the size and modification time is read again. */
+function clrDigestSync(owner, file, needBytes = false) {
   if (!clrDigests.has(owner)) clrDigests.set(owner, new Map());
   const known = clrDigests.get(owner);
   return withClrFileSync(file, (fd, stat) => {
     const last = known.get(file);
-    if (last && sameFileState(last.stat, stat)) return last.sha256;
+    if (!needBytes && last && sameFileState(last.stat, stat)) return last;
     const readAtNs = BigInt(Date.now()) * 1_000_000n,
-      sha256 = sha(readClrBytesSync(fd, Number(stat.size)));
+      bytes = readClrBytesSync(fd, Number(stat.size)),
+      checked = { stat, sha256: sha(bytes) };
     known.delete(file);
     if (isSettledFile(stat, readAtNs) && sameFileState(stat, syncFs.fstatSync(fd, { bigint: true })))
-      known.set(file, { stat, sha256 });
-    return sha256;
+      known.set(file, checked);
+    return needBytes ? { bytes, sha256: checked.sha256 } : checked;
   });
 }
 // A snapshot whose host is not verified stopped is kept, and this note names it.
@@ -662,12 +611,12 @@ async function prepareSharedClrRuntime(sharedRuntimes, descriptor, options) {
 // installed toolchain's.
 const hostLauncher = (runtime) =>
   runtime.launcher !== undefined ? runtime.launcher : (clrToolchain()?.launcher ?? null);
-/** The toolchain that builds and starts the host: .NET Framework on Windows, a .NET SDK on macOS and Linux. */
+/** The toolchain that builds and starts the host. Windows defaults to .NET Framework. */
 function requireClrPlatform() {
   const toolchain = clrToolchain();
   if (!toolchain)
     fail(
-      `The built-in CLR host needs the .NET Framework on Windows, or the .NET ${DOTNET_MIN_MAJOR} SDK or later on macOS and Linux (https://dot.net); configure mocks otherwise.`,
+      `The selected CLR host needs the .NET ${DOTNET_MIN_MAJOR} SDK or later (https://dot.net). Check DOTNET_ROOT or PATH.`,
       'LocalPluginClrUnavailable',
       501,
     );
@@ -1172,397 +1121,6 @@ function sharedDebugging(entries) {
       key,
       { ...value, symbols, ...(debugged && sharesHost(value) ? { debuggedHost: true } : {}) },
     ]);
-}
-const typed = (type, value) => ({ $type: type, value });
-// The stored row of a mapping whose primary key is `id` (case- and brace-insensitive), through the store's row index.
-const storedRowById = (store, mapping, id, partitionId) => {
-  const rows = store.tableRows(mapping.logicalName, { readOnly: true });
-  return rows[store.rowIndex(mapping, rows, canon(id), { partitionId })];
-};
-/* NOSONAR */ export function recordToSdkEntity(store, entity, row, columns) {
-  if (columns === undefined) columns = { allColumns: true };
-  const mapping = store.resolveMapping(entity),
-    attributes = {},
-    formattedValues = {};
-  let platform;
-  const platformField = (name) => {
-    platform ??= store.platformFields?.(mapping.logicalName) ?? {};
-    return platform[name];
-  };
-  const reference = (logicalName, id, suppliedName, partitionId, key) => {
-    let target;
-    try {
-      target = store.resolveMapping(logicalName);
-    } catch (error) {
-      if (error.code !== 'UnknownEntity') throw error;
-    }
-    const primaryName =
-        target &&
-        (target.nameColumn ??
-          target.primaryNameColumn ??
-          Object.entries(target.fields ?? target.fieldMetadata ?? {}).find(
-            ([, definition]) => definition.isPrimaryName,
-          )?.[0]),
-      record = primaryName ? storedRowById(store, target, id, partitionId) : null,
-      name = suppliedName ?? record?.[primaryName] ?? null;
-    // A message Target's references carry no resolved names (native Create/Update Targets: Name null), unless the
-    // Target also carries the lookup's yominame (Assign's ownerid and owneridyominame); retrieved rows and images name them.
-    const namedTarget = key != null && Object.hasOwn(row ?? {}, key + 'yominame') && row[key + 'yominame'] != null;
-    return { $type: 'EntityReference', logicalName, id, name: columns.target && !namedTarget ? null : name };
-  };
-  for (const [key, value] of Object.entries(row ?? {})) {
-    if (isPrivateRowColumn(key)) continue;
-    if (!columns.allColumns && !(columns.columns ?? []).includes(key)) continue;
-    // Native plug-in entities carry the row version only as Entity.RowVersion: all-column and Target/image projections
-    // omit the versionnumber attribute; an explicit ColumnSet that names it keeps it.
-    if (key === 'versionnumber' && (columns.allColumns || columns.target || columns.image)) continue;
-    // An image omits a column the table marks unreadable (native mergeAccount images: no isprivate; Targets keep it).
-    if (
-      columns.image &&
-      (standardFieldDefinition(store, mapping.logicalName, key) ?? store.fieldDefinition(mapping.logicalName, key))
-        ?.validForRead === false
-    )
-      continue;
-    if (value == null) {
-      attributes[key] = null;
-      continue;
-    }
-    // Platform columns a Solution export omits (createdon, transactioncurrencyid, exchangerate, <money>_base)
-    // are typed from the organization's attribute metadata.
-    let field = store.fieldDefinition(mapping.logicalName, key);
-    if (field == null) field = platformField(key);
-    field ??= {};
-    const type = String(field.dataverseType ?? field.type ?? '').toLowerCase();
-    if (value && typeof value === 'object' && value.id && value.logical_name)
-      attributes[key] = reference(value.logical_name, value.id, value.name, value.partitionid ?? row[`${key}pid`], key);
-    else if (
-      Array.isArray(value) &&
-      (type === 'partylist' || (type === '' && value.length > 0 && value.every((item) => item?.partyid)))
-    )
-      // A party list in a Target is an Entity[] of activityparty entities (hosted F2 basic form Create Target).
-      attributes[key] = {
-        $type: 'SdkArray',
-        elementType: 'Entity',
-        values: value.map((party) =>
-          recordToSdkEntity(store, 'activityparty', party, { allColumns: true, target: true }),
-        ),
-      };
-    else if (['lookup', 'customer', 'owner'].includes(type) && typeof value === 'string') {
-      // A thin mapping field ({ dataverseType } only, a standard table's stand-in) takes its targets from the
-      // organization's attribute metadata (account masterid: account, native mergeAccount read-back).
-      let targets = field.targets;
-      if (targets == null) targets = platformField(key)?.targets;
-      if (targets === undefined && type === 'lookup') {
-        const relationships = Object.values(mapping.relationships ?? {}).filter(
-          (relationship) => relationship?.many === false && canon(relationship.from) === canon(key),
-        );
-        const declared = [];
-        for (const relationship of relationships) {
-          let related;
-          try {
-            related = store.resolveMapping(relationship.entity);
-          } catch (error) {
-            if (error.code !== 'UnknownEntity') throw error;
-          }
-          if (!related || canon(relationship.to) !== canon(related.idColumn)) {
-            declared.push(null);
-            break;
-          }
-          declared.push(related.logicalName);
-        }
-        targets = declared.includes(null) ? [] : [...new Set(declared)];
-      }
-      // A polymorphic lookup (customer, owner, regarding) stored as a bare GUID names its table in the row's type
-      // column (<column>type, as owneridtype); without one the target stays ambiguous (never guessed from row presence).
-      const companion = row[key + 'type'];
-      if (uuid.test(value) && typeof companion === 'string' && !(Array.isArray(targets) && targets.length === 1)) {
-        let known = null;
-        try {
-          known = store.resolveMapping(companion);
-        } catch (error) {
-          if (error.code !== 'UnknownEntity') throw error;
-        }
-        if (known && (!targets?.length || targets.includes(known.logicalName))) targets = [known.logicalName];
-      }
-      if (
-        !uuid.test(value) ||
-        !Array.isArray(targets) ||
-        targets.length !== 1 ||
-        typeof targets[0] !== 'string' ||
-        !/^[a-z]\w*$/i.test(targets[0])
-      )
-        fail('SDK lookup GUID requires one exact source-declared target table.', 'LocalPluginSdkUnsupported', 501);
-      attributes[key] = reference(targets[0], canon(value), undefined, row[`${key}pid`], key);
-    } else if (['money', 'decimal'].includes(type)) {
-      let text = String(value?.value ?? value);
-      // A stored decimal (an image row, or a value only the platform writes) carries its storage scale: ten
-      // places, or the column's precision when larger (native images: 1.5000000000; exchangerate 1.000000000000).
-      const scale = Math.max(10, Number.isInteger(field.precision) ? field.precision : 0),
-        match = /^-?\d+(?:\.(\d*))?$/.exec(text);
-      if (type === 'decimal' && (columns.image || field.validForCreate === false) && match)
-        text = (match[1] === undefined ? text + '.' : text) + '0'.repeat(Math.max(0, scale - (match[1] ?? '').length));
-      attributes[key] = typed(type === 'money' ? 'Money' : 'Decimal', text);
-    } else if (type === 'bigint') attributes[key] = typed('Int64', String(value?.value ?? value));
-    else if (['double', 'float'].includes(type)) {
-      const raw = isExactNumeric(value) ? value.value : value;
-      let number = Number.NaN;
-      if (typeof raw === 'number') number = raw;
-      else if (typeof raw === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw))
-        number = Number(raw);
-      if (!Number.isFinite(number))
-        fail('SDK Double requires a finite numeric source value.', 'LocalPluginSdkUnsupported', 501);
-      attributes[key] = typed('Double', String(number));
-    } else if (['choice', 'picklist', 'state', 'status', 'optionset'].includes(type)) {
-      const option = value?.value ?? value;
-      attributes[key] = typed('OptionSetValue', option);
-      const label = value?.label ?? field.options?.find((entry) => Number(entry.value) === Number(option))?.label;
-      if (typeof label === 'string') formattedValues[key] = label;
-    } else if (type === 'multiselectpicklist') {
-      const parsed =
-        typeof value === 'string' && /^\s*\[/.test(value)
-          ? (() => {
-              try {
-                return JSON.parse(value).map((item) =>
-                  item && typeof item === 'object' ? (item.Value ?? item.value) : item,
-                );
-              } catch {
-                return null;
-              }
-            })()
-          : value;
-      let values = null;
-      if (Array.isArray(parsed)) values = parsed;
-      else if (typeof parsed === 'string') values = parsed.split(',').filter((part) => part.trim() !== '');
-      if (!values) fail('SDK choices require stored option values.', 'LocalPluginSdkUnsupported', 501);
-      attributes[key] = {
-        $type: 'OptionSetValueCollection',
-        values: values.map((item) => {
-          const raw = item?.value ?? item;
-          let number = Number.NaN;
-          if (typeof raw === 'number') number = raw;
-          else if (typeof raw === 'string' && /^[+-]?\d+$/.test(raw.trim())) number = Number(raw.trim());
-          if (!Number.isInteger(number) || number < -2147483648 || number > 2147483647)
-            fail('SDK choices require Int32 option values.', 'LocalPluginSdkUnsupported', 501);
-          return typed('OptionSetValue', number);
-        }),
-      };
-    } else if (['datetime', 'date'].includes(type))
-      // DateOnly and TimeZoneIndependent values carry no time zone: their SDK DateTime kind is Unspecified. Only the
-      // Create/CreateMultiple PreValidation Target (columns.submitted) keeps a TimeZoneIndependent value as sent.
-      attributes[key] = typed(
-        'DateTime',
-        typeof value === 'string' &&
-          (dateTimeBehavior(field) === 'dateonly' ||
-            (dateTimeBehavior(field) === 'timezoneindependent' && !columns.submitted))
-          ? value.replace(/(?:Z|[+-]\d{2}:\d{2})$/i, '')
-          : value,
-      );
-    // A Target shows an uploaded file by its id (recorded 2026-12-24, two runs).
-    else if (type === 'uniqueidentifier' || key === mapping.idColumn || (type === 'file' && columns.target))
-      attributes[key] = typed('Guid', value);
-    else attributes[key] = cloneStateData(value);
-    if (attributes[key]?.$type === 'EntityReference' && typeof attributes[key].name === 'string')
-      formattedValues[key] = attributes[key].name;
-  }
-  // An image carries the phonetic-name companion of a lookup whose metadata declares one
-  // (native images: createdbyyominame, owneridyominame), valued from the referenced row.
-  // A lookup without a name companion (owninguser, owningteam) is unnamed in an image.
-  if (columns.image)
-    for (const [key, value] of Object.entries(attributes)) {
-      const companion = `${key}yominame`,
-        declared = (name) => store.fieldDefinition(mapping.logicalName, name) ?? platformField(name);
-      if (value?.$type !== 'EntityReference') continue;
-      if (store.platformFields && !declared(`${key}name`)) {
-        value.name = null;
-        delete formattedValues[key];
-      }
-      if (Object.hasOwn(attributes, companion) || !declared(companion)) continue;
-      if (!columns.allColumns && !(columns.columns ?? []).includes(companion)) continue;
-      let related;
-      try {
-        related = store.resolveMapping(value.logicalName);
-      } catch (error) {
-        if (error.code !== 'UnknownEntity') throw error;
-      }
-      const source = related && storedRowById(store, related, value.id, row?.[`${key}pid`]);
-      const yomi = source?.yomifullname ?? value.name;
-      if (yomi != null) attributes[companion] = yomi;
-    }
-  const id = row?.[mapping.idColumn] ?? '00000000-0000-0000-0000-000000000000',
-    versionColumn = mapping.sdkRowVersionColumn;
-  const sourceVersion = versionColumn && storedRowById(store, mapping, id, row?.partitionid)?.[versionColumn];
-  const rowVersion = sourceVersion == null ? null : String(sourceVersion?.value ?? sourceVersion);
-  if (rowVersion !== null && !/^\d+$/.test(rowVersion))
-    fail('Source SDK RowVersion column requires an unsigned integral value.', 'LocalPluginSdkUnsupported', 501);
-  return {
-    $type: 'Entity',
-    logicalName: mapping.logicalName,
-    id,
-    attributes,
-    ...(versionColumn ? { rowVersion } : {}),
-    // A message Target carries formatted values only once PostOperation runs (native PreValidation/PreOperation: none).
-    ...(Object.keys(formattedValues).length && !(columns.target && !columns.postOperation) ? { formattedValues } : {}),
-  };
-}
-export function recordToSdkReadEntity(store, entity, row, columns) {
-  // A Web API projection names a lookup _<column>_value; the SDK attribute is the column itself.
-  const physical = (name) => /^_(.+)_value$/.exec(name)?.[1] ?? name;
-  const present = Object.fromEntries(
-    Object.entries(row ?? {})
-      .filter(([, value]) => value != null)
-      .map(([name, value]) => [physical(name), value]),
-  );
-  if (Array.isArray(columns?.columns)) columns = { ...columns, columns: columns.columns.map(physical) };
-  // Image-only facts (storage-scale decimals, phonetic companions) are not applied: the corpus proves them for
-  // pre/post images, not for SDK Retrieve results.
-  const result = recordToSdkEntity(store, entity, present, sdkReadColumns(store, entity, columns));
-  // A retrieved Dataverse row reports its stored row version as Entity.RowVersion (native Retrieve/RetrieveMultiple).
-  if (result.rowVersion == null && store.platformFields) {
-    const mapping = store.resolveMapping(entity),
-      stored = storedRowById(store, mapping, result.id, row?.partitionid)?.versionnumber;
-    const version = stored == null ? null : String(stored?.value ?? stored);
-    if (version !== null && /^\d+$/.test(version)) result.rowVersion = version;
-  }
-  return result;
-}
-function sdkQueryName(value) {
-  if (typeof value !== 'string' || !/^[a-z]\w*$/i.test(value))
-    fail('Unsupported SDK query column.', 'LocalPluginSdkUnsupported', 501);
-  return value;
-}
-
-function sdkQueryLiteral(value) {
-  value = sdkValueToRecord(value);
-  if (value === null) return 'null';
-  if (isExactNumeric(value)) return value.value;
-  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
-  if (typeof value === 'string') return "'" + value.replaceAll("'", "''") + "'";
-  fail('Unsupported SDK query value.', 'LocalPluginSdkUnsupported', 501);
-}
-
-function simpleSdkCondition(c, attribute, values) {
-  const ops = { Equal: 'eq', NotEqual: 'ne', GreaterThan: 'gt', GreaterEqual: 'ge', LessThan: 'lt', LessEqual: 'le' };
-  if (ops[c.operatorName] && values.length === 1)
-    return `${attribute} ${ops[c.operatorName]} ${c.compareColumns ? sdkQueryName(values[0]) : sdkQueryLiteral(values[0])}`;
-  return setSdkCondition(c, attribute, values);
-}
-
-function setSdkCondition(c, attribute, values) {
-  if (['Null', 'NotNull'].includes(c.operatorName) && !values.length)
-    return `${attribute} ${c.operatorName === 'Null' ? 'eq' : 'ne'} null`;
-  if (['In', 'NotIn'].includes(c.operatorName) && values.length)
-    return (
-      '(' +
-      values
-        .map((v) => `${attribute} ${c.operatorName === 'In' ? 'eq' : 'ne'} ${sdkQueryLiteral(v)}`)
-        .join(c.operatorName === 'In' ? ' or ' : ' and ') +
-      ')'
-    );
-  return undefined;
-}
-
-function supportedLikePattern(inner) {
-  return !['%', '_', '['].some((character) => inner.replace(/\[\[\]|\[%\]|\[_\]/g, '').includes(character));
-}
-
-function likePredicate(leading, trailing, attribute, decoded) {
-  if (leading && trailing) return `contains(${attribute},${sdkQueryLiteral(decoded)})`;
-  if (leading) return `endswith(${attribute},${sdkQueryLiteral(decoded)})`;
-  if (trailing) return `startswith(${attribute},${sdkQueryLiteral(decoded)})`;
-  return `${attribute} eq ${sdkQueryLiteral(decoded)}`;
-}
-
-function likeSdkCondition(c, attribute, values) {
-  if (['Like', 'NotLike'].includes(c.operatorName) && values.length === 1 && typeof values[0] === 'string') {
-    const value = values[0];
-    const leading = value.startsWith('%'),
-      trailing = value.endsWith('%');
-    const inner = value.slice(leading ? 1 : 0, trailing ? -1 : value.length);
-    const decoded = inner.replace(/\[\[\]|\[%\]|\[_\]/g, (match) => ({ '[[]': '[', '[%]': '%', '[_]': '_' })[match]);
-    if (supportedLikePattern(inner)) {
-      const predicate = likePredicate(leading, trailing, attribute, decoded);
-      return c.operatorName === 'NotLike' ? `not (${predicate})` : predicate;
-    }
-  }
-  return undefined;
-}
-
-function functionSdkCondition(c, attribute, values) {
-  const fn = CRM_FUNCTIONS[c.operatorName];
-  if (!fn) return undefined;
-  const parameters = [`PropertyName=${sdkQueryLiteral(attribute)}`];
-  if (fn.values === 'list') parameters.push(`PropertyValues=[${values.map(sdkQueryLiteral).join(',')}]`);
-  else if (fn.values === 'pair' && values.length === 2)
-    parameters.push(`PropertyValue1=${sdkQueryLiteral(values[0])}`, `PropertyValue2=${sdkQueryLiteral(values[1])}`);
-  else if (fn.values === 'one' && values.length === 1) parameters.push(`PropertyValue=${sdkQueryLiteral(values[0])}`);
-  else if (fn.values !== 'none' || values.length)
-    fail('Unsupported SDK condition values.', 'LocalPluginSdkUnsupported', 501);
-  return `Microsoft.Dynamics.CRM.${c.operatorName}(${parameters.join(',')})`;
-}
-
-function sdkCondition(c) {
-  if (c.entityName) fail('SDK alias conditions require a configured mock.', 'LocalPluginSdkUnsupported', 501);
-  const attribute = sdkQueryName(c.attributeName),
-    values = c.values ?? [];
-  const simple = simpleSdkCondition(c, attribute, values);
-  if (simple !== undefined) return simple;
-  if (
-    ['BeginsWith', 'DoesNotBeginWith', 'EndsWith', 'DoesNotEndWith'].includes(c.operatorName) &&
-    values.length === 1
-  ) {
-    const predicate = `${c.operatorName.includes('Begin') ? 'startswith' : 'endswith'}(${attribute},${sdkQueryLiteral(values[0])})`;
-    return c.operatorName.startsWith('DoesNot') ? `not (${predicate})` : predicate;
-  }
-  const like = likeSdkCondition(c, attribute, values);
-  if (like !== undefined) return like;
-  const fn = functionSdkCondition(c, attribute, values);
-  if (fn !== undefined) return fn;
-  fail('Unsupported SDK condition operator: ' + c.operatorName, 'LocalPluginSdkUnsupported', 501);
-}
-
-function sdkFilter(f) {
-  if (f.anyAllFilterLinkEntity)
-    fail('Collection criteria require the typed FetchXML execution adapter.', 'LocalPluginSdkUnsupported', 501);
-  if (!['And', 'Or'].includes(f.operatorName ?? 'And'))
-    fail('Unsupported SDK filter operator.', 'LocalPluginSdkUnsupported', 501);
-  return [...(f.conditions ?? []).map(sdkCondition), ...(f.filters ?? []).map(sdkFilter).filter(Boolean)]
-    .map((v) => '(' + v + ')')
-    .join(f.operatorName === 'Or' ? ' or ' : ' and ');
-}
-
-function assertSdkQueryContinuation(query) {
-  if (query.distinct || query.pageInfo?.pageNumber > 1 || query.pageInfo?.pagingCookie)
-    fail('SDK distinct/continuation requires an explicit adapter.', 'LocalPluginSdkUnsupported', 501);
-}
-
-function sdkOrderParameter(order) {
-  return sdkQueryName(order.attributeName) + (order.descending ? ' desc' : ' asc');
-}
-
-export function sdkQueryParameters(query) {
-  if (query.pageInfo?.returnTotalRecordCount === true)
-    fail('SDK total counts require the Fetch/QueryExpression execution adapter.', 'LocalPluginSdkUnsupported', 501);
-  if (query.linkEntities?.length)
-    fail('Linked QueryExpression requires the typed FetchXML execution adapter.', 'LocalPluginSdkUnsupported', 501);
-  const params = {};
-  assertSdkQueryContinuation(query);
-  if (query.orders?.length) params.$orderby = query.orders.map(sdkOrderParameter).join(',');
-  if (query.$type === 'QueryByAttribute') {
-    if (query.attributes?.length !== query.values?.length)
-      fail('SDK attribute query length mismatch.', 'LocalPluginSdkUnsupported', 501);
-    params.$filter = (query.attributes ?? [])
-      .map((attributeName, i) => sdkCondition({ attributeName, operatorName: 'Equal', values: [query.values[i]] }))
-      .join(' and ');
-  } else {
-    assertSdkQueryContinuation(query);
-    params.$filter = sdkFilter(query.criteria ?? {});
-    if (query.orders?.length) params.$orderby = query.orders.map(sdkOrderParameter).join(',');
-  }
-  if (query.topCount != null) params.$top = query.topCount;
-  else if (query.pageInfo?.count > 0) params.$top = query.pageInfo.count;
-  if (!query.columnSet?.allColumns && query.columnSet?.columns?.length)
-    params.$select = query.columnSet.columns.map(sdkQueryName).join(',');
-  return params;
 }
 export function dispatchSdkCall(args) {
   // The other plug-in services the host binds (IServiceProvider.GetService) name their calls "<interface>.<method>".
@@ -2612,35 +2170,67 @@ export function executeSdkFetch(store, xml, execute) {
   return answer;
 }
 
-/** Checks the prepared files, their sources and the host source. `read` answers the bytes too and hashes every file again,
- * as a host start needs; a call in a running host hashes only a file whose state changed (clrDigestSync). */
-function verifyClrRuntimeFiles(runtime, { read }) {
-  const changed = () => fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
-  const digest = (file) => (read ? sha(readClrFileSync(file)) : clrDigestSync(runtime.files, file));
-  if (
-    path.relative(canonicalClrDirectorySync(runtime.directory), path.resolve(runtime.directory)) !== '' ||
-    syncFs.readdirSync(runtime.directory).some((name) => !runtime.allowedFiles.includes(name))
-  )
-    fail('CLR cache directory or dependencies changed.', 'LocalPluginSourceChanged', 409);
+// A missing or inaccessible file says nothing about its digest. Keep the local path in the diagnostic only.
+function accessHostFile(file, diagnostic, access, kind = 'file') {
+  try {
+    return access(file);
+  } catch (error) {
+    if (error instanceof DataError || !error.code) throw error;
+    const message = (name) =>
+      `Cannot access CLR host ${kind} ${name} (${error.code}). Check file permissions, application control and antivirus logs.`;
+    reportSafely(diagnostic, { code: 'PLUGIN_CLR_HOST_REFUSED', severity: 'error', message: message(file) });
+    throw workerFault(error, message(path.basename(file)));
+  }
+}
+
+const accessHostDirectory = (directory, diagnostic, access) =>
+  accessHostFile(directory, diagnostic, access, 'directory');
+const makeExecutionDirectory = (runtime, prefix, diagnostic) =>
+  accessHostDirectory(path.dirname(runtime.directory), diagnostic, (root) => makeClrDirectory(root, prefix));
+const writeExecutionCopy = (directory, file, diagnostic) =>
+  accessHostFile(path.join(directory, file.name), diagnostic, (name) =>
+    syncFs.writeFileSync(name, file.bytes, { flag: 'wx' }),
+  );
+
+function verifyClrFolders(runtime, diagnostic) {
+  accessHostDirectory(runtime.directory, diagnostic, (directory) => {
+    if (
+      path.relative(canonicalClrDirectorySync(directory), path.resolve(directory)) !== '' ||
+      syncFs.readdirSync(directory).some((name) => !runtime.allowedFiles.includes(name))
+    )
+      refuseChangedDirectory();
+  });
   // Each check walks every parent folder, and most files share one: a folder is checked once per call.
   const checked = new Set([runtime.directory]);
-  const checkFolderOf = (file) => {
+  return (file) => {
     const folder = path.dirname(file);
-    if (!checked.has(folder)) canonicalClrDirectorySync(folder);
+    if (!checked.has(folder)) accessHostDirectory(folder, diagnostic, canonicalClrDirectorySync);
     checked.add(folder);
+  };
+}
+
+/** Check the prepared files, their sources and the host source. Only a running session can reuse a digest. */
+function verifyClrRuntimeFiles(runtime, diagnostic, session) {
+  const changed = () => fail('Trusted CLR bytes changed after preparation.', 'LocalPluginSourceChanged', 409);
+  const checkFolderOf = verifyClrFolders(runtime, diagnostic);
+  const pooled = runtime.descriptor.persistentHost === true;
+  const verify = (file) => {
+    if (pooled) return clrDigestSync(runtime.files, file, !session);
+    const bytes = readClrFileSync(file);
+    return { bytes, sha256: sha(bytes) };
   };
   const verified = [];
   for (const file of runtime.files) {
     checkFolderOf(file.path);
-    const bytes = read ? readClrFileSync(file.path) : null;
-    if ((bytes ? sha(bytes) : digest(file.path)) !== file.sha256) changed();
+    const { bytes, sha256 } = accessHostFile(file.path, diagnostic, verify);
+    if (sha256 !== file.sha256) changed();
     if (file.sourcePath) {
       checkFolderOf(file.sourcePath);
-      if (digest(file.sourcePath) !== file.sha256) changed();
+      if (verify(file.sourcePath).sha256 !== file.sha256) changed();
     }
     verified.push({ name: path.basename(file.path), bytes, sha256: file.sha256, toolchain: file.toolchain === true });
   }
-  if (digest(hostSource) !== runtime.provenance.hostSourceSha256)
+  if (verify(hostSource).sha256 !== runtime.provenance.hostSourceSha256)
     fail('CLR host source changed; restart to prepare the new host.', 'LocalPluginSourceChanged', 409);
   return verified;
 }
@@ -2653,8 +2243,9 @@ function* clrSteps(runtime, input, options) {
   const { diagnostic = () => {} } = options;
   options = { hostExitGuardMs: CLR_HOST_EXIT_GUARD_MS, ...options, diagnostic };
   clrTimeout(runtime.descriptor);
-  const pooled = runtime.descriptor.persistentHost === true,
-    verified = verifyClrRuntimeFiles(runtime, { read: !pooled });
+  const pooled = runtime.descriptor.persistentHost === true;
+  const session = pooled && pooledHosts.get(runtime.directory);
+  const verified = verifyClrRuntimeFiles(runtime, diagnostic, session);
   const contextBytes = Buffer.byteLength(JSON.stringify(input));
   if (contextBytes > SANDBOX_MESSAGE_LIMIT)
     throw new DataError(
@@ -2663,12 +2254,12 @@ function* clrSteps(runtime, input, options) {
       'LocalPluginInputLimit',
       { innerCode: '0x80040216' },
     );
-  if (pooled) return yield* executePooledClr(runtime, input, options, verified);
+  if (pooled) return yield* executePooledClr(runtime, input, options, session, verified);
   // The host starts from the runtime's own executable, verified above: a newly written executable image costs its first
   // execution (an on-access scan) on every call. The plug-in assembly loads from the call's snapshot. The SDK, which the
   // host itself loads from that runtime directory before any plug-in, is not copied; dependencies are, as a dependency
   // whose runtime file no longer matches the plug-in's reference binds from the copy beside the plug-in.
-  const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-run-'),
+  const directory = makeExecutionDirectory(runtime, 'clr-run-', diagnostic),
     snapshot = {
       directory,
       executable: runtime.executable,
@@ -2683,7 +2274,7 @@ function* clrSteps(runtime, input, options) {
         !file.toolchain &&
         file.sha256 !== runtime.provenance.sdkSha256
       )
-        syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
+        writeExecutionCopy(directory, file, diagnostic);
     return yield* executeClrSnapshot(runtime, input, options, snapshot);
   } finally {
     try {
@@ -2727,12 +2318,20 @@ function stopClrHost(session, diagnostic = () => {}, { failed = false, guardMs =
     report(snapshotKeptNote(session.snapshot.directory));
     return absent;
   }
-  try {
-    removeClrSnapshot(session.snapshot.directory, session.files);
-  } catch (cause) {
-    report({ code: 'PLUGIN_CLR_CLEANUP', message: 'Owned pooled CLR snapshot cleanup failed: ' + cause.code });
-  }
+  removePooledSnapshot(session.snapshot.directory, session.files, report);
   return absent;
+}
+
+// A denied copy may also prevent removal. Keep the original failure visible to the caller.
+function removePooledSnapshot(directory, files, diagnostic) {
+  try {
+    removeClrSnapshot(directory, files);
+  } catch (cause) {
+    reportSafely(diagnostic, {
+      code: 'PLUGIN_CLR_CLEANUP',
+      message: 'Owned pooled CLR snapshot cleanup failed: ' + cause.code,
+    });
+  }
 }
 
 // A hang guard: a host that has not exited this long after it was killed is reported as not verified stopped. Never
@@ -2764,15 +2363,21 @@ function closePooledPort(session) {
   session.port1.close();
 }
 
-function pooledSnapshotIntact(session, verified) {
+function verifyPooledSnapshot(session, verified, diagnostic) {
+  const { directory } = session.snapshot;
+  const digest = (name) => clrDigestSync(session, name).sha256;
+  const changed = () => fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
   try {
-    return (
-      syncFs.readdirSync(session.snapshot.directory).length === verified.length &&
-      verified.every((file) => clrDigestSync(session, path.join(session.snapshot.directory, file.name)) === file.sha256)
-    );
-  } catch {
-    /* Best-effort diagnostics and teardown must not mask the primary plugin result. */
-    return false;
+    const count = accessHostDirectory(directory, diagnostic, syncFs.readdirSync).length;
+    // Check each expected file even if one disappeared, so its name and the read failure reach the caller.
+    for (const file of verified) {
+      const sha256 = accessHostFile(path.join(directory, file.name), diagnostic, digest);
+      if (sha256 !== file.sha256) changed();
+    }
+    if (count !== verified.length) changed();
+  } catch (error) {
+    stopClrHost(session, diagnostic, { failed: true });
+    throw error;
   }
 }
 /** Stop only hosts created by this process. Campaigns must close their pool in
@@ -3009,33 +2614,34 @@ function startClrWorker(pooled, data) {
 /** One long-lived host per prepared runtime, shared by its types, steps, messages and depths: assembly static state
  * survives between executions as in the native sandbox worker (native sandbox constructedInDomain under one
  * domainStamp; depth: nested steps run in the caller's process). Each execution constructs a new plug-in instance. */
-function* executePooledClr(runtime, input, options, verified) {
+function* executePooledClr(runtime, input, options, checkedSession, verified) {
   const key = runtime.directory;
   if (pluginExecutionDepth() + 1 > pluginDepthLimit()) throw pluginDepthFault();
   drainPooledSessions(options.diagnostic);
   let session = pooledHosts.get(key);
+  // Draining can retire a stale host. Its cached digests cannot supply a new host's execution copy.
+  if (session !== checkedSession) verified = verifyClrRuntimeFiles(runtime, options.diagnostic, session);
   if (!session) {
-    verified = verifyClrRuntimeFiles(runtime, { read: true });
     // ponytail: past 32 hosts an idle one is replaced; active hosts are bounded by the depth cap, so none waits.
     if (pooledHosts.size >= 32) {
       const idle = [...pooledHosts.values()].find((host) => !host.active);
       if (idle) stopClrHost(idle, options.diagnostic);
     }
-    const directory = makeClrDirectory(path.dirname(runtime.directory), 'clr-pool-');
+    const directory = makeExecutionDirectory(runtime, 'clr-pool-', options.diagnostic);
     const snapshot = {
       directory,
       executable: path.join(directory, path.basename(runtime.executable)),
       assembly: path.join(directory, path.basename(runtime.assembly)),
     };
     try {
-      for (const file of verified) syncFs.writeFileSync(path.join(directory, file.name), file.bytes, { flag: 'wx' });
+      for (const file of verified) writeExecutionCopy(directory, file, options.diagnostic);
       session = startClrWorker(true, {
         executable: snapshot.executable,
         launcher: hostLauncher(runtime),
         label: runtime.hostLabel?.() ?? null,
       });
     } catch (error) {
-      removeClrSnapshot(directory, verified);
+      removePooledSnapshot(directory, verified, options.diagnostic);
       throw error;
     }
     session.worker.unref();
@@ -3055,10 +2661,7 @@ function* executePooledClr(runtime, input, options, verified) {
   }
   // The opened execution copy remains immutable and gets checked independently
   // of the source/compiled runtime checks above on every reused invocation.
-  if (!pooledSnapshotIntact(session, verified)) {
-    stopClrHost(session, options.diagnostic, { failed: true });
-    fail('Pooled CLR execution bytes changed.', 'LocalPluginSourceChanged', 409);
-  }
+  verifyPooledSnapshot(session, verified, options.diagnostic);
   return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
 const requestNameOf = (message) =>
@@ -3396,757 +2999,4 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
     sdkCalls: calls,
     executionMode: session ? 'pooled-fresh-instance' : 'fresh-host',
   };
-}
-/** A registered image of a row as a step receives it, with the formatted values of formatUserId. */
-export function pluginImage(store, entity, row, registration, formatUserId) {
-  if (!row) return null;
-  /* NOSONAR */ const { formattedValues: _, ...value } = recordToSdkEntity(store, entity, imageAttributes(row), {
-    // PreBusinessEntity names its attributes exactly, also none.
-    allColumns: !registration.exact && !registration.attributes?.length,
-    columns: registration.attributes ?? [],
-    image: true,
-  });
-  const formattedValues = pipelineFormattedValues(store, entity, value, {
-    userId: formatUserId,
-    retrieved: true,
-    currencyId: row.transactioncurrencyid,
-  });
-  return Object.keys(formattedValues).length ? { ...value, formattedValues } : value;
-}
-/**
- * The SYSTEM user a native Delete executes as: its main operation and its PreOperation, PostOperation and asynchronous
- * steps. PreValidation (stage 10) runs as the caller, and so does a Delete a plug-in issued. Null when the caller applies.
- * Shared by the CLR, JavaScript handler and web hook contexts.
- */
-export function deleteExecutionUser(store, operation, stage) {
-  if (operation !== 'delete' || stage === 10 || store.pluginParentContext || pluginInvocationSdkParent(store))
-    return null;
-  return store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM')?.systemuserid ?? null;
-}
-/* NOSONAR: single-pass routine, splitting it would change shared state */ export function clrContext({
-  runtime,
-  store,
-  step,
-  entity,
-  operation,
-  stage,
-  target,
-  record,
-  previous,
-  frame,
-  depth,
-  bridged = false,
-}) {
-  // A message an internal platform stage issues (plugin-internal-stage.mjs) sees the issuing operation's PreOperation
-  // context, as a PreOperation step would see it then, reported as that stage: built once, kept for later stages.
-  const internal = !frame.internalParentBuilt && internalStageSource(record);
-  if (internal) {
-    const issuing = clrContext({
-      runtime,
-      store,
-      step: internal.step ?? { ...internalStepReference(internal.owner, internal.message), contract: { mode: 0 } },
-      entity: internal.entity,
-      operation: internal.operation,
-      stage: 20,
-      target: internal.target,
-      record: internal.record,
-      previous: internal.previous ?? null,
-      frame: internal.frame,
-      depth,
-    });
-    let parentContext = internalStageContext(clrSdkEntryContext(issuing), internal.stage, internal.userId);
-    // A CreateMultiple's issuing record context sits under the bulk message's PreOperation context reported as stage
-    // 25 (native currency): the last CreateMultiple/20 step's view, with the request's Targets, as the caller's user.
-    if (internal.bulk) {
-      const bulkIssuing = clrContext({
-        runtime,
-        store,
-        step: internal.bulk.step ?? {
-          ...internalStepReference(internal.owner, 'CreateMultiple'),
-          contract: { mode: 0 },
-        },
-        entity: internal.entity,
-        operation: 'createmultiple',
-        stage: 20,
-        target: {},
-        record: internal.bulk.record,
-        previous: null,
-        frame: internal.bulk.frame,
-        depth,
-      });
-      parentContext = {
-        ...parentContext,
-        values: { ...parentContext.values, ParentContext: internalStageContext(clrSdkEntryContext(bulkIssuing), 25) },
-      };
-    }
-    frame.delegatedParentContext = parentContext;
-    frame.internalParentBuilt = true;
-  }
-  const descriptor = runtime.descriptor,
-    context = descriptor.context,
-    parent = frame.delegatedParentContext ?? store.pluginParentContext ?? pluginInvocationSdkParent(store),
-    primary = entity && !(frame.customApi && entity === 'none') ? store.resolveMapping(entity).idColumn : null;
-  let contextDepth;
-  if (frame.exactDepth) contextDepth = frame.delegatedDepth;
-  else if (frame.delegatedParentContext)
-    contextDepth = Math.max(
-      depth,
-      pluginInvocationDepth(store) + 1,
-      frame.delegatedDepth ?? 0,
-      frame.operationDepth ?? 0,
-    );
-  else
-    contextDepth = Math.max(
-      depth,
-      pluginInvocationDepth(store) + 1,
-      frame.operationDepth ?? 0,
-      parent ? Number(parent.values.Depth) + 1 : 0,
-    );
-  const workflowParent = frame.delegatedParentContext ? null : workflowOperationParent(store, contextDepth),
-    // An asynchronous step's SDK request has no ParentContext (asyncOriginParent).
-    chainParent = workflowParent ?? (parent?.rootOrigin ? null : parent || null);
-  // An asynchronous step is no operation: the write that queued it has passed the limit of its own chain.
-  if ((step.contract?.mode ?? 0) !== 1 && contextDepth > pluginDepthLimit()) throw pluginDepthFault();
-  const preValidationParent =
-    stage !== 10 &&
-    (step.contract?.mode ?? 0) === 0 &&
-    ['create', 'update', 'delete', 'createmultiple', 'updatemultiple'].includes(operation) &&
-    frame.preValidationContext;
-  if (preValidationParent && !frame.preValidationSharedDetached) {
-    const prior = frame.sharedVariables?.values ?? {};
-    frame.sharedVariables = {
-      $type: 'ParameterCollection',
-      values: Object.hasOwn(prior, 'tag') ? { tag: prior.tag } : {},
-    };
-    frame.preValidationSharedDetached = true;
-  }
-  // FormattedValues are the calling user's (plugin-formatted-values.mjs).
-  const formatUserId =
-    store.pluginExecutionUserId ??
-    frame.callerIdentity?.systemUserId ??
-    context.executionUserId ??
-    descriptor.serviceProfile.userId;
-  const image = (row, registration) => pluginImage(store, entity, row, registration, formatUserId);
-  const asynchronous = (step.contract?.mode ?? 0) === 1,
-    crud = ['create', 'update', 'delete'].includes(operation),
-    bulk = writesTargets(operation),
-    primaryNameOn = primaryNameSide(operation),
-    nameColumn = primary ? store.resolveMapping(entity).nameColumn : null;
-  // The platform's own image for asynchronous registrations: the row's primary name and key, from the row before the
-  // operation for Delete and Assign (native crud, sdkMessages).
-  const asyncPrimaryName = (row) => {
-    if (!row || !nameColumn) return null;
-    const columns = [nameColumn, primary];
-    return recordToSdkEntity(store, entity, primaryNameAttributes(row, nameColumn, primary), {
-      allColumns: false,
-      columns,
-    });
-  };
-  // The row a registered image holds: the record of its message property (Merge SubordinateId: the subordinate row,
-  // native mergeAccount), else the message's own record (Target).
-  const imageRow = (registration, row, post) => {
-    const rows = registration.messagePropertyName && frame.imageRows?.[registration.messagePropertyName];
-    if (!rows) return row;
-    if (post) return rows.record;
-    return rows.previous;
-  };
-  const collectImages = (registrations, post, target) => {
-    for (const registration of registrations) {
-      const row = imageRow(registration, post ? record : previous, post);
-      if ((post ? [1, 2] : [0, 2]).includes(registration.type) && row)
-        target[registration.alias || registration.name] = image(row, registration);
-    }
-    return target;
-  };
-  const postAvailable = stage === 40 && operation !== 'delete';
-  const preImages = collectImages(step.images ?? [], false, {}),
-    postImages = postAvailable ? collectImages(step.images ?? [], true, {}) : {};
-  // A bulk-origin *Multiple step's own collections hold no primary-name image (native bulk); its Context4 sets do.
-  // A single-origin *Multiple lane names its one target's row (native crud ev 1648/1653).
-  const laneRow = () => {
-    const id = frame.targets?.[0]?.id ?? record?.bulkIds?.[0];
-    return (
-      (primaryNameOn === 'pre' ? frame.previousRecords?.[0] : frame.records?.[0]) ??
-      store.tableRows(entity).find((row) => canon(row[primary]) === canon(id))
-    );
-  };
-  if (asynchronous && primaryNameOn && !(bulk && frame.bulkOrigin)) {
-    let sourceRow;
-    if (bulk) sourceRow = laneRow();
-    else if (primaryNameOn === 'pre') sourceRow = previous;
-    else sourceRow = record;
-    const name = asyncPrimaryName(sourceRow);
-    if (name) (primaryNameOn === 'pre' ? preImages : postImages)[PRIMARY_NAME_IMAGE] = name;
-  }
-  // IPluginExecutionContext4 collections: the stage's image set as this step sees it (runPluginPhase stageImages,
-  // plugin-images.mjs stageImageSet); without one, the step's own registrations. Each entry is rendered from the row
-  // before the operation (pre) or the saved row (post, PostOperation only).
-  const stageSet = (viewStage) =>
-    frame.stageImages?.[viewStage] ??
-    (viewStage === stage
-      ? stageImageSet({
-          stage,
-          steps: [{ images: step.images ?? [], asynchronous }],
-          primaryName: primaryNameOn,
-        })
-      : { pre: {}, post: {} });
-  const renderImage = (source, row, post) => {
-    if (!row) return null;
-    if (source.platform === PRIMARY_NAME_IMAGE) return asyncPrimaryName(row);
-    if (source.platform === BUSINESS_ENTITY_IMAGE) return image(row, { attributes: source.attributes, exact: true });
-    return image(imageRow(source, row, post), source);
-  };
-  const renderImages = (entries, row, post = false) =>
-    Object.fromEntries(
-      Object.entries(entries ?? {})
-        .map(([alias, source]) => [alias, renderImage(source, row, post)])
-        .filter(([, value]) => value),
-    );
-  // One collection per record: a single-record message has one, a *Multiple message one per target; none when every
-  // set is empty (native crud and bulk: [] before PostOperation and without registered or platform images).
-  const imageArray = (sets) => ({
-    $type: 'EntityImageCollectionArray',
-    values: sets.some((values) => Object.keys(values).length)
-      ? sets.map((values) => ({ $type: 'EntityImageCollection', values }))
-      : [],
-  });
-  const stageCollection = (viewStage, post) => {
-    const set = stageSet(viewStage),
-      postRows = viewStage === 40 && operation !== 'delete';
-    if (bulk)
-      return imageArray(
-        (frame.targets ?? []).map((_, index) => {
-          if (!post) return renderImages(set.pre, frame.previousRecords?.[index]);
-          if (!postRows) return {};
-          return renderImages(set.post, frame.records?.[index], true);
-        }),
-      );
-    if (!post) return imageArray([renderImages(set.pre, previous)]);
-    if (!postRows) return imageArray([{}]);
-    return imageArray([renderImages(set.post, record, true)]);
-  };
-  const messageName =
-    frame.customApi?.name ??
-    {
-      retrievemultiple: 'RetrieveMultiple',
-      createmultiple: 'CreateMultiple',
-      updatemultiple: 'UpdateMultiple',
-      upsertmultiple: 'UpsertMultiple',
-      onexternalcreated: 'OnExternalCreated',
-      onexternalupdated: 'OnExternalUpdated',
-      onexternaldeleted: 'OnExternalDeleted',
-    }[operation] ??
-    // A bridged step runs the single message's pipeline under its own multiple message name.
-    (bridged ? operation[0].toUpperCase() + operation.slice(1) + 'Multiple' : null) ??
-    operation[0].toUpperCase() + operation.slice(1);
-  const externalParameters = frame.externalEvent
-    ? {
-        PreImage: frame.externalEvent.previous ? recordToSdkEntity(store, entity, frame.externalEvent.previous) : null,
-        ChangedFields: {
-          $type: 'PrimitiveArray',
-          elementType: 'String',
-          values: frame.externalEvent.changedAttributes,
-        },
-      }
-    : {};
-  // A nested context clears the portal facts, except a real-time workflow's operation, which keeps its portal call's.
-  const portalRequest = frame.portalRequest === true && (!parent || frame.portalInherited === true),
-    portalContactId =
-      portalRequest && uuid.test(frame.portalContactId ?? '')
-        ? frame.portalContactId
-        : '00000000-0000-0000-0000-000000000000';
-  // Identities as the platform reports them. UserId is the executing principal: an impersonating step, a nested
-  // SDK service's user, else the Dataverse caller (a portal request's is the site's host application user when it
-  // exists; the descriptor's identity stands in for replay callers and a portal without one). The initiating/authenticated values belong to the original caller and pass down nested contexts.
-  const caller = frame.callerIdentity?.dataverse ? frame.callerIdentity : null,
-    user = (id) =>
-      id
-        ? store
-            .tableRows('systemuser')
-            .find((row) => String(row.systemuserid).toLowerCase() === String(id).toLowerCase())
-        : null,
-    inherited = (key) => parent?.values?.[key],
-    guidOf = (value) => value?.value ?? value ?? null,
-    empty = '00000000-0000-0000-0000-000000000000';
-  const callerUserId =
-      deleteExecutionUser(store, operation, stage) ??
-      store.pluginPlatformUserId ??
-      store.pluginExecutionUserId ??
-      caller?.systemUserId ??
-      // A portal request: the site's host application user (plugin-portal-caller.mjs, hosted F2).
-      frame.portalCallerUserId ??
-      context.executionUserId ??
-      descriptor.serviceProfile.userId,
-    executionUserId = step.impersonatingUserId ?? callerUserId,
-    // A plug-in's SDK call runs as its service's user, which is also the nested contexts' InitiatingUserId (recorded native
-    // sdkSurface and readNested: SYSTEM for CreateOrganizationService(null), the caller for Guid.Empty).
-    initiatingUserId =
-      store.pluginExecutionUserId ??
-      guidOf(inherited('InitiatingUserId')) ??
-      caller?.systemUserId ??
-      frame.portalCallerUserId ??
-      context.initiatingUserId ??
-      executionUserId,
-    authenticatedUserId = guidOf(inherited('AuthenticatedUserId')) ?? caller?.dataverse?.callerId ?? initiatingUserId,
-    businessUnitId =
-      guidOf(inherited('BusinessUnitId')) ??
-      (caller || frame.portalCallerUserId
-        ? guidOf(user(initiatingUserId)?.businessunitid?.id ?? user(initiatingUserId)?.businessunitid)
-        : null) ??
-      context.businessUnitId,
-    objectId = (id) => user(id)?.azureactivedirectoryobjectid ?? empty,
-    sameUser = (a, b) => a != null && b != null && String(a).toLowerCase() === String(b).toLowerCase();
-  // The initiating user's application: a nested context initiated by its parent's initiating user keeps the parent's
-  // (CreateOrganizationService(Guid.Empty)); the request's own acting user (also an impersonated one) reports the
-  // caller's application; any other initiating user (SYSTEM, another user) its own application id, else Guid.Empty
-  // (native bypassHeaders MSCRMCallerID, readNested and sdkSurface run-as contexts).
-  const initiatingApplicationId =
-    (sameUser(guidOf(inherited('InitiatingUserId')), initiatingUserId)
-      ? inherited('InitiatingUserApplicationId')
-      : undefined) ??
-    typed(
-      'Guid',
-      (sameUser(caller?.systemUserId, initiatingUserId) ? caller?.dataverse?.appId : null) ??
-        user(initiatingUserId)?.applicationid ??
-        empty,
-    );
-  const identityFacts = {
-    UserAzureActiveDirectoryObjectId: typed('Guid', objectId(executionUserId)),
-    InitiatingUserAzureActiveDirectoryObjectId: typed('Guid', objectId(initiatingUserId)),
-    InitiatingUserApplicationId: initiatingApplicationId,
-    AuthenticatedUserId: typed('Guid', authenticatedUserId),
-    // A request a plug-in issues through its IOrganizationService, and the asynchronous jobs it queues, report no user
-    // agent (native depth, faults, sdkMessages and customApi, also at Depth 1); others report the caller's.
-    InitiatingUserAgent:
-      (frame.sdkIssued ?? Boolean(store.pluginParentContext || pluginInvocationSdkParent(store)))
-        ? ''
-        : (inherited('InitiatingUserAgent') ?? caller?.dataverse?.userAgent ?? null),
-    EnvironmentId: context.environmentId ?? store.state?.dataverse?.environmentId ?? null,
-    TenantId: typed('Guid', context.tenantId ?? store.state?.dataverse?.tenantId ?? empty),
-    // True exactly when the initiating user is an application user (native: every context of native-r2).
-    IsApplicationUser: context.isApplicationUser ?? Boolean(user(initiatingUserId)?.applicationid),
-  };
-  // The main operation populates system results once. Keep custom values and
-  // subsequent PostOperation replacements across ranks for every message shape.
-  frame.outputParameters ??= { $type: 'ParameterCollection', values: {} };
-  initializePluginOperation(frame, store, parent, { createdOn: context.operationCreatedOn });
-  // Create's PreOperation/PostOperation collection carries the platform's telemetry root (a JSON string).
-  // A bulk CreateMultiple's collections have none (native bulk); each delegated Create's have.
-  if (operation === 'create' && stage !== 10 && !asynchronous && !frame.telemetryRootSeeded) {
-    frame.sharedVariables ??= { $type: 'ParameterCollection', values: {} };
-    frame.sharedVariables.values.telemetryrootcontext ??= JSON.stringify({
-      serviceRequestId: frame.requestId,
-      correlationId: frame.correlationId,
-      activityVector: '00',
-      clientCorrelation: {
-        clientPrincipalId: identityFacts.InitiatingUserAzureActiveDirectoryObjectId.value,
-        clientTenantId: identityFacts.TenantId.value,
-        clientAppIdId: guidOf(identityFacts.InitiatingUserApplicationId),
-        organizationId: context.organizationId ?? store.state?.dataverse?.organizationId ?? empty,
-      },
-    });
-    frame.telemetryRootSeeded = true;
-  }
-  if (stage === 40 && !frame.systemOutputsPopulated) {
-    let values;
-    if (operation === 'create') values = { id: typed('Guid', record[primary]) };
-    else if (operation === 'createmultiple')
-      values = { Ids: { $type: 'GuidArray', values: record.bulkIds.map((value) => typed('Guid', value)) } };
-    else if (operation === 'retrieve') values = { BusinessEntity: frame.entity };
-    else if (operation === 'retrievemultiple') values = { BusinessEntityCollection: frame.collection };
-    else values = upsertOutputs({ store, entity, operation, record, previous, frame });
-    frame.outputParameters = { $type: 'ParameterCollection', values: { ...frame.outputParameters.values, ...values } };
-    frame.systemOutputsPopulated = true;
-  }
-  // Reads requested outside a plug-in carry the client's app-module and annotation inputs (Web API reads natively;
-  // the app module is empty outside a model-driven app).
-  // Explicit descriptor observations (portalInputParameters) keep precedence.
-  const outsidePlugin = !store.pluginParentContext && !pluginInvocationSdkParent(store);
-  // The platform's own reads (an Upsert's existence query, an N:N intersect check; frame.internalRead) carry the
-  // app-module inputs, also inside a plug-in, and never IncludeAnnotations (recorded native crud, associate, sdkMessages).
-  /** @type {Record<string, unknown>} */
-  const readRequestParameters = Object.fromEntries(
-    Object.entries(
-      !outsidePlugin && !frame.internalRead
-        ? {}
-        : {
-            ...(frame.delegatedParentContext || frame.internalRead ? {} : { IncludeAnnotations: false }),
-            ...(operation === 'retrievemultiple'
-              ? { AppModuleId: typed('Guid', empty), IsAppModuleContext: false }
-              : {}),
-          },
-    ).filter(([key]) => !(portalRequest && Object.hasOwn(context.portalInputParameters ?? {}, key))),
-  );
-  // A Retrieve an SDK request or a platform main operation issues has the SDK input shape (recorded native async Depth 2
-  // and mergeAccount reads): RelatedEntitiesQuery null, ReturnNotifications false, no IncludeAnnotations.
-  const sdkShapedRead =
-    operation === 'retrieve' && (frame.sdkIssued === true || !outsidePlugin || frame.platformRead === true);
-  /* NOSONAR: single-pass routine, splitting it would change shared state */ const buildInputValues = () => {
-    const inputValues = {
-      ...(frame.requestTag === undefined || frame.inputTagConsumed ? {} : { tag: frame.requestTag }),
-      ...(portalRequest ? (context.portalInputParameters ?? {}) : {}),
-      ...frame.inputParameters?.values,
-    };
-    let operationInputs;
-    if (frame.customApi) operationInputs = frame.inputParameters?.values ?? {};
-    else if (frame.associationParameters != null) operationInputs = frame.associationParameters;
-    else if (bulk) {
-      const targets =
-        stage === 40 &&
-        frame.inputParametersStage === 40 &&
-        frame.inputParameters?.values?.Targets?.$type === 'EntityCollection'
-          ? frame.inputParameters.values.Targets.entities
-          : frame.targets;
-      operationInputs = {
-        Targets: bulkTargetsCollection(entity, targets, { submitted: stage === 10 && !asynchronous }),
-      };
-    } else if (operation === 'retrievemultiple') operationInputs = { Query: frame.query, ...readRequestParameters };
-    else if (operation === 'retrieve') {
-      let relatedEntitiesQuery;
-      if (Object.hasOwn(frame.inputParameters?.values ?? {}, 'RelatedEntitiesQuery'))
-        relatedEntitiesQuery = frame.inputParameters.values.RelatedEntitiesQuery;
-      else if (sdkShapedRead) relatedEntitiesQuery = null;
-      else
-        relatedEntitiesQuery = cloneStateData(
-          frame.relatedEntitiesQuery ?? { $type: 'RelationshipQueryCollection', values: [] },
-        );
-      operationInputs = {
-        Target: frame.retrieveTarget ?? {
-          $type: 'EntityReference',
-          logicalName: entity,
-          id: record[primary],
-        },
-        ColumnSet: { $type: 'ColumnSet', ...frame.columns },
-        RelatedEntitiesQuery: relatedEntitiesQuery,
-      };
-      if (sdkShapedRead) operationInputs.ReturnNotifications = false;
-      else if (readRequestParameters.IncludeAnnotations !== undefined) {
-        operationInputs.IncludeAnnotations = false;
-        operationInputs.ReturnNotifications = false;
-      }
-    } else {
-      let requestTarget;
-      if (operation === 'delete') {
-        requestTarget = {
-          $type: 'EntityReference',
-          logicalName: entity,
-          id: record[primary],
-        };
-        if (stage === 10 && frame.targetKeyAttributes)
-          requestTarget.keyAttributes = cloneStateData(frame.targetKeyAttributes);
-      } else if (
-        stage === 40 &&
-        frame.inputParametersStage === 40 &&
-        frame.inputParameters?.values?.Target?.$type === 'Entity'
-      )
-        requestTarget = frame.inputParameters.values.Target;
-      else {
-        const targetRecord = {
-          ...target,
-          ...(operation === 'create' && stage === 10 && Object.hasOwn(target, primary)
-            ? {}
-            : { [primary]: record[primary] }),
-        };
-        let targetColumns;
-        if (operation === 'create' && stage === 10)
-          targetColumns = {
-            allColumns: false,
-            columns: Object.keys(target ?? {}),
-            submitted: true,
-            target: true,
-          };
-        else
-          targetColumns = {
-            allColumns: true,
-            submitted: stage === 10 && operation === 'create',
-            target: true,
-            postOperation: stage === 40,
-          };
-        requestTarget = {
-          ...recordToSdkEntity(store, entity, targetRecord, targetColumns),
-          id: frame.inputParameters?.values?.Target?.id ?? record[primary],
-        };
-      }
-      operationInputs = { Target: requestTarget };
-    }
-    return { ...inputValues, ...operationInputs, ...externalParameters };
-  };
-  const primaryEntityId = () => {
-    if (
-      (asynchronous && frame.customApi && !frame.customApi.platformMessage) ||
-      ['associate', 'disassociate'].includes(operation) ||
-      (bridged && asynchronous && operation === 'delete')
-    )
-      return '00000000-0000-0000-0000-000000000000';
-    if (primary) return record[primary] ?? '00000000-0000-0000-0000-000000000000';
-    return '00000000-0000-0000-0000-000000000000';
-  };
-  const buildContext = () => {
-    const values = {
-      InterfaceVersion: runtime.provenance?.contextInterfaceVersion ?? 7,
-      ...identityFacts,
-      IsPortalsClientCall: portalRequest,
-      PortalsContactId: typed('Guid', portalContactId),
-    };
-    frame.requestId ??= parent?.values?.RequestId?.value ?? randomUUID();
-    values.RequestId = typed('Guid', frame.requestId);
-    // Native reports 'none' for every message observed (CRUD, reads, bulk, association, named messages).
-    values.SecondaryEntityName = context.secondaryEntityName ?? 'none';
-    values.Stage = stage;
-    values.Mode = step.contract?.mode ?? 0;
-    values.Depth = contextDepth;
-    values.MessageName = messageName;
-    values.PrimaryEntityName = ['associate', 'disassociate'].includes(operation) ? 'none' : entity;
-    values.PrimaryEntityId = typed('Guid', primaryEntityId());
-    values.UserId = typed('Guid', executionUserId);
-    values.InitiatingUserId = typed('Guid', initiatingUserId);
-    values.OrganizationId = typed('Guid', context.organizationId ?? store.state?.dataverse?.organizationId);
-    values.OrganizationName = context.organizationName ?? store.state?.dataverse?.uniqueName ?? '';
-    values.BusinessUnitId = typed('Guid', businessUnitId);
-    frame.correlationId ??= parent?.values.CorrelationId?.value ?? randomUUID();
-    values.CorrelationId = typed('Guid', frame.correlationId);
-    values.OperationId = typed('Guid', frame.operationId);
-    values.OperationCreatedOn = cloneStateData(frame.createdOnWire);
-    // An ExecuteMultiple request's PreValidation runs outside the caller's transaction (sdkRootOperationParent).
-    values.IsInTransaction =
-      stage === 10 && parent?.ownTransaction && contextDepth === Number(parent.values.Depth) + 1
-        ? false
-        : store.pluginInTransaction === true;
-    values.IsExecutingOffline = false;
-    values.IsOfflinePlayback = false;
-    values.IsolationMode = step.isolationMode ?? 2;
-    // Native asynchronous contexts do not name their step.
-    values.OwningExtension = {
-      $type: 'EntityReference',
-      logicalName: 'sdkmessageprocessingstep',
-      id: step.id,
-      name: asynchronous ? null : step.name,
-    };
-    values.ParentContext = chainParent;
-    values.PreEntityImagesCollection = stageCollection(stage, false);
-    values.PostEntityImagesCollection = stageCollection(stage, true);
-    return values;
-  };
-  const answer = {
-    ...(frame.sdkFrameworkSource ? { sdkFrameworkSource: frame.sdkFrameworkSource } : {}),
-    expectedAssemblyName: step.assemblyName ?? null,
-    context: buildContext(),
-    inputParameters: {
-      $type: 'ParameterCollection',
-      values: buildInputValues(),
-    },
-    outputParameters: frame.outputParameters,
-    sharedVariables: frame.sharedVariables ?? { $type: 'ParameterCollection', values: {} },
-    preImages,
-    postImages,
-  };
-  if (frame.delegatedSourceOperation) {
-    const source = frame.delegatedSourceOperation;
-    const caller =
-      store.pluginExecutionUserId ??
-      source.identity?.systemUserId ??
-      (source.identity?.admin ? source.identity.id : null) ??
-      context.initiatingUserId ??
-      descriptor.serviceProfile.userId;
-    // An asynchronous job of a delegated record keeps the chain its synchronous step saw above the delegating frames
-    // (native sdkSurface: Update/40 < UpdateMultiple/40 < UpdateMultiple/30 < Update/40 < Update/30 for an SDK
-    // UpdateMultiple a PostOperation step issued).
-    // Natively those caller frames lose their Context4 image collections in the job (native and native-r2 sdkSurface:
-    // Update/40 < UpdateMultiple/40 < UpdateMultiple/30 < Update/40 [] < Update/30 []).
-    const callerChain = (node) =>
-      node?.values
-        ? {
-            $type: 'ExecutionContext',
-            values: {
-              ...node.values,
-              PreEntityImagesCollection: { $type: 'EntityImageCollectionArray', values: [] },
-              PostEntityImagesCollection: { $type: 'EntityImageCollectionArray', values: [] },
-              ParentContext: callerChain(node.values.ParentContext),
-            },
-          }
-        : null;
-    answer.context.ParentContext = delegatedPluginParent(
-      source,
-      asynchronous
-        ? { ...answer.context, ParentContext: answer.context.ParentContext ?? callerChain(frame.asyncCallerParent) }
-        : answer.context,
-      caller,
-    );
-    // A delegated record's job sees the UpsertMultiple main operation without its Targets, as the bulk frames
-    // (native bulk: Create/40 < Create/30 [] < Create/30 [tag], the last the relabelled UpsertMultiple/30).
-    if (asynchronous) answer.context.ParentContext = cloneStateData(answer.context.ParentContext);
-    if (asynchronous)
-      for (let level = answer.context.ParentContext; level?.values; level = level.values.ParentContext)
-        if (level.values.MessageName === 'UpsertMultiple' && level.values.InputParameters?.values?.Targets) {
-          const { Targets: _, ...inputs } = level.values.InputParameters.values; // NOSONAR: binding is excluded from the rest object or is a placeholder
-          level.values.InputParameters = { $type: 'ParameterCollection', values: inputs };
-        }
-    // A single-origin *Multiple lane's parent is the single message's main operation with its image set (native crud
-    // UpdateMultiple PreOperation/PostOperation: Update/30 [pre, PreBusinessEntity]).
-    if (bulk && source.operation === operation.replace(/multiple$/, '') && frame.mainImages)
-      answer.context.ParentContext.values.PreEntityImagesCollection = imageArray([
-        renderImages(frame.mainImages.pre, frame.previousRecords?.[0]),
-      ]);
-  }
-  // PreOperation and PostOperation (and the asynchronous copies) see the main operation as their parent. A record
-  // operation a named message's main operation delegates sees that message's stage-30 context instead (native
-  // sdkMessages: Update/20/d2 < Assign/30/d2 < Update/40/d1).
-  // A bulk CreateMultiple/UpdateMultiple has its own main operation too (native bulk: CreateMultiple/30).
-  if ((crud || bulk) && stage !== 10 && !frame.delegatedSourceOperation && !frame.namedMainOperation)
-    answer.context.ParentContext = mainOperationParent({
-      frame,
-      // A bridged multiple step's parent is the single message's main operation.
-      context: bridged
-        ? { ...answer.context, MessageName: operation[0].toUpperCase() + operation.slice(1) }
-        : answer.context,
-      parent: asynchronous ? (frame.mainOuterParent ?? frame.asyncCallerParent ?? null) : chainParent,
-      userId: executionUserId,
-      objectId,
-      inputs: () =>
-        bulk
-          ? { ...cloneStateData(frame.mainOperationInputs ?? {}), Targets: cloneStateData(frame.mainOperationTargets) }
-          : {
-              ...cloneStateData(frame.mainOperationInputs ?? {}),
-              Target:
-                operation === 'delete'
-                  ? {
-                      $type: 'EntityReference',
-                      logicalName: entity,
-                      id: record[primary],
-                      // The main operation's Target is the PreValidation one, alternate key included (recorded native upsert).
-                      ...(frame.targetKeyAttributes
-                        ? { keyAttributes: cloneStateData(frame.targetKeyAttributes) }
-                        : {}),
-                    }
-                  : {
-                      ...recordToSdkEntity(
-                        store,
-                        entity,
-                        operation === 'create' && Object.hasOwn(frame.mainOperationTarget ?? {}, primary)
-                          ? frame.mainOperationTarget
-                          : { ...frame.mainOperationTarget, [primary]: record[primary] },
-                        operation === 'create'
-                          ? { allColumns: false, columns: Object.keys(frame.mainOperationTarget ?? {}) }
-                          : { allColumns: true },
-                      ),
-                      id: record[primary],
-                    },
-            },
-      // The main operation's set: the final PreValidation images plus PreBusinessEntity (runPluginPhase mainImages).
-      images: imageArray([renderImages((frame.mainImages ?? stageSet(10)).pre, previous)]),
-    });
-  // The Create main operation's Target names the key it allocated after PreValidation (native upsert and
-  // nested-SDK creates: the Create/30 parent Target carries the primary-key attribute).
-  const mainParentTarget = answer.context.ParentContext?.values?.InputParameters?.values?.Target;
-  if (
-    operation === 'create' &&
-    crud &&
-    stage !== 10 &&
-    !frame.delegatedSourceOperation &&
-    mainParentTarget?.$type === 'Entity' &&
-    record[primary] != null &&
-    !Object.hasOwn(mainParentTarget.attributes ?? {}, primary)
-  )
-    mainParentTarget.attributes = {
-      ...mainParentTarget.attributes,
-      ...recordToSdkEntity(store, entity, { [primary]: record[primary] }).attributes,
-    };
-  if (!asynchronous && (crud || bulk) && stage !== 10)
-    frame.mainOuterParent ??= chainParent ? cloneStateData(chainParent) : null;
-  // An asynchronous job sees the synchronous step parent chain as its own operation (plugin-sdk-parent.mjs).
-  if (asynchronous)
-    answer.context.ParentContext = asynchronousParentChain(
-      answer.context.ParentContext ?? frame.asyncCallerParent,
-      answer.context,
-    );
-  answer.context.ParentContext =
-    asyncMultipleJobParent(frame, operation, entity, answer.context) ?? answer.context.ParentContext;
-  // A named message's main operation reports the user its delegated record operation runs as (native sdkMessages:
-  // Assign/30 carries the SYSTEM user of its owner Update, and an impersonating step's user, as Update/30 does).
-  if (frame.namedMainOperation && !asynchronous && answer.context.ParentContext?.values)
-    answer.context.ParentContext = {
-      $type: 'ExecutionContext',
-      values: {
-        ...answer.context.ParentContext.values,
-        UserId: typed('Guid', executionUserId),
-        UserAzureActiveDirectoryObjectId: typed('Guid', objectId(executionUserId)),
-      },
-    };
-  // A new root operation of an earlier request (asyncOriginParent, sdkRootOperationParent) does not show that request's
-  // root changes (native asyncLoop and bulkRequests: their Create/30 roots have no ChangedEntityTypes).
-  if (parent?.rootOrigin) frame.ownRoot = true;
-  const requestRoot = () => {
-    if (frame.ownRoot) return undefined;
-    if (asynchronous) return { get: () => frame.requestRootAtPostOperation ?? null };
-    return store.pluginRequestRoots;
-  };
-  answer.context.ParentContext = observedParentChain(
-    answer.context.ParentContext,
-    answer.context,
-    objectId,
-    // A new root operation hides the originating request's root changes; otherwise a job reports the request root as
-    // it stood when its operation's PostOperation began (requestRootSnapshot).
-    requestRoot(),
-  );
-  formatPipelineTargets(store, {
-    entity,
-    operation,
-    stage,
-    frame,
-    userId: formatUserId,
-    values: answer.inputParameters.values,
-    currencyId: bulk ? undefined : record?.transactioncurrencyid,
-  });
-  answer.inputParameters.values = nativeInputOrder(answer.inputParameters.values);
-  if (bridged) {
-    answer.inputParameters.values = bridgeTargetInputs(answer.inputParameters.values, entity);
-    // A bridged DeleteMultiple names its Targets before ConcurrencyBehavior (native crud, depth, async).
-    if (operation === 'delete' && Object.hasOwn(answer.inputParameters.values, 'ConcurrencyBehavior')) {
-      const { ConcurrencyBehavior: behavior, ...rest } = answer.inputParameters.values;
-      answer.inputParameters.values = { ...rest, ConcurrencyBehavior: behavior };
-    }
-  }
-  if (answer.sharedVariables?.values)
-    answer.sharedVariables = { ...answer.sharedVariables, values: nativeSharedOrder(answer.sharedVariables.values) };
-  for (let level = answer.context.ParentContext; level?.values; level = level.values.ParentContext) {
-    const { InputParameters: inputs, SharedVariables: shared } = level.values;
-    if (inputs?.values) inputs.values = nativeInputOrder(inputs.values);
-    if (shared?.values) shared.values = nativeSharedOrder(shared.values);
-  }
-  return answer;
-}
-
-// Native ParameterCollections enumerate as the platform fills them (native and native-r2: no order difference between
-// the captures): the request's own parameters, the request tag and FromSandbox, then the parameters the platform adds
-// (a bridged multiple message's Targets replaces its Target last); SharedVariables start with IsAutoTransact,
-// AcceptLang, tag and DefaultsAddedFlag, then the entries steps and the main operation add.
-const LATE_INPUTS = [
-  'ConcurrencyBehavior',
-  'IncludeAnnotations',
-  'ReturnNotifications',
-  'AppModuleId',
-  'IsAppModuleContext',
-  'UpdateContent',
-  'BypassCustomPluginExecution',
-  'BypassBusinessLogicExecution',
-  'BypassBusinessLogicExecutionStepIds',
-];
-function nativeInputOrder(values) {
-  // An SDK Retrieve's RelatedEntitiesQuery is the platform's (after the tag); a Web API Retrieve names it.
-  const late = Object.hasOwn(values, 'IncludeAnnotations') ? LATE_INPUTS : ['RelatedEntitiesQuery', ...LATE_INPUTS];
-  const keys = Object.keys(values),
-    order = [
-      ...keys.filter((key) => key !== 'tag' && key !== 'FromSandbox' && !late.includes(key)),
-      ...['tag', 'FromSandbox'].filter((key) => Object.hasOwn(values, key)),
-      ...keys.filter((key) => late.includes(key)),
-    ];
-  return Object.fromEntries(order.map((key) => [key, values[key]]));
-}
-function nativeSharedOrder(values) {
-  const first = ['IsAutoTransact', 'AcceptLang', 'tag', 'DefaultsAddedFlag'].filter((key) =>
-    Object.hasOwn(values, key),
-  );
-  return Object.fromEntries(
-    [...first, ...Object.keys(values).filter((key) => !first.includes(key))].map((key) => [key, values[key]]),
-  );
 }

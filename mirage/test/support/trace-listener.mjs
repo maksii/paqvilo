@@ -4,6 +4,7 @@
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { createTraceStore } from '../../lib/trace-store.mjs';
 import { endedTree } from './trace-scenario.mjs';
 
@@ -54,7 +55,14 @@ export async function startListener({ level = 'full', stateDirectory = null, tra
     ],
     tds: { enabled: tds },
   });
-  const api = await startDataverseApi({ store, settings, tls, traces: traces ?? null, log: () => {} });
+  const api = await startDataverseApi({
+    store,
+    settings,
+    tls,
+    traces: traces ?? null,
+    log: () => {},
+    signingKey: testSigningKey(),
+  });
   const close = async () => {
     await api.close();
     delete process.env[SECRET_VARIABLE];

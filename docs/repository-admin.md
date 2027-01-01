@@ -48,10 +48,36 @@ Every PR, including a documentation-only change, must report all three CodeQL co
 (`actions`, `csharp`, `javascript-typescript`). Check each configuration before merging. A missing comparison can
 block the PR even when `Security gate` passes.
 
-The gate requires successful change classification and CodeQL jobs. For PRs that change dependencies it also
-requires dependency review, which fails on moderate or higher advisories. The gate reads the alert API with a
-read-only token, without checking out PR sources. It fails if that read fails or if the analyzed ref has an open
-CodeQL alert. Inspect findings as well as job conclusions.
+The `javascript-typescript` analysis covers the code the package ships (`files` in `package.json`) and the repository's
+own automation (`scripts/`, `.github/`, `docker/`, `site/`). Test code is excluded, because query time grows with the
+square of the analysed code volume and test code is more than half of it.
+[`.github/codeql/javascript.yml`](https://github.com/maksii/paqvilo/blob/main/.github/codeql/javascript.yml) lists the
+excluded test folders and `*.test.*` files for the local scan (`scripts/codeql.mjs`); the two configuration files of the
+Security workflow repeat the list, and a test fails when they differ. An entry is test code or a path the package does
+not ship: `test/codeql-config.test.mjs` fails when an entry covers shipped code that is not test code, and when a test
+folder or `*.test.*` file is not covered. CodeQL reports nothing for an excluded path: it raises no alert there and does
+not see a flow that passes through test code. The `actions` and `csharp` analyses have no configuration file and cover
+the whole repository.
+
+The Security workflow runs the JavaScript queries in two jobs, each with its own database, because one job with the
+whole suite is bound by the memory of a hosted runner.
+[`.github/codeql/javascript-listed.yml`](https://github.com/maksii/paqvilo/blob/main/.github/codeql/javascript-listed.yml)
+names the queries of `CodeQL JavaScript (listed queries)`;
+[`.github/codeql/javascript-remaining.yml`](https://github.com/maksii/paqvilo/blob/main/.github/codeql/javascript-remaining.yml)
+excludes the same list, so `CodeQL JavaScript (remaining queries)` runs every other query of the suite, including one
+that an update of the query pack adds. Keep the two lists equal; to move a query between the jobs, change both. Neither
+job uploads to code scanning. `CodeQL (javascript-typescript)` checks that each job ran its side of the list, merges the
+two results into the one run a single analysis writes (`.github/scripts/codeql-merge-sarif.mjs`) and uploads it under
+the category `/language:javascript-typescript`, so code scanning has the same three configurations. When either job
+fails, nothing is uploaded for JavaScript and the gate fails. `test/codeql-query-split.test.mjs` resolves both
+configurations with the CodeQL CLI of the local scan, where it is installed, and fails unless the two jobs together run
+exactly the queries of the local scan, each once. The CodeQL database of the JavaScript analysis is not uploaded to
+GitHub.
+
+The gate requires successful change classification and CodeQL jobs: both JavaScript query jobs and the job of each
+language. For PRs that change dependencies it also requires dependency review, which fails on moderate or higher
+advisories. The gate reads the alert API with a read-only token, without checking out PR sources. It fails if that read
+fails or if the analyzed ref has an open CodeQL alert. Inspect findings as well as job conclusions.
 
 Triage decisions are recorded in
 [`.github/security/codeql-triage.json`](https://github.com/maksii/paqvilo/blob/main/.github/security/codeql-triage.json)
@@ -59,8 +85,9 @@ and in the GitHub alert disposition. Before dismissing an exact false positive, 
 authority, destination constraints and relevant regressions, and record that constraint, a focused regression where
 applicable, and validation on the affected revision. Do not dismiss an alert because code runs locally or appears in a
 test. Formatting can change fingerprints and reopen an earlier finding: a historical rule/path match is a review aid,
-not permission to dismiss automatically. Do not disable a query, exclude all tests or reuse an old decision without
-checking current behaviour. The `security-extended` suite includes review queries for intentional flows (pinned archive
+not permission to dismiss automatically. Do not disable a query, exclude code that is not test code or reuse an old
+decision without checking current behaviour. Entries for test paths in the triage record describe analyses that
+included test code. The `security-extended` suite includes review queries for intentional flows (pinned archive
 downloads, deterministic identifiers, owned loopback protocols); preserve compatibility behaviour when a diagnostic is
 not a security sanitizer.
 

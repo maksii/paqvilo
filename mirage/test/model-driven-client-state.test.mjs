@@ -9,7 +9,7 @@ import { batchResponses } from '../lib/model-driven/client-runtime.mjs';
 import { createItemFormClient } from './support/item-form-client.mjs';
 import { compileForm } from '../lib/model-driven/solution.mjs';
 import { staffContext, USER_SETTINGS_EXTENSION } from '../lib/staff-session.mjs';
-import { createModelDrivenWebApi } from '../lib/dataverse-model-driven.mjs';
+import { createModelDrivenWebApi } from '../lib/dataverse-model-driven-webapi.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 

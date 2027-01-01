@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parse, parseFragment, serialize } from 'parse5';
-import { normalizePortalPath } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const fail = (message) =>
   Object.assign(new Error(message), {

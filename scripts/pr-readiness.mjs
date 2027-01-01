@@ -18,6 +18,9 @@ const REQUIRED_RUNS = [
   ['Security', 'CodeQL (actions)'],
   ['Security', 'CodeQL (csharp)'],
   ['Security', 'CodeQL (javascript-typescript)'],
+  // The two jobs that run the JavaScript queries; the job above uploads their results as one analysis.
+  ['Security', 'CodeQL JavaScript (listed queries)'],
+  ['Security', 'CodeQL JavaScript (remaining queries)'],
 ];
 // GitHub reports queued runs with a 0001-01-01 start time; no real run starts before this instant.
 const EARLIEST_REPORTED_TIME = Date.parse('2000-01-01T00:00:00Z');
@@ -34,11 +37,25 @@ function checkTime(check) {
   return time;
 }
 
-// Keeps the newest result of each check in each workflow; a rerun or a later push supersedes older results.
+function newest(checks) {
+  const time = Math.max(...checks.map(checkTime));
+  return checks.filter((check) => checkTime(check) === time);
+}
+
+// A skipped job did nothing, and a cancelled one did not finish: neither says how the commit did in that job.
+function hasVerdict(check) {
+  return check.__typename === 'CheckRun' && isSettled(check) && !['SKIPPED', 'CANCELLED'].includes(check.conclusion);
+}
+
+// Keeps the newest result of each check in each workflow; a rerun or a later push supersedes older results. A run
+// that skipped a job supersedes no verdict: the newest result of a run that did the job counts beside the skip, so a
+// push run that analyses nothing cannot hide the failed analysis of the pull request run of the same commit.
 function newestChecks(checks) {
   return [...Map.groupBy(checks, checkKey).values()].flatMap((group) => {
-    const newest = Math.max(...group.map(checkTime));
-    return group.filter((check) => checkTime(check) === newest);
+    const latest = newest(group);
+    const skipped = latest.every((check) => check.__typename === 'CheckRun' && check.conclusion === 'SKIPPED');
+    const verdicts = group.filter(hasVerdict);
+    return skipped && verdicts.length ? [...latest, ...newest(verdicts)] : latest;
   });
 }
 
@@ -114,8 +131,8 @@ if (isEntryPoint(import.meta.url)) {
     name: 'pr-readiness',
     options: ['--pr', '--repo'],
     usage: `Usage: npm run check:pr -- [--pr <number>] [--repo <owner/name>]
-Checks that a pull request is ready to merge. Its head must match the local HEAD, both gates and all three Security
-CodeQL jobs must pass, no check may be pending or failed and GitHub's merge state must be CLEAN.
+Checks that a pull request is ready to merge. Its head must match the local HEAD, both gates and every Security
+CodeQL job must pass, no check may be pending or failed and GitHub's merge state must be CLEAN.
 Reads git and the PR through gh (contacts GitHub). Writes nothing.
   --pr <number>         the pull request (default: the PR of the current branch)
   --repo <owner/name>   the repository (default: gh's repository)

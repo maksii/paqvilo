@@ -5,7 +5,7 @@
 // The project `secrets` config binds a normalised `${vault}/${name}` key to where the value lives at resolve time
 // (an operating-system environment variable, or a DPAPI-protected blob). Values never live in config, state,
 // diagnostics, errors or /_sim payloads; describe() reports status only. No Key Vault is contacted.
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { secretSettings, secretsSettingParser } from './secret-settings.mjs';
 import { systemClock } from './runtime-clock.mjs';
 import { parseSecretReference, SECRET_TYPE } from './secret-reference.mjs';

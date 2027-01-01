@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { parse, parseFragment, serialize } from 'parse5';
-import { validateLivePath } from './live.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { validateFooterLogoMarkup } from './footer-capture.mjs';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const failure = (message) =>

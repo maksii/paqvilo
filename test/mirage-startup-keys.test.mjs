@@ -169,6 +169,7 @@ for (const [first, second] of [['seeded'], ['seeded', 'plain'], ['plain', 'seede
       t,
       await createSimulator({
         ...site(first),
+        projectRoot: root,
         additionalPortals: second ? [site(second)] : [],
         watch: false,
         port: 0,

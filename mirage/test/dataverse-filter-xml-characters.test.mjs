@@ -1,5 +1,5 @@
 // @test-kind observation: characters in a $filter literal on the direct Dataverse Web API over loopback HTTP, checked against live answers recorded on 2026-12-17 (dec17 runs open39 query.* and open40 path.zero.select, path.one.filter, path.unit.filter, path.nonchar.filter); invented schema, not replay cases
-// The condition is written as XML (dataverse-records.mjs, xmlCharacterProblem in data.mjs): a character XML 1.0 cannot write
+// The condition is written as XML (dataverse-records.mjs, xmlCharacterProblem in record-value-coercion.mjs): a character XML 1.0 cannot write
 // fails the read with 500 0x0 and names the character, except U+0000, which shows as '.'.
 import test from 'node:test';
 import assert from 'node:assert/strict';

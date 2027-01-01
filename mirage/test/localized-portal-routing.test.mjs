@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createSourceInspector } from '../../lense/source-inspection.mjs';
 import { createSimulator } from '../api.mjs';
 import { AssetCache } from '../lib/asset-cache.mjs';
@@ -539,7 +539,22 @@ test('an in-flight localized page is rendered from the sources reloaded during i
     return cacheGet.apply(this, args);
   });
   const inFlight = get('/fr-FR/visible/');
-  await entered.promise;
+  // The page is held in its read of the asset cache, which only a runtime with a state file has. A page that is answered
+  // without that read was never held: the wait for it would not end, so it fails here instead.
+  const unheld = (answer) => {
+    if (!held)
+      throw new Error(
+        `The page was answered (${answer}) without the read of /visible/ in the asset cache that this test holds, so ` +
+          'no reload ran during its routing. The fixture needs its state file (withState: true).',
+      );
+  };
+  await Promise.race([
+    entered.promise,
+    inFlight.then(
+      (response) => unheld(`HTTP ${response.status}`),
+      (error) => unheld(error.message),
+    ),
+  ]);
   try {
     await fs.writeFile(path.join(dir, 'french.webtemplate.source.html'), 'later French fixture');
     await app.reload();

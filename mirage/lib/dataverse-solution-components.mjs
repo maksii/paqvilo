@@ -1,7 +1,8 @@
 // Inert solution payloads. The archive supplies metadata and opaque bytes, never
 // executable application code. Component codes follow the solutioncomponent table:
 // https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/solutioncomponent
-import { randomUUID, createHash } from 'node:crypto';
+import { createHash } from 'node:crypto';
+import { systemIds } from './runtime-clock.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import {
   parseSolutionXml,
@@ -357,12 +358,12 @@ function writeComponentRow(rows, row, written, { stamp, mapping }) {
   else rows.push(structuredClone(written));
 }
 
-function addPayloadMember(membership, solutionId, { id, type }) {
+function addPayloadMember(membership, solutionId, { id, type }, ids) {
   const isMember = (row) =>
     lower(row.solutionid) === lower(solutionId) && lower(row.objectid) === lower(id) && row.componenttype === type;
   if (type === undefined || membership.some(isMember)) return;
   membership.push({
-    solutioncomponentid: randomUUID(),
+    solutioncomponentid: ids.uuid(),
     solutionid: solutionId,
     objectid: lower(id),
     componenttype: type,
@@ -419,13 +420,14 @@ function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping,
 /**
  * Capture the prior row once, then maintain per-solution definitions for restore. stamp(row, mapping, { existing }) stamps an
  * active layer row. takes(component) tells which row the import, a managed one, takes over (rowOwners in managed-takeover.mjs): its
- * uninstall deletes an `unmanaged` one, and gives a `source` one back.
+ * uninstall deletes an `unmanaged` one, and gives a `source` one back. `ids` is the organization's id source (runtime-clock.mjs)
+ * for the solutioncomponent rows.
  */
 export function applySolutionPayloads(
   state,
   solutionId,
   components,
-  { overwrite = false, definitionOf, entityId, stamp, takes = () => '' } = {},
+  { overwrite = false, definitionOf, entityId, stamp, takes = () => '', ids = systemIds } = {},
 ) {
   state.dataverse ??= {};
   // Replaced, not changed: a metadata memo tells by the object that no payload was added or removed.
@@ -454,7 +456,7 @@ export function applySolutionPayloads(
     }
     if (taken === 'unmanaged' || (!row && !origin[id])) origin[id] = solutionId;
     if (!wholeTableOf(state, organizationRecord(state)?.organizationid, solutionId, component))
-      addPayloadMember(membership, solutionId, component);
+      addPayloadMember(membership, solutionId, component, ids);
   }
 }
 

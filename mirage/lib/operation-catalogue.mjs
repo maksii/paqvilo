@@ -1,4 +1,4 @@
-import { DataError } from './data.mjs';
+import { DataError } from './data-error.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLocalFile } from '../../lense/local-file.mjs';

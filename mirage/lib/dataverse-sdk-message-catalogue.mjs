@@ -359,6 +359,16 @@ export const PLATFORM_SDK_MESSAGES = Object.freeze(
   ),
 );
 
+// The five record messages resolved by id even when a Solution provides no sdkmessage row.
+export const SDK_MESSAGES = Object.freeze(
+  Object.fromEntries(
+    ['Create', 'Update', 'Delete', 'Retrieve', 'RetrieveMultiple'].map((name) => [
+      PLATFORM_SDK_MESSAGES[name].id,
+      name,
+    ]),
+  ),
+);
+
 // Private platform messages the native corpus names (custom steps registered on them) whose sdkmessageid it does not record: their
 // rows take a local id (uuidV5 of the name) and default flags.
 export const PRIVATE_PLATFORM_MESSAGES_UNRECORDED = Object.freeze(['InviteUser', 'PromoteToAdmin', 'SetDevErrors']);

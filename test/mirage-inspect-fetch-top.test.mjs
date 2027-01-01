@@ -31,7 +31,7 @@ test(
   'inspect and analyze read a script whose web file has no extension',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
-    const { write, run } = smallPortal(t);
+    const { write, hosted: run } = smallPortal(t);
     const script = `const q = '${query('top="1"')}';\n`;
     webFile(write, 'Orders.js', script);
     webFile(write, 'Orders-Script', script);
@@ -71,7 +71,7 @@ test(
   'inspect warns about FetchXML top in Liquid sources and portal scripts',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
-    const { write, run } = smallPortal(t);
+    const { write, hosted: run } = smallPortal(t);
     const record = (folder, name, type, id) =>
       write(`portal/${folder}/${name}/${name}.${type}.yml`, `adx_name: ${name}\nadx_${type}id: ${id}\n`);
     record('web-templates', 'x_list', 'webtemplate', '55555555-5555-4555-8555-555555555555');
@@ -152,7 +152,7 @@ test(
   'inspect says when the analysis budget leaves sources out of the check',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
-    const { write, run } = smallPortal(t);
+    const { write, hosted: run } = smallPortal(t);
     const catalogue = (limits) => ({
       sites: {
         contoso: {

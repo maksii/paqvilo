@@ -6,27 +6,22 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { X509Certificate, constants, randomUUID, sign } from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDotnetProject, dotnetGateFiles, dotnetGateSkip, jsonLines, runSdkChild } from '../dotnet-gate.mjs';
 import { createSelfSignedCertificate } from '../../lib/dataverse-tls.mjs';
 import { registerCertificate, startGate } from '../harness.mjs';
 
 const T = { timeout: 600_000 };
 const here = path.dirname(fileURLToPath(import.meta.url));
 const CHILD = path.join(here, 'msal-child.mjs');
-const PROJECT = path.join(here, 'Gate', 'Gate.csproj');
-const EXE = path.join(here, 'Gate', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'Gate.exe' : 'Gate');
+const { project: PROJECT, exe: EXE } = dotnetGateFiles(here);
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ASSERTION_TYPE = 'urn:ietf:params:oauth:client-assertion-type:jwt-bearer';
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });
-const dotnetSkip =
-  dotnet.status === 0 || process.env.PAQ_TEST_REQUIRE_SDK_GATES === '1'
-    ? false
-    : 'dotnet is not installed: MSAL.NET half of the gate skipped';
+const dotnetSkip = dotnetGateSkip('MSAL.NET half of the gate');
 
 const gate = await startGate({ tls: true });
 after(() => gate.close());
@@ -40,29 +35,6 @@ const x509 = new X509Certificate(credential.cert);
 const thumbprints = await registerCertificate(gate, credential.cert);
 const caFingerprint = new X509Certificate(gate.caPem).fingerprint256;
 
-const run = (command, args, env) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env: { ...process.env, ...env }, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
-    const timer = setTimeout(() => child.kill(), 300_000);
-    child.on('error', reject);
-    child.on('close', (status) => {
-      clearTimeout(timer);
-      resolve({ status, stdout, stderr });
-    });
-  });
-const jsonLines = (stdout) =>
-  stdout
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith('{'))
-    .map((line) => JSON.parse(line));
 const recorded = () =>
   gate.requests().map((entry) => ({
     method: entry.method,
@@ -79,7 +51,7 @@ test("the registered thumbprints are the certificate's fingerprints", () => {
 
 test('@azure/msal-node redeems a PS256 x5t#S256 certificate assertion over TLS and calls WhoAmI', T, async (t) => {
   const before = recorded().length;
-  const result = await run(process.execPath, [CHILD], {
+  const result = await runSdkChild(process.execPath, [CHILD], {
     NODE_EXTRA_CA_CERTS: gate.caFile,
     SIM_TLS_ORIGIN: tlsOrigin,
     SIM_TENANT: tenantId,
@@ -121,16 +93,12 @@ test(
   { ...T, skip: dotnetSkip },
   async (t) => {
     const buildStarted = Date.now();
-    const build = spawnSync('dotnet', ['build', PROJECT, '-c', 'Release', '-nologo', '--disable-build-servers'], {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
+    buildDotnetProject(PROJECT);
     assert.ok(fs.existsSync(EXE), `built executable not found: ${EXE}`);
     t.diagnostic(`dotnet build: ${Date.now() - buildStarted} ms`);
 
     const before = recorded().length;
-    const result = await run(EXE, [], {
+    const result = await runSdkChild(EXE, [], {
       SIM_TLS_ORIGIN: tlsOrigin,
       SIM_TENANT: tenantId,
       SIM_CLIENT_ID: clientId,

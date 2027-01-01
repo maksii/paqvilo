@@ -188,6 +188,113 @@ test('a dataset function streams its rows into the paged storage of the runtime'
   assert.deepEqual(received, ['team']);
 });
 
+test('startup validates unchanged paged rows once and checks a new revision again', async (t) => {
+  const store = new DataStore();
+  t.after(() => store.close());
+  const rows = store.ensureRecordSession().from(items(8), { primaryKey: 'x_itemid' });
+  const state = { mappings, tables: { x_item: rows }, permissions: [] };
+  const reads = t.mock.method(pagedRecordsOf(rows), 'raw');
+  let unchangedReads;
+  const datasets = {
+    first: {},
+    second: {},
+    third() {
+      unchangedReads = reads.mock.callCount();
+      delete rows[2];
+      return {};
+    },
+  };
+  const slices = Object.keys(datasets).map((id) => ({ id, profile: id }));
+  await assert.rejects(
+    applyStartupDatasets(state, slices, { packs: [{ id: 'contoso', datasets }] }),
+    /State.tables.x_item rows must be objects/,
+  );
+  assert.equal(unchangedReads, rows.length);
+});
+
+test('identical runtime patches keep paged payloads and still allow a later patch to advance the version', async (t) => {
+  const store = new DataStore();
+  t.after(() => store.close());
+  const rows = store.ensureRecordSession().from(
+    items(2).map((row, i) => ({ ...row, versionnumber: i + 1 })),
+    { primaryKey: 'x_itemid' },
+  );
+  const state = { mappings, tables: { x_item: rows }, permissions: [] };
+  const table = pagedRecordsOf(rows);
+  const original = table.id(0);
+  const same = items(2);
+  same[0].omitted = undefined;
+  const changed = { x_itemid: guid(1), x_name: 'Changed' };
+  const datasets = { patch: { patchRows: true, tables: { x_item: [...same, changed] } } };
+  await applyStartupDatasets(state, [{ id: 'patch', profile: 'patch' }], {
+    packs: [{ id: 'contoso', datasets }],
+    records: {},
+  });
+  assert.equal(table.id(0), original);
+  assert.deepEqual(
+    [...readRecordValues(rows)],
+    [
+      { ...items(1)[0], versionnumber: 1 },
+      { ...changed, versionnumber: 3 },
+    ],
+  );
+});
+
+test('an identical patch still detaches a held row and separates aliased slots', async (t) => {
+  const store = new DataStore();
+  t.after(() => store.close());
+  const rows = store.ensureRecordSession().from(items(3), { primaryKey: 'x_itemid' });
+  const state = { mappings, tables: { x_item: rows }, permissions: [] };
+  const patch = (id, index) => {
+    const datasets = { [id]: { patchRows: true, tables: { x_item: items(1, index) } } };
+    return applyStartupDatasets(state, [{ id, profile: id }], { packs: [{ id: 'contoso', datasets }], records: {} });
+  };
+  const held = rows[0];
+  await patch('first', 0);
+  held.x_name = 'Detached';
+  assert.equal(rows[0].x_name, 'Item 0');
+  rows[2] = rows[1];
+  await patch('second', 1);
+  rows[1].x_name = 'Edited';
+  assert.equal(rows[2].x_name, 'Item 1');
+});
+
+test('two table names for the same rows share version tracking for patches and additions', async (t) => {
+  const store = new DataStore();
+  t.after(() => store.close());
+  const initial = [
+    { key: 'a', versionnumber: 1 },
+    { key: 'b', versionnumber: 2 },
+    { key: 'e', value: { a: 1, b: 2 }, versionnumber: 3 },
+  ];
+  const mapping = { idColumn: 'key' };
+  const tables = {
+    alpha: [
+      { key: 'a', title: 'A' },
+      { key: 'c' },
+      { key: 'e', value: { b: 2, a: 1 } },
+      { key: 'f', versionnumber: 10 },
+    ],
+    beta: [{ key: 'b', title: 'B' }, { key: 'd' }, { key: 'f', title: 'F' }],
+  };
+  const datasets = { patch: { patchRows: true, tables } };
+  for (const rows of [structuredClone(initial), store.ensureRecordSession().from(initial, { primaryKey: 'key' })]) {
+    const state = { mappings: { alpha: mapping, beta: mapping }, tables: { alpha: rows, beta: rows }, permissions: [] };
+    await applyStartupDatasets(state, [{ id: 'patch', profile: 'patch' }], {
+      packs: [{ id: 'contoso', datasets }],
+      records: {},
+    });
+    assert.deepEqual(Object.keys(rows[2].value), ['b', 'a']);
+    assert.equal(rows[2].versionnumber, 3);
+    assert.equal(rows[4].versionnumber, 10);
+    assert.deepEqual(
+      new Set([...readRecordValues(rows)].map((row) => row.versionnumber)),
+      new Set([3, 10, 11, 12, 13, 14]),
+    );
+    assert.equal(state.rowVersion, 14);
+  }
+});
+
 test('a dataset patches and adds rows of a paged table as it does in an array', async (t) => {
   const store = await new DataStore().init();
   t.after(() => store.close());

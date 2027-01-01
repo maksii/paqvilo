@@ -1,5 +1,5 @@
 /** Stable helpers for synthetic states and project-owned test fixtures. */
-export { formatMockRecord } from './lib/data.mjs';
+export { formatMockRecord } from './lib/mock-records.mjs';
 export { mergeDataset, findDanglingLookups } from './lib/data-generation.mjs';
 export { generateDataset } from './lib/dataset-generator.mjs';
 export { summarizeDataset } from './lib/dataset-coverage.mjs';
@@ -7,7 +7,8 @@ export { comparePermissionModels } from './lib/permission-model-diff.mjs';
 export { buildPermissionModel } from './lib/permissions.mjs';
 export { remapDatasetIdentities } from './lib/dataset-identities.mjs';
 export { comparePluginRegistrations } from './lib/plugin-registration-diff.mjs';
-export { parsePluginDocument, importSolutionPlugins } from './lib/exported-plugins.mjs';
+export { parsePluginDocument } from './lib/solution-plugin-document.mjs';
+export { importSolutionPlugins } from './lib/solution-plugin-metadata.mjs';
 export { generateSchemaDeclarations } from './lib/schema-declarations.mjs';
 export { inspectFlowExpression, evaluateFlowTriggerConditions } from './lib/flow-runtime.mjs';
 export {

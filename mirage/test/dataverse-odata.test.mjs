@@ -16,12 +16,11 @@ import {
   entityUrl,
   encodeSkipToken,
   decodeSkipToken,
-  fetchXmlPagingCookie,
+  nextLinkOf,
   dataverseError,
   baseHeaders,
   JSON_CONTENT_TYPE,
   orderAnnotations,
-  assertKeyText,
   preferMalformedResponse,
   skipTokenQueryValue,
 } from '../lib/dataverse-odata.mjs';
@@ -288,7 +287,8 @@ test('skiptoken encodes the documented paging cookie exactly and round-trips', (
   const annotation =
     '<cookie pagenumber="2" pagingcookie="%253ccookie%2520page%253d%25221%2522%253e%253ccontactid%2520last%253d%2522%257bD5026A4D-D01C-ED11-B83E-000D3A572421%257d%2522%2520first%253d%2522%257b49B0BE2E-D01C-ED11-B83E-000D3A572421%257d%2522%2520%252f%253e%253c%252fcookie%253e" istracking="False" />';
   assert.equal(encodeSkipToken(state), annotation);
-  assert.equal(fetchXmlPagingCookie(state), annotation);
+  const base = 'https://org.example/api/data/v9.2/contacts';
+  assert.equal(nextLinkOf({ url: new URL(base) }, base, encodeSkipToken(state)), `${base}?$skiptoken=${sample}`);
   assert.deepEqual(decodeSkipToken(sample), state);
   assert.deepEqual(decodeSkipToken(annotation), state);
   const counted = { ...state, pageNumber: 3, countOfRecords: 1 };
@@ -327,8 +327,11 @@ test('key text with control characters is a DataError 400 0x80060888, mapped to 
       (error) => error instanceof DataError && error.status === 400 && error.details.innerCode === '0x80060888',
     );
   }
-  assert.throws(() => assertKeyText('x\u0000'), DataError);
-  assert.equal(assertKeyText(G1), undefined);
+  assert.throws(
+    () => parseKey('x\u0000'),
+    (error) => error instanceof DataError && error.status === 400 && error.details.innerCode === '0x80060888',
+  );
+  assert.deepEqual(parseKey(G1), { id: G1 });
   let thrown;
   try {
     parseKey("code='a\r\nb'");

@@ -14,7 +14,10 @@ Solution roots contribute table/entity-set identities, columns, relationships, v
 variables and permission relationships. By default (`solutionOrder: derived`) a root that holds the full definition of a
 table comes before the roots that only extend it, and roots without such a dependency keep their listed order. The later
 layer wins, so list the Solution that should win last. Solutions in one root folder, and roots found beside the portal
-repository, are ordered by name. `solutionOrder: explicit` keeps the listed order alone, and doctor reports where it
+repository, are ordered by name. That repository is the checkout Git finds for the portal folder: the search passes a
+`.git` folder that is no repository, as Git does, and ends where `GIT_CEILING_DIRECTORIES` ends Git's. A portal in no
+checkout has no discovered roots.
+`solutionOrder: explicit` keeps the listed order alone, and doctor reports where it
 differs from the dependency order. Source caches are keyed by physical file properties and
 implementation fingerprints; local state and source provenance remain distinct.
 
@@ -83,6 +86,10 @@ metadata and packs supply project behaviour. State writes follow the
   enabled Web API settings. A mapping or a table with rows that the state has stays as it is. A table that no selected
   Solution defines gets an inferred mapping and the finding `TABLE_METADATA_MISSING`, which is gone once a Solution
   defines the table, you give it another entity set or primary key, or the portal no longer names it.
+  When a Liquid query reads a table whose name and key were guessed, check Activity for
+  `LIQUID_FETCH_INFERRED_TABLE`. The finding identifies the query, template and line when available. Check the
+  spelling of both the root table and its links. A result of zero rows can come from an empty inferred table.
+  Correcting a template keeps the old table in state so that a reload cannot discard any rows you added.
 - Every other change gets a **full reload**: a Solution, plug-in or control file; a website, language, web role, table or
   column permission, access rule or publishing state; a `Webapi/<table>/enabled` setting; a page part
   that names a table no Solution defines and none did before; a change of the data presets;
@@ -124,6 +131,11 @@ metadata and packs supply project behaviour. State writes follow the
   old bytes until then.
 - `status.bootstrap.timings.lastReload` of `GET /_sim/api/state?summary=1` and the `SOURCES_RELOADED` diagnostic name
   the `scope`: `portal-content`, `code-components` or `full`.
+- In a test, `await simulator.sourcesSettled()` resolves when the watcher has nothing left to apply. To wait for an edit,
+  read its answer first and pass the `reloads` back as `after`: the promise then resolves when the edit is in force, and
+  rejects with the error of the reload when it failed and is not tried again. While a source file stays held or
+  refused, the file is looked at again every 30 seconds, the reload follows its release and the promise waits
+  ([the simulator](../../docs/public-api.md#wait-for-a-source-edit)).
 
 - On both hosts a reload re-registers the Solution source modules (custom APIs, duplicate rules, classic workflows with
   their activation rows, plug-in registrations, and Dataverse Functions from `fxexpressions/`; see

@@ -104,6 +104,19 @@ test('relationships of a table are returned in mapping shape, only for existing 
   assert.equal(none.regardingobjectid_account_task, undefined);
 });
 
+test('role template navigation respects project mappings and stays on the Dataverse surface', () => {
+  const mappings = { role: { idColumn: 'roleid' }, roletemplate: { idColumn: 'custom_id' } };
+  const store = { state: { mappings } };
+  assert.deepEqual(relationshipsOf(store, 'roletemplate'), {});
+  assert.equal(relationshipsOf(store, 'role').roletemplateid, undefined);
+  mappings.roletemplate.idColumn = 'roletemplateid';
+  assert.equal(relationshipsOf(store, 'role').roletemplateid.entity, 'roletemplate');
+  assert.equal(relationshipsOf(store, 'role', {}, false).roletemplateid, undefined);
+  const own = { roletemplateid: { entity: 'custom_template', many: false } };
+  assert.equal(relationshipsOf(store, 'role', own).roletemplateid, own.roletemplateid);
+  assert.equal(mappings.role.relationships, undefined);
+});
+
 test('hierarchy-enabled standard self relationships (account and user parents) carry hierarchical on both sides only', () => {
   const account = standardRelationshipsFor('account', () => true);
   assert.equal(account.parentaccountid.entity, 'account');

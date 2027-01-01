@@ -1,15 +1,8 @@
 // @test-kind unproven: Mixed typed-host behavior has no native evidence; conditional official callback evidence awaits review of the host context.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  FxEnum,
-  FxDate,
-  FxDataSource,
-  FxRecordRef,
-  FxError,
-  evaluateFx,
-  typedPowerFxFunction,
-} from '../lib/power-fx.mjs';
+import { evaluateFx, typedPowerFxFunction } from '../lib/power-fx.mjs';
+import { FxEnum, FxDate, FxDataSource, FxRecordRef, FxError } from '../lib/power-fx-values.mjs';
 
 test('choice values retain type in typed hosts and serialize numeric values to ordinary hosts', () => {
   let typed, plain;

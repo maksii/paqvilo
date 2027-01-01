@@ -52,7 +52,6 @@ async function fixture(t, { relationships = true, requiredParty = false } = {}) 
   };
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     initial: {
       mappings: {
         contact: { entitySet: 'contacts', idColumn: 'contactid' },

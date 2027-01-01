@@ -123,7 +123,6 @@ async function startPowerPages(owner, { files = portalFiles, ...options } = {}) 
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
     solutionRoots: [path.join(root, 'solution')],
-    stateFile: path.join(root, 'state.json'),
     port: 0,
     watch: false,
     initial: portalInitial(),

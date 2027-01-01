@@ -10,41 +10,40 @@ import { createRequire } from 'node:module';
 import { validateReleaseFiles } from './release-check.mjs';
 import { consumerStateIsOwned, verifyConsumerToolOwnership } from './consumer-tool-smoke.mjs';
 import { packageDependencyEvidence } from './package-dependency-evidence.mjs';
-import { assertSmokeProcess, CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
-import { offlineSmokeEnv, runSmokeNpm } from './smoke-npm.mjs';
+import { assertSmokeProcess, CHILD_HANG_GUARD_MS, runSmokeProcess } from './smoke-process.mjs';
+import { offlineSmokeEnv, runSmokeNpm, runSmokeNpmAsync } from './smoke-npm.mjs';
 import { packedPackage } from './npm-pack.mjs';
 import { answerHelp } from './script-help.mjs';
+import { createWorkFolder, releaseOnExit, releaseWorkFolder, removeTree, sweepWorkFolders } from './work-folders.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = path.join(root, '.paqvilo', 'distribution');
-// PAQVILO_KEEP_WORK=1 keeps the directory for diagnosis; otherwise it is removed whether the smoke passes or fails.
+/** The work folders this script creates in its state folder, and the script a process that owns one runs. */
+export const SMOKE_WORK = { prefix: 'smoke-', scripts: ['package-smoke.mjs'] };
+/**
+ * Runs `body` in a new work directory of `parent`, after removing the directories that earlier runs left there and no
+ * live process owns (work-folders.mjs). The directory is removed whether the smoke passes, fails or is interrupted;
+ * PAQVILO_KEEP_WORK=1 (`keep`) leaves it for diagnosis until the user deletes it. A killed process leaves its
+ * directory to the next run.
+ */
 export async function withWorkDirectory(
   parent,
   body,
-  { keep = false, remove = fs.rmSync, report = console.error } = {},
+  { keep = false, remove = removeTree, report = console.error, events = process, ...owners } = {},
 ) {
-  fs.mkdirSync(parent, { recursive: true });
-  const work = fs.mkdtempSync(path.join(parent, 'smoke-'));
+  await sweepWorkFolders(parent, SMOKE_WORK, { remove, report, ...owners });
+  const work = createWorkFolder(parent, SMOKE_WORK.prefix);
+  const release = () => releaseWorkFolder(work, { keep, remove, report, label: 'smoke' });
+  const finish = releaseOnExit(release, { events });
   try {
     return await body(work);
   } finally {
-    finishWorkDirectory(work, { keep, remove, report });
-  }
-}
-function finishWorkDirectory(work, { keep, remove, report }) {
-  if (keep) {
-    report(`Kept smoke work directory: ${work}`);
-    return;
-  }
-  try {
-    remove(work, { recursive: true, force: true });
-  } catch (error) {
-    report(`Could not remove smoke work directory ${work}: ${error.message}`);
+    finish();
   }
 }
 function packAndInstallBootstrap(work, run) {
   const packed = packedPackage(run(['pack', '--json', '--ignore-scripts', '--pack-destination', work], root));
-  validateReleaseFiles(packed.files);
+  validateReleaseFiles(packed.files, root);
   const archive = `file:${path.join(work, packed.filename).replaceAll('\\', '/')}`;
   const bootstrap = path.join(work, 'bootstrap');
   fs.mkdirSync(bootstrap);
@@ -97,8 +96,8 @@ export async function assertInstalledPublicApi(bootstrap) {
   return modules;
 }
 
-function bootstrapConsumer(consumer, npm, npmLogs) {
-  const result = spawnSync(process.execPath, [path.join(consumer, 'tools/bootstrap.mjs')], {
+async function bootstrapConsumer(consumer, npm, npmLogs) {
+  const result = await runSmokeProcess(process.execPath, [path.join(consumer, 'tools/bootstrap.mjs')], {
     cwd: consumer,
     env: {
       ...offlineSmokeEnv(),
@@ -106,50 +105,65 @@ function bootstrapConsumer(consumer, npm, npmLogs) {
       npm_config_logs_dir: npmLogs,
       npm_config_timing: 'true',
     },
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: CHILD_HANG_GUARD_MS,
-    maxBuffer: 4 * 1024 * 1024,
   });
   assertSmokeProcess(result, `Installed consumer bootstrap failed (npm logs: ${npmLogs})`);
 }
 
-function smokeConsumerTemplates({ work, bootstrap, archive, npm, run }) {
-  // Exercise empty consumer templates from the actual archive, independently of the demo.
-  for (const options of [
-    [],
-    ['--no-pack', '--no-vscode'],
-    ['--pack', 'alpha', '--pack', 'beta', '--site', 'one', '--site', 'two'],
-  ]) {
-    const consumer = path.join(work, `consumer-${options.length}`);
-    const init = spawnSync(
-      process.execPath,
-      [
-        path.join(bootstrap, 'node_modules/paqvilo/bin/paqvilo.mjs'),
-        'init',
-        consumer,
-        '--name',
-        'smoke',
-        '--toolkit',
-        archive,
-        '--json',
-        ...options,
-      ],
-      { cwd: bootstrap, encoding: 'utf8', windowsHide: true, timeout: CHILD_HANG_GUARD_MS },
-    );
-    if (init.status !== 0 || !JSON.parse(init.stdout).ok)
-      throw new Error(`Installed init failed: ${init.stdout}\n${init.stderr}`);
-    const npmLogs = path.join(consumer, '.paqvilo', 'npm-logs');
-    fs.mkdirSync(npmLogs, { recursive: true });
-    bootstrapConsumer(consumer, npm, npmLogs);
-    const lockFile = path.join(consumer, 'package-lock.json'),
-      firstLock = fs.readFileSync(lockFile, 'utf8');
-    bootstrapConsumer(consumer, npm, npmLogs);
-    if (fs.readFileSync(lockFile, 'utf8') !== firstLock)
-      throw new Error('Repeat consumer bootstrap rewrote its lockfile');
-    console.log(run(['test'], consumer).trim());
-    console.log(run(['run', 'test:browser'], consumer).trim());
+const CONSUMER_TEMPLATES = [
+  [],
+  ['--no-pack', '--no-vscode'],
+  ['--pack', 'alpha', '--pack', 'beta', '--site', 'one', '--site', 'two'],
+];
+
+/** One empty consumer from the archive: scaffold, bootstrap twice, unit and browser tests. Returns the test output. */
+async function smokeConsumerTemplate({ work, bootstrap, archive, npm, options }) {
+  const consumer = path.join(work, `consumer-${options.length}`);
+  const init = await runSmokeProcess(
+    process.execPath,
+    [
+      path.join(bootstrap, 'node_modules/paqvilo/bin/paqvilo.mjs'),
+      'init',
+      consumer,
+      '--name',
+      'smoke',
+      '--toolkit',
+      archive,
+      '--json',
+      ...options,
+    ],
+    { cwd: bootstrap },
+  );
+  if (init.status !== 0 || !JSON.parse(init.stdout).ok)
+    throw new Error(`Installed init failed: ${init.stdout}\n${init.stderr}`);
+  const npmLogs = path.join(consumer, '.paqvilo', 'npm-logs');
+  fs.mkdirSync(npmLogs, { recursive: true });
+  await bootstrapConsumer(consumer, npm, npmLogs);
+  const lockFile = path.join(consumer, 'package-lock.json'),
+    firstLock = fs.readFileSync(lockFile, 'utf8');
+  await bootstrapConsumer(consumer, npm, npmLogs);
+  if (fs.readFileSync(lockFile, 'utf8') !== firstLock)
+    throw new Error('Repeat consumer bootstrap rewrote its lockfile');
+  return [
+    (await runSmokeNpmAsync(npm, ['test'], consumer)).trim(),
+    (await runSmokeNpmAsync(npm, ['run', 'test:browser'], consumer)).trim(),
+  ];
+}
+
+/**
+ * Exercise empty consumer templates from the actual archive, independently of the demo. The checks run side by side:
+ * each has its own project directory and npm log folder, and its offline installs only read the npm cache. Every
+ * check runs to its end; the output of each is printed in the order of the templates, then every failure is thrown.
+ */
+export async function smokeConsumerTemplates(context, check = smokeConsumerTemplate, templates = CONSUMER_TEMPLATES) {
+  const checks = await Promise.allSettled(templates.map((options) => check({ ...context, options })));
+  const failures = [];
+  for (const { status, value, reason } of checks) {
+    if (status === 'fulfilled') for (const output of value) console.log(output);
+    else failures.push(reason);
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length)
+    throw new AggregateError(failures, failures.map((failure) => failure.message).join('\n'), { cause: failures[0] });
 }
 
 function installProject({ work, bootstrap, archive, run }) {
@@ -534,7 +548,7 @@ async function smokePackage(work) {
 
   const { packed, archive, bootstrap, dependencyEvidenceFile } = packAndInstallBootstrap(work, run);
   const modules = await assertInstalledPublicApi(bootstrap);
-  smokeConsumerTemplates({ work, bootstrap, archive, npm, run });
+  await smokeConsumerTemplates({ work, bootstrap, archive, npm });
   const { project, installed } = installProject({ work, bootstrap, archive, run });
   const cli = projectCli(installed, project);
   assertInstalledProject({ installed, project, cli, modules });
@@ -550,9 +564,10 @@ if (isEntry)
     name: 'package-smoke',
     usage: `Usage: npm run release:smoke   (node scripts/package-smoke.mjs under npm)
 Packs the toolkit, installs it offline into fresh consumer projects and exercises the installed CLI, public API,
-project lifecycle, project tests and workspace browser debugging. Works in .paqvilo/distribution and keeps the archive
-and dependency evidence in .paqvilo/distribution/last; PAQVILO_KEEP_WORK=1 keeps the work directory. Installs use the
-npm cache only (prepare it with npm run cache:package). Takes no options; --help prints this help.`,
+project lifecycle, project tests and workspace browser debugging. Works in a .paqvilo/distribution/smoke-* directory,
+removed when the run ends (PAQVILO_KEEP_WORK=1 keeps it until you delete it); a run first removes the smoke-*
+directories that killed runs left there. Keeps the archive and dependency evidence in .paqvilo/distribution/last.
+Installs use the npm cache only (prepare it with npm run cache:package). Takes no options; --help prints this help.`,
   });
 if (isEntry) {
   const keep = process.env.PAQVILO_KEEP_WORK === '1';

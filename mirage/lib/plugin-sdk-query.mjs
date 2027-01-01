@@ -1,6 +1,6 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
-import { sdkValueToRecord as sdkRecordValue } from './local-organization-service.mjs';
+import { sdkValueToRecord as sdkRecordValue } from './plugin-sdk-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { fiscalGroupLabel } from './fiscal-calendar.mjs';
 import { CRM_FUNCTIONS, nullMessage } from './dataverse-conditions.mjs';

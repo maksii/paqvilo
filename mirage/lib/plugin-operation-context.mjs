@@ -1,3 +1,4 @@
+import { ownershipOf } from './dataverse-security.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 
@@ -69,4 +70,26 @@ async function runUnderMessage(store, MessageName, fn) {
   } finally {
     store.pluginMainOperation = previous;
   }
+}
+
+// The message name a plug-in sees for an operation (IPluginExecutionContext.MessageName).
+export const messageNameOf = (operation) =>
+  ({
+    retrievemultiple: 'RetrieveMultiple',
+    createmultiple: 'CreateMultiple',
+    updatemultiple: 'UpdateMultiple',
+    deletemultiple: 'DeleteMultiple',
+    upsertmultiple: 'UpsertMultiple',
+    onexternalcreated: 'OnExternalCreated',
+    onexternalupdated: 'OnExternalUpdated',
+    onexternaldeleted: 'OnExternalDeleted',
+  })[operation] ?? operation[0].toUpperCase() + operation.slice(1);
+
+/** The ChangedEntityTypes key a main operation adds (always with the value 'Update', also for Create and Delete).
+ * Natively it lists user-owned tables and association intersects; an organization-owned table is absent. */
+export function changedEntityType(store, operation, entity, intersectEntity) {
+  if (['associate', 'disassociate'].includes(operation)) return intersectEntity ?? null;
+  if (!['create', 'update', 'delete', 'createmultiple', 'updatemultiple'].includes(operation) || !store) return null;
+  const mapping = store.resolveMapping(entity);
+  return ownershipOf(entity, null, mapping) === 'user' ? entity : null;
 }

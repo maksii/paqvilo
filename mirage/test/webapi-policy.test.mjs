@@ -1255,7 +1255,6 @@ test('HTTP public wildcard API preserves private backend snapshots across denied
   state.tables.contact[0].__simArtifact = privateSnapshot;
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     initial: state,
     watch: false,
     observed: { webApiWildcard: 'exempt', evidence: 'synthetic fixture with wildcard field lists' },
@@ -1309,7 +1308,6 @@ test('HTTP PATCH/PUT/DELETE cannot change immutable metadata columns while permi
   state.tables.contact[0].createdon = '2026-01-01T00:00:00Z';
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     initial: state,
     watch: false,
     observed: { webApiWildcard: 'exempt', evidence: 'synthetic fixture with a wildcard field list' },
@@ -1383,7 +1381,6 @@ test('observed fetchLinkBudgetError governs an authored FetchXML query that exce
   const messageWith = async (observed) => {
     const app = await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, `state-${observed ? 'counts' : 'default'}.json`),
       initial: fixture(),
       watch: false,
       ...(observed ? { observed } : {}),

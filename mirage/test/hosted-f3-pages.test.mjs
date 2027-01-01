@@ -526,7 +526,6 @@ async function simulator(t, { settings = '', observed, files: extraFiles = {} } 
   }
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     port: 0,
     watch: false,
     ...(observed ? { observed } : {}),

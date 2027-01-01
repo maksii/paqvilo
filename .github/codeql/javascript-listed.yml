@@ -1,0 +1,49 @@
+# Code scanning configuration of the Security workflow's job "CodeQL JavaScript (listed queries)": the analysis that
+# javascript.yml describes, with the queries listed below and no other. The job "CodeQL JavaScript (remaining queries)"
+# (javascript-remaining.yml) runs every other query of the suite, so each query runs in exactly one of the two jobs and
+# a query that an update of the query pack adds runs in the remaining job.
+#
+# The list holds long data-flow queries that take about half of the evaluation time of the whole suite. Keep
+# `paths-ignore` equal to javascript.yml and the list equal to the `exclude` list of javascript-remaining.yml:
+# test/codeql-query-split.test.mjs checks both, and with the CodeQL CLI that the two jobs together run the suite once.
+# .github/scripts/codeql-merge-sarif.mjs reads the list as written here: one id per line below `id:`.
+paths-ignore:
+  # Toolkit tests.
+  - test
+  - test-browser
+  - mirage/test
+  - mirage/test-browser
+  - mirage/test-sdk
+  - mirage/test-support
+  - mirage/test-volume
+  # Tests of the shipped examples; the examples themselves stay analysed.
+  - examples/company-operations/test
+  - examples/company-operations/plugins/test
+  - examples/company-operations/plugins/Tests
+  - examples/company-operations/portal-harness/test.mjs
+  - examples/implicit-grant/functions/test
+  - examples/project/test
+  # Test files that sit beside the code they test.
+  - '**/*.test.*'
+query-filters:
+  # Nothing of the suite, then the listed queries again.
+  - exclude:
+      id: /.*/
+  - include:
+      id:
+        - js/client-side-request-forgery
+        - js/client-side-unvalidated-url-redirection
+        - js/hardcoded-data-interpreted-as-code
+        - js/http-to-file-access
+        - js/insecure-download
+        - js/insufficient-password-hash
+        - js/prototype-polluting-assignment
+        - js/prototype-pollution-utility
+        - js/regex-injection
+        - js/remote-property-injection
+        - js/request-forgery
+        - js/resource-exhaustion
+        - js/server-side-unvalidated-url-redirection
+        - js/unvalidated-dynamic-method-call
+        - js/user-controlled-bypass
+        - js/xml-bomb

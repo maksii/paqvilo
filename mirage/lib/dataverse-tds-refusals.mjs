@@ -4,6 +4,10 @@
 // a JSON object, and 40001 for an error of a running query, as plain text. Both end with a line that names the request and
 // one with the time, and so does a refused login (18456).
 
+export function fail(number, message, endpoint) {
+  throw { number, message, class: 16, state: 1, ...(endpoint && { endpoint }) }; // NOSONAR: thrown value is part of the error contract
+}
+
 // The endpoint writes a zero-width space (U+200B) after the word "statement".
 export const unsupportedStatement = (name) => `'${name}' statement\u200B is not supported.`;
 

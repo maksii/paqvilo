@@ -58,13 +58,19 @@ test('grid date formatting renders month and weekday names instead of splitting 
   assert.equal(formatLocal(dates[1], 'MMMM yyyy'), 'December 2024');
 });
 
+/** Puts `document` back as it was. Node has none: left as `undefined` it would still be a global of the process. */
+function putBackDocument(previous) {
+  if (previous === undefined) delete globalThis.document;
+  else globalThis.document = previous;
+}
+
 test('grid date formatting uses the page language for month and weekday names', () => {
   const previous = globalThis.document;
   globalThis.document = { documentElement: { lang: 'de-DE' } };
   try {
     assert.equal(formatLocal(dates[0], 'dddd, dd. MMMM yyyy'), 'Freitag, 05. Januar 2024');
   } finally {
-    globalThis.document = previous;
+    putBackDocument(previous);
   }
 });
 
@@ -74,7 +80,7 @@ test('grid date formatting falls back to en-US names for an invalid page languag
   try {
     assert.equal(formatLocal(dates[0], 'MMM d'), 'Jan 5');
   } finally {
-    globalThis.document = previous;
+    putBackDocument(previous);
   }
 });
 
@@ -87,7 +93,7 @@ test('grid date formatting falls back to en-US names for a well-formed tag that 
       assert.equal(formatLocal(dates[0], 'dddd'), 'Friday', lang);
     }
   } finally {
-    globalThis.document = previous;
+    putBackDocument(previous);
   }
 });
 
@@ -111,7 +117,7 @@ test('grid date formatting builds one name formatter per language and token', ()
     assert.equal(constructed, 2, 'one formatter for dddd and one for MMMM, reused for every cell');
   } finally {
     Intl.DateTimeFormat = RealDateTimeFormat;
-    globalThis.document = previous;
+    putBackDocument(previous);
   }
 });
 

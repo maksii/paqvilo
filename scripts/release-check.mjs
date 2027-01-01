@@ -2,6 +2,7 @@
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import fs from 'node:fs';
 import { packedPackage } from './npm-pack.mjs';
+import { runtimeFiles } from './code-review.config.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -249,10 +250,13 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/commands/init.mjs',
   'lense/project-scaffold.mjs',
   'lense/project-check.mjs',
+  'lense/project-readiness.mjs',
   'lense/project-workflows.mjs',
   'lense/project-editor.mjs',
   'lense/scaffold.mjs',
   'lense/dev-messages.mjs',
+  'lense/dev-reports.mjs',
+  'lense/dev-source-watch.mjs',
   'docs/project-scaffold.md',
   ...PROJECT_TEMPLATE_FILES,
   'lense/dataverse/index.mjs',
@@ -341,8 +345,6 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/script-source-evidence.mjs',
   'mirage/lib/portal-source-index.mjs',
   'mirage/lib/render-provenance.mjs',
-  'mirage/lib/model-driven/provenance-registry.mjs',
-  'mirage/lib/model-driven/provenance-transport.mjs',
   'mirage/lib/code-components.mjs',
   'mirage/lib/code-components-client.js',
   'mirage/lib/exported-operations.mjs',
@@ -376,9 +378,13 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/flow-triggers.mjs',
   'mirage/lib/committed-work.mjs',
   'mirage/trace.mjs',
+  'mirage/runtime-command.mjs',
   'mirage/operations.mjs',
   'mirage/operations-command.mjs',
   'mirage/operations-options.mjs',
+  'mirage/scene.mjs',
+  'mirage/scene-command.mjs',
+  'mirage/scene-options.mjs',
   'mirage/time.mjs',
   'mirage/time-command.mjs',
   'mirage/time-options.mjs',
@@ -409,6 +415,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/admin/ui-kit.mjs',
   'mirage/admin/ui-kit.css',
   'mirage/admin/shell.css',
+  'mirage/admin/shell-menu.js',
   'mirage/admin/help-content.mjs',
   'mirage/admin/view-common.mjs',
   'mirage/admin/observed-text.mjs',
@@ -417,6 +424,11 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/admin/view-capabilities.mjs',
   'mirage/admin/view-packs.mjs',
   'mirage/admin/view-time.mjs',
+  'mirage/admin/view-scenes.mjs',
+  'mirage/lib/scene-actor.mjs',
+  'mirage/lib/scene-id.mjs',
+  'mirage/lib/scenes.mjs',
+  'mirage/lib/sim-scene-routes.mjs',
   'mirage/admin/view-activity.mjs',
   'mirage/admin/activity.css',
   'mirage/admin/dashboard-map.mjs',
@@ -446,6 +458,8 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/docs/dataverse-plugins.md',
   'mirage/docs/tracing.md',
   'mirage/docs/time.md',
+  'mirage/docs/scenes.md',
+  'lense/panel-scenes.mjs',
   'mirage/testing/session.mjs',
   'docs/project-extensions.md',
   'docs/architecture.md',
@@ -506,7 +520,7 @@ export const REQUIRED_RELEASE_FILES = [
   'examples/implicit-grant/portal/web-pages/home/content-pages/Home.en-US.webpage.copy.html',
   'examples/implicit-grant/solution/Entities/Contact/Entity.xml',
 ];
-export function validateReleaseFiles(files) {
+export function validateReleaseFiles(files, root) {
   const templates = new Set(PROJECT_TEMPLATE_FILES);
   const provisioningSources = [
     /^examples\/company-operations\/(?:README\.md|package(?:-lock)?\.json|prepare-(?:schema|data|stress-data)\.mjs|dataverse\/manifest\.json|data\/(?:catalogue|stress-catalogue)\.json|data\/reconcile-seed-headers\.mjs)$/,
@@ -616,8 +630,9 @@ export function validateReleaseFiles(files) {
       !DOCUMENTATION_ASSETS.has(name)
     )
       throw new Error(`Unexpected release file: ${name}`);
-  for (const name of REQUIRED_RELEASE_FILES)
-    if (!paths.has(name)) throw new Error(`Required release file is missing: ${name}`);
+  // A real pack report must cover the checkout's runtime as well as the explicitly required entry points and assets.
+  const required = root ? REQUIRED_RELEASE_FILES.concat(runtimeFiles(root)) : REQUIRED_RELEASE_FILES;
+  for (const name of required) if (!paths.has(name)) throw new Error(`Required release file is missing: ${name}`);
   // npm redacts GUIDs in JSON, so distinct archive entries can share a path here.
   return files.length;
 }
@@ -900,7 +915,7 @@ documentation links. Takes no options; --help prints this help.`);
       root,
       report.files.map((file) => file.path),
     );
-    const count = validateReleaseFiles(report.files);
+    const count = validateReleaseFiles(report.files, root);
     console.log(
       `Release check passed: ${count} allowlisted files, ${report.unpackedSize} bytes; documentation links and editor tasks valid.`,
     );

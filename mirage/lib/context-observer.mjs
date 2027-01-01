@@ -252,7 +252,6 @@ export async function observeContext(
 
   async function reportPage(entry, expected, deadline) {
     const { observer } = entry;
-    if (!isLive && observer.active().length) await observer.reconcilePending();
     await observer.responsesRead(deadline);
     const target = { ...observer.observation };
     const rules = { ...expected, allowedHttpStatuses, pageReloads };
@@ -263,6 +262,9 @@ export async function observeContext(
     const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
     const unattached = (await answerBy(watched.attached(), deadline)).late;
     const expected = expectations(settings.expected);
+    // The pages with open requests are asked at the same time: those that do not answer are waited for once, together.
+    const asked = isLive ? [] : watched.all().filter(({ observer }) => observer.active().length);
+    await Promise.all(asked.map(({ observer }) => observer.reconcilePending(deadline)));
     const pages = [];
     // One page after the other: the expected entries count their matches across the pages.
     for (const entry of watched.all()) pages.push(await reportPage(entry, expected, deadline));

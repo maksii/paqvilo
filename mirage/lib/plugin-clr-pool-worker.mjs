@@ -1,104 +1,11 @@
-import { decodeClrMessage, hostExitFailure, hostStartFailure, hostStderr } from './plugin-clr-protocol.mjs';
-import { SANDBOX_WORKER_CRASH } from './plugin-fault.mjs';
-import { reportHostProcessExit, reportWorkerFailure, send } from './plugin-clr-worker-monitor.mjs';
 // The long-lived host of one prepared runtime. Several invocations may be in flight (a nested Execute enters while its
 // caller waits in an SDK call); every line carries its invocation id. A failing host fails every in-flight invocation.
-import { workerData } from 'node:worker_threads';
-import { spawn } from 'node:child_process';
-import readline from 'node:readline';
-import { clrHostCommand, clrHostEnvironment, clrToolchain, removeClrHostLeftovers } from './clr-toolchain.mjs';
-const { port, executable, launcher, parentProcessId, label } = workerData;
+import { send } from './plugin-clr-worker-monitor.mjs';
+import { crash, startClrHost } from './plugin-clr-worker-host.mjs';
+
 // The timer of each invocation in flight, by id; before the host is ready, the function that starts it.
 const active = new Map();
-let closed = false,
-  ready = false,
-  answered = false,
-  child,
-  hostLauncher;
-try {
-  hostLauncher = launcher === undefined ? (clrToolchain()?.launcher ?? null) : launcher;
-  const [command, args] = clrHostCommand(hostLauncher, executable, [
-    '--persistent',
-    '--parent',
-    String(parentProcessId),
-    ...(label ? ['--label', label] : []),
-  ]);
-  child = spawn(command, args, {
-    shell: false,
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: clrHostEnvironment(hostLauncher),
-  });
-} catch (error) {
-  // A start the system refuses outright throws here: no process exists, and the pool learns at once that it is gone.
-  reportWorkerFailure(error);
-  reportHostProcessExit(null);
-  throw error;
-}
-const crash = {
-  kind: 'failure',
-  code: 'LocalPluginHostExited',
-  message: SANDBOX_WORKER_CRASH.message,
-};
-// `owner` alone gets `message` (its own timeout); the host it ran in is gone for the others too.
-function stop(message, owner = null) {
-  if (closed) return;
-  closed = true;
-  for (const timer of active.values()) if (typeof timer !== 'function') clearTimeout(timer);
-  child.kill();
-  if (message) for (const id of active.keys()) send({ ...(owner && id !== owner ? crash : message), invocationId: id });
-  // Session-level: the host is gone for the pool even when no invocation was in flight. An invocation that arrives after a host
-  // that never got ready, and never answered, learns from it why.
-  send({
-    kind: 'host-exited',
-    hostExitCode: child.exitCode,
-    ...(message && !ready && !answered ? { startFailure: message } : {}),
-  });
-}
-child.on('spawn', () => send({ kind: 'owned-child', pid: child.pid }));
-child.on('error', (error) => {
-  reportWorkerFailure(error);
-  stop();
-  // A child that never started emits no exit event.
-  if (child.pid === undefined) reportHostProcessExit(null);
-});
-const stderr = hostStderr(child);
-function exited(code) {
-  stop(ready ? hostExitFailure(code, crash) : hostStartFailure(code, stderr()));
-  removeClrHostLeftovers(hostLauncher, child.pid);
-  reportHostProcessExit(code);
-}
-// The exit can be reported before the last output is read: whether the host was ready is known once its output closed.
-child.on('exit', (code) => (ready || closed ? exited(code) : child.once('close', () => exited(code))));
-// Before the host is ready its input closes because it ended: its exit reports why.
-child.stdin.on('error', () => {
-  if (ready)
-    stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'CLR host input channel closed unexpectedly.' });
-});
-readline.createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', (line) => {
-  if (closed) return;
-  const { message: decoded, error } = decodeClrMessage(line);
-  if (error) return stop(error);
-  if (decoded.kind === 'ready') {
-    ready = true;
-    send(decoded);
-    for (const [id, start] of active) if (typeof start === 'function') active.set(id, start());
-    return;
-  }
-  // An untagged line belongs to the only invocation in flight.
-  const message = {
-    ...decoded,
-    invocationId: decoded.invocationId ?? (active.size === 1 ? [...active.keys()][0] : null),
-  };
-  // A late line of a completed invocation (a thread it left running) has no receiver.
-  if (!active.has(message.invocationId)) return;
-  if (['result', 'failure'].includes(message.kind)) {
-    answered = true;
-    clearTimeout(active.get(message.invocationId));
-    active.delete(message.invocationId);
-  }
-  send(message);
-});
+let answered = false;
 const isInvocation = ({ invocationId, timeout, input, debuggedHost }) =>
   typeof invocationId === 'string' &&
   invocationId !== '' &&
@@ -106,31 +13,56 @@ const isInvocation = ({ invocationId, timeout, input, debuggedHost }) =>
   Number.isInteger(timeout) &&
   timeout >= 100 &&
   timeout <= (input?.debug === true || debuggedHost === true ? 30 * 60_000 : 120_000);
-port.on('message', (message) => {
-  if (closed) return;
-  if (message.kind === 'cancel') return stop();
-  if (message.kind === 'invoke') {
-    const id = message.invocationId;
-    if (!isInvocation(message)) {
-      if (typeof id === 'string' && id) active.set(id, active.get(id) ?? null);
-      return stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'Invalid pooled CLR invocation.' });
+
+const host = startClrHost({
+  persistent: true,
+  // `owner` alone gets `message` (its own timeout); the host it ran in is gone for the others too.
+  onStop(message, owner, hostExitCode) {
+    for (const timer of active.values()) if (typeof timer !== 'function') clearTimeout(timer);
+    if (message)
+      for (const id of active.keys()) send({ ...(owner && id !== owner ? crash : message), invocationId: id });
+    // Session-level: the host is gone for the pool even when no invocation was in flight. An invocation that arrives after a host
+    // that never got ready, and never answered, learns from it why.
+    send({
+      kind: 'host-exited',
+      hostExitCode,
+      ...(message && !host.ready && !answered ? { startFailure: message } : {}),
+    });
+  },
+  onMessage(decoded) {
+    if (decoded.kind === 'ready') {
+      send(decoded);
+      for (const [id, start] of active) if (typeof start === 'function') active.set(id, start());
+      return;
     }
-    // An invocation's time starts when the host can serve it.
-    const start = () =>
-      setTimeout(
-        () =>
-          stop(
-            { kind: 'failure', code: 'LocalPluginTimeout', message: 'CLR plugin exceeded the configured timeout.' },
-            id,
-          ),
-        message.timeout,
-      );
-    active.set(id, ready ? start() : start);
-    child.stdin.write(JSON.stringify({ ...message.input, invocationId: id }) + '\n');
-  } else if (message.kind === 'rpc-answer') {
-    if (active.has(message.invocationId))
-      child.stdin.write(
-        JSON.stringify({ kind: 'rpc-answer', call: message.call, value: message.value, error: message.error }) + '\n',
-      );
-  } else stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'Invalid pooled CLR callback.' });
+    // An untagged line belongs to the only invocation in flight.
+    const message = {
+      ...decoded,
+      invocationId: decoded.invocationId ?? (active.size === 1 ? [...active.keys()][0] : null),
+    };
+    // A late line of a completed invocation (a thread it left running) has no receiver.
+    if (!active.has(message.invocationId)) return;
+    if (['result', 'failure'].includes(message.kind)) {
+      answered = true;
+      clearTimeout(active.get(message.invocationId));
+      active.delete(message.invocationId);
+    }
+    send(message);
+  },
+  onCommand(message) {
+    if (message.kind === 'cancel') return host.stop();
+    if (message.kind === 'invoke') {
+      const id = message.invocationId;
+      if (!isInvocation(message)) {
+        if (typeof id === 'string' && id) active.set(id, active.get(id) ?? null);
+        return host.stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'Invalid pooled CLR invocation.' });
+      }
+      // An invocation's time starts when the host can serve it.
+      const start = () => host.deadline(message.timeout, id);
+      active.set(id, host.ready ? start() : start);
+      host.invoke({ ...message.input, invocationId: id });
+    } else if (message.kind === 'rpc-answer') {
+      if (active.has(message.invocationId)) host.answer(message);
+    } else host.stop({ kind: 'failure', code: 'LocalPluginProtocol', message: 'Invalid pooled CLR callback.' });
+  },
 });

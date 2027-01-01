@@ -1,3 +1,4 @@
+// @test-kind contract: preflight reports source loading failures and omits inventory notes from blocking requirements.
 // Loader failures reach the preflight graph: a missing root, an unsupported file and a corrupt ZIP are blocking
 // solution-source rows, never an apparently valid empty inventory. Inventory notes stay out of the rows.
 import test from 'node:test';
@@ -5,9 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { preflight, preflightExitCode } from '../lib/capability-report.mjs';
+import { preflightExitCode } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { buildSourceGraph } from '../lib/source-graph.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 async function tempDir(t) {

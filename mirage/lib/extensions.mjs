@@ -6,7 +6,8 @@
 // below read the registry of the current scope (runWithPackRegistries), else
 // every activated registry plus the legacy process-wide registrations.
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { collectPackExport } from './pack-exports.mjs';
+import { collectPackExport, validateEndpoints } from './pack-exports.mjs';
+export { validateEndpoints };
 
 const emptyRegistries = () => ({ operators: new Map(), footerLogos: new Map(), notificationQueries: new Map() });
 // Process-wide registrations made directly through registerExpressionOperators/registerShellConventions.
@@ -31,6 +32,12 @@ export function createPackRegistries(packs = []) {
 export function activatePackRegistries(registries) {
   active.set(JSON.stringify(registries.packIds ?? []), registries);
   return registries;
+}
+
+// Only enter from the host's own async continuation after awaiting discovery. Its caller retains its scope,
+// while preset builders, state restoration and other startup tasks inherit the matched registries.
+export function enterStartupPackRegistries(registries) {
+  scope.enterWith(registries);
 }
 
 /** Runs fn with lookups confined to one runtime's registries (plus the legacy registrations). */
@@ -78,40 +85,6 @@ export function expressionOperators() {
   for (const registries of sources())
     for (const [name, { packId }] of registries.operators) if (!seen.has(name)) seen.set(name, packId);
   return [...seen].map(([name, packId]) => ({ name, packId }));
-}
-
-/**
- * Validate pack HTTP endpoints: [{ id, methods: ["GET", ...], pattern:
- * RegExp, handle(context) }]. The server dispatches a request to the first
- * endpoint of an active pack whose pattern matches the path.
- */
-export function validateEndpoints(packId, endpoints) {
-  if (endpoints == null) return [];
-  if (!Array.isArray(endpoints)) throw new TypeError(`Pack ${packId}: endpoints must be an array`);
-  for (const endpoint of endpoints) {
-    if (
-      endpoint?.writes !== undefined &&
-      (typeof endpoint.writes !== 'function' ||
-        endpoint.methods?.some((method) => !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)))
-    )
-      throw new TypeError(`Pack ${packId}: writes requires a target declaration function and mutation methods only`);
-    if (
-      !endpoint ||
-      typeof endpoint.id !== 'string' ||
-      !(endpoint.pattern instanceof RegExp) ||
-      typeof endpoint.handle !== 'function'
-    )
-      throw new TypeError(`Pack ${packId}: every endpoint needs id, pattern (RegExp) and handle(context)`);
-    if (
-      !Array.isArray(endpoint.methods) ||
-      !endpoint.methods.length ||
-      endpoint.methods.some((method) => !/^[A-Z]+$/.test(method))
-    )
-      throw new TypeError(`Pack ${packId}: endpoint ${endpoint.id} needs upper-case methods`);
-    if (!endpoint.pattern.source.startsWith(String.raw`^\/__sim\/`))
-      throw new TypeError(`Pack ${packId}: endpoint ${endpoint.id} must be anchored under /__sim/`);
-  }
-  return endpoints;
 }
 
 /** Endpoints of the given packs, tagged with their pack id. */

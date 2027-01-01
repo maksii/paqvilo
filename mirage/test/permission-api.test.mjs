@@ -52,7 +52,6 @@ test('permission source changes apply atomically and failed reload retains the a
   };
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     initial,
     watch: false,
   });

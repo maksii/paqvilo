@@ -1,5 +1,6 @@
 export { DataverseClient, connectedClient } from './client.mjs';
-export { loadConnection, publicConnection, registerApplication, connectExistingApplication } from './connection.mjs';
+export { loadConnection, publicConnection, registerApplication } from './connection.mjs';
+export { connectExistingApplication } from './connect.mjs';
 export { saveProtectedState, loadProtectedState } from './protected-state.mjs';
 export {
   readPowerPagesSites,

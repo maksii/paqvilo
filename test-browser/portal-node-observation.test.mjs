@@ -1,21 +1,20 @@
 // @test-kind contract: portal node observation joins rendered component scope on invented routed pages
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { navigateFrame } from './helpers/frame-navigation.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { observePortalNode } from '../lense/portal-node-observation.mjs';
 import { resolveInspectionEvidence } from '../lense/inspection-evidence.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 // The shapes are Power Pages' own: a basic form wrapper EntityFormControl_<form id> holding its form view and the
 // layout span (data-form-layout), whose Id the portal renders as the empty GUID.
 // The shapes are Power Pages' own: a basic form wrapper EntityFormControl_<form id> holding its form view and the
 // layout span (data-form-layout), whose Id the portal renders as the empty GUID.
 test('actual portal node joins use rendered component scope and never navigation defaults, page forms or values', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const empty = '00000000-0000-0000-0000-000000000000';
   const layout = (table) => `<span data-form-layout='{"Id":"${empty}","EntityName":"${table}"}'></span>`;
   // A form cell as the portal renders it: a control names its column only inside the platform's own cell.
@@ -211,9 +210,7 @@ test('actual portal node joins use rendered component scope and never navigation
 });
 
 test('typed advanced wrappers and modal form hierarchy preserve exact configuration and name the progress indicator', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   await page.route('http://127.0.0.1:11889/**', (route) =>
     route.fulfill({
       contentType: 'text/html',
@@ -331,9 +328,7 @@ test('typed advanced wrappers and modal form hierarchy preserve exact configurat
 });
 
 test('the table of an identified basic form has one certainty for every control picked inside it', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   // The submit button sits in the form's outer panel; the label sits in the form view whose layout names the table.
   const html =
     '<div id="EntityFormControl_formc"><div id="EntityFormPanel"><div id="EntityFormControl_formc_EntityFormView">' +
@@ -368,9 +363,7 @@ test('the table of an identified basic form has one certainty for every control 
 
 // @test-kind contract: a quick-view frame's data-entityname names the framed form's table on both targets, so on a local page it is not a second table of the form the frame stands in; any other element's still is
 test("a quick-view frame's table attribute names the framed table, not a conflict with the form it stands in", async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const layout = `<span data-form-layout='{"Id":"wizard-q","EntityName":"sample_entry"}'></span>`;
   await page.route('http://127.0.0.1:11890/**', (route) =>
     route.fulfill({
@@ -415,9 +408,7 @@ test("a quick-view frame's table attribute names the framed table, not a conflic
 
 // @test-kind contract: a date column's picker parts that the platform's script builds in the browser (the description input, the label pointing at it) name the column through the column's own input in the same cell, on a local page as on a live one
 test('a date picker part built in the browser is its column on both targets', async (t) => {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const empty = '00000000-0000-0000-0000-000000000000';
   await page.route('http://127.0.0.1:11891/**', (route) =>
     route.fulfill({

@@ -1,5 +1,5 @@
 // Source diagnostics only: no provider, workflow, project module or external reference is executed.
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { expressionSegments, inspectFlowExpressions } from './flow-source-expressions.mjs';
 import { inspectConnectorSource } from './flow-source-connectors.mjs';
 import { inspectMcpTools } from './flow-source-mcp.mjs';

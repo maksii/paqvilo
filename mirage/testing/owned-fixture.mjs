@@ -5,20 +5,55 @@ import fsSync from 'node:fs';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
-const owners = new WeakMap();
+const owners = new WeakMap(),
+  releases = new WeakMap();
 // Hang guard only, of the after hook that drains a test's resources. node:test limits a hook without its own timeout to
 // --test-timeout, so on a loaded slow host the stop of an owned runtime was cut while still progressing and the
 // resources leaked. The guard only catches a cleanup that would never return.
 export const CLEANUP_HANG_GUARD_MS = 1_200_000;
 
+// The refusals Node's own fs.rm retries: a file or folder another program still has open (Windows), or no free handle.
+const HELD_CODES = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM']);
+
 /**
  * Remove drained fixture state while Windows retires an already-closed browser handle. A sandboxed Windows browser
- * keeps profile files open for 2-12 s after close() resolves; Node retries EBUSY/EPERM/ENOTEMPTY with a linearly
- * growing delay, so these values allow about 32 s, as test-browser/helpers/profile-cleanup.mjs does.
+ * keeps profile files open for 2-12 s after close() resolves; a removal refused with EBUSY/EPERM/ENOTEMPTY is tried again
+ * after a linearly growing delay, so the defaults allow about 32 s, as test-browser/helpers/profile-cleanup.mjs does.
+ *
+ * Each attempt is one whole removal that does not retry by itself. Node's `maxRetries` retries at every folder level of
+ * the asynchronous removal, so one held file cost the whole allowance once per level above it, multiplied: minutes at
+ * depth 3. Here a file that stays held costs the allowance once at any depth, and the failure names it. Close what runs
+ * from the folder first (a pooled plug-in host: closeClrHostPool, or the close of the runtime that owns it).
+ *
+ * `retries` and `retryDelay` are the allowance; `rm` and `wait` replace fs.rm and the delay in tests.
  */
-export function removeFixtureDirectory(directory) {
-  return fs.rm(directory, { recursive: true, force: true, maxRetries: 25, retryDelay: 100 });
+export async function removeFixtureDirectory(
+  directory,
+  { retries = 25, retryDelay = 100, rm = fs.rm, wait = delay } = {},
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await rm(directory, { recursive: true, force: true });
+    } catch (error) {
+      if (!HELD_CODES.has(error?.code)) throw error;
+      if (attempt > retries) throw heldFixture(directory, error, attempt);
+      await wait(attempt * retryDelay);
+    }
+  }
+}
+
+function heldFixture(directory, cause, attempts) {
+  const held = cause.path ?? directory;
+  return Object.assign(
+    new Error(
+      `Fixture directory ${directory} was not removed in ${attempts} attempts: ${held} is still in use (${cause.code}). ` +
+        'Close the program that has it open before the directory is removed.',
+      { cause },
+    ),
+    { code: cause.code, path: held, attempts },
+  );
 }
 
 const fail = (errors, message) => {
@@ -94,16 +129,53 @@ export function ownedFixture(context) {
     }
     fail(errors, 'Owned fixture directories failed to be removed.');
   };
+  // The one cleanup of this owner, started by whoever asks first and the same for everyone who asks after that.
+  let released,
+    hookRan = false;
+  const release = () => {
+    closing = true;
+    // The test runner keeps the hook, and with it both lists, until the process ends: a list that kept its callbacks
+    // would keep every closed resource (a simulator, its store and its listeners) for that long. Nothing is added to
+    // a list once cleanup has started; a late resource is released through `drained`.
+    released ??= drained = drain().finally(() => {
+      closers.length = 0;
+      removers.length = 0;
+    });
+    return released;
+  };
   context.after(
     () => {
-      closing = true;
-      drained = drain();
-      return drained;
+      hookRan = true;
+      return release();
     },
     { timeout: CLEANUP_HANG_GUARD_MS },
   );
+  // node:test ends the after hooks of a test at the first one that fails, so a hook registered before the one above
+  // left every resource of its test open, and a listener among them kept the process of the test file running. The
+  // signal of a test aborts when the test is over, and before its hooks when it was cancelled (a timeout): a test that
+  // has failed by then is released here, whatever its hooks do, and the hook that still runs gets the same cleanup. The
+  // runner ignores a hook that fails after a cancelled test, so a failed cleanup is a process warning.
+  context.signal?.addEventListener(
+    'abort',
+    () => {
+      if (context.error && !hookRan) release().catch((error) => process.emitWarning(error));
+    },
+    { once: true },
+  );
   owners.set(context, owner);
+  releases.set(context, release);
   return owner;
+}
+
+/**
+ * Starts the cleanup of the owner of `context` as its after hook does, and resolves once it has ended. For a hook that
+ * the runner starts before that one and that looks at what the cleanup leaves. It never rejects: the owner's own hook,
+ * or the end of the failed test, reports a failed cleanup. A context without an owner has nothing to release.
+ */
+export async function releaseOwnedFixture(context) {
+  await releases
+    .get(context)?.()
+    .catch(() => {});
 }
 
 /** Registers resource.close() with the test's owner and returns the resource. Each instance is registered when it

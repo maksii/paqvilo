@@ -1,4 +1,5 @@
 // @test-kind contract: Paqvilo data pack design: pack exports are validated at load and refused in one line (mirage/docs/data-packs.md)
+// @test-process own: asserts which provider modules its process has not imported yet
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -13,7 +14,7 @@ import {
   registerPackExport,
   snapshotPackExports,
 } from '../lib/pack-exports.mjs';
-import { discoverPacks, validatePack } from '../lib/preset-registry.mjs';
+import { discoverPacks, presetLibrary, registeredScenes, validatePack } from '../lib/preset-registry.mjs';
 import { operationHandlers } from '../lib/exported-operations.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -83,6 +84,51 @@ test('recognised exports are validated at load with their collector rules', () =
   );
 });
 
+test('loading a pack checks each handler map once and names its source on invalid declarations', () => {
+  const handlers = ['serverLogics', 'cloudFlows', 'pluginSteps', 'pluginRuntimes', 'expressionOperators'];
+  const reads = [];
+  const entries = Object.fromEntries(
+    handlers.map((name) => {
+      const entry = name.startsWith('plugin') ? STEP : 'Test';
+      const value = name === 'pluginRuntimes' ? {} : () => {};
+      return [
+        name,
+        new Proxy(
+          { [entry]: value },
+          {
+            get(target, key) {
+              if (key === entry) reads.push(name);
+              return target[key];
+            },
+          },
+        ),
+      ];
+    }),
+  );
+  validatePack(pack('fx-once', entries));
+  assert.deepEqual(reads.sort(), handlers.sort());
+  for (const name of handlers) {
+    const invalid = pack('fx-invalid', { [name]: false });
+    assert.throws(() => validatePack(invalid), new RegExp(`^Error: Data pack: ${name} must`));
+    assert.throws(
+      () => validatePack(invalid, 'fixture.mjs'),
+      new RegExp(`^Error: Data pack fixture.mjs: ${name} must`),
+    );
+    assert.throws(() => validatePackExports(invalid), new RegExp(`^Error: Data pack fx-invalid: ${name} must`));
+    invalid[name] = {};
+    assert.equal(validatePack(invalid)[name], invalid[name]);
+    invalid[name] = false;
+    assert.throws(() => validatePack(invalid), new RegExp(`^Error: Data pack: ${name} must`));
+    const omitted = pack('fx-omitted');
+    validatePack(omitted);
+    omitted[name] = false;
+    assert.throws(
+      () => validatePack(omitted, 'fixture.mjs'),
+      new RegExp(`^Error: Data pack fixture.mjs: ${name} must`),
+    );
+  }
+});
+
 test('one collision message format and per-export key normalisers', () => {
   const handler = () => ({});
   assert.throws(
@@ -145,6 +191,74 @@ test('packProvides lists every export key per pack', () => {
     { pack: 'fx-a', export: 'shell', key: 'headerNotificationQuery:Invented notices' },
     { pack: 'fx-b', export: 'pluginSteps', key: STEP },
   ]);
+});
+
+test('only matching packs register scenes, without invoking handlers or generating records', async () => {
+  const run = async () => assert.fail('scene invoked during discovery');
+  const scenes = { 'busy-office': { name: 'Busy office', description: 'Local traffic', run }, Quiet: { run } };
+  const first = pack('fx-first', { scenes });
+  delete first.presets;
+  const other = pack('fx-other', { matches: () => false, scenes: { Quiet: { run } } });
+  const matched = await discoverPacks({ portal: {}, packs: [first, first, other] });
+  assert.deepEqual(matched.diagnostics, []);
+  assert.ok(!Object.keys(matched).includes('scenes'));
+  assert.deepEqual(matched.scenes, registeredScenes(matched));
+  assert.deepEqual(validatePackExports(matched[0], { strict: true }), []);
+  assert.deepEqual(presetLibrary({ packs: matched }), presetLibrary());
+  assert.deepEqual(packProvides(matched), [
+    { pack: 'fx-first', export: 'scenes', key: 'busy-office' },
+    { pack: 'fx-first', export: 'scenes', key: 'Quiet' },
+  ]);
+  assert.deepEqual(
+    matched.scenes,
+    new Map([
+      ['busy-office', { id: 'busy-office', packId: 'fx-first', ...scenes['busy-office'] }],
+      ['Quiet', { id: 'Quiet', packId: 'fx-first', name: 'Quiet', description: '', run }],
+    ]),
+  );
+  assert.equal(registeredScenes([pack('fx-empty')]).size, 0);
+  const duplicate = /Ambiguous scenes registration for Quiet in packs fx-first and fx-other/;
+  assert.throws(() => registeredScenes([first, other]), duplicate);
+  const unbound = await discoverPacks({ packs: [first, other] });
+  assert.throws(() => registeredScenes(unbound), duplicate);
+  await assert.rejects(
+    discoverPacks({ portal: {}, packs: [first, pack('fx-other', { scenes: other.scenes })] }),
+    duplicate,
+  );
+});
+
+test('scene IDs and descriptors are checked when loading a pack', () => {
+  const run = () => {};
+  const limit = { name: 'x'.repeat(120), description: 'x'.repeat(500), run };
+  const scenes = { ['A'.repeat(80)]: limit, '0.a_B-c': { run } };
+  assert.deepEqual(validatePackExports(pack('fx-scenes', { scenes }), { strict: true }), []);
+  const invalid = [
+    false,
+    null,
+    [],
+    new Map(),
+    ...['', '.hidden', 'x/y', 'x y', 'ä', 'a'.repeat(81)].map((key) => ({ [key]: { run } })),
+    ...[
+      null,
+      [],
+      run,
+      {},
+      { run: './module.mjs' },
+      { run, name: ' ' },
+      { run, description: 42 },
+      { run, name: limit.name + 'x' },
+      { run, description: limit.description + 'x' },
+      {
+        get run() {
+          return run;
+        },
+      },
+    ].map((entry) => ({ example: entry })),
+  ];
+  for (const value of invalid)
+    assert.throws(() => validatePack(pack('fx-invalid', { scenes: value })), /fx-invalid.*scenes/);
+  for (const extra of [{ scenes: {} }, { scenes, presets: false }])
+    assert.throws(() => validatePack(pack('fx-invalid', { presets: undefined, ...extra })), /presets/);
 });
 
 test('provider exports are pre-registered as pending until their module registers the real check', () => {

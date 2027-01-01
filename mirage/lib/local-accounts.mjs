@@ -688,7 +688,7 @@ export function createLocalAccounts({
         }
         return invited;
       }
-      const contactId = randomUUID();
+      const contactId = store.ids.uuid();
       const contact = mapping();
       await store.transact(
         () => {

@@ -2,7 +2,7 @@
 // (dataverse.publicOrigins, dataverse.publicAuthority). It decides which Host is served, which origin the answers name,
 // which issuer and audience a token needs, and where users sign in, also when the authority is another runtime
 // (dataverse.trustedAuthority). The listener itself stays on loopback.
-import { organizationServiceOrigin } from './dataverse-organization.mjs';
+import { organizationServiceOrigin } from './dataverse-url.mjs';
 import { GRAPH_ORIGIN, isLoopbackOrigin } from './dataverse-settings.mjs';
 import { createTrustedKeys, readBearer } from './dataverse-trusted-keys.mjs';
 

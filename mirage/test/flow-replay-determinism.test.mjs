@@ -304,7 +304,7 @@ test('a value composed before a wait keeps the draw of its first attempt, so a r
 
   // A run stored without a tape (an entry written before the tape existed) still resumes, drawing its values again.
   const older = await start();
-  store.transact(() => {
+  await store.transact(() => {
     delete store.state.simulator.flowRuns[older.runId].volatile;
   });
   const resumed = await runs.resumeRun(older.runId, { status: 'Succeeded', outputs: {} });

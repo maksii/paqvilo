@@ -61,10 +61,7 @@ async function portal(t, observed) {
     settings: { permissionMode: 'enforce' },
     simulator: { mode: 'local', pageMode: 'local', live: { origin: null }, endpoints: [] },
   };
-  const app = ownedClose(
-    t,
-    await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, observed, watch: false }),
-  );
+  const app = ownedClose(t, await createSimulator({ sourceDir: dir, initial, observed, watch: false }));
   const cookie = signInHeaders(app, CONTACT, { roles: ['Member'] }).cookie;
   const token = /value="([^"]+)"/.exec(
     await (await fetch(`${app.url}/_layout/tokenhtml`, { headers: { cookie } })).text(),

@@ -17,8 +17,9 @@
 import { uuidV5 } from './uuid-v5.mjs';
 import { DataError } from './data-error.mjs';
 import { expressionPaths, parseODataExpression } from './odata-query.mjs';
-import { parseFetchXml } from './data.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
 import { portalDocumentAccess } from './permissions.mjs';
+import { bindOrganizationMapEntry } from './store-hooks.mjs';
 
 const SHAREPOINT_DOCUMENT = 'sharepointdocument';
 const LOCATION = 'sharepointdocumentlocation';
@@ -277,24 +278,27 @@ function install(api) {
   const { store } = api;
   // The RetrieveMultiple check every query engine makes for this table (data.mjs queryCore and fetchXmlCore): a regarding
   // condition without the integration fails as the platform's plug-in does.
-  store.tableReadGuards ??= new Map();
-  store.tableReadGuards.set(SHAREPOINT_DOCUMENT, ({ fetchRoot = null, filter = null } = {}) => {
+  bindOrganizationMapEntry(api, 'tableReadGuards', SHAREPOINT_DOCUMENT, ({ fetchRoot = null, filter = null } = {}) => {
     const regarding = fetchRoot ? fetchRegarding(fetchRoot) : odataRegarding(filter);
     if (regarding.named && !integrationOn(api)) throw disabled();
   });
   // Portal reads (Web API and Liquid) see the listed rows in their request-local read scope (data.mjs).
-  store.portalReadRowSources ??= new Map();
-  store.portalReadRowSources.set(SHAREPOINT_DOCUMENT, async ({ table, fetchXml, params }, identity) => {
-    if (!integrationOn(api)) return null;
-    let regarding;
-    // Every portal FetchXML read asks; only one naming this table is parsed again.
-    if (fetchXml != null) regarding = MENTIONS_TABLE.test(fetchXml) ? regardingOf({ fetchXml }) : null;
-    else if (lower(table) === SHAREPOINT_DOCUMENT || lower(table) === 'sharepointdocuments')
-      regarding = regardingOf({ params });
-    else return null;
-    if (!regarding) return null;
-    return readRows(api, regarding, portalAccess(store, identity));
-  });
+  bindOrganizationMapEntry(
+    api,
+    'portalReadRowSources',
+    SHAREPOINT_DOCUMENT,
+    async ({ table, fetchXml, params }, identity) => {
+      if (!integrationOn(api)) return null;
+      let regarding;
+      // Every portal FetchXML read asks; only one naming this table is parsed again.
+      if (fetchXml != null) regarding = MENTIONS_TABLE.test(fetchXml) ? regardingOf({ fetchXml }) : null;
+      else if (lower(table) === SHAREPOINT_DOCUMENT || lower(table) === 'sharepointdocuments')
+        regarding = regardingOf({ params });
+      else return null;
+      if (!regarding) return null;
+      return readRows(api, regarding, portalAccess(store, identity));
+    },
+  );
   // An organization Web API read of the table lists its rows into the request's own row scope (data.mjs setRequestRows):
   // never stored, so another record's read, a saved state or a concurrent request never sees them.
   store.requestRowTables ??= new Set();

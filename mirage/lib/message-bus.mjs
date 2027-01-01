@@ -5,13 +5,13 @@
 // A write commits on its own, also while a store transaction runs (DataStore#serviceTransact). A caller whose message
 // belongs to its transaction passes `{ nested: true }`, so send, receive, complete, abandon and deadLetter join it.
 import { randomUUID } from 'node:crypto';
-import dns from 'node:dns';
+import { dns } from './node-builtins.mjs';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { isLoopbackUrl, loopbackAddresses, loopbackFetch } from './dataverse-webhooks.mjs';
 import { ProviderError, requestBound } from './storage-provider.mjs';
 import { CODE, connectAmqp, decodeMessage, described, encodeMessage, sym } from './amqp-client.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { DEFAULT_RETRY, MESSAGING_ENTITY as ENTITY, messagingSettings } from './messaging-settings.mjs';
 import { messagingTopology } from './messaging-topology.mjs';
 import { propertyList } from './service-bus-message.mjs';
@@ -21,40 +21,11 @@ import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
+import { QUEUE_MESSAGE_MAPPING, QUEUE_SEQUENCE_MAPPING } from './organization-tables.mjs';
 
-export { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from './service-state.mjs';
-const ID = 'paqvilo_queuemessageid';
-export const QUEUE_MESSAGE_MAPPING = Object.freeze({
-  logicalName: QUEUE_MESSAGE_TABLE,
-  idColumn: ID,
-  dataverseOnly: true,
-  // Internal bus state: no entity set, so neither the portal nor the Web API routes to it.
-  fields: {
-    [ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-    messageid: { dataverseType: 'nvarchar' },
-    sequencenumber: { dataverseType: 'bigint' },
-    enqueuedon: { dataverseType: 'datetime' },
-    visibleat: { dataverseType: 'bigint' },
-    deliverycount: { dataverseType: 'int' },
-    locktoken: { dataverseType: 'nvarchar' },
-    lockeduntil: { dataverseType: 'bigint' },
-  },
-  relationships: {},
-});
-// One counter row per entity. It outlives the messages it numbered, so a sequence number is never issued twice.
-const SEQUENCE_ID = 'paqvilo_queuesequenceid';
-export const QUEUE_SEQUENCE_MAPPING = Object.freeze({
-  logicalName: QUEUE_SEQUENCE_TABLE,
-  idColumn: SEQUENCE_ID,
-  dataverseOnly: true,
-  fields: {
-    [SEQUENCE_ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-    sequencenumber: { dataverseType: 'bigint' },
-  },
-  relationships: {},
-});
+export { DEAD_LETTER_SUFFIX, QUEUE_MESSAGE_TABLE } from './service-state.mjs';
+const ID = QUEUE_MESSAGE_MAPPING.idColumn;
+const SEQUENCE_ID = QUEUE_SEQUENCE_MAPPING.idColumn;
 const OPERATIONS = Object.freeze([
   'send',
   'receive',
@@ -304,7 +275,7 @@ export function createLocalMessageBus({
   // A row from before its queue was declared can have another spelling of the name. A spelling never changes the length.
   const belongs = (row, entity) =>
     row.entity === entity || (row.entity.length === entity.length && nameOf(row.entity) === entity);
-  // The organization composes the table at startup (dataverse-organization.mjs INTERNAL_TABLES); this insert-only seed
+  // The organization composes the table at startup (organization-tables.mjs INTERNAL_TABLES); this insert-only seed
   // inside each write covers a bus over a bare store and a replaced state.
   const seedTable = (mapping) => {
     store.state.mappings[mapping.logicalName] ??= structuredClone(mapping);
@@ -1069,7 +1040,7 @@ export function createServiceBusEmulatorBus({
   env = process.env,
   timeoutMs = 5000,
   now = Date.now,
-  lookup = dns.promises.lookup,
+  lookup = dns().promises.lookup,
 } = {}) {
   const variable = /^env:([A-Za-z_]\w*)$/.exec(settings.connectionString ?? '')?.[1];
   if (!variable) throw new TypeError('createServiceBusEmulatorBus requires settings.connectionString as env:NAME');

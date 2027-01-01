@@ -1165,6 +1165,22 @@ test('intersectSpans does work in step with the spans: 16 years of sorted spans 
   assert.ok(sixteenYears < 20 * oneYear, `${sixteenYears} comparisons for 16 years, ${oneYear} for one year`);
 });
 
+test('fresh organizations reuse the platform time zone biases and keep their own definition rows', async (t) => {
+  const first = await setup();
+  const definitions = rows(first, 'timezonedefinition');
+  const biases = definitions.map((row) => row.bias);
+  definitions[0].bias = 999;
+  const conversions = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts');
+  const second = await setup();
+  const count = conversions.mock.callCount();
+  conversions.mock.restore();
+  assert.deepEqual(
+    rows(second, 'timezonedefinition').map((row) => row.bias),
+    biases,
+  );
+  assert.equal(count, 0, 'a second seed should not resample the same twelve months for every platform zone');
+});
+
 // @test-kind observation: operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success lists the organization's
 // live definitions (retired ones left out, codes the platform list lacks included) with each zone's current standard bias
 test('the time zone list follows the supplied definitions and answers the current bias', async () => {

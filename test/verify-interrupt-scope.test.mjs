@@ -17,7 +17,8 @@ test('an interrupt rejects the wait with its reason, and settled() waits for the
   const scope = createInterruptScope(controller.signal);
   const work = deferred();
   const order = [];
-  work.promise.then(() => order.push('work finished'));
+  // Only records when the work ended; the test awaits `drained` below, which follows it.
+  void work.promise.then(() => order.push('work finished'));
   controller.abort(reason);
   const waiting = scope.until(work.promise);
   await assert.rejects(waiting, reason);

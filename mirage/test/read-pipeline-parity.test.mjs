@@ -3,6 +3,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
+import { parseFetchXml } from '../lib/fetchxml-engine.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
@@ -612,6 +613,16 @@ var change=new Entity("widget",new Guid("${second}"));change["title"]="After";se
     assert.equal(optionRead.entities.length, 2);
   },
 );
+
+// @test-kind contract: permission execution validates the supplied XML even when a parsed query is available.
+test('a pre-parsed tree cannot stand in for malformed permission read XML', () => {
+  const store = fixture();
+  const xml = '<fetch><entity name="widget"><attribute name="widgetid"/></entity></fetch>';
+  const tree = parseFetchXml(xml);
+  const invalid = { code: 'InvalidRequest', status: 400 };
+  assert.throws(() => store.executePermissionFetchXml('<fetch>', { admin: true }, {}, { xml }, tree), invalid);
+  assert.throws(() => store.limitedPermissionFetch('<fetch>', { admin: true }, {}, { xml }, tree).next(), invalid);
+});
 
 test('a generated-join reducer runs before the backend budget with rebound privilege ordinals', () => {
   const store = fixture();

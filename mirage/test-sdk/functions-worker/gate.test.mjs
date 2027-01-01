@@ -9,6 +9,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDotnetProject, dotnetGateSkip } from '../dotnet-gate.mjs';
 import { startFunctionsHost } from '../../lib/functions-host.mjs';
 import { createServiceBusEmulatorBus } from '../../lib/message-bus.mjs';
 import { makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
@@ -19,11 +20,7 @@ const app = path.join(here, 'App/bin/Release/net10.0');
 const overrides = path.join(here, 'Overrides/bin/Release/net10.0/Contoso.Orders.Overrides.dll');
 const NAME = 'Azure Functions worker gate';
 
-const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });
-const skip =
-  dotnet.status === 0 || process.env.PAQ_TEST_REQUIRE_SDK_GATES === '1'
-    ? false
-    : 'dotnet is not installed: Azure Functions worker gate skipped';
+const skip = dotnetGateSkip(NAME);
 
 const alive = (pid) => {
   try {
@@ -132,14 +129,7 @@ async function companion(t, { service = {}, dataverse = {}, ...settings } = {}) 
 }
 
 test(NAME, { skip }, async (t) => {
-  for (const project of ['App', 'Overrides']) {
-    const build = spawnSync(
-      'dotnet',
-      ['build', path.join(here, project), '-c', 'Release', '-nologo', '--disable-build-servers'],
-      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
-    );
-    assert.equal(build.status, 0, `dotnet build ${project} failed:\n${(build.stdout + build.stderr).slice(-4000)}`);
-  }
+  for (const project of ['App', 'Overrides']) buildDotnetProject(path.join(here, project), project);
 
   for (const style of ['hostbuilder', 'application'])
     await t.test(`${style}: an HTTP request runs the bus functions and drain reports idle`, async (t) => {

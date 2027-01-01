@@ -63,7 +63,6 @@ test('membership visitors and persona reports use the explicit contact key with 
   };
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     initial,
     port: 0,
     watch: false,

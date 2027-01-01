@@ -4,12 +4,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
+import { miragePaths } from '../../mirage/lib/source-state.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
 import { solutionTreeAt } from '../../mirage/lib/solution-schema.mjs';
 import { replaceBytes } from '../../mirage/lib/start-writes.mjs';
-import { releaseHeld } from '../commands/mirage.mjs';
+import { recordedPidReused, releaseHeld } from '../mirage-ownership.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { isAlive, newStartIdentity, START_TOKEN_OPTION, startTokenOf } from '../process-identity.mjs';
 import { assertProcessFolder } from '../local-file.mjs';
@@ -376,13 +378,31 @@ function matchProfiles(sessions, sites, live) {
   return sessions;
 }
 
+// An older owned preview has no recorded flags. Its startup receipt still names the profile.
+// A selected port is an explicit CLI override, never the transient port a listener bound.
+function restartSettings(session) {
+  if (!session.owned) return {};
+  const recorded = session.setupLaunchFlags;
+  const startupProfileName =
+    recorded?.startupProfileName ?? session.runtime?.startupPreset?.profile ?? session.runtime?.running?.profile;
+  if (!recorded && !startupProfileName) return {};
+  return {
+    setupLaunchFlags: {
+      ...(startupProfileName && { startupProfileName }),
+      ...(recorded?.launchPortals === 'selected' && { launchPortals: 'selected' }),
+      ...(recorded?.dataverseEnabled && { dataverseEnabled: true }),
+      ...(recorded?.dataversePort !== undefined && { dataversePort: recorded.dataversePort }),
+    },
+  };
+}
+
 /** A running profile can outlive its original checkout. Match its recorded site before falling back to folders. */
 export async function previewSessions({ kind, file, sites = [], live }) {
-  const { mirageStatus, miragePaths } = await import('../commands/mirage.mjs');
+  const { mirageStatus } = await import('../mirage-status.mjs');
   const paths = miragePaths(null, kind === 'project' ? { project: file } : { config: file });
-  const sessions = (await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file })).filter(
-    (session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)),
-  );
+  const sessions = (
+    await mirageStatus(paths, { catalogueFile: kind === 'project' ? null : file, forSetup: true })
+  ).filter((session) => session.processAlive && session.url && (kind !== 'project' || matchesProject(session, file)));
   const before = seenReady.get(file) ?? new Map();
   const now = new Map();
   seenReady.set(file, now);
@@ -402,6 +422,7 @@ export async function previewSessions({ kind, file, sites = [], live }) {
     if (answered) now.set(key, answered);
     return {
       site: site?.id ?? null,
+      ...restartSettings(session),
       ...(!live && site?.choice && !matchesCheckout(site.choice, session) ? { profileMismatch: true } : {}),
       ...(session.env || session.sourceSelection
         ? { sourceProfile: session.sourceSelection?.name ?? 'default', env: session.env }
@@ -423,10 +444,11 @@ export async function previewSessions({ kind, file, sites = [], live }) {
 const ACTIONS = new Set(['start', 'stop', 'restart']);
 const operationFile = (file) => path.join(path.dirname(file), '.paqvilo', 'setup', 'preview-operation.json');
 /** The record is only ever replaced whole. Windows can refuse to open it at the moment of the replacement. */
-async function operationRecord(file, platform) {
+async function operationText(file, platform) {
   const target = operationFile(file);
-  return JSON.parse(await waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform));
+  return waitOutSharingHold(target, () => fs.readFile(target, 'utf8'), platform);
 }
+const operationRecord = async (file, platform) => JSON.parse(await operationText(file, platform));
 const savedAt = (file) =>
   fs.stat(file).then(
     (stat) => stat.mtimeMs,
@@ -460,7 +482,6 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
   if (platform !== 'win32') return true;
   // The runner belongs to this user, so a process that refuses the signal is another program.
   if (signalRefused(pid)) return false;
-  const { recordedPidReused } = await import('../commands/mirage.mjs');
   return !(await recordedPidReused(pid, Date.parse(at), { platform, startTimeOf }));
 }
 /**
@@ -472,7 +493,8 @@ async function runnerAlive({ pid, at }, { platform = process.platform, startTime
  */
 export async function previewOperation(file, configuration = null, system = {}) {
   try {
-    const value = await operationRecord(file, system.platform);
+    const text = await operationText(file, system.platform);
+    const value = JSON.parse(text);
     // The page needs neither the digests nor the identity of the runner.
     const { process: runner, configuration: owner, ...shown } = value;
     for (const key of ['identity', 'revision', 'began']) delete shown[key];
@@ -483,6 +505,9 @@ export async function previewOperation(file, configuration = null, system = {}) 
         : { ...shown, configuration: owner, cancellable: false };
     if (!own) return null;
     if (value.state === 'running') {
+      // A runner writes its last record and then ends. The record read above is older than the look at its process: a
+      // runner that is gone may have written its last record in between, and the record as it is now says how it ended.
+      if ((await operationText(file, system.platform)) !== text) return previewOperation(file, configuration, system);
       // A runner that died without a final record failed.
       shown.state = 'failed';
       shown.message ??= 'The preview operation stopped unexpectedly.';
@@ -584,6 +609,8 @@ async function beginOperation({ kind, file, site, action, selection, configurati
   );
   // A runner that has already ended is reported by its record.
   child.stdin?.on('error', () => {});
+  // A failed launch must reject the operation before it replaces the previous record.
+  await once(child, 'spawn');
   const record = {
     action,
     site,

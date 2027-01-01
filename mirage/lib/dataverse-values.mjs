@@ -13,7 +13,7 @@ import {
 import { offsetAt, wallToUtc } from './portal-query-time-zone.mjs';
 import { FISCAL_OPERATORS, fiscalCalendar, fiscalOperatorPredicate, fiscalPeriodOf } from './fiscal-calendar.mjs';
 import { compileFormattedTimeZone } from './formatted-time-zone.mjs';
-import { untrackedEntries } from './state-tracking.mjs';
+import { isTrackedContainer, untrackedEntries } from './state-tracking.mjs';
 
 export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
 
@@ -25,7 +25,54 @@ export const own = (obj, key) => obj != null && Object.hasOwn(obj, key);
  * would otherwise copy and compare every table's mapping.
  */
 export function entitySetOwner(mappings, set) {
+  const kept = entitySetOwners(mappings);
+  // No set name equals NaN, which a Map would find.
+  if (kept) return Number.isNaN(set) ? undefined : kept.owners.get(set);
   return untrackedEntries(mappings ?? {}).findLast(([, mapping]) => mapping?.entitySet === set)?.[0];
+}
+
+// Mappings container -> what entitySetOwners read from it last.
+const keptSetOwners = new WeakMap();
+/**
+ * The table each entity set name of a mappings container routes to, as `{ owners, nullish }`: `owners` maps a set name
+ * (undefined for a mapping without one) to the table registered last with it, `nullish` says that a member is no mapping.
+ * Every request asks several times, so the answer is kept for the container. Nothing announces a change of a mapping (a
+ * table is registered, removed or renamed by writing the member, in a transaction or outside one), so each call reads
+ * the name and the set name of every member again, in order, and builds the answer anew when one differs: it never
+ * answers from a state it did not read. null for what is not read that way, which the caller scans itself: a container
+ * of a running tracking (state-tracking.mjs: reading a member would hand it out) and anything but a plain object.
+ */
+export function entitySetOwners(mappings) {
+  if (mappings === null || typeof mappings !== 'object' || isTrackedContainer(mappings)) return null;
+  const prototype = Object.getPrototypeOf(mappings);
+  if (prototype !== Object.prototype && prototype !== null) return null;
+  const kept = keptSetOwners.get(mappings);
+  if (kept) {
+    const { names, sets } = kept;
+    let at = 0;
+    // The own enumerable names of a plain object, in the order of Object.entries.
+    for (const name in mappings) {
+      if (names[at] !== name || mappings[name]?.entitySet !== sets[at]) {
+        at = -1;
+        break;
+      }
+      at++;
+    }
+    if (at === names.length) return kept;
+  }
+  const names = [],
+    sets = [],
+    owners = new Map();
+  let nullish = false;
+  for (const [name, mapping] of Object.entries(mappings)) {
+    names.push(name);
+    sets.push(mapping?.entitySet);
+    owners.set(mapping?.entitySet, name);
+    nullish ||= mapping === null || mapping === undefined;
+  }
+  const built = { names, sets, owners, nullish };
+  keptSetOwners.set(mappings, built);
+  return built;
 }
 
 /**
@@ -46,38 +93,57 @@ const DECORATED_GUID = new RegExp(String.raw`^\s*(?:\{(${GUID_BODY})\}|\((${GUID
 export const scalar = (value) =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value.id ?? value.value ?? value) : value;
 
+// Column name -> the two other spellings of it: a scan asks for one name once per row, and the answer depends on the
+// name alone. Names come from requests, so the kept ones are bounded.
+const lookupSpellings = new Map();
+const LOOKUP_SPELLINGS_KEPT = 2048;
+function lookupSpelling(name) {
+  let spelling = lookupSpellings.get(name);
+  if (!spelling) {
+    spelling = { column: /^_(.+)_value$/.exec(name)?.[1] ?? null, property: `_${name}_value` };
+    if (lookupSpellings.size >= LOOKUP_SPELLINGS_KEPT) lookupSpellings.clear();
+    lookupSpellings.set(name, spelling);
+  }
+  return spelling;
+}
 /** Read an own field before falling back to its logical/Web API lookup alias. */
 export function lookupColumnValue(row, name) {
   if (row == null) return undefined;
   if (own(row, name)) return row[name];
-  const lookup = /^_(.+)_value$/.exec(name);
-  if (lookup && own(row, lookup[1])) return scalar(row[lookup[1]]);
-  if (!lookup && own(row, `_${name}_value`)) return row[`_${name}_value`];
-  return undefined;
+  if (typeof name !== 'string') {
+    const lookup = /^_(.+)_value$/.exec(name);
+    if (lookup && own(row, lookup[1])) return scalar(row[lookup[1]]);
+    if (!lookup && own(row, `_${name}_value`)) return row[`_${name}_value`];
+    return undefined;
+  }
+  const { column, property } = lookupSpelling(name);
+  if (column !== null) return own(row, column) ? scalar(row[column]) : undefined;
+  return own(row, property) ? row[property] : undefined;
+}
+
+/**
+ * guidKey for a value that is asked again and again, as the literal of a filter is once per row: the key of the last
+ * text is kept. The key depends on the text alone.
+ */
+export function lastGuidKey() {
+  let last, key;
+  return (value) => {
+    if (typeof value !== 'string') return guidKey(value);
+    if (value !== last) {
+      key = guidKey(value);
+      last = value;
+    }
+    return key;
+  };
 }
 
 const PLAIN_GUID_LENGTH = 36;
-const LOWER_CASE_BIT = 0x20;
-const isGuidHyphen = (index) => index === 8 || index === 13 || index === 18 || index === 23;
-// Every row of a read is tested by its keys, and nearly all are written plainly: these characters answer without a pattern.
-function isPlainGuid(text) {
-  for (let index = 0; index < PLAIN_GUID_LENGTH; index++) {
-    const code = text.codePointAt(index);
-    if (isGuidHyphen(index)) {
-      if (code !== 45) return false;
-      continue;
-    }
-    const letter = code | LOWER_CASE_BIT;
-    if ((code < 48 || code > 57) && (letter < 97 || letter > 102)) return false;
-  }
-  return true;
-}
 /** GUIDs compare case-insensitively with optional braces or parentheses. */
 export function guidKey(value) {
   if (value == null || typeof value === 'object') return null;
   const text = String(value);
   if (text.length < PLAIN_GUID_LENGTH) return null;
-  if (text.length === PLAIN_GUID_LENGTH && isPlainGuid(text)) return text.toLowerCase();
+  if (text.length === PLAIN_GUID_LENGTH) return GUID_PATTERN.test(text) ? text.toLowerCase() : null;
   const match = DECORATED_GUID.exec(text);
   return match ? (match[1] ?? match[2] ?? match[3]).toLowerCase() : null;
 }
@@ -113,6 +179,7 @@ export const CASE_SENSITIVE = 'CS_AS';
 export function foldText(value, collation = 'CI_AI') {
   let text = String(value);
   if (collation === CASE_SENSITIVE) return text;
+  if (!/\P{ASCII}/u.test(text)) return text.toLowerCase();
   if (!/_?AS$/i.test(collation)) text = text.normalize('NFD').replace(DIACRITICS, '').normalize('NFC');
   // The collation expands the sharp s, so 'straße' equals 'strasse' (live cov2-cross collation-sharp-s).
   return text.toLowerCase().replaceAll('ß', 'ss');
@@ -405,6 +472,22 @@ export function isoUtc(ms, { dateOnly = false, timeZoneOffsetMinutes = 0 } = {})
   return dateOnly ? iso.slice(0, 10) : iso.replace(/\.\d{3}Z$/, 'Z');
 }
 
+// A raw value is the text .NET writes for it: a moment in the invariant culture, a boolean capitalized, a decimal at its scale.
+export function rawText(value, type) {
+  if (type === 'Boolean' || typeof value === 'boolean') return value ? 'True' : 'False';
+  if (type === 'DateTimeOffset') return invariantMoment(value);
+  if (isExactNumeric(value)) return type === 'Double' ? String(Number(value.value)) : (value.lexeme ?? value.value);
+  return String(value);
+}
+/** The invariant text of a UTC moment: `12/17/2026 6:17:41 AM +00:00`. */
+function invariantMoment(text) {
+  const at = new Date(text);
+  const two = (number) => String(number).padStart(2, '0');
+  const hours = at.getUTCHours();
+  const clock = `${hours % 12 || 12}:${two(at.getUTCMinutes())}:${two(at.getUTCSeconds())} ${hours < 12 ? 'AM' : 'PM'}`;
+  return `${at.getUTCMonth() + 1}/${at.getUTCDate()}/${at.getUTCFullYear()} ${clock} +00:00`;
+}
+
 /** SQL Server orders uniqueidentifier values by byte groups 10-15, 8-9, 6-7, 4-5, 0-3. */
 export function sqlGuidSortKey(value) {
   const id = guidKey(value);
@@ -442,25 +525,96 @@ function trimTrailingSpaces(text) {
   return text.slice(0, end);
 }
 
+const NUMERIC_KINDS = new Set(['integer', 'decimal', 'double', 'money', 'number', 'choice']);
+/**
+ * Whether a column of this kind can hold the value (after scalar(), so a choice wrapper counts as its value and an exact
+ * numeric as its text). A numeric column holds a number or text; a two-option column a boolean, 0, 1 or text. Text is
+ * read by the comparison itself. A column of another kind, or of none, is not checked. A stored value that its column
+ * cannot hold (a boolean, a list or an object in a decimal column) compares with nothing, as text that is no number does.
+ */
+export function heldByColumn(kind, value) {
+  const type = typeof value;
+  if (type === 'string') return true;
+  if (kind === 'boolean') return type === 'boolean' || value === 0 || value === 1;
+  return type === 'number' || type === 'bigint' || !NUMERIC_KINDS.has(kind);
+}
+/**
+ * Whether the stored value of a column is no value. A numeric or a two-option column holds no empty text and no empty
+ * list: every condition reads one as null (heldByColumn names the columns that are checked).
+ */
+export function withoutValue(kind, value) {
+  if (value == null) return true;
+  if (kind !== 'boolean' && !NUMERIC_KINDS.has(kind)) return false;
+  return value === '' || (Array.isArray(value) && value.length === 0);
+}
+// Whether text spells a number, as a comparison of a column of this kind with a number reads it. The text is a stored
+// value, not a literal of the request: text that the exact representation refuses (decimalParts: longer than its bound,
+// or an exponent beyond it) is not refused here. It stays text that only a comparison with an exact number reads.
+function spellsNumber(text, kind) {
+  if (kind !== 'decimal' && kind !== 'money') return text.trim() !== '' && Number.isFinite(Number(text));
+  try {
+    return decimalParts(text) != null;
+  } catch {
+    return true;
+  }
+}
+/**
+ * Whether a stored value is text that only its column's type reads: the text of a two-option column, which spells an
+ * answer or nothing, and text of a numeric column that spells no number and so compares with nothing. An exact numeric
+ * and the text of a number are none.
+ */
+export function isColumnText(kind, raw) {
+  const value = scalar(raw);
+  if (typeof value !== 'string' || isExactNumeric(raw)) return false;
+  return kind === 'boolean' || (NUMERIC_KINDS.has(kind) && !spellsNumber(value, kind));
+}
+const answerText = (value, raw, columnKind) =>
+  columnKind === 'boolean' && typeof value === 'string' && !isExactNumeric(raw) ? booleanLiteral(value) : value;
+/**
+ * The boolean that an operand is where it meets one. Text of a numeric column that spells no number ("true", "yes")
+ * compares with nothing, as it does where it meets a number; an exact numeric and the text of a number are read as text.
+ */
+function booleanOperand(value, raw, columnKind) {
+  return isColumnText(columnKind, raw) && columnKind !== 'boolean' ? null : booleanLiteral(value);
+}
+
 /**
  * Coerce a condition literal and stored value into one comparable domain.
  * Returns { kind, x, y } or null when the values are not comparable.
+ * storedColumnKind and literalColumnKind are the kinds of the columns that the operands were read from, null for an operand
+ * that is no column's value: a column's value is comparable only when its column can hold it (heldByColumn). The first
+ * operand is the value of a column of `kind` unless the caller says otherwise; a literal of a request is read as before.
  */
-function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } = {}) {
+function coercePair(
+  stored,
+  literal,
+  {
+    kind,
+    collation,
+    timeZoneOffsetMinutes,
+    storedGuidKey,
+    literalGuidKey,
+    storedDecimalParts,
+    literalDecimalParts,
+    storedColumnKind = kind,
+    literalColumnKind = null,
+  } = {},
+) {
   const x = scalar(stored);
   const y = scalar(literal);
-  if (x == null || y == null) return null;
+  if (x == null || y == null || !heldByColumn(storedColumnKind, x) || !heldByColumn(literalColumnKind, y)) return null;
   const numeric = () => {
-    if (typeof x === 'boolean' || typeof y === 'boolean') {
-      const a = booleanLiteral(x),
-        b = booleanLiteral(y);
-      return a == null || b == null ? null : { kind: 'number', x: Number(a), y: Number(b) };
-    }
+    // The text of a two-option column is the answer it spells, and text that spells none compares with nothing.
+    const answerX = answerText(x, stored, storedColumnKind),
+      answerY = answerText(y, literal, literalColumnKind);
+    if (answerX === null || answerY === null) return null;
+    if (typeof answerX === 'boolean' || typeof answerY === 'boolean') return boolean();
     if (
       ['decimal', 'money'].includes(kind) ||
       (kind !== 'double' && (isExactNumeric(stored) || isExactNumeric(literal)))
     ) {
-      const pair = numericPair(x, y);
+      // A caller that compares one value with many gives its own decimalParts for that side (lastDecimalParts).
+      const pair = numericPair(x, y, storedDecimalParts, literalDecimalParts);
       return pair ? { kind: 'exact-number', ...pair } : null;
     }
     const a = Number(x),
@@ -470,8 +624,8 @@ function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } 
       : null;
   };
   const boolean = () => {
-    const a = booleanLiteral(x),
-      b = booleanLiteral(y);
+    const a = booleanOperand(x, stored, storedColumnKind),
+      b = booleanOperand(y, literal, literalColumnKind);
     return a == null || b == null ? null : { kind: 'number', x: Number(a), y: Number(b) };
   };
   const date = () => {
@@ -479,10 +633,11 @@ function coercePair(stored, literal, { kind, collation, timeZoneOffsetMinutes } 
       b = parseDateValue(y, { timeZoneOffsetMinutes });
     return a && b ? { kind: 'date', x: a.ms, y: b.ms } : null;
   };
+  // A caller that compares one value with many gives its own guidKey for that side (lastGuidKey).
   const guid = () => ({
     kind: 'guid',
-    x: guidKey(x) ?? foldText(x, collation),
-    y: guidKey(y) ?? foldText(y, collation),
+    x: (storedGuidKey ?? guidKey)(x) ?? foldText(x, collation),
+    y: (literalGuidKey ?? guidKey)(y) ?? foldText(y, collation),
   });
   const text = () => {
     // A decorated GUID literal still matches an undecorated stored identifier.
@@ -524,6 +679,21 @@ export function choiceOptions(value) {
   const items = Array.isArray(raw) ? raw.map((item) => scalar(item)) : String(raw).split(/[,;]/);
   const numbers = items.filter((item) => String(item).trim() !== '').map(Number);
   return [...new Set(numbers)].sort((a, b) => a - b);
+}
+
+/**
+ * A list of string literals compared with a text column, as in coercePair's text comparison.
+ * Keep both spellings: a decorated GUID matches its bare id, but a non-GUID that folds to a
+ * GUID (such as an accented letter) compares as text even against a GUID.
+ */
+export function textListMatcher(values, collation) {
+  const key = (value) => foldText(padless(value), collation);
+  const keys = new Set(values.map(key));
+  const ids = new Set(values.map(guidKey).filter(Boolean));
+  return (value) => {
+    const raw = scalar(value);
+    return raw != null && (keys.has(key(raw)) || ids.has(guidKey(raw)));
+  };
 }
 
 /** Equality under Dataverse collation, GUID and numeric coercions. */
@@ -614,6 +784,15 @@ const choiceLabelOf = (definition, value) =>
     ? definition.options.find((option) => Number(option.value) === Number(value))?.label
     : undefined;
 
+// A text sort key with what it compares as: its text without trailing spaces, and that text as a word sort reads it
+// (compareCollated). A sort compares each key many times, and both depend on the text alone, so the key holds them from
+// the start. The symbols keep them out of what a key is written and copied as.
+const SORT_TEXT = Symbol('sort text'),
+  SORT_WORD = Symbol('sort word');
+function textSortKey(v) {
+  const text = trimTrailingSpaces(v);
+  return { t: 's', v, [SORT_TEXT]: text, [SORT_WORD]: wordSortText(text) };
+}
 /**
  * Sort keys follow Dataverse ordering: lookups by the related primary name,
  * choices by label (unless raw ordering is requested), GUIDs in SQL Server
@@ -637,36 +816,36 @@ export function makeSortKey(value, { definition, rawChoice = false, lookupName, 
 function primitiveSortKey(value, kind, definition, rawChoice, lookupName, timeZoneOffsetMinutes) {
   if (kind === 'choice' && !rawChoice) {
     const label = choiceLabelOf(definition, value);
-    if (label != null) return { t: 's', v: String(label) };
+    if (label != null) return textSortKey(String(label));
   }
   if (kind === 'lookup' && lookupName) {
     const name = lookupName({ id: value });
-    if (name != null) return { t: 's', v: String(name) };
+    if (name != null) return textSortKey(String(name));
   }
   if (typeof value === 'number') return { t: 'n', v: value };
   if (typeof value === 'boolean') return { t: 'n', v: Number(value) };
-  if (kind === 'string') return { t: 's', v: String(value) };
+  if (kind === 'string') return textSortKey(String(value));
   const guid = sqlGuidSortKey(value);
   if (guid) return { t: 'g', v: guid };
   if (kind === 'datetime' || looksLikeDate(value)) {
     const parsed = parseDateValue(value, { timeZoneOffsetMinutes });
     if (parsed) return { t: 'n', v: parsed.ms };
   }
-  return { t: 's', v: String(value) };
+  return textSortKey(String(value));
 }
 function objectSortKey(value, definition, rawChoice, lookupName) {
   if (own(value, 'id')) {
     const name = lookupName ? lookupName(value) : value.name;
-    if (name != null) return { t: 's', v: String(name) };
+    if (name != null) return textSortKey(String(name));
     return { t: 'g', v: sqlGuidSortKey(value.id) ?? String(value.id) };
   }
-  if (!own(value, 'value')) return { t: 's', v: JSON.stringify(value) };
+  if (!own(value, 'value')) return textSortKey(JSON.stringify(value));
   if (!rawChoice) {
     const label = value.label ?? choiceLabelOf(definition, value.value);
-    if (label != null) return { t: 's', v: String(label) };
+    if (label != null) return textSortKey(String(label));
   }
   const number = Number(value.value);
-  return Number.isFinite(number) ? { t: 'n', v: number } : { t: 's', v: String(value.value) };
+  return Number.isFinite(number) ? { t: 'n', v: number } : textSortKey(String(value.value));
 }
 export function compareSortKeys(a, b, collation = 'CI_AI') {
   if (a == null || b == null) return compareNullSortKeys(a, b);
@@ -681,8 +860,16 @@ function compareNullSortKeys(a, b) {
   return 1;
 }
 function compareMatchingSortKeys(a, b, collation) {
-  // SQL Server pads text before it compares it: 'ALPHA ' sorts with 'alpha' (live q17 order.5).
-  if (a.t === 's') return compareCollated(collation, trimTrailingSpaces(a.v), trimTrailingSpaces(b.v));
+  // SQL Server pads text before it compares it: 'ALPHA ' sorts with 'alpha' (live q17 order.5). A key made here holds
+  // both texts (textSortKey); one read from a paging cookie does not, and they are read from its text.
+  if (a.t === 's') {
+    const x = a[SORT_TEXT] ?? trimTrailingSpaces(a.v),
+      y = b[SORT_TEXT] ?? trimTrailingSpaces(b.v),
+      left = a[SORT_WORD] ?? wordSortText(x),
+      right = b[SORT_WORD] ?? wordSortText(y),
+      collator = textCollator(collation);
+    return collator.compare(left, right) || (left === x && right === y ? 0 : collator.compare(x, y));
+  }
   if (a.t === 'n' && (isExactNumeric(a.v) || isExactNumeric(b.v))) return compareNumeric(a.v, b.v);
   if (a.v < b.v) return -1;
   if (a.v > b.v) return 1;
@@ -693,7 +880,22 @@ function compareMatchingSortKeys(a, b, collation) {
 export function likeMatcher(pattern, collation = 'CI_AI') {
   const tokens = likeTokens(foldText(pattern ?? '', collation), { brackets: 'matcher' });
   if (tokens === null) return () => false;
-  return (value) => value != null && likeTokensMatch(tokens, foldText(scalar(value), collation));
+  const matches = literalLike(tokens) ?? ((text) => likeTokensMatch(tokens, text));
+  return (value) => value != null && matches(foldText(scalar(value), collation));
+}
+
+// A single literal surrounded by optional % wildcards covers the common text filters. Inspect
+// the parsed tokens so character classes and internal wildcards keep the full LIKE semantics.
+function literalLike(tokens) {
+  const leading = tokens[0] === LIKE_ANY;
+  const trailing = tokens.at(-1) === LIKE_ANY;
+  const middle = tokens.slice(leading ? 1 : 0, trailing ? -1 : undefined);
+  if (!middle.every((token) => token.char !== undefined)) return null;
+  const literal = middle.map((token) => token.char).join('');
+  if (leading && trailing) return (text) => text.includes(literal);
+  if (leading) return (text) => text.endsWith(literal);
+  if (trailing) return (text) => text.startsWith(literal);
+  return (text) => text === literal;
 }
 
 const LIKE_ANY = { any: true };
@@ -1255,18 +1457,15 @@ function formatDateToken(c, run, values, pad) {
 }
 
 const numberFormats = new Map();
-const formatNumber = (value, digits) => {
-  const key = String(digits);
-  if (!numberFormats.has(key))
-    numberFormats.set(
-      key,
-      new Intl.NumberFormat('en-US', {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      }),
-    );
-  return numberFormats.get(key).format(value);
-};
+export function formatNumber(value, digits) {
+  let format = numberFormats.get(digits);
+  if (!format) {
+    format = new Intl.NumberFormat('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    // Only the bounded set of integer precisions accepted by Intl belongs in the cache.
+    if (Number.isInteger(digits)) numberFormats.set(digits, format);
+  }
+  return format.format(value);
+}
 const optionLabel = (definition, value) => choiceLabelOf(definition, value);
 
 /** A published choice's translation or the label already selected by the metadata catalog. */

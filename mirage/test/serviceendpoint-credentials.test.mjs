@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { widgetApi, wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { APPS, startSecuredOrganization, str, retrieveMultiple, fetchExpression } from './support/secured-reads.mjs';
@@ -176,7 +176,7 @@ test('a registered web hook still sends its key header from the stored endpoint 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const world = await widgetApi('invented');
   const { store, messageId, filterId } = world;
-  const runner = wireRegisteredSteps(store, webhookDelivery(store), () => {});
+  const runner = wireRegisteredSteps(store, serviceEndpointDelivery(store), () => {});
   try {
     const setting = '<settings><setting name="x-invented-key" value="INVENTED-HEADER-KEY" /></settings>';
     await store.create(

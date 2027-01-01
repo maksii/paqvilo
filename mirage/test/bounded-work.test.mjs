@@ -499,6 +499,10 @@ test('a page render looks for the file of a page copy only where the copy has a 
     return Array.prototype.find.apply(this, args);
   };
   const context = renderer.contextForPage(pages[5], '/p5/');
+  // The copy of a page beside the request is annotated when a template reads it (page-copy-annotation.test.mjs): no
+  // file is looked for until then, and reading every copy looks for the file of the copy with a script only.
+  assert.deepEqual([...looked], []);
+  for (const child of context.sitemap.root.children) assert.equal(typeof child.adx_copy, 'string');
   assert.deepEqual([...looked], ['/invented/Page-4.copy.html']);
   assert.ok(find < pages.length, `the page list was searched ${find} times for ${pages.length} pages`);
   assert.equal(context.page.adx_copy, '<p>Text</p>');

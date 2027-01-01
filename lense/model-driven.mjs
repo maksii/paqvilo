@@ -5,7 +5,7 @@ import { hasSourceMap, withFileSourceMap, fileSourceMapEstimate } from './source
 import { importModelDrivenResources } from '../mirage/lib/model-driven-resources.mjs';
 import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
 import { importSolutionMetadata } from '../mirage/lib/solution-metadata.mjs';
-import { currentInventory } from '../mirage/lib/solution-inventory.mjs';
+import { currentInventory, inventoryCounts } from '../mirage/lib/solution-inventory.mjs';
 import { solutionApps } from '../mirage/lib/model-driven/catalogue.mjs';
 import { createModelDrivenMetadataIndex } from './model-driven-metadata.mjs';
 import { scriptSourceBody, scriptResourceProofFromSourceRefs } from './script-source-evidence.mjs';
@@ -244,23 +244,13 @@ export async function importModelDrivenProject(project) {
   };
 }
 
-/** `{ component: { level: count } }` for Solution inventory records. */
-export function inventoryCounts(records = []) {
-  const counts = {};
-  for (const record of records) {
-    const row = (counts[record.component] ??= {});
-    row[record.level] = (row[record.level] ?? 0) + 1;
-  }
-  return counts;
-}
-
 const DEBUG_MAP_LIMITS = { assetBytes: 16 * 1024 * 1024, totalBytes: 64 * 1024 * 1024 };
 const SCRIPT_PROOF_LIMITS = { bodyBytes: 16 * 1024 * 1024, lineEntries: 65536, entries: 128 };
 
 function prepareOverlayAsset(asset, explicitSidecars, mapLimits, budget, diagnostics) {
-  if (!asset.file || !/(?:java|ecma)script/i.test(asset.mime)) return asset;
+  if (!asset.file || !/(?:java|ecma)script/i.test(asset.mime) || explicitSidecars.has(asset.name)) return asset;
   const text = asset.data.toString('utf8');
-  if (hasSourceMap(text) || explicitSidecars.has(asset.name)) return asset;
+  if (hasSourceMap(text)) return asset;
   const estimate = fileSourceMapEstimate(text, asset.file);
   if (asset.data.length + estimate > mapLimits.assetBytes || estimate > budget.remaining) {
     diagnostics.push({
@@ -276,11 +266,13 @@ function prepareOverlayAsset(asset, explicitSidecars, mapLimits, budget, diagnos
   return { ...asset, data };
 }
 
-function attachOverlaySidecar(mapping, assets, nextRoutes, mapLimits, budget, diagnostics, sidecarScripts) {
+function attachOverlaySidecar(
+  mapping,
+  { assets, nextRoutes, nextPaths, mapLimits, budget, diagnostics, explicitSidecars },
+) {
   if (mapping.sourceMapDiagnostic) diagnostics.push(mapping.sourceMapDiagnostic);
   if (!mapping.sourceMap) return;
-  if (sidecarScripts.has(mapping.resource)) throw new Error('A script can declare only one source-map sidecar.');
-  sidecarScripts.add(mapping.resource);
+  if (!explicitSidecars.delete(mapping.resource)) throw new Error('A script can declare only one source-map sidecar.');
   const asset = assets.get(mapping.resource),
     mapPath = pathname(mapping.sourceMap.path);
   if (nextRoutes.has(mapPath)) throw new Error(`Debugger sidecar conflicts with a declared resource at ${mapPath}.`);
@@ -306,7 +298,7 @@ function attachOverlaySidecar(mapping, assets, nextRoutes, mapLimits, budget, di
   const data = Buffer.concat([asset.data, Buffer.from(`\n//# sourceMappingURL=${mapPath}\n`)]);
   const rewritten = { ...asset, data };
   assets.set(asset.name, rewritten);
-  for (const [key, value] of nextRoutes) if (value === asset) nextRoutes.set(key, rewritten);
+  for (const key of nextPaths.get(asset.name)) nextRoutes.set(key, rewritten);
   nextRoutes.set(mapPath, {
     name: asset.name,
     data: mapping.sourceMap.data,
@@ -473,9 +465,16 @@ export function createModelDrivenOverlay({
     const nextRoutes = new Map(),
       nextPaths = new Map([...assets.keys()].map((name) => [name, new Set()]));
     registerOverlayRoutes(next, nextMappings, assets, nextRoutes, nextPaths);
-    const sidecarScripts = new Set();
-    for (const mapping of nextMappings)
-      attachOverlaySidecar(mapping, assets, nextRoutes, mapLimits, budget, nextDiagnostics, sidecarScripts);
+    const sidecars = {
+      assets,
+      nextRoutes,
+      nextPaths,
+      mapLimits,
+      budget,
+      diagnostics: nextDiagnostics,
+      explicitSidecars,
+    };
+    for (const mapping of nextMappings) attachOverlaySidecar(mapping, sidecars);
     const sourceIndex = createModelDrivenMetadataIndex(next, { sourceRevision: revision + 1 });
     // Publish only a complete import. An invalid save cannot partially replace routes.
     routes = nextRoutes;

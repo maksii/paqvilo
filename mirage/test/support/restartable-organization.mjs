@@ -7,7 +7,9 @@ import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { solutionImportJob } from '../../lib/dataverse-solutions.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
+import { stateWithClient } from './signed-in-dataverse.mjs';
 import { clientCredentialsCall } from './web-api.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { readStateFile } from '../../lib/state-storage.mjs';
 
 /**
@@ -23,21 +25,30 @@ export async function restartableOrganization(t, { directory, solutionRoots, app
   const stateFile = path.join(directory, 'state/state.json');
   let sim, send;
   const start = async () => {
-    sim = await createSimulator({
-      ...(sourceDir ? { sourceDir } : { runtime: { kind: 'dataverse-api' } }),
-      solutionRoots,
-      solutionOrder: 'explicit',
-      stateFile,
-      port: 0,
-      watch: false,
-      dataverse: {
-        enabled: true,
+    sim = await createSimulator(
+      withTestSigningKey({
+        // A first state with the client and the secret record of this process: no slow hash at any start.
+        ...(sourceDir
+          ? { sourceDir }
+          : {
+              runtime: { kind: 'dataverse-api' },
+              initial: stateWithClient({ appId, displayName: 'Invented', secret: 'invented' }),
+            }),
+        solutionRoots,
+        solutionOrder: 'explicit',
+        projectRoot: directory,
+        stateFile,
         port: 0,
-        applications: [
-          { appId, displayName: 'Invented', secretEnvironmentVariable: secret, roles: ['System Administrator'] },
-        ],
-      },
-    });
+        watch: false,
+        dataverse: {
+          enabled: true,
+          port: 0,
+          applications: [
+            { appId, displayName: 'Invented', secretEnvironmentVariable: secret, roles: ['System Administrator'] },
+          ],
+        },
+      }),
+    );
     send = await clientCredentialsCall(sim.dataverse, appId, 'invented');
   };
   await start();

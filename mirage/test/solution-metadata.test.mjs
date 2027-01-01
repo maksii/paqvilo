@@ -14,6 +14,7 @@ import { formCells, lookupModel } from '../lib/native-services.mjs';
 import { approximateFormSchema } from '../lib/form-schema-fallback.mjs';
 import { formattedValue, isDateOnlyField } from '../lib/dataverse-values.mjs';
 import { parseXmlDocument } from '../lib/fetchxml-engine.mjs';
+import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 async function fixture(t, files) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'solution-metadata-'));
@@ -725,6 +726,83 @@ test('a saved query FetchXML held in CDATA imports to the same FetchXML as its e
     const fetch = parseXmlDocument(imported, { root: 'fetch' });
     assert.equal(fetch.name, 'fetch');
     assert.deepEqual(conditionValues(fetch), ['a & b', 'a < b']);
+  }
+});
+
+test('quick form dependencies come from XML elements, including single-quoted nested forms', async (t) => {
+  const form = `<systemform><formid>profile</formid><form><parameters>
+    <QuickForms>&lt;QuickFormIds&gt;&lt;QuickFormId entityname='x_single'&gt;a&lt;/QuickFormId&gt;&lt;/QuickFormIds&gt;</QuickForms>
+    <QuickForms>&lt;QuickForms&gt;&lt;QuickFormId entityname=&quot;x_encoded&quot;/&gt;&lt;/QuickForms&gt;</QuickForms>
+    <QuickForms><QuickFormId entityname="x_direct"/></QuickForms>
+    <QuickForms><![CDATA[<QuickForms><QuickFormId entityname='x_cdata'/></QuickForms>]]></QuickForms>
+    <QuickForms>&lt;NotQuickFormId entityname="x_wrong"/&gt;</QuickForms>
+    <description>&lt;QuickFormId entityname="x_text"/&gt;</description>
+    <!-- <QuickFormId entityname="x_comment"/> -->
+  </parameters></form></systemform>`;
+  for (const root of [
+    await fixture(t, { 'Entities/x_person/FormXml/main/profile.xml': form }),
+    await fixture(t, {
+      'Entities/x_person/Entity.xml': `<Entity><Name>x_person</Name><FormXml>${form}</FormXml></Entity>`,
+    }),
+  ]) {
+    const metadata = await importSolutionMetadata(root, { entities: ['x_person'] });
+    assert.deepEqual(metadata.requestedTables, ['x_person', 'x_single', 'x_encoded', 'x_direct', 'x_cdata']);
+  }
+});
+
+test('filtered metadata follows cyclic view and table references across Solution formats', async (t) => {
+  const loose = {};
+  const yaml = { 'solutions/Choice/solution.yml': 'UniqueName: Choice' };
+  const entities = [];
+  for (const [name, group, link, target] of [
+    ['x_parent', 'main', 'DefaultViewId', 'line-view'],
+    ['x_line', 'quick', 'TargetEntityType', 'x_region'],
+    ['x_region', 'main', 'TargetEntityType', 'x_parent'],
+    ['x_unused', 'card', 'TargetEntityType', 'x_missing'],
+  ]) {
+    const table = (body) =>
+      `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}"/></EntityInfo>${body}</Entity>`;
+    const forms = `<forms type="${group}"><systemform><formid>${name}</formid><form><parameters><${link}>${target}</${link}></parameters></form></systemform></forms>`;
+    const view = '<savedquery><savedqueryid>line-view</savedqueryid></savedquery>';
+    const queries = name === 'x_line' ? `<SavedQueries>${view}</SavedQueries>` : '';
+    entities.push(table(`<FormXml>${forms}</FormXml>${queries}`));
+    loose[`Entities/${name}/Entity.xml`] = table('');
+    loose[`Entities/${name}/FormXml/main/${name}.xml`] = forms;
+    yaml[`entities/${name}/entity.yml`] = `Name: ${name}`;
+    yaml[`entities/${name}/formxml/main/${name}.yml`] = JSON.stringify({
+      forms: { '@type': group, systemform: { formid: name, form: { parameters: { [link]: target } } } },
+    });
+    if (queries) {
+      loose['Entities/x_line/SavedQueries/alternate-file.XML'] = view;
+      yaml['entities/x_line/savedqueries/line-view.yml'] = 'savedqueryid: line-view';
+    }
+  }
+  const packed = `<ImportExportXml><Entities>${entities.join('')}</Entities></ImportExportXml>`;
+  const archive = writeSolutionAssetEntries([{ name: 'customizations.xml', data: Buffer.from(packed) }]);
+  const archiveRoot = await fixture(t, { 'packed.zip': archive });
+  for (const root of [
+    await fixture(t, loose),
+    await fixture(t, { 'Other/Customizations.xml': packed }),
+    path.join(archiveRoot, 'packed.zip'),
+    await fixture(t, yaml),
+  ]) {
+    const metadata = await importSolutionMetadata(root, { entities: ['x_parent'] });
+    assert.deepEqual(metadata.requestedTables, ['x_parent', 'x_line', 'x_region'], root);
+    assert.deepEqual(Object.keys(metadata.entities).sort(), ['x_line', 'x_parent', 'x_region'], root);
+    assert.deepEqual(
+      metadata.views.map((view) => view.id),
+      ['line-view'],
+      root,
+    );
+    assert.deepEqual(
+      Object.fromEntries(metadata.forms.map((row) => [row.entity, row.formType])),
+      {
+        x_parent: 'main',
+        x_line: 'quick',
+        x_region: 'main',
+      },
+      root,
+    );
   }
 });
 

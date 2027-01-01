@@ -101,7 +101,7 @@ test('the apps token is absent from the portal responses and present in the apps
 
 // @test-kind contract: a collection read on the apps listener names that listener's origin in its continuation and context.
 test('a collection read on the apps listener names the apps origin in its continuation and context', async (t) => {
-  const { sim } = await modelDrivenFixture(t);
+  const { sim } = await modelDrivenFixture(t, { stateFile: false });
   const headers = {
     ...pageShaped(sim.appsOrigin),
     referer: `${sim.appsOrigin}/main.aspx`,
@@ -122,7 +122,7 @@ test('a collection read on the apps listener names the apps origin in its contin
 
 // @test-kind contract: the apps page's table read (the shell's Xrm.WebApi query) names the apps origin in its continuation.
 test('a table query on the apps listener names the apps origin in its continuation', async (t) => {
-  const { sim } = await modelDrivenFixture(t);
+  const { sim } = await modelDrivenFixture(t, { stateFile: false });
   const headers = {
     ...pageShaped(sim.appsOrigin),
     referer: `${sim.appsOrigin}/main.aspx`,
@@ -147,7 +147,7 @@ test('a table query on the apps listener names the apps origin in its continuati
 
 // @test-kind contract: the apps page's Web API bridge answers a collection read with the apps origin in its continuation.
 test('a collection read through the apps Web API bridge names the apps origin in its continuation', async (t) => {
-  const { sim } = await modelDrivenFixture(t);
+  const { sim } = await modelDrivenFixture(t, { stateFile: false });
   const headers = {
     ...pageShaped(sim.appsOrigin),
     referer: `${sim.appsOrigin}/main.aspx`,
@@ -173,7 +173,7 @@ test('a collection read through the apps Web API bridge names the apps origin in
 
 // @test-kind contract: a header-less request on the portal listener keeps the portal origin, as the portal's own links do.
 test('a header-less collection read through the portal listener keeps the portal origin in its continuation', async (t) => {
-  const { sim } = await modelDrivenFixture(t);
+  const { sim } = await modelDrivenFixture(t, { stateFile: false });
   const response = await send(sim.url, {
     method: 'POST',
     target: '/_apps/api/webapi',
@@ -190,7 +190,7 @@ test('a header-less collection read through the portal listener keeps the portal
 
 // @test-kind contract: an entity id returned to the apps listener names the apps origin, as the record's own links do.
 test('a create through the apps Web API bridge names the apps origin in its entity id', async (t) => {
-  const { sim } = await modelDrivenFixture(t);
+  const { sim } = await modelDrivenFixture(t, { stateFile: false });
   const response = await send(sim.appsOrigin, {
     method: 'POST',
     target: '/_apps/api/webapi',

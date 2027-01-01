@@ -81,3 +81,23 @@ export function assertPortalAggregateOrders(plan) {
         { innerCode: '0x80041131' },
       );
 }
+
+/** A portal template alone can introduce a table. Distinguish that fallback from a known table with no matching rows. */
+export function inferredFetchTables(fetch, mappings) {
+  const tables = new Set();
+  const visit = (node) => {
+    if (node.name === 'entity' || node.name === 'link-entity') {
+      const table = node.attrs.name?.toLowerCase();
+      const mapping = mappings[table];
+      if (mapping?.inferred && mapping.entitySetSource === 'pluralized') tables.add(table);
+    }
+    for (const child of node.children) visit(child);
+  };
+  visit(fetch);
+  return [...tables].map((table) => ({
+    code: 'LIQUID_FETCH_INFERRED_TABLE',
+    severity: 'warning',
+    table,
+    message: `FetchXML uses an inferred mapping for ${table}. Check the spelling of the table name or supply its Solution or data pack mapping.`,
+  }));
+}

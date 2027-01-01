@@ -43,7 +43,6 @@ async function startSite(t, { file = null, snippet = null, bootstrap5 = true, ob
   for (const [name, body] of Object.entries(files)) await fs.writeFile(path.join(directory, name), body);
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     initial: {
       version: 1,
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid', nameColumn: 'fullname' } },

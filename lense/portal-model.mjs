@@ -4,7 +4,7 @@ import { recordedStamp } from './file-cache.mjs';
 // overridden locally: web files (URL -> file) and inline sources (page/form/list JS & CSS, templates).
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { portalLanguage } from '../mirage/lib/portal-languages.mjs';
 import { stripTrailingCharacter, nestedElementText } from '../mirage/lib/text-scanning.mjs';
 import { assertSingleEnhancedSite, enhancedPortalRecords, enhancedSiteLookup } from '../mirage/lib/portal-solution.mjs';
@@ -201,6 +201,15 @@ export function urlKey(urlPath) {
   p = p.toLowerCase();
   if (p.length > 1 && p.endsWith('/')) p = p.slice(0, -1);
   return p;
+}
+
+/** URL path without the optional language segment (/en-US/...), as a lookup key. */
+export function pageKey(urlPath, model = null) {
+  const key = urlKey(urlPath);
+  if (model?.pagePaths?.has(key)) return key;
+  const prefix = key.split('/')[1];
+  if (!model?.languageCodes?.has(prefix)) return key;
+  return key.slice(prefix.length + 1) || '/';
 }
 
 export const isServerLogicPath = (relativePath) => /^server-logics?\//i.test(relativePath);

@@ -4,6 +4,50 @@ import assert from 'node:assert/strict';
 import { createRuntimeAdminRouter, diagnosticsOfTrace } from '../lib/runtime-admin.mjs';
 import { createStaffSessionHandler } from '../lib/staff-session.mjs';
 import { DataStore } from '../lib/data.mjs';
+import { pagedRecordsOf } from '../lib/record-tables.mjs';
+
+test('unsorted administration pages only read their own dense records and still respect holes and custom permissions', async (t) => {
+  const store = new DataStore({ state: { mappings: { item: { idColumn: 'itemid' } }, tables: {} } });
+  t.after(() => store.close());
+  const rows = store.ensureRecordSession().from(Array.from({ length: 101 }, (_, itemid) => ({ itemid })));
+  store.state.tables.item = rows;
+  const reads = t.mock.method(pagedRecordsOf(rows), 'at');
+  let result;
+  const router = createRuntimeAdminRouter({
+    store,
+    json: (_res, status, value) => {
+      assert.equal(status, 200);
+      result = value;
+    },
+    csrf: () => 'invented',
+  });
+  const page = async () => {
+    const url = new URL('http://127.0.0.1/_sim/api/records/item?page=99&pageSize=3');
+    await router({ method: 'GET', headers: {} }, {}, url);
+    return [result.total, result.page, result.items.map((item) => item.itemid)];
+  };
+  assert.deepEqual(await page(), [101, 34, [99, 100]]);
+  assert.equal(reads.mock.callCount(), 2);
+  delete rows[0];
+  assert.deepEqual(await page(), [100, 34, [100]]);
+  rows[0] = { itemid: 0 };
+  const original = store.rows.bind(store);
+  store.rows = (...args) => {
+    const selected = original(...args);
+    selected.pop();
+    return selected;
+  };
+  assert.deepEqual(await page(), [100, 34, [99]]);
+  assert.equal(rows.length, 101);
+  delete store.rows;
+  store.allowed = (_entity, _operation, row) => row.itemid < 5;
+  assert.deepEqual(await page(), [5, 2, [3, 4]]);
+  store.rows = function* () {
+    yield rows[2];
+    yield rows[1];
+  };
+  assert.deepEqual(await page(), [2, 1, [2, 1]]);
+});
 
 test('the status route encodes chunks from the resolved value of an asynchronous status provider', async () => {
   const encoded = [];

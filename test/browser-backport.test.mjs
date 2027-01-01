@@ -4,14 +4,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tempDirSync } from './fixture.mjs';
 import {
   PLAYWRIGHT_VERSION,
   DEFAULT_DISABLED_FEATURES,
   backportLaunchOptions,
+  installExitSweep,
   installTestTimeouts,
+  leftBehindChildren,
+  requirePinnedBrowserProcess,
   requirePinnedDefaults,
   requirePinnedTimeoutDefaults,
 } from './browser-backport.mjs';
@@ -219,3 +223,246 @@ test('installTestTimeouts sets the defaults once and keeps an explicit timeout',
     );
   }
 });
+
+// A stand-in for the server side of Playwright: it hands every listener a browser that was launched.
+function sweepHost() {
+  const listeners = [];
+  return {
+    listeners,
+    playwright: {
+      _connection: { toImpl: () => ({ instrumentation: { addListener: (listener) => listeners.push(listener) } }) },
+    },
+    open: (browserProcess) => listeners.forEach((listener) => listener.onBrowserOpen({ options: { browserProcess } })),
+  };
+}
+
+test('only the children an exited browser left behind are selected', () => {
+  const program = 'C:\\Invented Programs\\browser.exe';
+  const child = (pid, parent, created, commandLine) => ({ pid, parent, created, commandLine });
+  const own = child(11, 7, '20260102030405.000002+060', `"${program}" --type=utility --utility-sub-type=invented`);
+  const rows = [
+    own,
+    child(12, 7, '20260102030405.000003+060', 'C:\\Invented\\BROWSER.EXE --type=renderer --no-sandbox'),
+    // A browser of its own, another program, a process without a type, and a child of another process stay.
+    child(13, 7, '20260102030405.000004+060', `"${program}" --no-sandbox --remote-debugging-pipe`),
+    child(14, 7, '20260102030405.000005+060', '"C:\\Invented Programs\\other.exe" --type=utility'),
+    child(15, 7, '20260102030405.000006+060', null),
+    child(16, 8, '20260102030405.000007+060', `"${program}" --type=utility`),
+  ];
+  assert.deepEqual(
+    leftBehindChildren(rows, { pid: 7, program }).map((row) => row.pid),
+    [11, 12],
+  );
+  // Another process has the browser's number now: only what is older than it was the browser's.
+  const holder = child(7, 3, '20260102030405.000003+060', `"${program}" --no-sandbox`);
+  assert.deepEqual(leftBehindChildren([...rows, holder], { pid: 7, program }), [own]);
+  assert.deepEqual(leftBehindChildren([], { pid: 7, program }), []);
+});
+
+test('the children of a browser that got the number of the exited one are told by the instant they were created', () => {
+  const program = 'C:\\Invented Programs\\browser.exe';
+  const child = (pid, created) => ({ pid, parent: 7, created, commandLine: `"${program}" --type=renderer` });
+  const selected = (rows) => leftBehindChildren(rows, { pid: 7, program }).map((row) => row.pid);
+  // The next browser has the number 7 and started at 00:59:59 UTC, one second before the clocks went back an hour.
+  // Its child started four seconds later, which reads as an earlier time of the day: it is not the exited browser's.
+  const next = { pid: 7, parent: 3, created: '20261025025959.000000+120', commandLine: `"${program}" --no-sandbox` };
+  const ofNext = child(21, '20261025020003.000000+060');
+  // What the exited browser left was created before the next browser, whatever the time of the day reads.
+  const left = child(22, '20261025025958.999999+120');
+  assert.deepEqual(selected([next, ofNext, left]), [22]);
+  assert.deepEqual(
+    selected([{ ...next, created: '20261025020001.000000+060' }, child(23, '20261025025959.500000+120')]),
+    [23],
+  );
+  // Without a creation time of both that can be read, the order is not known and nothing is selected.
+  for (const created of ['', null, undefined, '2026-10-25T00:59:59Z', '20261025025959.000000'])
+    assert.deepEqual(selected([{ ...next, created }, ofNext, left]), [], String(created));
+  assert.deepEqual(selected([next, child(24, ''), child(25, 'earlier')]), []);
+});
+
+test('nothing is ended while a process this test started has the number of the exited browser', async (t) => {
+  const directory = path.dirname(require.resolve('playwright-core/package.json'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const ended = [];
+  // A reading that names two children of the number, as the table does when the next browser has it: the table alone
+  // would give both to the exited browser.
+  const read = async (pid) => ({
+    rows: [21, 22].map((child) => ({
+      pid: child,
+      parent: pid,
+      created: `2026010203040${child - 20}.000000+060`,
+      commandLine: 'C:\\Invented\\browser.exe --type=renderer',
+    })),
+    end: (pids) => ended.push(pids),
+  });
+  const host = sweepHost();
+  installExitSweep(host.playwright, directory, { platform: 'win32', main: 'invented.test.mjs', read });
+  const exitOf = async (pid) => {
+    const browser = Object.assign(new EventEmitter(), {
+      pid,
+      exitCode: null,
+      signalCode: null,
+      spawnfile: 'C:\\Invented\\browser.exe',
+    });
+    host.open({ process: browser });
+    browser.emit('exit', 0, null);
+    t.mock.timers.runAll();
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  // The next process of this test, which stands for its next browser: started after the sweep was installed.
+  const next = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  t.after(() => next.kill());
+  await once(next, 'spawn');
+  await exitOf(next.pid);
+  assert.deepEqual(ended, [[]], 'the number is in use by a process of this test: none of its children is ended');
+  // Once that process has exited, the number is free again and the table decides as before.
+  const gone = once(next, 'exit');
+  next.kill();
+  await gone;
+  await exitOf(next.pid);
+  assert.deepEqual(ended, [[], [21, 22]]);
+});
+
+test('the exit sweep reads the process table only for a browser whose output stays open after its exit', async (t) => {
+  const directory = path.dirname(require.resolve('playwright-core/package.json'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browserProcess = (pid) =>
+    Object.assign(new EventEmitter(), {
+      pid,
+      exitCode: null,
+      signalCode: null,
+      spawnfile: 'C:\\Invented\\browser.exe',
+    });
+  const read = [];
+  const ended = [];
+  const options = {
+    platform: 'win32',
+    main: 'C:\\Invented\\invented.test.mjs',
+    read: async (pid) => {
+      read.push(pid);
+      return {
+        rows: [
+          ...(pid === 33
+            ? [
+                { pid: 21, parent: pid, created: '1', commandLine: 'C:\\Invented\\browser.exe --type=utility' },
+                { pid: 22, parent: pid, created: '2', commandLine: 'C:\\Invented\\browser.exe --type=gpu-process' },
+              ]
+            : []),
+          { pid: 23, parent: pid, created: '3', commandLine: 'C:\\Invented\\other.exe --type=utility' },
+        ],
+        end: (pids) => ended.push(pids),
+      };
+    },
+  };
+  for (const skipped of [
+    { ...options, platform: 'linux' },
+    { ...options, main: 'C:\\Invented\\bin\\command.mjs' },
+    { ...options, main: '' },
+  ]) {
+    const host = sweepHost();
+    installExitSweep(host.playwright, directory, skipped);
+    assert.equal(host.listeners.length, 0);
+  }
+  const host = sweepHost();
+  installExitSweep(host.playwright, directory, options);
+  installExitSweep(host.playwright, directory, options);
+  assert.equal(host.listeners.length, 1, 'a second install adds no listener');
+
+  // Its output closed with the exit: nothing is read.
+  const closed = browserProcess(31);
+  host.open({ process: closed });
+  closed.emit('exit', 0, null);
+  closed.emit('close', 0, null);
+  t.mock.timers.runAll();
+  // A browser that was attached to has no process, and one that already exited announces no exit.
+  host.open({ close() {} });
+  host.open({ process: Object.assign(browserProcess(32), { exitCode: 0 }) });
+  t.mock.timers.runAll();
+  assert.deepEqual(read, []);
+
+  // Its output stays open: the children are read once, and the reading is told once which of them to end.
+  const open = browserProcess(33);
+  host.open({ process: open });
+  t.mock.timers.runAll();
+  assert.deepEqual(read, [], 'nothing is read while the browser runs');
+  open.emit('exit', 3, null);
+  t.mock.timers.runAll();
+  assert.deepEqual(read, [33]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(ended, [[21, 22]]);
+  assert.equal(open.listenerCount('exit'), 0);
+
+  // A browser that left nothing behind still finishes its reading.
+  const alone = browserProcess(34);
+  host.open({ process: alone });
+  alone.emit('exit', 0, null);
+  t.mock.timers.runAll();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(read, [33, 34]);
+  assert.deepEqual(ended, [[21, 22], []]);
+
+  const pinned = tempDirSync('paq-browser-process-');
+  t.after(() => fs.rmSync(pinned, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(pinned, 'lib'));
+  fs.writeFileSync(
+    path.join(pinned, 'package.json'),
+    JSON.stringify({ name: 'playwright-core', version: PLAYWRIGHT_VERSION }),
+  );
+  fs.writeFileSync(path.join(pinned, 'lib/coreBundle.js'), 'x');
+  assert.throws(() => requirePinnedBrowserProcess(pinned), /Pinned Playwright browser process handling changed/);
+  assert.throws(() => installExitSweep(sweepHost().playwright, pinned, options), /browser process handling changed/);
+  fs.copyFileSync(path.join(directory, 'lib/coreBundle.js'), path.join(pinned, 'lib/coreBundle.js'));
+  requirePinnedBrowserProcess(pinned);
+  fs.writeFileSync(path.join(pinned, 'package.json'), JSON.stringify({ name: 'playwright-core', version: '1.65.0' }));
+  assert.throws(
+    () => requirePinnedBrowserProcess(pinned),
+    /Review the browser exit sweep after changing pinned Playwright/,
+  );
+});
+
+test(
+  'a child that holds the output of an exited browser is ended, and the exit code stays',
+  { skip: process.platform !== 'win32' && 'the exit sweep is installed on Windows only' },
+  async (t) => {
+    const directory = path.dirname(require.resolve('playwright-core/package.json'));
+    const host = sweepHost();
+    installExitSweep(host.playwright, directory, { main: 'invented.test.mjs' });
+    // The stand-in browser starts a child of its own program with a --type argument, which inherits its output, and
+    // exits with a code of its own. Without the sweep the child keeps that output open and no close arrives. The child
+    // is detached because Node otherwise ends its children with itself on Windows, which a browser does not.
+    const standIn = `
+      const child = require('node:child_process').spawn(
+        process.execPath,
+        ['-e', 'setInterval(() => {}, 1000)', '--', '--type=left-behind'],
+        { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true },
+      );
+      child.unref();
+      process.stdout.write(String(child.pid));
+      process.exitCode = 7;
+    `;
+    const browser = spawn(process.execPath, ['-e', standIn], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let printed = '';
+    browser.stdout.setEncoding('utf8').on('data', (chunk) => (printed += chunk));
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    t.after(() => {
+      const left = Number(printed.trim());
+      if (left && alive(left)) process.kill(left);
+    });
+    host.open({ process: browser });
+    const exited = once(browser, 'exit');
+    const closed = once(browser, 'close');
+    assert.deepEqual(await exited, [7, null]);
+    const left = Number(printed.trim());
+    assert.ok(Number.isInteger(left) && left > 0, printed);
+    assert.equal(alive(left), true, 'the child outlives the stand-in browser');
+    assert.deepEqual(await closed, [7, null]);
+    assert.equal(alive(left), false);
+  },
+);

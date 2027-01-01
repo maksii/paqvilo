@@ -29,7 +29,6 @@ async function moduleSite(t, text = OVERLAY) {
       sourceDir: fixture.sourceDir,
       projectRoot: fixture.root,
       deploymentProfiles,
-      stateFile: path.join(fixture.root, 'state.json'),
       port: 0,
       watch: false,
     });
@@ -128,7 +127,6 @@ test('an edited filecontent file raises the revision and changes the source fing
     sourceDir: fixture.sourceDir,
     projectRoot: fixture.root,
     deploymentProfiles: { default: 'dev', profiles: { dev: { pages: 'profiles/files.json' } } },
-    stateFile: path.join(fixture.root, 'state.json'),
     port: 0,
     watch: true,
   });

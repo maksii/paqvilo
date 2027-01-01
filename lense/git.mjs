@@ -1,4 +1,5 @@
 // Thin git helpers: the baseline version of a source file and the set of files changed against it.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -95,29 +96,427 @@ function disableFilters(keys) {
 }
 
 const FILTER_KEYS = ['config', '--includes', '--name-only', '--null', '--list'];
+const HEAD_QUERY = ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD'];
 const readsWorkingFiles = (args) => args[0] === 'status' || args[1] === 'diff';
+
+// What Git answers the same way in every folder of one checkout: where a ref and HEAD point, the names of the filter
+// settings, the roots and the worktrees of the repository. A catalogue whose sites are folders of one repository asks
+// for each of them once per site. Never an answer about the files of the working tree (status, diff, untracked files).
+const sameInEveryFolder = (args) =>
+  args === FILTER_KEYS ||
+  args === HEAD_QUERY ||
+  args === PROFILE_QUERIES.roots ||
+  args === PROFILE_QUERIES.worktrees ||
+  args[0] === 'merge-base' ||
+  (args[0] === 'rev-parse' && args[1] === '--verify');
+
+const commandAnswers = new AsyncLocalStorage();
+
+/**
+ * Runs `work` as one command that reports on the repository as it is and ends: Git is asked once per checkout for each
+ * of those answers, and `work` resolves to its result. A command inside another shares the answers of the outer one.
+ * Nothing is kept outside a command or after it: a dev session and a served runtime follow a moving HEAD, and so does
+ * what a command started and left running.
+ * @template T
+ * @param {() => T | Promise<T>} work
+ * @returns {Promise<T>}
+ */
+export async function withRepositoryAnswers(work) {
+  if (commandAnswers.getStore()?.open) return work();
+  const command = { open: true, answers: new Map() };
+  try {
+    return await commandAnswers.run(command, work);
+  } finally {
+    command.open = false;
+  }
+}
+
+/** The folder a Git command answers for: a selected worktree is named by -C (location). */
+const folderOf = (repo) => (repo.profiled ? repo.args[1] : repo.cwd);
+
+/**
+ * Where Git finds the repository of a folder, read from the files the way Git looks (git-rev-parse, setup.c): it starts
+ * in the physical folder, whatever link named it, and takes the first folder upward that holds a `.git` entry or is a
+ * repository itself (a bare one, or the Git folder of a checkout: they have a HEAD). `entry` names that `.git` entry
+ * or that folder, and is null when there is none up to the root: no repository. Every folder with the same entry gets
+ * the same answer from Git, unless a ceiling limits its search (GIT_CEILING_DIRECTORIES).
+ *
+ * Undefined when the files do not show what Git would do, so that only Git can answer: the folder is gone, is no folder
+ * or cannot be entered (Windows starts no program in a longer path), or the search leaves its file system, where Git
+ * stops (the variable that would let it go on is removed from Git's environment here, as are the ones that name a
+ * repository elsewhere).
+ *
+ * `ceilings` (ceilingFolders) ends the search where Git ends it: below the first of them that is a parent of the folder.
+ * `starts: false` is for a caller that starts no Git there: a folder too long for a program is then read like any other,
+ * and a `.git` entry or a folder with a HEAD entry counts as a repository only where Git would take it for one
+ * (gitMarker, gitFolder): Git goes on above a `.git` folder that is none, and finds nothing at a `.git` file that names none.
+ * @returns {{folder: string, entry: string|null}|undefined}
+ */
+function repositoryEntry(sourceDir, { ceilings = [], starts = true } = {}) {
+  try {
+    const folder = fs.realpathSync.native(path.resolve(sourceDir));
+    const start = fs.statSync(folder);
+    if (!start.isDirectory()) return undefined;
+    fs.accessSync(folder, fs.constants.X_OK);
+    if (starts) assertProcessFolder(folder);
+    return entryAbove(folder, start.dev, ceilings, starts);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The search of repositoryEntry, upward from the physical `folder` on the file system `device`. It throws what reading
+ * the files throws: its caller answers that as undefined.
+ */
+function entryAbove(folder, device, ceilings, starts) {
+  for (let dir = folder; ;) {
+    if (dir !== folder && fs.statSync(dir).dev !== device) return undefined;
+    const entry = entryAt(dir, starts);
+    if (entry !== undefined) return { folder, entry };
+    const parent = path.dirname(dir);
+    if (parent === dir || ceilings.some((ceiling) => sameFolderName(ceiling, parent))) return { folder, entry: null };
+    dir = parent;
+  }
+}
+
+/**
+ * What the search finds at `dir` itself: the entry of the repository there, null where the search ends without one, and
+ * undefined where it goes on above.
+ */
+function entryAt(dir, starts) {
+  const marker = path.join(dir, '.git');
+  const taken = markerTaken(marker, starts);
+  if (taken === 'checkout') return `entry\0${marker}`;
+  if (taken === 'none') return null;
+  // The answers of a command are kept per entry: any HEAD entry may separate two of them. Read without Git, it must be
+  // Git's. A folder where Git ends with an error ends the search as a repository does: no checkout is found. A HEAD
+  // that is a link to nothing is an entry too.
+  const head = fs.lstatSync(path.join(dir, 'HEAD'), { throwIfNoEntry: false }) !== undefined;
+  if (head && (starts || gitFolder(dir) !== false)) return `repository\0${dir}`;
+  return undefined;
+}
+
+/**
+ * What the `.git` entry `marker` is to the search (gitMarker's answers): 'above' when there is none. Read without Git
+ * (`starts: false`), an entry is the checkout only where Git takes it for one.
+ */
+function markerTaken(marker, starts) {
+  if (!present(marker)) return 'above';
+  return starts ? 'checkout' : gitMarker(marker);
+}
+
+// An entry that is a pipe is opened without waiting for a writer: it is no file, like a folder.
+const GITFILE_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+// Git reads no more of a HEAD file (setup.c validate_headref).
+const HEAD_LIMIT = 255;
+/**
+ * Whether the HEAD entry `file` is one Git takes for the HEAD of a repository (setup.c validate_headref): a symbolic
+ * link into `refs/`, or a file whose text names a ref under `refs/` or begins with the 40 hexadecimal digits of a
+ * commit. An entry that is not there or cannot be read (a folder) is none.
+ */
+function headNames(file) {
+  // The entry is asked for what it links to and then opened, never looked at first: nothing can take its place between.
+  try {
+    return fs.readlinkSync(file).startsWith('refs/');
+  } catch {
+    // No link: its text says.
+  }
+  try {
+    const fd = fs.openSync(file, GITFILE_READ);
+    try {
+      const start = Buffer.alloc(HEAD_LIMIT);
+      const text = start.toString('latin1', 0, fs.readSync(fd, start, 0, HEAD_LIMIT, 0));
+      return /^ref:[ \t\n\r]*refs\//.test(text) || /^[0-9a-f]{40}/i.test(text);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+// The name that `text` holds from `start`: the line ends after it are no part of it.
+function nameIn(text, start = 0) {
+  let end = text.length;
+  while (end > start && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+  return text.slice(start, end);
+}
+
+/**
+ * The folder that holds the objects and refs of the Git folder `dir` (setup.c get_common_dir_noenv): the one its
+ * commondir file names (a linked worktree), `dir` itself without such an entry. Null where Git ends with an error: a
+ * commondir entry that it cannot read or that is empty.
+ */
+function commonFolder(dir) {
+  const file = path.join(dir, 'commondir');
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    // Nothing to read: no entry at all, or one that Git finds and cannot read (a link to nothing).
+    const none = error.code === 'ENOENT' && fs.lstatSync(file, { throwIfNoEntry: false }) === undefined;
+    return none ? dir : null;
+  }
+  if (!text) return null;
+  return path.resolve(dir, nameIn(text));
+}
+
+// Whether Git may enter `entry` (access(2) with X_OK, as setup.c asks for objects and refs).
+function entered(entry) {
+  try {
+    fs.accessSync(entry, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether Git takes `dir` for a repository (setup.c is_git_directory): a HEAD that names a ref or a commit, with
+ * objects and refs it may enter, in `dir` or in the folder the commondir file of a linked worktree names. Null where
+ * Git ends with an error instead of an answer (commonFolder): it looks no further, and finds no repository.
+ */
+function gitFolder(dir) {
+  if (!headNames(path.join(dir, 'HEAD'))) return false;
+  const common = commonFolder(dir);
+  if (common === null) return null;
+  return entered(path.join(common, 'objects')) && entered(path.join(common, 'refs'));
+}
+
+// Git reads no more of a `.git` file (setup.c read_gitfile_gently).
+const GITFILE_LIMIT = 1 << 20;
+const GITFILE_PREFIX = 'gitdir: ';
+/**
+ * The text of the `.git` entry `marker` when it is a file, read through one handle: what says that it is a file, its
+ * size and its text are of the same file, whatever is put under the name meanwhile. Undefined for an entry that is no
+ * file, null for a file longer than Git reads. It throws for an entry that is gone and for a file that cannot be read.
+ */
+function gitFileText(marker) {
+  let fd;
+  try {
+    fd = fs.openSync(marker, GITFILE_READ);
+  } catch (error) {
+    // Some entries that are no file cannot be opened (a socket; a folder, on some systems): only a file is an error.
+    if (fs.statSync(marker).isFile()) throw error;
+    return undefined;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return undefined;
+    return stat.size > GITFILE_LIMIT ? null : fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * What Git makes of a `.git` entry while it looks for a repository (setup.c setup_git_directory_gently_1 and
+ * read_gitfile_gently): 'checkout' for a folder that is a repository and for a file that names one; 'above' for
+ * anything else that is no file, where Git goes on in the parent folder; 'none' for a file that names no repository,
+ * where Git ends with an error and looks no further.
+ */
+// What a `.git` folder is to the search, by Git's answer for it (gitFolder).
+const FOLDER_MARKER = { true: 'checkout', false: 'above', null: 'none' };
+function gitMarker(marker) {
+  const text = gitFileText(marker);
+  if (text === undefined) return FOLDER_MARKER[gitFolder(marker)];
+  if (text === null || !text.startsWith(GITFILE_PREFIX)) return 'none';
+  const named = nameIn(text, GITFILE_PREFIX.length);
+  if (!named) return 'none';
+  return gitFolder(path.resolve(path.dirname(marker), named)) ? 'checkout' : 'none';
+}
+
+const sameFolderName = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+/**
+ * The folders of GIT_CEILING_DIRECTORIES as Git reads them (git(1), setup.c): the entries are separated like PATH, one
+ * that is not absolute is left out, and each is resolved to its physical folder (left out when that fails) until an
+ * empty entry says that the ones after it are no links. Git looks in no folder that is one of them or lies above one:
+ * the folder it starts in is always looked at, so only a ceiling that is a parent of that folder ends its search.
+ */
+function ceilingFolders(value = process.env.GIT_CEILING_DIRECTORIES ?? '') {
+  const folders = [];
+  let resolve = true;
+  for (const entry of value.split(path.delimiter)) {
+    if (!entry) resolve = false;
+    else if (path.isAbsolute(entry)) {
+      try {
+        folders.push(resolve ? fs.realpathSync.native(entry) : path.resolve(entry));
+      } catch {
+        /* Git leaves out a ceiling it cannot resolve. */
+      }
+    }
+  }
+  return folders;
+}
+
+const ENTRY = 'entry\0';
+/**
+ * The folder of the checkout Git finds for `sourceDir` in this environment, read from the files as the answers of a
+ * command are (repositoryEntry), with the ceilings of GIT_CEILING_DIRECTORIES: the physical folder that holds the
+ * `.git` entry. Null when the files show no checkout: no `.git` entry from the physical folder up to the root or up
+ * to a ceiling, or a repository without working files (a bare one, the Git folder of a checkout). Undefined when the
+ * files do not show it: the folder is gone, is no folder or cannot be entered, or the search leaves its file system.
+ * No Git is started: what is read beside a checkout (Solution discovery) asks this, so it names the checkout that a
+ * baseline of the same folder is read from.
+ * @returns {string|null|undefined}
+ */
+export function repositoryFolder(sourceDir) {
+  const found = repositoryEntry(sourceDir, { ceilings: ceilingFolders(), starts: false });
+  if (!found) return undefined;
+  return found.entry?.startsWith(ENTRY) ? path.dirname(found.entry.slice(ENTRY.length)) : null;
+}
+
+/** Whether something has this name. What cannot be looked at throws: its folder is then left to Git. */
+const present = (file) => fs.statSync(file, { throwIfNoEntry: false }) !== undefined;
+
+// The commands that answer only inside a repository: where Git finds none it ends each of them alike, with the status
+// of a fatal error and the reason on stderr.
+const ASKS_A_REPOSITORY = new Set(['rev-parse', 'merge-base', 'rev-list']);
+// Except with an argument Git answers before it looks for one (git.c, builtin/rev-parse.c): none is asked from here.
+const ANSWERED_ANYWHERE = new Set([
+  '-h',
+  '--help',
+  '--parseopt',
+  '--sq-quote',
+  '--local-env-vars',
+  '--resolve-git-dir',
+]);
+const NO_REPOSITORY_STATUS = 128;
+// What decides which Git runs and in which language it answers.
+const gitEnvironment = () =>
+  ['PATH', 'LANGUAGE', 'LC_ALL', 'LC_MESSAGES', 'LANG'].map((name) => process.env[name] ?? '').join('\0');
+
+/**
+ * For a question the running command (withRepositoryAnswers) need not start Git for a second time: it is answered only
+ * inside a repository, and the files show that the folder of `repo` is in none (repositoryEntry: no `.git` entry and
+ * no repository from the physical folder up to the root of its file system, which no ceiling and no setting can
+ * change; the variables that name a repository elsewhere never reach Git from here). `stderr` is then what Git wrote
+ * when it ended such a question of this command, with the same Git and language, or null while it has not: Git is
+ * asked, and `remember` keeps what it answers. An answer is never given for a Git that gave none: one that did not
+ * start, was killed or failed without a message is asked again every time.
+ *
+ * Null outside a command, as for every other question and folder: a dev session, its watcher and a served runtime
+ * always ask, so a Git that stops answering is never read as "no repository".
+ */
+function outsideEveryRepository(repo, args, options) {
+  if (options !== undefined || !ASKS_A_REPOSITORY.has(args[0])) return null;
+  if (args.some((arg) => ANSWERED_ANYWHERE.has(arg))) return null;
+  const command = commandAnswers.getStore();
+  if (!command?.open) return null;
+  if (repositoryEntry(folderOf(repo))?.entry !== null) return null;
+  const key = `outside\0${gitEnvironment()}`;
+  return {
+    stderr: command.answers.get(key) ?? null,
+    remember(status, stderr) {
+      if (status === NO_REPOSITORY_STATUS && typeof stderr === 'string' && stderr) command.answers.set(key, stderr);
+    },
+  };
+}
+
+/**
+ * Where the running command (withRepositoryAnswers) keeps Git's answer to `args` for the checkout of `repo`, or null
+ * when the answer is asked from Git: outside a command, for any other query, in a folder that is in no repository and
+ * where the files do not show which one Git finds (repositoryEntry). The checkout is the one Git finds from the
+ * physical folder; with a ceiling on that search the folder itself decides the answer.
+ */
+function answerOfThisCommand(repo, args, options) {
+  if (options !== undefined || !sameInEveryFolder(args)) return null;
+  const command = commandAnswers.getStore();
+  const answers = command?.open ? command.answers : null;
+  if (!answers) return null;
+  const found = repositoryEntry(folderOf(repo));
+  if (!found?.entry) return null;
+  const ceiling = process.env.GIT_CEILING_DIRECTORIES ?? '';
+  const checkout = ceiling ? found.folder : found.entry;
+  return { answers, key: [repo.profiled ? 'profiled' : 'plain', ceiling, checkout, ...args].join('\0') };
+}
+
 const git = (repo, args, options) => {
   assertProcessFolder(repo.cwd);
+  const kept = answerOfThisCommand(repo, args, options);
+  const known = kept?.answers.get(kept.key);
+  if (typeof known === 'string') return known;
   const filters = repo.profiled && readsWorkingFiles(args) ? disableFilters(git(repo, FILTER_KEYS)) : [];
   const command = [...repo.args, ...filters, ...args];
-  const { result, stdout } = require('./child-output.cjs').withOutputFiles(
-    gitOptions(repo, options),
-    (given) => execFileSync('git', command, given), // NOSONAR: fixed developer tool from PATH
-  );
+  const outside = outsideEveryRepository(repo, args, options);
+  // The error of execFileSync for that answer, without a process.
+  if (outside?.stderr)
+    throw Object.assign(new Error(`Command failed: git ${command.join(' ')}`), {
+      status: NO_REPOSITORY_STATUS,
+      signal: null,
+      output: [null, null, null],
+      stdout: '',
+      stderr: outside.stderr,
+    });
+  let answer;
+  try {
+    answer = require('./child-output.cjs').withOutputFiles(
+      gitOptions(repo, options),
+      (given) => execFileSync('git', command, given), // NOSONAR: fixed developer tool from PATH
+    );
+  } catch (error) {
+    outside?.remember(error.status, error.stderr);
+    throw error;
+  }
+  const { result, stdout } = answer;
+  if (kept) kept.answers.set(kept.key, result ?? stdout);
   return result ?? stdout;
 };
 const gitAsync = (repo, args, options) => {
   if (repo.profiled && readsWorkingFiles(args))
     return gitAsync(repo, FILTER_KEYS).then((keys) => executeAsync(repo, [...disableFilters(keys), ...args], options));
-  return executeAsync(repo, args, options);
+  let kept;
+  try {
+    // A folder no program can start in fails as it does without a command, whatever its checkout answered before.
+    assertProcessFolder(repo.cwd);
+    kept = answerOfThisCommand(repo, args, options);
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  if (!kept) return executeAsync(repo, args, options);
+  // An answer, or the question another site of this command is waiting on. A failure is asked again.
+  const known = kept.answers.get(kept.key);
+  if (known !== undefined) return Promise.resolve(known);
+  const asked = executeAsync(repo, args, options).then(
+    (answer) => {
+      kept.answers.set(kept.key, answer);
+      return answer;
+    },
+    (error) => {
+      if (kept.answers.get(kept.key) === asked) kept.answers.delete(kept.key);
+      throw error;
+    },
+  );
+  kept.answers.set(kept.key, asked);
+  return asked;
 };
 const executeAsync = (repo, args, options) =>
   new Promise((resolve, reject) => {
     assertProcessFolder(repo.cwd);
+    const command = [...repo.args, ...args];
+    const outside = outsideEveryRepository(repo, args, options);
+    if (outside?.stderr) {
+      // The error of execFile for that answer, without a process.
+      const cmd = `git ${command.join(' ')}`;
+      reject(
+        Object.assign(new Error(`Command failed: ${cmd}\n${outside.stderr}`), {
+          code: NO_REPOSITORY_STATUS,
+          killed: false,
+          signal: null,
+          cmd,
+          timedOut: false,
+        }),
+      );
+      return;
+    }
     const { input, ...settings } = gitOptions(repo, options);
-    /* NOSONAR */ const child = execFile('git', [...repo.args, ...args], settings, (err, stdout) =>
-      err ? reject(err) : resolve(stdout),
-    );
+    /* NOSONAR */ const child = execFile('git', command, settings, (err, stdout, stderr) => {
+      if (err) outside?.remember(err.code, stderr);
+      if (err) reject(err);
+      else resolve(stdout);
+    });
     require('./child-output.cjs').releaseOutputAtExit(child);
     // A Git process that exits early reports through the callback; an unread stdin is no crash.
     if (input !== undefined) child.stdin.on('error', () => {}).end(input);
@@ -158,7 +557,7 @@ export function readSourceGit(folder, label, query) {
 export async function gitHead(sourceDir, profiled = false) {
   let output;
   try {
-    output = await gitAsync(location(path.resolve(sourceDir), profiled), ['rev-parse', 'HEAD', '--abbrev-ref', 'HEAD']);
+    output = await gitAsync(location(path.resolve(sourceDir), profiled), HEAD_QUERY);
   } catch (error) {
     if (gitAnswered(error)) return null;
     throw error;

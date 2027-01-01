@@ -1,7 +1,7 @@
 // What follows a metadata item or set in a path: a property, its raw value, a count or the references of a set.
 // Evidence: live open27 table, tableRaw, column, columnTyped, relation, relationTyped, global, globalTyped and path.
 import { DataError } from './data-error.mjs';
-import { rawText } from './dataverse-records.mjs';
+import { rawText } from './dataverse-values.mjs';
 import { httpMetadata, metadataProperty, metadataTypeLayout } from './dataverse-metadata.mjs';
 import { typeAnnotation, typedJson } from './dataverse-typed-json.mjs';
 

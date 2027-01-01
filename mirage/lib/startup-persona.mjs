@@ -68,14 +68,16 @@ async function datasetKeys(item, saved, { packs, portal, metadata, presets }) {
   return [...keysOf(fragment?.personaCatalog), ...keysOf(base?.personaCatalog)];
 }
 
-/**
- * Looks `key` up in the persona catalogues a start would use: null when one declares it, else the `personas` they declare
- * and the sources that could not be read (`unread`). `sources` holds the loaded `packs`, `presets()` (the preset
- * library), `portal`, `metadata`, the startup `preset` with its `presetMode`, the profile's `datasets` and the
- * `stateFile` of the `simulation`.
- */
-export async function missingPersona(key, sources) {
-  const { packs, preset, presetMode, datasets, presets } = sources;
+/** One site inspection reads the same saved revision for every profile, only if a pack did not declare the key. */
+export function startupPersonaLookup(sources) {
+  let pending;
+  const readSaved = () => (pending ??= savedState(sources));
+  return (key, profile) => missingPersona(key, sources, profile, readSaved);
+}
+
+/** Null when a catalogue declares the key, else the declared personas and the sources that could not be read. */
+async function missingPersona(key, sources, { preset, presetMode, datasets }, readSaved) {
+  const { packs, presets } = sources;
   const declared = new Set();
   const unread = [];
   const declares = async (source, read) => {
@@ -89,7 +91,7 @@ export async function missingPersona(key, sources) {
   if (await declares('a data pack', () => packs.flatMap((pack) => keysOf(pack.personaCatalog)))) return null;
   let saved = null;
   const restored = async () => {
-    saved = await savedState(sources);
+    saved = await readSaved();
     return keysOf(saved?.personaCatalog);
   };
   if (await declares('the saved state', restored)) return null;

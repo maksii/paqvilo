@@ -1,3 +1,4 @@
+// @test-kind contract: layout measurements for Mirage administration screens
 // Readability measurement of the open /_sim/ view, run in the page (`page.evaluate(measureView)`): self-contained,
 // no imports. firstY: the top (px from the page top) of the first useful content element after the page heading — a
 // data row, tile, fact list, form control, list item, card or empty state; prose: the characters of visible
@@ -82,3 +83,18 @@ export function measureView() {
       .map(([id, wrap]) => `${id} (${wrap.scrollWidth - wrap.clientWidth} px)`),
   };
 }
+
+/** In the browser, check the alignment of a checkbox and the text that follows it. */
+export const checkboxBesideLabel = (input) => {
+  const box = input.getBoundingClientRect();
+  const text = document.createRange();
+  text.selectNodeContents(input.parentElement.lastChild);
+  const label = text.getBoundingClientRect();
+  return (
+    box.width === box.height &&
+    box.right < label.left &&
+    label.top < box.bottom &&
+    label.bottom > box.top &&
+    label.height <= box.height
+  );
+};

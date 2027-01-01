@@ -105,7 +105,6 @@ async function runtime(t, { allowLiveWrites, allowWrites }) {
   const { bridge, calls } = fakeBridge({ allowWrites });
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial: initial(allowWrites),

@@ -1,6 +1,5 @@
-import { portalField } from './importer.mjs';
-import { contextualViewFetchXml } from './platform.mjs';
-import { parseFetchTree, serializeFetchTree } from './native-services.mjs';
+import { portalField } from './portal-field.mjs';
+import { contextualViewFetchXml, parseFetchTree, serializeFetchTree } from './native-view.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import {
   compareNumeric,

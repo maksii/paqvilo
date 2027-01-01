@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createPortalRenderer } from '../lib/liquid.mjs';
-import { findWebTemplate } from '../lib/liquid-source.mjs';
+import { webTemplateLookup } from '../lib/portal-records.mjs';
 import { makeFixtureDirectory, startLocalSimulator, writeFixtureFiles } from './support/origin-requests.mjs';
 
 const nameKey = (value) =>
@@ -43,13 +43,13 @@ test('a name selects the record that a search through every template selects', (
         };
         for (const reference of [...NAMES, 7, null, undefined, 'absent'])
           assert.equal(
-            findWebTemplate(portal, reference),
+            webTemplateLookup(portal)(reference),
             searched(portal, reference),
             JSON.stringify([first, second, third, reference]),
           );
       }
-  assert.equal(findWebTemplate({}, 'row'), undefined);
-  assert.equal(findWebTemplate(undefined, 'row'), undefined);
+  assert.equal(webTemplateLookup({})('row'), undefined);
+  assert.equal(webTemplateLookup(undefined)('row'), undefined);
 });
 
 function site(includes) {
@@ -96,6 +96,22 @@ test('a template added, replaced or removed in the loaded portal decides the nex
   delete templates.last;
   templates.exact = template('exact', 'ROW', 'folded {{ i }}');
   assert.ok((await render()).body.includes('folded 1'));
+});
+
+test('an include follows a renamed record or an unnamed template moved under a different key', async () => {
+  const { templates, render } = site(1);
+  const part = { id: 'exact', name: 'row', source: 'exact {{ i }}', metadata: {} };
+  templates.exact = part;
+  assert.ok((await render()).body.includes('exact 1'));
+  part.name = 'other';
+  assert.ok((await render()).body.includes('1;'), 'the earlier folded match wins again');
+  delete part.name;
+  delete templates.exact;
+  templates.row = part;
+  assert.ok((await render()).body.includes('exact 1'));
+  delete templates.row;
+  templates.other = part;
+  assert.ok((await render()).body.includes('1;'), 'an unnamed record follows its current key');
 });
 
 test('a reload selects among the templates of the source as it is now', async (t) => {

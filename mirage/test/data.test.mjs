@@ -4,17 +4,10 @@ import assert from 'node:assert/strict';
 import { readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  DataStore,
-  DataError,
-  compileFilter,
-  emptyState,
-  formatMockRecord,
-  normalizeMockLiquidFetchXml,
-  normalizeMockLiquidRecord,
-  parseEntityReference,
-  parseFetchXml,
-} from '../lib/data.mjs';
+import { DataStore, DataError, compileFilter, emptyState } from '../lib/data.mjs';
+import { formatMockRecord, normalizeMockLiquidFetchXml, normalizeMockLiquidRecord } from '../lib/mock-records.mjs';
+import { parseEntityReference } from '../lib/entity-reference.mjs';
+import { parseFetchXml } from '../lib/fetchxml-engine.mjs';
 import { initialState } from '../lib/bootstrap.mjs';
 import { FetchRenderCache } from '../lib/fetch-render-cache.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';

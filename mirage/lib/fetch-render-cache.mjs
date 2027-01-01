@@ -4,7 +4,6 @@ import { fieldValue } from './fetchxml-engine.mjs';
 function buildRowIndex(rows, column) {
   const index = new Map();
   index.fallback = [];
-  index.positions = new Map(rows.map((row, position) => [row, position]));
   for (const row of rows) {
     const raw = scalar(fieldValue(row, column));
     const key = guidKey(raw);
@@ -17,7 +16,29 @@ function buildRowIndex(rows, column) {
     if (!index.has(key)) index.set(key, []);
     index.get(key).push(row);
   }
+  // GUID buckets already follow storage order. Only a mixed column needs a second index to merge the fallback.
+  if (index.fallback.length) {
+    index.positions = new Map();
+    for (let i = 0; i < rows.length; i++) index.positions.set(rows[i], i);
+  }
   return index;
+}
+
+/**
+ * The rows an index of the column answers for `wanted`, read from the rows themselves: those whose GUID is the wanted
+ * one and those whose value is no GUID, in stored order, which is the order the index gives them in.
+ */
+function scanEqualRows(rows, column, wanted) {
+  const matches = [];
+  for (const row of rows) {
+    const raw = scalar(fieldValue(row, column));
+    if (raw === wanted) matches.push(row);
+    else {
+      const key = guidKey(raw);
+      if (key ? key === wanted : raw != null && raw !== '') matches.push(row);
+    }
+  }
+  return matches;
 }
 
 /** One render owns this cache. It caches evaluation inputs, never query results. */
@@ -75,7 +96,12 @@ export class FetchRenderCache {
       this.indexes.set(rows, columns);
     }
     let index = columns.get(column);
-    if (!index) {
+    // One equality on a column reads the rows once. The index costs more than that, so the second one builds it.
+    if (index === undefined) {
+      columns.set(column, null);
+      return scanEqualRows(rows, column, wanted);
+    }
+    if (index === null) {
       index = buildRowIndex(rows, column);
       columns.set(column, index);
     }

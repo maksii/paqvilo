@@ -34,7 +34,7 @@
 // false when an operand is null.
 import { parseSolutionXml } from './solution-xml.mjs';
 import { compareNumeric, isExactNumeric } from './exact-numeric.mjs';
-import { FxError, decimalArithmetic } from './power-fx.mjs';
+import { FxError, decimalArithmetic } from './power-fx-values.mjs';
 
 const LIMITS = Object.freeze({ length: 1024 * 1024, elements: 20_000, depth: 64, parameters: 64 });
 const ACTIVITY_NAMESPACE = 'Microsoft.Crm.Workflow.Activities.';

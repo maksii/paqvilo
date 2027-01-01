@@ -72,14 +72,24 @@ class Tracked {
     this.getters = new Map();
     this.handed = new Set();
     this.parts = new Set();
+    // What the other state holds for each member this fork took. The fork works on its copy: a row operation is never
+    // given the other state's member (StateTracker#reach), and that member never changes (stateTrackingChecks).
+    this.originals = foreign ? new Map() : null;
   }
-  /** False when a member is not an ordinary data property: the container is then left as it is. */
+  /** False when members cannot be tracked independently: the container is then copied as a whole. */
   install() {
     const names = Object.keys(this.container);
+    const seen = new Set();
     for (const name of names) {
       const descriptor = Object.getOwnPropertyDescriptor(this.container, name);
       if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.writable || !descriptor.configurable)
         return false;
+      // A write through one name would also change the table or mapping shared under the other name.
+      const member = descriptor.value;
+      if (member && typeof member === 'object') {
+        if (seen.has(member)) return false;
+        seen.add(member);
+      }
     }
     for (const name of names) this.accessor(name, this.container[name]);
     trackedContainers.set(this.container, this);
@@ -118,6 +128,7 @@ class Tracked {
     });
   }
   taken(name) {
+    if (this.originals && this.foreign.has(name)) this.originals.set(name, this.value(name));
     this.handed.add(name);
     this.foreign?.delete(name);
   }
@@ -165,6 +176,18 @@ class Tracked {
     if (!descriptor) return undefined;
     if (descriptor.get && descriptor.get === this.getters.get(name)) return this.value(name);
     return Object.hasOwn(descriptor, 'value') ? descriptor.value : this.container[name];
+  }
+  /**
+   * Puts `value` back as the member `name` that was removed (`delete`) before it was ever handed out: every open backup
+   * still shares that object, so it is an accessor again and its first handout copies it. Assigned as plain data it would
+   * be read and changed without a handout, and adopted as handed out with the backups keeping the live object (sync).
+   * False, and nothing is put back, when `value` is not that member or this is a fork.
+   */
+  putBack(name, value) {
+    if (this.foreign || this.handed.has(name) || !this.values.has(name) || this.values.get(name) !== value)
+      return false;
+    this.accessor(name, value);
+    return true;
   }
   /** The names of the members that may differ from when the tracking began: handed out, replaced, added or removed. */
   reached() {
@@ -432,6 +455,15 @@ export class LazyBackup {
     return changedMembers(part, state.tables, this.equal);
   }
   /**
+   * Whether `container`, the section `key` of the state now, reads as the backup recorded it. In a tracked container
+   * only the members a transaction reached are compared, with the copies made then: any other is the same object.
+   */
+  sameMembers(key, container) {
+    this.#open();
+    const part = this.parts.get(key);
+    return part ? partEquals(part, container, this.equal) : this.equal(container, this.sections[key]);
+  }
+  /**
    * Stops collecting copies, for a backup no boundary refers to any more; it is never restored, viewed or compared
    * again. A replaced rollback point that a commit still reads (persistenceBackup) is not closed.
    */
@@ -460,6 +492,15 @@ export class StateTracker {
       for (const name of entry.values.keys())
         if (!entry.handed.has(name) && Object.hasOwn(this.checks.start[key] ?? {}, name))
           result.push([key, name, entry.value(name)]);
+    return result;
+  }
+  // [container key, member name, the other state's member] of every member a fork took: the fork changes its copy only.
+  // The members of a view are left out: they belong to a waiting transaction, which goes on writing them.
+  #originals() {
+    const result = [];
+    for (const [key, entry] of this.tracked)
+      if (entry.originals && !entry.source)
+        for (const [name, original] of entry.originals) result.push([key, name, original]);
     return result;
   }
   /**
@@ -530,10 +571,18 @@ export class StateTracker {
     this.checks?.backups.push([backup, this.options.clone(untracked(this.state))]);
     return backup;
   }
-  /** Hands a member out without reading it: a row operation is about to write the table, whoever holds its rows. */
-  reach(key, name) {
+  /**
+   * Hands a member out without reading it: a row operation is about to write the table, whoever holds its rows. In a
+   * fork that holder must have the fork's copy: `rows` read without taking the table (untrackedMember) are those of the
+   * state the fork began on, which a write must never reach. Such a row operation fails here, before it writes, with
+   * or without stateTrackingChecks: the comparison is one of identity.
+   */
+  reach(key, name, rows) {
     const entry = this.tracked.get(key);
-    if (entry && !this.released && entry.values.has(name) && !entry.handed.has(name)) entry.hand(name);
+    if (!entry || this.released || !entry.values.has(name)) return;
+    if (!entry.handed.has(name)) entry.hand(name);
+    if (rows !== undefined && rows === entry.originals?.get(name) && rows !== entry.values.get(name))
+      throw new Error(`State tracking: a row operation was given ${key}.${name} of the state the transaction began on`);
   }
   /**
    * The names of the members of `key` that may differ from when this tracking began, or null when it does not track that
@@ -560,6 +609,9 @@ export class StateTracker {
     for (const entry of this.tracked.values()) entry.release();
     if (!this.checks) return;
     const { equal } = this.options;
+    for (const [key, name, original] of this.#originals())
+      if (!equal(original, this.checks.start[key]?.[name]))
+        throw new Error(`State tracking: ${key}.${name} of the state the transaction began on changed`);
     for (const [key, name, value] of unreached)
       if (!equal(value, this.checks.start[key]?.[name]))
         throw new Error(`State tracking: ${key}.${name} changed without being handed out`);
@@ -578,6 +630,9 @@ export const isReadersContainer = (container) => installed > 0 && trackedContain
 export function detachMember(container, name, copy) {
   define(container, name, copy(untrackedMember(container, name)));
 }
+
+/** Whether the members of a container are accessors of a running tracking: a plain read of one would hand it out. */
+export const isTrackedContainer = (container) => installed > 0 && trackedContainers.has(container);
 
 /** One member of a tracked container without handing it out (no open backup copies it); a plain read otherwise. */
 export function untrackedMember(container, name) {
@@ -646,10 +701,13 @@ export function restorePartInPlace(part, container, { fresh, restoreMember = nul
   restoreMemberOrder(part, container, tracked);
 }
 
-// Puts back a member the backup never copied, when something else took its place. A fork still shares it with another
-// state object: it takes a copy, as a handout does.
+// Puts back a member the backup never copied, when something else took its place or it was removed. A fork still shares
+// it with another state object: it takes a copy, as a handout does. Removed from the state itself before anything took
+// it, it is the object the open backups share: it is tracked again, not assigned as plain data (Tracked#putBack).
 function restoreShared(container, name, value, { tracked, fresh }) {
-  if (Object.hasOwn(container, name) && untrackedMember(container, name) === value) return;
+  const present = Object.hasOwn(container, name);
+  if (present && untrackedMember(container, name) === value) return;
+  if (!present && tracked instanceof Tracked && tracked.putBack(name, value)) return;
   container[name] = tracked?.foreign ? fresh(value) : value;
 }
 

@@ -72,7 +72,6 @@ async function startHosts(owner) {
   const portal = await createSimulator({
     ...common,
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'state.json'),
     initial: {
       version: 1,
       mappings: {},

@@ -17,7 +17,7 @@ import {
   runPluginPhase,
 } from '../lib/exported-plugins.mjs';
 import { customApiHandlers, install as installCustomApis } from '../lib/dataverse-customapi.mjs';
-import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
+import { probeServiceEndpoint } from './support/endpoint-check-probe.mjs';
 import { createScheduler, fixedClock } from '../lib/runtime-clock.mjs';
 
 const WIDGET = 'bbbbbbbb-0000-4000-8000-000000000001';
@@ -685,18 +685,7 @@ describe('TriggerServiceEndpointCheck probes a loopback webhook endpoint', () =>
   });
 
   // install registers the action; the probe is called with the endpoint row as its bound target.
-  function action() {
-    const ops = [];
-    installRegistration({
-      store: new DataStore({ state: emptyState() }),
-      recordHooks: { add() {} },
-      registry: { register: (op) => ops.push(op) },
-      principals: {},
-      settings: {},
-    });
-    return ops.find((op) => op.name === 'TriggerServiceEndpointCheck');
-  }
-  const probe = (row) => action().handle({ target: { id: 'row', row }, body: {}, user: { systemuserid: 'x' } });
+  const probe = probeServiceEndpoint;
 
   it('a loopback webhook that answers 2xx is 204, and it receives a POST', async () => {
     const seen = [];
@@ -731,10 +720,14 @@ describe('TriggerServiceEndpointCheck probes a loopback webhook endpoint', () =>
       res.end();
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    await assert.rejects(probe({ contract: 8, url: 'https://example.test/hook' }), (error) => error.status === 400);
+    // The refusals of the check itself: another failed request is a 400 too.
+    await assert.rejects(
+      probe({ contract: 8, url: 'https://example.test/hook' }),
+      (error) => error.status === 400 && /^The endpoint check reaches only loopback URLs/.test(error.message),
+    );
     await assert.rejects(
       probe({ contract: 2, url: `http://127.0.0.1:${server.address().port}/hook` }),
-      (error) => error.status === 400,
+      (error) => error.status === 400 && /endpoint contract 2 requires a messaging provider/.test(error.message),
     );
     assert.deepEqual(seen, []);
   });

@@ -3,7 +3,7 @@
 // behaviour with a usable connection string, declared only (contract) without one).
 // The shared contract suite is mirage/testing/storage-contract.mjs. See mirage/docs/storage-providers.md.
 import { DataError } from './data-error.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { STORAGE_ROUTES, storageSettings, storageSettingParser } from './storage-settings.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { choiceMessage } from './runtime-config.mjs';

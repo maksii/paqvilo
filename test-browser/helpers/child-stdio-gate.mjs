@@ -11,7 +11,8 @@ export function childStdioGate(t, child) {
   const destroy = child.stdout._destroy.bind(child.stdout);
   child.stdout._destroy = (error, callback) => {
     destroying.resolve();
-    release.promise.then(() => destroy(error, callback));
+    // The stream's own destruction runs once the test releases it; `_destroy` reports through its callback.
+    void release.promise.then(() => destroy(error, callback));
   };
   let output = '';
   child.stdout.on('data', (chunk) => {

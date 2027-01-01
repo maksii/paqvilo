@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseFragment } from 'parse5';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { identityMapUrl } from '../../lense/source-map.mjs';
 import { liquidCodeEnd } from './text-scanning.mjs';
@@ -10,6 +10,15 @@ const debugging = new AsyncLocalStorage();
 // A runtime request owns its debugger policy, including nested templates and controls.
 // Concurrent runtimes must never share a mutable process-wide switch.
 export const runWithSourceDebugging = (enabled, run) => debugging.run(enabled, run);
+/**
+ * Keeps the debugger policy that applies now for an annotation that is made later: the answer runs `run` under it. A page
+ * copy that is annotated when a template first reads it (liquid.mjs deferPageCopy) is annotated as its request decides,
+ * wherever the read happens.
+ */
+export function sourceDebuggingOfNow() {
+  const enabled = debugging.getStore();
+  return (run) => debugging.run(enabled, run);
+}
 
 export function exportFieldFile(record, suffix) {
   const field = { 'source.html': 'source', 'copy.html': 'copy', 'custom_javascript.js': 'customjavascript' }[suffix];

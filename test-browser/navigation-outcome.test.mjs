@@ -13,6 +13,7 @@ const PDF = { 'content-type': 'application/pdf', 'content-disposition': 'attachm
 
 function portal(external) {
   const held = new Map();
+  const stopping = Promise.withResolvers();
   const answers = {
     '/file': (response) => response.writeHead(200, PDF).end('%PDF'),
     '/saved': (response) => response.writeHead(200, HTML).end('<!doctype html><title>Saved</title>'),
@@ -27,6 +28,8 @@ function portal(external) {
   const server = http.createServer((request, response) => {
     request.resume();
     const { pathname } = new URL(request.url, 'http://portal');
+    if (pathname === '/stop-ready') return void stopping.promise.then(() => response.end('ready'));
+    if (pathname === '/slow-stopped') stopping.resolve();
     if (pathname.startsWith('/slow')) return held.set(pathname, response);
     if (answers[pathname]) return answers[pathname](response);
     if (pathname.endsWith('.ico')) return response.writeHead(404).end();
@@ -125,8 +128,11 @@ test('a download, an empty answer and a stopped navigation keep what the panel k
   const [gaveUp] = await Promise.all([
     page.waitForEvent('requestfailed', { predicate: (request) => request.url().endsWith('/slow-stopped') }),
     page.evaluate(() => {
-      setTimeout(() => (location.href = '/slow-stopped'));
-      setTimeout(() => window.stop(), 200);
+      // Stop only after the portal has received the document request, even on a loaded host.
+      setTimeout(() => {
+        void fetch('/stop-ready').then(() => window.stop());
+        location.href = '/slow-stopped';
+      });
     }),
   ]);
   assert.equal(gaveUp.failure().errorText, 'net::ERR_ABORTED');

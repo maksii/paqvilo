@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 import { clientCredentialsCall } from './web-api.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 
 /** Writes `files` (relative path -> text) into `root`. */
 export async function writeFiles(root, files) {
@@ -29,15 +30,17 @@ export async function sourceDirectory(t, folders) {
  * administration, `call` the parsed body of a Web API request that must have the status `expected`.
  */
 export async function sourceOrganization(t, root, { solutionRoots, ...options }) {
-  const sim = await createSimulator({
-    runtime: { kind: 'dataverse-api' },
-    solutionRoots,
-    stateFile: path.join(root, 'state', 'state.json'),
-    projectRoot: root,
-    watch: false,
-    dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-    ...options,
-  });
+  const sim = await createSimulator(
+    withTestSigningKey({
+      runtime: { kind: 'dataverse-api' },
+      solutionRoots,
+      stateFile: path.join(root, 'state', 'state.json'),
+      projectRoot: root,
+      watch: false,
+      dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+      ...options,
+    }),
+  );
   ownedFixture(t).add(() => sim.close());
   const parsed = (text) => (text ? JSON.parse(text) : null);
   const admin = async (method, route, body) => {

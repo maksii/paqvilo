@@ -4,14 +4,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { activatePackRegistries, createPackRegistries, validateEndpoints } from './extensions.mjs';
-import { snapshotPackExports, validatePackExports } from './pack-exports.mjs';
+import { checkPackExports, collectPackExport, snapshotPackExports } from './pack-exports.mjs';
+// Validate rollups during pack discovery without loading the Dataverse scheduler or execution engine.
+import './rollup-contract.mjs';
 import { validateWebApiErrorTemplates } from './webapi-error-templates.mjs';
 import { validateDataverseErrorTemplates } from './dataverse-error-templates.mjs';
 import { collectDataverseMetadataDocument } from './dataverse-metadata-document.mjs';
-import { seedPresetBody } from './solution-schema.mjs';
+import { seedPresetBody } from './preset-defaults.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { configurationPresetReport, experimentId } from './experiment-presets.mjs';
-import { validatePackDataFiles } from './pack-data-files.mjs';
+import { recordPackDirectory, validatePackDataFiles } from './pack-data-files.mjs';
+export { packDirectory } from './pack-data-files.mjs';
 import { flattenRows } from './flat-text.mjs';
 import { recordSources, finishRecordSources } from './record-sources.mjs';
 
@@ -22,7 +25,7 @@ import { recordSources, finishRecordSources } from './record-sources.mjs';
  * outside the toolkit and are named explicitly by a project
  * (`dataPacks: [{ id, module }]`). A pack default-exports
  * `{ id, name, description, matches({ portal }), presets({ portal, metadata,
- * options }), generators, personas, plugins }`; see mirage/docs/data-packs.md.
+ * options }), scenes, generators, personas, plugins }`; see mirage/docs/data-packs.md.
  */
 // No installed or adjacent project code is imported implicitly.
 export const PACKS_ROOT = null;
@@ -41,13 +44,10 @@ export const GENERATED_PRESET = Symbol('paqvilo-mirage.generated-preset');
 const packIdPattern = /^[a-z0-9][a-z0-9._-]*$/;
 const presetIdPattern = /^[\w.-]+$/;
 const reserved = new Set(['__proto__', 'constructor', 'prototype']);
-const packDirectories = new WeakMap();
 // Export diagnostics (PACK_EXPORT_UNKNOWN, PACK_EXPORT_PENDING) recorded when a pack is validated.
 const packExportDiagnostics = new WeakMap();
 // One frozen snapshot per loaded pack module, so a module imported twice still dedupes by identity.
 const packSnapshots = new WeakMap();
-const snapshotPacks = new WeakSet();
-export const packDirectory = (pack) => packDirectories.get(pack) ?? pack.parity?.directory;
 
 /** Presets that are valid for every exported portal. */
 export function genericPresets() {
@@ -177,68 +177,6 @@ function validatePackDataFileExport(pack, fail) {
   validatePackDataFiles(dataFiles?.value, `Data pack ${pack.id}.dataFiles`);
 }
 
-function validateNamedFunctionMap(pack, kind, fail) {
-  const entries = dataProperty(pack, kind)?.value;
-  if (
-    entries !== undefined &&
-    (!entries ||
-      typeof entries !== 'object' ||
-      Array.isArray(entries) ||
-      Object.entries(entries).some(([name, handler]) => !name.trim() || typeof handler !== 'function'))
-  )
-    fail(`${kind} must map exported names to functions`);
-}
-
-function validatePackPluginSteps(pack, fail) {
-  const pluginSteps = dataProperty(pack, 'pluginSteps')?.value;
-  if (
-    pluginSteps !== undefined &&
-    (!pluginSteps ||
-      typeof pluginSteps !== 'object' ||
-      Array.isArray(pluginSteps) ||
-      Object.entries(pluginSteps).some(
-        ([id, handler]) =>
-          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id.replace(/[{}]/g, '')) ||
-          typeof handler !== 'function' ||
-          handler.constructor?.name === 'AsyncFunction',
-      ))
-  )
-    fail('pluginSteps must map exported step IDs to synchronous functions');
-}
-
-function validatePackPluginRuntimes(pack, fail) {
-  const entries = dataProperty(pack, 'pluginRuntimes')?.value;
-  if (
-    entries !== undefined &&
-    (!entries ||
-      typeof entries !== 'object' ||
-      Array.isArray(entries) ||
-      Object.entries(entries).some(
-        ([id, value]) =>
-          !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id.replace(/[{}]/g, '')) ||
-          !value ||
-          typeof value !== 'object' ||
-          Array.isArray(value),
-      ))
-  )
-    fail('pluginRuntimes must map exact exported IDs to explicit trusted descriptors');
-}
-
-function validatePackExtensions(pack, fail) {
-  const operators = dataProperty(pack, 'expressionOperators')?.value;
-  if (
-    operators !== undefined &&
-    (!operators ||
-      typeof operators !== 'object' ||
-      Array.isArray(operators) ||
-      Object.values(operators).some((value) => typeof value !== 'function'))
-  )
-    fail('expressionOperators must be an object of functions');
-  for (const kind of ['serverLogics', 'cloudFlows']) validateNamedFunctionMap(pack, kind, fail);
-  validatePackPluginSteps(pack, fail);
-  validatePackPluginRuntimes(pack, fail);
-}
-
 function validatePackTemplates(pack, fail) {
   const templates = Object.getOwnPropertyDescriptor(pack, 'webApiErrorTemplates');
   if (templates && !('value' in templates)) fail('webApiErrorTemplates must be an explicit data property');
@@ -290,23 +228,28 @@ export function validatePack(pack, source = null) {
   for (const key of ['name', 'description'])
     if (typeof pack[key] !== 'string' || !pack[key].trim()) fail(`${key} must be a nonempty string`);
   if (typeof pack.matches !== 'function') fail('matches({ portal }) must be a function');
-  if (typeof pack.presets !== 'function' && !(pack.presets === undefined && dataProperty(pack, 'configurationPresets')))
-    fail('presets({ portal, metadata, options }) must be a function');
+  if (typeof pack.presets !== 'function') {
+    const optional =
+      dataProperty(pack, 'configurationPresets') || Object.keys(dataProperty(pack, 'scenes')?.value ?? {}).length;
+    if (pack.presets !== undefined || !optional) fail('presets({ portal, metadata, options }) must be a function');
+  }
   validatePackGenerators(pack, fail);
   validatePackDatasets(pack, fail);
   validatePackPersonas(pack, fail);
   configurationPresetReport([pack]);
   validatePackDataFileExport(pack, fail);
-  // Extension points (lib/extensions.mjs): plugin expression operators and
-  // HTTP endpoints under /__sim/ served while the pack matches the portal.
-  validatePackExtensions(pack, fail);
   validatePackTemplates(pack, fail);
   // Recognized exports (lib/pack-exports.mjs): invalid values throw, unknown keys are diagnostics.
   // The validated pack is a frozen snapshot of its own data exports, so a getter or Proxy cannot answer differently later.
-  const validated = snapshotPacks.has(pack) ? pack : (packSnapshots.get(pack) ?? snapshotPackExports(pack));
-  packSnapshots.set(pack, validated);
-  snapshotPacks.add(validated);
-  packExportDiagnostics.set(validated, validatePackExports(validated));
+  const cached = packSnapshots.get(pack);
+  const validated = cached ?? snapshotPackExports(pack);
+  const original = cached && cached !== pack ? pack : undefined;
+  // Do not retain a rejected snapshot if a caller corrects the pack and validates it again.
+  packExportDiagnostics.set(validated, checkPackExports(validated, { source, original }));
+  if (!cached) {
+    packSnapshots.set(pack, validated);
+    packSnapshots.set(validated, validated);
+  }
   return validated;
 }
 
@@ -362,7 +305,7 @@ export async function loadPack(
     throw new Error(`Data pack ${file}: could not be loaded: ${reason}`, { cause: error });
   }
   const pack = validatePack(imported.default, file);
-  packDirectories.set(pack, path.dirname(file));
+  recordPackDirectory(pack, path.dirname(file));
   return pack;
 }
 
@@ -438,9 +381,22 @@ export async function discoverPacks({
   }
   // Non-enumerable, so the result still compares and serialises as the plain list of packs.
   return Object.defineProperties(packs, {
+    // Bind once per portal. Unbound catalogues can include packs for different portals,
+    // and standalone hosts register their packs together when they start.
+    scenes: { value: portal ? registeredScenes(packs) : undefined },
     diagnostics: { value: [...loaded.values()].flatMap(({ pack }) => packExportDiagnostics.get(pack) ?? []) },
     registries: { value: activatePackRegistries(createPackRegistries(packs)) },
   });
+}
+
+/** Scenes of the matched packs, keyed by exact ID. Discovery never calls the handlers. */
+export function registeredScenes(packs = []) {
+  const scenes = new Map();
+  for (const [id, { value, pack }] of collectPackExport(packs, 'scenes')) {
+    const { name = id, description = '', run } = value;
+    scenes.set(id, { id, packId: pack, name, description, run });
+  }
+  return scenes;
 }
 
 /** Export diagnostics recorded when the pack was validated (empty for a pack that was not). */

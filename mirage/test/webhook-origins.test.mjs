@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns';
 import http from 'node:http';
 import { webhookOriginFindings, webhookOriginSettings } from '../lib/config-keys.mjs';
-import { deliver, loopbackFetch, webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { deliver, loopbackFetch, serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
 import { isForbiddenAddress, isListedOrigin } from '../lib/loopback-url.mjs';
 import { syncIo } from '../lib/sync-io-bridge.mjs';
@@ -67,7 +67,7 @@ async function hooked(t, { url, origins, mode = 1 }) {
     supporteddeployment: 0,
   };
   await store.create('sdkmessageprocessingstep', step, { admin: true });
-  const runner = wireRegisteredSteps(store, webhookDelivery(store), (entry) => diagnostics.push(entry));
+  const runner = wireRegisteredSteps(store, serviceEndpointDelivery(store), (entry) => diagnostics.push(entry));
   owner.add(() => runner.close());
   const create = () => store.create('contoso_widget', { contoso_name: 'Contoso' }, { admin: true });
   return { create, runner, diagnostics };
@@ -303,7 +303,7 @@ test('TriggerServiceEndpointCheck reaches a listed origin', async (t) => {
   const { store, api } = await widgetApi('contoso');
   ownedFixture(t).add(() => api.close());
   const operations = [];
-  installRegistration({
+  await installRegistration({
     store,
     recordHooks: { add() {} },
     registry: { register: (operation) => operations.push(operation) },

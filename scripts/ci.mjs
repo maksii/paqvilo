@@ -6,9 +6,10 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, stripVTControlCharacters } from 'node:util';
 import { parseOptions } from '../lense/cli-options.mjs';
 import {
+  ciLanes,
   classificationBase,
   classifyChanges,
   suitesForScope,
@@ -18,6 +19,7 @@ import { dependencyReadiness, browserExecutable } from './ensure-dependencies.mj
 import { ensureVerifiedArchive, extractZipOnWindows } from './verified-download.mjs';
 import { acquireCiWorkspaceLease, assertOwnedCiState, leaseAcquiredHere } from './ci-workspace-lease.mjs';
 import { npmCliPath } from './npm-cli.mjs';
+import { installLocked as installLockedProjects } from './locked-install.mjs';
 import {
   endRecordedWindowsProcess,
   isAlive,
@@ -25,7 +27,9 @@ import {
   processIdentityAsync,
 } from '../lense/process-identity.mjs';
 import { stopCodeAppDevServer } from '../lense/code-app-dev-stop.mjs';
-import { guardShutdownSignals } from '../lense/signal-forwarding.mjs';
+import { childEnd } from './smoke-process.mjs';
+import { removeLink, removeTree } from './work-folders.mjs';
+import { exitStatus, guardShutdownSignals, onShutdownSignals } from '../lense/signal-forwarding.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Tests of the Lense suite that read every guide. They list the folders themselves, so no suite is selected for a guide
@@ -90,10 +94,22 @@ export function dotnetSatisfies(expected, actual) {
   return want.slice(0, 3).every((part, index) => part === have[index]) && have[3] >= want[3];
 }
 
+let installedDotnet;
+/** The SDK version global.json selects in this checkout, or null without one; asked of the host once per process. */
+function dotnetVersion() {
+  if (installedDotnet === undefined) {
+    // Without its telemetry set-up the host answers in about a quarter of the time.
+    const env = { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' };
+    const version = spawnSync('dotnet', ['--version'], { cwd: root, env, encoding: 'utf8', windowsHide: true }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    installedDotnet = version.status === 0 ? version.stdout.trim() : null;
+  }
+  return installedDotnet;
+}
+
 function requireDotnet() {
   const expected = JSON.parse(fs.readFileSync(path.join(root, 'global.json'), 'utf8')).sdk.version;
-  const version = spawnSync('dotnet', ['--version'], { cwd: root, encoding: 'utf8', windowsHide: true }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
-  if (version.status !== 0 || !dotnetSatisfies(expected, version.stdout.trim()))
+  const version = dotnetVersion();
+  if (version === null || !dotnetSatisfies(expected, version))
     throw new Error(
       `Incomplete CI validation: .NET SDK ${expected} or a later ${expected.replace(/\d{2}$/, 'xx')} patch is required; install it as global.json specifies.`,
     );
@@ -226,28 +242,93 @@ async function ecosystemFixtures() {
   }
 }
 
+/** The folders of the pinned fixtures below their root, as prepare extracts them and the import checks read them. */
+export const ecosystemMembers = () =>
+  ECOSYSTEM.flatMap(([repository, , , members]) =>
+    members.map((member) => path.join(repository.replace('/', '__'), member)),
+  );
+
 function requireEcosystemFixtures() {
-  for (const [repository, , , members] of ECOSYSTEM)
-    for (const member of members)
-      if (!fs.existsSync(path.join(ecosystemRoot(), repository.replace('/', '__'), member)))
-        throw new Error('Incomplete CI validation: public ecosystem fixtures missing; use npm run ci:prepare.');
+  for (const member of ecosystemMembers())
+    if (!fs.existsSync(path.join(ecosystemRoot(), member)))
+      throw new Error('Incomplete CI validation: public ecosystem fixtures missing; use npm run ci:prepare.');
   // Not a PAQVILO_ name: the toolkit rejects unknown PAQVILO_ settings in every spawned CLI.
   environment('PAQ_TEST_ECOSYSTEM_FIXTURES', ecosystemRoot());
 }
 
-// Shards partition a package's `node --test [flags] <glob>` script by sorted file index, as node:test does.
-function packageTests(directory, script) {
+/**
+ * Recorded seconds of the test files, by package directory (`.` is the toolkit root) and file:
+ * scripts/shard-weights.json, which scripts/shard-weights.mjs measures. A missing or stale record costs balance only.
+ */
+function readShardWeights() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, 'scripts/shard-weights.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+}
+export const SHARD_WEIGHTS = readShardWeights();
+
+/**
+ * What node is given before the flags and files of a package test script, or null when the word after `node` starts
+ * no test run: `--test`, or scripts/test-groups.mjs, which runs the same files with node:test and lets those that can
+ * share a process do so.
+ */
+function testRunner(directory, word) {
+  if (word === '--test') return ['--test'];
+  const groups = path.join(root, 'scripts/test-groups.mjs');
+  return word && path.resolve(root, directory, word) === groups ? [groups] : null;
+}
+
+// Shards partition a package's `node --test [flags] <glob>` script (or `node <scripts/test-groups.mjs> [flags]
+// <glob>`). `deal` is what shardFiles balances its shards with: the recorded seconds of the package's files and the
+// number of test processes node:test runs at once.
+export function packageTests(directory, script) {
   const command = JSON.parse(fs.readFileSync(path.join(root, directory, 'package.json'), 'utf8')).scripts[script];
   const words = command.split(' ');
   const flags = words.slice(2, -1);
-  if (words[0] !== 'node' || words[1] !== '--test' || flags.some((flag) => !flag.startsWith('--')))
+  const runner = words[0] === 'node' ? testRunner(directory, words[1]) : null;
+  if (!runner || flags.some((flag) => !flag.startsWith('--')))
     throw new Error(`Cannot shard the ${directory || 'root'} ${script} script.`);
-  return { flags, files: fs.globSync(words.at(-1), { cwd: path.join(root, directory) }).sort() };
+  const concurrency = Number(flags.find((flag) => flag.startsWith('--test-concurrency='))?.split('=')[1]) || 1;
+  return {
+    runner,
+    flags,
+    files: fs.globSync(words.at(-1), { cwd: path.join(root, directory) }).sort(),
+    deal: { weights: SHARD_WEIGHTS[directory || '.'] ?? {}, concurrency },
+  };
 }
 
-export function shardFiles(files, shard) {
+/**
+ * The files of one shard, in the given order: the same answer on every system for the same files and weights, and
+ * every file in exactly one shard of any count. Files with a recorded weight are dealt longest first, each to the
+ * shard with the least load (of equal loads the smaller sum, then the first). The load of a shard is the sum of its
+ * weights, or `concurrency` times its longest file when that is more: the other slots finish their files while that
+ * file still runs, so a file that outlasts a whole share of the script keeps its shard to itself. Files without a
+ * record (new files) then take turns in the given order, lightest shard first, so files that are neighbours by name
+ * never share a shard. Without weights that is every `total`-th file.
+ */
+export function shardFiles(files, shard, { weights = {}, concurrency = 1 } = {}) {
   const [index, total] = shard.split('/').map(Number);
-  return files.filter((_, position) => position % total === index - 1);
+  const weight = (file) => {
+    const seconds = weights[file.replaceAll('\\', '/')];
+    return seconds > 0 && Number.isFinite(seconds) ? seconds : 0;
+  };
+  const shards = Array.from({ length: total }, (_, position) => ({ position, sum: 0, longest: 0 }));
+  const load = ({ sum, longest }) => Math.max(sum, concurrency * longest);
+  const lighter = (a, b) => load(a) - load(b) || a.sum - b.sum || a.position - b.position;
+  const selected = new Set();
+  const recorded = files.filter((file) => weight(file));
+  for (const file of recorded.toSorted((a, b) => weight(b) - weight(a))) {
+    const [target] = shards.toSorted(lighter);
+    target.sum += weight(file);
+    target.longest = Math.max(target.longest, weight(file));
+    if (target.position === index - 1) selected.add(file);
+  }
+  const turns = shards.toSorted(lighter);
+  for (const [turn, file] of files.filter((file) => !weight(file)).entries())
+    if (turns[turn % total].position === index - 1) selected.add(file);
+  return files.filter((file) => selected.has(file));
 }
 
 // Hosted shards run directly, outside runSteps. Only the two-file Mirage browser script uses
@@ -274,9 +355,23 @@ export function shardEnvironment(
   return { ...env, PAQ_TEST_PROCESS_SLOTS: String(slots) };
 }
 
-function runPackageTests(directory, script, shard) {
+/**
+ * The files a shard was given by the run that started it (`--shard-files`). That run dealt every file of the script
+ * to one of its shards from one list, so a shard runs its share of that list and does not deal the files again from
+ * what it finds itself. A file of the share that is no longer a test file of the script fails the shard.
+ */
+function givenShardFiles(given, files, name) {
+  const gone = given.find((file) => !files.includes(file));
+  if (gone !== undefined)
+    throw new Error(
+      `Cannot run ${name}: ${gone || 'an empty name'} is not one of its test files; they changed since the run dealt them.`,
+    );
+  return files.filter((file) => given.includes(file));
+}
+
+function runPackageTests(directory, script, shard, given) {
   if (!shard) return npm([...(directory ? ['--prefix', directory] : []), 'run', script]);
-  const { flags, files } = packageTests(directory, script);
+  const { runner, flags, files, deal } = packageTests(directory, script);
   if (!files.length)
     throw new Error(`Cannot shard the ${directory || 'root'} ${script} script: test glob matched no files.`);
   const total = Number(shard.split('/')[1]);
@@ -286,16 +381,24 @@ function runPackageTests(directory, script, shard) {
     );
   const env = shardEnvironment(directory, script, flags);
   if (env !== process.env) console.log(`[ci] Mirage browser fixture slots per file: ${env.PAQ_TEST_PROCESS_SLOTS}`);
-  execute(process.execPath, ['--test', ...flags, ...shardFiles(files, shard)], {
+  const own = given
+    ? givenShardFiles(given, files, `shard ${shard} of the ${directory || 'root'} ${script} script`)
+    : shardFiles(files, shard, deal);
+  execute(process.execPath, [...runner, ...flags, ...own], {
     cwd: path.join(root, directory),
     env,
   });
 }
 
-export const needsEcosystem = (suite, unit, shard) =>
-  unit &&
-  ['mirage', 'all'].includes(suite) &&
-  (!shard || shardFiles(packageTests('mirage', 'test').files, shard).includes(path.normalize(ECOSYSTEM_TEST)));
+function inMirageUnitShard(file, shard, given) {
+  if (given) return given.includes(path.normalize(file));
+  const { files, deal } = packageTests('mirage', 'test');
+  return shardFiles(files, shard, deal).includes(path.normalize(file));
+}
+
+/** `given` is the share of a shard that was handed its files (givenShardFiles). */
+export const needsEcosystem = (suite, unit, shard, given) =>
+  unit && ['mirage', 'all'].includes(suite) && (!shard || inMirageUnitShard(ECOSYSTEM_TEST, shard, given));
 
 // Windows runs the original plug-in DLLs on the .NET Framework (Mirage and the examples); macOS and Linux run Mirage's
 // on the .NET SDK the lane installs (the examples' own CLR checks are Windows-only).
@@ -359,6 +462,40 @@ export function requireExampleBrowserDependency(project, checkout = root) {
     );
 }
 
+const INSTALL_FLAGS = ['--ignore-scripts', '--no-audit', '--no-fund'];
+
+/** A digest of npm's effective configuration, which names its version; null when npm cannot print it. */
+function npmConfigurationDigest() {
+  const listed = spawnSync(process.execPath, [npmCliPath(), 'config', 'list', '--json'], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  return listed.status === 0 ? createHash('sha256').update(listed.stdout).digest('hex') : null;
+}
+
+/**
+ * `npm ci` for projects that do not read one another's node_modules (a folder below the checkout, or that folder with
+ * its own npm flags). A local run leaves out a project whose installed dependencies are proven to be what its
+ * lockfile installs, and runs the others side by side, at most validationJobs() at once (locked-install.mjs). A
+ * hosted job starts without node_modules and runs one step at a time: it installs each project in turn, as before.
+ */
+async function installLocked(...projects) {
+  const hosted = process.env.GITHUB_ACTIONS === 'true';
+  await installLockedProjects(
+    projects.map((project) => (Array.isArray(project) ? project : [project, INSTALL_FLAGS])),
+    {
+      root,
+      cli: npmCliPath(),
+      serial: npm,
+      jobs: hosted ? 1 : validationJobs(),
+      reset: resetLinkedDependencyDirectory,
+      records: hosted ? null : assertOwnedCiState(root, 'installs'),
+      config: hosted ? null : npmConfigurationDigest(),
+    },
+  );
+}
+
 const PREPARE_SUITES = new Set(['lense', 'mirage', 'examples', 'all', 'quality', 'sdk']);
 export async function prepareLane(
   suite,
@@ -367,54 +504,28 @@ export async function prepareLane(
   if (!PREPARE_SUITES.has(suite)) throw new Error(`Unknown CI suite: ${suite}`);
   if (!['lense', 'quality'].includes(suite)) requireDotnet();
   quality ||= suite === 'quality';
-  for (const project of [
+  const clients = suite === 'all' || quality || sdk;
+  const examples = suite === 'examples' || suite === 'all' || quality;
+  // Each of these installs registry packages into a folder of its own.
+  await installLocked(
     '',
     'mirage',
-    'mirage/test-sdk/tds',
-    'mirage/test-sdk/dynamics-web-api',
-    'mirage/test-sdk/cert-auth',
-    'examples/company-operations',
-    'examples/implicit-grant/functions',
-  ])
-    resetLinkedDependencyDirectory(path.join(root, project));
-  npm(['ci', '--ignore-scripts', '--no-audit', '--no-fund']);
-  npm(['ci', '--prefix', 'mirage', '--ignore-scripts', '--no-audit', '--no-fund']);
-  if (suite === 'mirage' || suite === 'all' || quality || sdk) {
-    npm(['ci', '--prefix', 'mirage/test-sdk/tds', '--ignore-scripts', '--no-audit', '--no-fund']);
-  }
+    ...(suite === 'mirage' || clients ? ['mirage/test-sdk/tds'] : []),
+    ...(clients ? ['mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth'] : []),
+    ...(examples ? ['examples/implicit-grant/functions'] : []),
+  );
   if (requiresClrFixture(suite)) await clrFixture();
   if (needsEcosystem(suite, unit, shard)) await ecosystemFixtures();
-  if (suite === 'all' || quality || sdk) {
-    for (const project of ['mirage/test-sdk/dynamics-web-api', 'mirage/test-sdk/cert-auth'])
-      npm(['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund']);
-  }
-  if (suite === 'examples' || suite === 'all' || quality) {
+  if (examples) {
     resetExampleModules();
     // This example intentionally has no lockfile. Exact direct pins still need
     // packuments: root npm ci may have cached only their tarballs. Preparation
     // may fetch that metadata; test:example verifies the prepared cache offline.
-    npm([
-      'install',
-      '--prefix',
-      'examples/project',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--package-lock=false',
-      '--install-links=false',
-    ]);
-    npm([
-      'ci',
-      '--prefix',
-      'examples/company-operations',
-      '--offline',
-      '--ignore-scripts',
-      '--no-audit',
-      '--no-fund',
-      '--install-links=false',
-    ]);
-    npm(['ci', '--prefix', 'examples/implicit-grant/functions', '--ignore-scripts', '--no-audit', '--no-fund']);
-    if (process.platform === 'win32' && ['examples', 'all'].includes(suite)) {
+    npm(['install', '--prefix', 'examples/project', ...INSTALL_FLAGS, '--package-lock=false', '--install-links=false']);
+    // This project links the checkout, so npm reads the toolkit's folder: it follows the toolkit's own install.
+    await installLocked(['examples/company-operations', ['--offline', ...INSTALL_FLAGS, '--install-links=false']]);
+    // Only the unit lane runs the SDK projection driver (requireFixtures): a browser-only lane does not build it.
+    if (unit && process.platform === 'win32' && ['examples', 'all'].includes(suite)) {
       const probes = 'examples/company-operations/plugins/SdkProbes/SdkProbes.csproj';
       dotnet('restore', probes, '--locked-mode');
       // Compile once here: a cold MSBuild run inside the test budget times out on loaded runners.
@@ -511,27 +622,22 @@ function requireSdkClients() {
 
 function requireQualityDependencies() {
   requireSdkClients();
-  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --quality');
-  for (const project of ['examples/project', 'examples/company-operations']) {
-    const dependency = path.join(root, project, 'node_modules/paqvilo');
-    if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
-      throw new Error(
-        'Incomplete quality validation: fixture self-imports must link this checkout; use npm run ci:prepare -- --quality.',
-      );
-    requireExampleBrowserDependency(project);
-  }
+  requireExampleDependencies(true);
 }
 
-function requireFixtures(suite, { unit = true, browser = true, shard = null } = {}) {
+function requireFixtures(suite, { unit = true, browser = true, shard = null, given, examplesChecked = false } = {}) {
   if (suite !== 'lense') requireDotnet();
   if (suite === 'mirage') {
     if (unit) environment('PAQ_TEST_REQUIRE_TLS_TOOLS', '1');
     if (!fs.existsSync(path.join(root, 'mirage/test-sdk/tds/node_modules/tedious/lib/tedious.js')))
       throw new Error('Incomplete CI validation: install the locked TDS fixture with ci:prepare.');
   }
-  if (needsEcosystem(suite, unit, shard)) requireEcosystemFixtures();
+  if (needsEcosystem(suite, unit, shard, given)) requireEcosystemFixtures();
   if (requiresClrFixture(suite)) requireClrFixtureFile({ required: process.platform === 'win32' });
-  if (suite === 'examples') requireExampleFixtures();
+  if (suite === 'examples') {
+    if (!examplesChecked) requireExampleDependencies(false);
+    if (unit && unitPlatformNeedsSdk()) requireSdkProjectionDriver();
+  }
   if (browser) environment('PAQVILO_BROWSER', ciBrowser());
 }
 
@@ -552,15 +658,21 @@ function requireClrFixtureFile({ required = true } = {}) {
   environment('PAQ_TEST_XRM_SDK', sdk);
 }
 
-function requireExampleFixtures() {
-  requireLockedClients(['examples/implicit-grant/functions'], 'npm run ci:prepare -- --suite examples');
+function requireExampleDependencies(quality) {
+  requireLockedClients(
+    ['examples/implicit-grant/functions'],
+    quality ? 'npm run ci:prepare -- --quality' : 'npm run ci:prepare -- --suite examples',
+  );
   for (const project of ['examples/project', 'examples/company-operations']) {
     const dependency = path.join(root, project, 'node_modules/paqvilo');
     if (!fs.existsSync(path.join(dependency, 'package.json')) || fs.realpathSync(dependency) !== fs.realpathSync(root))
-      throw new Error(`Incomplete CI validation: ${project} must link to this checkout; use npm run ci:prepare.`);
+      throw new Error(
+        quality
+          ? 'Incomplete quality validation: fixture self-imports must link this checkout; use npm run ci:prepare -- --quality.'
+          : `Incomplete CI validation: ${project} must link to this checkout; use npm run ci:prepare.`,
+      );
     requireExampleBrowserDependency(project);
   }
-  if (unitPlatformNeedsSdk()) requireSdkProjectionDriver();
 }
 
 function requireSdkProjectionDriver() {
@@ -576,8 +688,15 @@ export async function verificationFixturesReady(
   checks = {},
 ) {
   try {
-    if (quality && scope.quality) (checks.quality ?? requireQualityDependencies)();
-    for (const selected of suites) (checks.suite ?? requireFixtures)(selected, { unit, browser, shard });
+    const checkQuality = quality && scope.quality ? (checks.quality ?? requireQualityDependencies) : null;
+    checkQuality?.();
+    // Only the built-in quality check covered the example links and clients in this preflight.
+    for (const selected of suites) {
+      const checkSuite = checks.suite ?? requireFixtures;
+      const options = { unit, browser, shard };
+      if (checkSuite === requireFixtures && checkQuality === requireQualityDependencies) options.examplesChecked = true;
+      checkSuite(selected, options);
+    }
     if (unit && suites.includes('mirage')) {
       const requireTls =
         checks.tls ??
@@ -651,58 +770,204 @@ export function fullSdkGate(scope, platform = process.platform) {
   return Boolean(scope.full || scope.sdk) && ['win32', 'linux', 'darwin'].includes(platform);
 }
 
-async function verifySdkGates() {
+/** SDK gates at once: one per two of the CPUs this step is given (four per PAQ_TEST_PROCESS_SLOTS, else all). */
+export function sdkGateLimit(env = process.env, cpus = availableParallelism()) {
+  const slots = /^[1-9]\d*$/.test(env.PAQ_TEST_PROCESS_SLOTS ?? '') ? Number(env.PAQ_TEST_PROCESS_SLOTS) : 0;
+  return Math.max(1, Math.floor(Math.min(slots ? 4 * slots : cpus, cpus) / 2));
+}
+
+/**
+ * Starts one command of an SDK gate in the checkout, its output appended to `output`; resolves with its status when
+ * the command has ended and its output was read. A process the command leaves behind with that output open is not
+ * waited for (childEnd), which the output then says.
+ */
+async function startGateCommand([command, ...args], output) {
+  // Not detached: a gate stays in this process's group and tree, which the runner of a full validation ends as one.
+  const child = spawn(command, args, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  child.stdout.on('data', (chunk) => output.push(chunk));
+  child.stderr.on('data', (chunk) => output.push(chunk));
+  const { status, signal, error, held } = await childEnd(child);
+  if (held)
+    output.push(
+      `\n[ci] ${path.basename(command)} ended; a process it started still holds its output and is not waited for\n`,
+    );
+  return error ? error.message : (status ?? signal);
+}
+
+/** How long an SDK gate runs before the output it has not shown yet is printed, and how often after that. It is not
+ * a limit: the gate keeps running, and a gate that never ends is visible while it still runs. */
+const GATE_OUTPUT_INTERVAL_MS = 300_000;
+
+// One function per SDK gate that is running: it prints, under the reason given, the output the gate has not shown yet.
+const runningGates = new Set();
+
+/** Prints what every running SDK gate has put out so far, for a run that is ending before its gates do. */
+export function showRunningSdkGates(reason) {
+  for (const show of runningGates) show(reason);
+}
+
+/**
+ * Runs the SDK gates ({ label, alone, commands }): those marked `alone` first, one at a time with nothing beside them,
+ * then the others `limit` at a time in the order given. A gate runs its commands in order (a function is awaited in
+ * place of a process) and stops at its first failure; every gate runs, whatever another one did. A gate's output is
+ * printed in one piece when the gate ends, so two gates never mix. A gate that still runs after `interval`
+ * milliseconds, and every running gate of an interrupted run (showRunningSdkGates), prints the piece it has so far
+ * under its own heading; the rest follows when the gate ends. Rejects naming every gate that failed.
+ */
+/** The name the output of an SDK gate gives one of its commands: a check function, or a program with its arguments. */
+const gateCommandName = (command) =>
+  typeof command === 'function' ? command.name : [path.basename(command[0]), ...command.slice(1)].join(' ');
+
+/**
+ * Runs one command of an SDK gate and answers how it failed, or undefined: a check that throws, or a program that does
+ * not exit with 0.
+ */
+async function gateCommandFailure(command, name, start, output) {
+  const check = typeof command === 'function';
+  try {
+    const status = check ? await command() : await start(command, output);
+    if (!check && status !== 0) return `${name} failed (${status})`;
+  } catch (error) {
+    return `${name} failed (${error.message})`;
+  }
+  return undefined;
+}
+
+export async function runSdkGates(
+  gates,
+  { limit, start = startGateCommand, write = (text) => process.stdout.write(text), interval = GATE_OUTPUT_INTERVAL_MS },
+) {
+  const failed = [];
+  const runGate = async ({ label, commands }) => {
+    const began = performance.now();
+    write(`[ci] sdk gate ${label}: started\n`);
+    const output = [];
+    let shown = 0;
+    // The output not printed yet, ending with a line break when there is any.
+    const pending = () => {
+      const piece = output.slice(shown).map((chunk) => (typeof chunk === 'string' ? chunk : chunk.toString('utf8')));
+      shown = output.length;
+      const text = piece.join('');
+      return text && !text.endsWith('\n') ? text + '\n' : text;
+    };
+    const show = (reason) => write(`[ci] sdk gate ${label}: output so far (${reason})\n${pending()}`);
+    const progress = setInterval(() => show(`still running after ${seconds(began)}`), interval);
+    progress.unref();
+    runningGates.add(show);
+    let failure;
+    for (const command of commands) {
+      if (shutdown) failure = 'interrupted';
+      if (failure) break;
+      const commandStart = performance.now();
+      const name = gateCommandName(command);
+      failure = await gateCommandFailure(command, name, start, output);
+      if (!failure) output.push(`[ci] ${name} (${seconds(commandStart)})\n`);
+    }
+    clearInterval(progress);
+    runningGates.delete(show);
+    if (failure) failed.push(`${label}: ${failure}`);
+    write(
+      `[ci] sdk gate ${label}: output${shown ? ' (the rest)' : ''}\n${pending()}` +
+        (failure ? `[ci] ✖ sdk gate ${label}: ${failure}\n` : `[ci] ✔ sdk gate ${label} (${seconds(began)})\n`),
+    );
+  };
+  for (const gate of gates.filter(({ alone }) => alone)) await runGate(gate);
+  const shared = gates.filter(({ alone }) => !alone);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(Math.max(1, limit), shared.length) }, async () => {
+      while (next < shared.length) await runGate(shared[next++]);
+    }),
+  );
+  if (failed.length) throw new Error(`SDK gate${failed.length > 1 ? 's' : ''} failed: ${failed.join('; ')}.`);
+}
+
+/**
+ * The SDK client gates, the longest first. ServiceClient needs port 80 and runs alone; the others use ports and
+ * directories of their own, so they run side by side.
+ */
+function sdkGates(auditServiceClient) {
+  const dotnetCommand = (...args) => ['dotnet', ...args, '--disable-build-servers'];
+  const nodeTest = (...files) => [process.execPath, '--test', '--test-timeout=600000', ...files];
+  const packageTest = (project) => [process.execPath, npmCliPath(), '--prefix', 'mirage/test-sdk/' + project, 'test'];
+  return [
+    {
+      label: 'ServiceClient',
+      alone: true,
+      commands: [
+        dotnetCommand('restore', 'mirage/test-sdk/serviceclient/Gate/Gate.csproj', '--locked-mode'),
+        auditServiceClient,
+        nodeTest('mirage/test-sdk/serviceclient/gate.test.mjs'),
+      ],
+    },
+    {
+      label: 'Functions worker',
+      commands: [
+        // Overrides references App's build output, so the gate builds both after this restore.
+        ...['App', 'Overrides'].map((project) =>
+          dotnetCommand('restore', `mirage/test-sdk/functions-worker/${project}/${project}.csproj`, '--locked-mode'),
+        ),
+        nodeTest('mirage/test-sdk/functions-worker/gate.test.mjs'),
+      ],
+    },
+    {
+      label: 'Azure, Python and Web API sample clients',
+      commands: [
+        dotnetCommand('restore', 'mirage/test-sdk/azure-clients/Gate/Gate.csproj', '--locked-mode'),
+        nodeTest(
+          'mirage/test-sdk/azure-clients/gate.test.mjs',
+          'mirage/test-sdk/python-dataverse/gate.test.mjs',
+          'mirage/test-sdk/webapi-samples/gate.test.mjs',
+        ),
+      ],
+    },
+    {
+      // The shipped verify-storage check: 600,000 rows past the engine string limit, about 1 GiB of temporary disk.
+      label: 'storage volume',
+      commands: [
+        [process.execPath, '--expose-gc', '--max-old-space-size=4096', 'mirage/test-volume/state-storage.mjs'],
+      ],
+    },
+    {
+      label: 'certificate authentication',
+      commands: [
+        dotnetCommand('restore', 'mirage/test-sdk/cert-auth/Gate/Gate.csproj', '--locked-mode'),
+        packageTest('cert-auth'),
+      ],
+    },
+    { label: 'TDS', commands: [packageTest('tds')] },
+    { label: 'DynamicsWebApi', commands: [packageTest('dynamics-web-api')] },
+  ];
+}
+
+export async function verifySdkGates() {
   requireDotnet();
   requireSdkClients();
+  if (!fs.existsSync(npmCliPath()))
+    throw new Error(
+      'Run CI commands through npm run ci:prepare, npm run ci:verify, npm run ci:sdk:prepare or npm run ci:sdk.',
+    );
   const { requireSdkFixtures, auditServiceClientDependencies } = await import('./sdk-preparation.mjs');
   await requireSdkFixtures(root); // NOSONAR: await kept: the value may be a thenable and timing matters
   environment('PAQ_TEST_REQUIRE_SDK_GATES', '1');
-  dotnet('restore', 'mirage/test-sdk/cert-auth/Gate/Gate.csproj', '--locked-mode');
-  for (const project of ['tds', 'dynamics-web-api', 'cert-auth'])
-    npm(['--prefix', 'mirage/test-sdk/' + project, 'test']);
-  dotnet('restore', 'mirage/test-sdk/serviceclient/Gate/Gate.csproj', '--locked-mode');
-  await auditServiceClientDependencies({ root, execute });
-  dotnet('restore', 'mirage/test-sdk/azure-clients/Gate/Gate.csproj', '--locked-mode');
-  execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/serviceclient/gate.test.mjs'], {
-    env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
-  });
-  execute(
-    process.execPath,
-    [
-      '--test',
-      '--test-timeout=600000',
-      'mirage/test-sdk/azure-clients/gate.test.mjs',
-      'mirage/test-sdk/python-dataverse/gate.test.mjs',
-      'mirage/test-sdk/webapi-samples/gate.test.mjs',
-    ],
-    {
-      env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
-    },
-  );
-  // Overrides references App's build output, so the gate builds both after this restore.
-  for (const project of ['App', 'Overrides'])
-    dotnet('restore', `mirage/test-sdk/functions-worker/${project}/${project}.csproj`, '--locked-mode');
-  execute(process.execPath, ['--test', '--test-timeout=600000', 'mirage/test-sdk/functions-worker/gate.test.mjs'], {
-    env: { ...process.env, PAQ_TEST_REQUIRE_SDK_GATES: '1' },
-  });
-  // The shipped verify-storage check: 600,000 rows past the engine string limit, about 1 GiB of temporary disk.
-  execute(process.execPath, ['--expose-gc', '--max-old-space-size=4096', 'mirage/test-volume/state-storage.mjs']);
+  const auditServiceClient = () => auditServiceClientDependencies({ root, execute });
+  await runSdkGates(sdkGates(auditServiceClient), { limit: sdkGateLimit() });
 }
 
 const unitPlatformNeedsSdk = () => process.platform === 'win32';
 
-export function verifyLane(suite, { unit = true, browser = true, shard = null } = {}) {
-  requireFixtures(suite, { unit, browser, shard });
-  if (unit) verifyUnitLane(suite, shard);
-  if (browser) verifyBrowserLane(suite, shard);
+export function verifyLane(suite, { unit = true, browser = true, shard = null, given } = {}) {
+  requireFixtures(suite, { unit, browser, shard, given });
+  if (unit) verifyUnitLane(suite, shard, given);
+  if (browser) verifyBrowserLane(suite, shard, given);
 }
 
-function verifyUnitLane(suite, shard) {
-  if (suite === 'lense') runPackageTests('', 'test', shard);
+function verifyUnitLane(suite, shard, given) {
+  if (suite === 'lense') runPackageTests('', 'test', shard, given);
   if (suite === 'mirage') {
-    runPackageTests('mirage', 'test', shard);
+    runPackageTests('mirage', 'test', shard, given);
     // In-process gates without extra installs: size ratios, never absolute times, and the toolkit's own client.
-    // A sharded lane runs them once, beside the first shard.
+    // A sharded lane runs them once, beside the last shard.
     for (const command of mirageUnitExtraCommands(shard)) execute(process.execPath, command);
   }
   if (suite === 'examples') {
@@ -723,30 +988,107 @@ function verifyExampleDotnetProjects() {
   }
 }
 
+// The last shard: shardFiles deals the heavy files and any remainder to the first ones.
 export function mirageUnitExtraCommands(shard) {
-  if (shard && !shard.startsWith('1/')) return [];
+  const [index, total] = shard ? shard.split('/') : [];
+  if (index !== total) return [];
   return [['--test', 'mirage/test-volume/write-volume.test.mjs', 'mirage/test-sdk/toolkit-client/gate.test.mjs']];
 }
 
-function verifyBrowserLane(suite, shard) {
-  if (suite === 'lense') runPackageTests('', 'test:browser', shard);
-  if (suite === 'mirage') runPackageTests('mirage', 'test:browser', shard);
+function verifyBrowserLane(suite, shard, given) {
+  if (suite === 'lense') runPackageTests('', 'test:browser', shard, given);
+  if (suite === 'mirage') runPackageTests('mirage', 'test:browser', shard, given);
   if (suite === 'examples') {
     npmScript('test:example:browser');
     npmScript('test:company:browser');
   }
 }
 
+// Both local checks depend on the comparison base. Hosted jobs run the tag check and Sonar server separately.
+function rangeSteps(base, sonar) {
+  const steps = [{ label: 'test kinds', commands: [['scripts/check-test-tags.mjs', '--base', base]] }];
+  if (sonar) steps.push({ label: 'sonar rules', commands: [['scripts/sonar-rules.mjs', '--base', base]] });
+  return steps;
+}
+
+// The memory of a local run, in MiB: what stays free for the system, and what one lane beside the scan is counted as.
+const HEADROOM_MIB = 4 * 1024;
+const LANE_MIB = 8 * 1024;
+// The automatic memory of the scan, in MiB. The JavaScript analysis keeps relations of over a thousand million rows:
+// with eight threads the full suite took 964 s at 24.5 GiB (68 percent of it paused, writing 66 GiB to disk) and 409 s
+// at 32 GiB on the same quiet machine, and at 16 GiB its five heaviest queries alone took 26 minutes. Beside lanes the
+// scan therefore gets at least 32 GiB or runs alone; alone it takes what is free, and below 16 GiB keeps its defaults.
+const CODEQL_SHARED_RAM_MIB = 32 * 1024;
+const CODEQL_MOST_RAM_MIB = 48 * 1024;
+const CODEQL_LEAST_RAM_MIB = 16 * 1024;
+// The CPUs the scan is counted as beside lanes. Its evaluator waits on memory and disk for much of the analysis: with
+// eight threads it kept 2.2 to 4.4 cores busy on average over the full JavaScript suite.
+const CODEQL_BUSY_CPUS = 4;
+// The most automatic threads. Every thread evaluates relations of its own, so more threads need more memory at once:
+// at 48 GiB on 20 CPUs the JavaScript analysis took 357 s within eight threads and wrote nothing to disk, and 661 s
+// with every CPU, 66 percent of it paused, writing 43 GiB to disk.
+const CODEQL_MOST_THREADS = 8;
+
 /**
- * The independent steps of a scoped or full run, longest first so a parallel run ends on short steps. Each lane is
- * its own `ci.mjs verify --suite` process, so it runs exactly as the matching hosted job does. Local unit lanes also
- * run under Node coverage, as the hosted SonarQube lanes do (`coverage: true`: runSteps gives each such command its own
- * NODE_V8_COVERAGE directory); hosted lanes keep the plain mode.
+ * The scan of a full local run: the lanes that may run beside it and the scanner's limits. It shares the run when the
+ * machine has room for it beside at least one lane, and otherwise runs alone. Lanes are admitted by CPUs (four per
+ * fixture slot of a lane, beside the scan's CODEQL_BUSY_CPUS) and by memory (LANE_MIB each, beside HEADROOM_MIB and
+ * the scan's CODEQL_SHARED_RAM_MIB); the scan then gets the free memory those lanes leave, up to CODEQL_MOST_RAM_MIB.
+ * Its threads are two fifths of the CPUs, CODEQL_MOST_THREADS at most, and fewer than four make it run alone. Alone it
+ * gets the free memory beside the headroom, up to the same limit, and the CPUs up to the same number of threads.
+ *
+ * A set value is taken as given. PAQ_CODEQL_THREADS is reserved whole, PAQ_CODEQL_RAM_MIB (at least 4096 beside lanes)
+ * is neither raised nor lowered, and PAQ_CI_OVERLAP_CODEQL=0 runs the scan alone with the scanner's own defaults.
+ */
+export function codeqlBudget(env, jobs, cpus = availableParallelism(), freeBytes = freemem()) {
+  const defaults = { overlap: 0, env: {} };
+  if (!['1', undefined].includes(env.PAQ_CI_OVERLAP_CODEQL)) return defaults;
+  const set = (name) => env[name] !== undefined;
+  const given = (name) => (/^\d+$/.test(env[name]) ? Number(env[name]) : 0);
+  const room = Math.floor(freeBytes / 2 ** 20) - HEADROOM_MIB;
+  // Alone the scan has every CPU to itself and is still held to the most threads, unless their number is set.
+  const held = !set('PAQ_CODEQL_THREADS') && cpus > CODEQL_MOST_THREADS;
+  const aloneThreads = held ? { PAQ_CODEQL_THREADS: String(CODEQL_MOST_THREADS) } : {};
+  // A machine with less to give leaves the scanner its own limits, as a set limit does: the scanner reads that itself.
+  const alone =
+    set('PAQ_CODEQL_RAM_MIB') || room < CODEQL_LEAST_RAM_MIB
+      ? defaults
+      : { overlap: 0, env: { ...aloneThreads, PAQ_CODEQL_RAM_MIB: String(Math.min(CODEQL_MOST_RAM_MIB, room)) } };
+  if (jobs <= 1) return alone;
+  const threads = set('PAQ_CODEQL_THREADS')
+    ? given('PAQ_CODEQL_THREADS')
+    : Math.min(CODEQL_MOST_THREADS, Math.floor((cpus * 2) / 5));
+  // Fewer automatic threads would make the analysis crawl: it then runs alone, with the CPUs the machine has.
+  if (threads < (set('PAQ_CODEQL_THREADS') ? 1 : 4)) return alone;
+  // The memory the lanes are admitted beside: what is set, or the least the scan may share a run with.
+  const admitted = set('PAQ_CODEQL_RAM_MIB') ? given('PAQ_CODEQL_RAM_MIB') : CODEQL_SHARED_RAM_MIB;
+  if (admitted < 4096) return alone;
+  const busy = set('PAQ_CODEQL_THREADS') ? threads : Math.min(threads, CODEQL_BUSY_CPUS);
+  const laneCpus = 4 * fixtureSlots({}, jobs, cpus, freeBytes);
+  const byCpu = Math.floor((cpus - busy) / laneCpus);
+  const byMemory = Math.floor((room - admitted) / LANE_MIB);
+  const overlap = Math.max(0, Math.min(jobs - 1, byCpu, byMemory));
+  if (!overlap) return alone;
+  // Never below what admitted the lanes: byMemory left at least that much.
+  const ram = set('PAQ_CODEQL_RAM_MIB') ? admitted : Math.min(CODEQL_MOST_RAM_MIB, room - LANE_MIB * overlap);
+  return { overlap, env: { PAQ_CODEQL_THREADS: String(threads), PAQ_CODEQL_RAM_MIB: String(ram) } };
+}
+
+export function codeqlOverlap(env, jobs, cpus, freeBytes) {
+  return codeqlBudget(env, jobs, cpus, freeBytes).overlap;
+}
+
+/**
+ * The independent steps of a scoped or full run. A parallel run queues them by their recorded times (longestFirst);
+ * the listed order is what a checkout without a record runs. Each lane is its own `ci.mjs verify --suite` process, so
+ * it runs exactly as the matching hosted job does. Local unit lanes also run under Node coverage, as the hosted
+ * SonarQube lanes do (`coverage: true`: runSteps gives each such command its own NODE_V8_COVERAGE directory); hosted
+ * lanes keep the plain mode.
  */
 export function validationSteps(
   scope,
   suites,
-  { unit = true, browser = true, changed = [], repeat = 0, env = process.env, base = 'origin/main' } = {},
+  { unit = true, browser = true, changed = [], repeat = 0, env = process.env, base = 'origin/main', jobs = 1 } = {},
   platform = process.platform,
 ) {
   let cli;
@@ -762,46 +1104,113 @@ export function validationSteps(
   });
   const channels = browser ? localBrowserChannels(platform) : [];
   const steps = [];
-  // CodeQL uses all CPUs (--threads=0), as its dedicated hosted job does. It
-  // must not compete with timed CLR/browser lanes in a local parallel run.
-  if (scope.localCodeql && env.GITHUB_ACTIONS !== 'true')
-    steps.push({ label: 'codeql', exclusive: true, commands: [['scripts/codeql.mjs']] });
-  // The hosted change-scope job checks test kinds over the whole pull request range. A release line's own pull
-  // request targets the default branch, so local validation compares with it, not only with the staged index.
-  if (env.GITHUB_ACTIONS !== 'true')
-    steps.push({ label: 'test kinds', commands: [['scripts/check-test-tags.mjs', '--base', base]] });
-  // The hosted SonarQube gate is a server that local validation cannot reach. Its rule profile is approximated on the
-  // files that differ from the same base, so new findings appear before a push; hosted CI keeps the server only.
-  if (scope.sonar && env.GITHUB_ACTIONS !== 'true')
-    steps.push({ label: 'sonar rules', commands: [['scripts/sonar-rules.mjs', '--base', base]] });
-  if (scope.policyTests) steps.push({ label: 'validation policy', commands: [['--test', ...validationPolicyTests]] });
-  for (const suite of ['mirage', 'lense'].filter((suite) => suites.includes(suite))) {
-    appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verify, coverage });
+  // An uncapped all-CPU scan must not compete with CLR or browser lanes: without lanes beside it, it runs alone. A
+  // scoped run always scans alone.
+  if (scope.localCodeql && env.GITHUB_ACTIONS !== 'true') {
+    const budget = codeqlBudget(env, scope.full ? jobs : 1);
+    steps.push({
+      label: 'codeql',
+      ...(budget.overlap ? { overlap: budget.overlap } : { exclusive: true }),
+      ...(Object.keys(budget.env).length ? { env: budget.env } : {}),
+      commands: [['scripts/codeql.mjs']],
+    });
   }
+  if (env.GITHUB_ACTIONS !== 'true') steps.push(...rangeSteps(base, scope.sonar));
+  if (scope.policyTests) steps.push({ label: 'validation policy', commands: [['--test', ...validationPolicyTests]] });
+  // A parallel full run splits its long lanes, so the workers finish together instead of waiting for the longest
+  // lane. Scoped runs keep changed-test repeats behind their complete parent lane.
+  const split = coverage && scope.full && jobs >= 4 && !changed.length;
+  const local = (kind, suite) => (split ? localShards(kind, suite, platform) : []);
+  appendTestLanes(steps, suites, { unit, channels, changed, repeat, verify, coverage, local });
   // Example unit and browser tests share one installed project, so they stay in one ordered step.
   if (suites.includes('examples')) appendExampleSteps(steps, { unit, browser, channels, verify });
   appendAdditionalSteps(steps, { scope, platform, npmRun });
   return steps;
 }
 
-function appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verify, coverage }) {
+function appendTestLanes(steps, suites, options) {
+  if (suites.includes('mirage')) appendSuiteSteps(steps, 'mirage', options);
+  if (suites.includes('lense')) appendSuiteSteps(steps, 'lense', options);
+}
+
+const LOCAL_SHARD_FLAGS = [
+  /^--test-(?:concurrency|timeout)=\d+$/,
+  /^--test-reporter=[\w./-]+$/,
+  /^--test-reporter-destination=(?:stdout|stderr)$/,
+  /^--import=[\w./-]+$/,
+];
+const isLocalShardFlag = (flag) => LOCAL_SHARD_FLAGS.some((pattern) => pattern.test(flag));
+
+/**
+ * The shards a parallel full local run splits one package test script into, each with its files, or none. The files
+ * are listed once, here, and every shard is handed its share (`--shard-files`): shards start at different times, and
+ * a shard that listed the files itself could deal a file that appeared in between to no shard at all. Shards invoke
+ * node directly, so a script with npm lifecycle hooks, or one that is not `node --test <known flags> <the suite's
+ * glob>`, keeps running through npm as one lane. So does a suite with fewer files than shards, with a file name that
+ * holds a comma, or whose shard would not fit a command line.
+ */
+function localShards(kind, suite, platform) {
+  const directory = suite === 'mirage' ? 'mirage' : '';
+  const script = kind === 'unit' ? 'test' : 'test:browser';
+  const shards = ciLanes(kind, [suite], 'local').flatMap((lane) => (lane.shard ? [lane.shard] : []));
+  if (shards.length < 2) return [];
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(root, directory, 'package.json'), 'utf8'));
+  const command = scripts[script];
+  const [glob, concurrency] = kind === 'unit' ? ['test/*.test.mjs', 4] : ['test-browser/*.test.mjs', 2];
+  const words = command?.split(' ') ?? [];
+  if (scripts['pre' + script] || scripts['post' + script] || words[0] !== 'node' || !testRunner(directory, words[1]))
+    return [];
+  // The lane's process budget (fixtureSlots) assumes these file concurrencies.
+  if (
+    words.at(-1) !== glob ||
+    !words.includes(`--test-concurrency=${concurrency}`) ||
+    !words.slice(2, -1).every((flag) => isLocalShardFlag(flag))
+  )
+    return [];
+  const { runner, files, flags, deal } = packageTests(directory, script);
+  if (files.length < shards.length || files.some((file) => file.includes(','))) return [];
+  const dealt = shards.map((shard) => ({ shard, files: shardFiles(files, shard, deal) }));
+  // CreateProcessW has a 32,767-character command line limit, including quotes and the terminator. Both command
+  // lines hold the shard's files: the lane's own (ci.mjs verify with the list) and the test process it starts.
+  const size = (words) => words.reduce((total, argument) => total + argument.length + 3, 0);
+  const lane = ['scripts/ci.mjs', 'verify', '--suite', suite, `--${kind}`, '--prepared'];
+  const fits = ({ shard, files: own }) =>
+    size([process.execPath, ...runner, ...flags, ...own]) <= 32767 &&
+    size([process.execPath, ...lane, '--shard', shard, '--shard-files', own.join(',')]) <= 32767;
+  if (platform === 'win32' && !dealt.every(fits)) return [];
+  return dealt;
+}
+
+function appendSuiteSteps(steps, suite, { unit, channels, changed, repeat, verify, coverage, local = () => [] }) {
+  // One lane, or one lane per shard: a split lane has no changed-test repeats (validationSteps).
+  const lanes = (kind, label, step, channel, repeats) => {
+    const shards = verify ? local(kind, suite) : [];
+    if (!shards.length) {
+      steps.push({ label, ...step, commands: [...(verify ? [verify(suite, kind, channel)] : []), ...repeats] });
+      return;
+    }
+    for (const { shard, files } of shards) {
+      const command = verify(suite, kind, channel);
+      command.args.push('--shard', shard, '--shard-files', files.join(','));
+      steps.push({ label: `${label} ${shard}`, ...step, commands: [command] });
+    }
+  };
   if (unit)
-    steps.push({
-      label: `${suite} unit`,
-      commands: [
-        ...(verify ? [verify(suite, 'unit')] : []),
-        ...changedTests(changed, repeat, suite).map((command) => (coverage ? { ...command, coverage } : command)),
-      ],
-    });
+    lanes(
+      'unit',
+      `${suite} unit`,
+      {},
+      undefined,
+      changedTests(changed, repeat, suite).map((command) => (coverage ? { ...command, coverage } : command)),
+    );
   for (const channel of channels)
-    steps.push({
-      label: channel === 'chromium' ? `${suite} browser` : `${suite} browser ${channel}`,
-      fileConcurrency: 2,
-      commands: [
-        ...(verify ? [verify(suite, 'browser', channel)] : []),
-        ...(channel === 'chromium' ? changedTests(changed, repeat, suite, true) : []),
-      ],
-    });
+    lanes(
+      'browser',
+      channel === 'chromium' ? `${suite} browser` : `${suite} browser ${channel}`,
+      { fileConcurrency: 2 },
+      channel,
+      channel === 'chromium' ? changedTests(changed, repeat, suite, true) : [],
+    );
 }
 
 function appendExampleSteps(steps, { unit, browser, channels, verify }) {
@@ -820,16 +1229,23 @@ function appendExampleSteps(steps, { unit, browser, channels, verify }) {
 function appendAdditionalSteps(steps, { scope, platform, npmRun }) {
   if (fullSdkGate(scope, platform)) steps.push({ label: 'sdk gates', commands: [['scripts/ci.mjs', 'sdk']] });
   // Hosted runners start from a lockfile-keyed npm cache; a contributor's warm cache would hide a missing prime.
-  if (scope.smoke)
+  if (scope.smoke) {
+    const cache = path.join(root, '.paqvilo', 'ci', 'npm-cache-smoke');
     steps.push({
       label: 'package smoke',
-      env: { npm_config_cache: path.join(root, '.paqvilo', 'ci', 'npm-cache-smoke') },
+      env: { npm_config_cache: cache },
       commands: [
-        ['-e', "require('node:fs').rmSync(process.env.npm_config_cache, { recursive: true, force: true })"],
+        [
+          '-e',
+          "if (process.env.npm_config_cache !== process.argv[1]) throw new Error('Unexpected smoke cache'); " +
+            "require('node:fs').rmSync(process.env.npm_config_cache, { recursive: true, force: true })",
+          cache,
+        ],
         npmRun('cache:package'),
         npmRun('release:smoke'),
       ],
     });
+  }
   if (scope.quality) {
     const parts = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
       .scripts.quality.split('&&')
@@ -915,6 +1331,13 @@ export function fixtureSlots(step, jobs, cpus, freeBytes, inherited) {
   return inherited === undefined ? slots : Math.min(slots, Number(inherited));
 }
 
+/** A job count that starts no worker would end a run that ran nothing as a pass, so anything but a positive integer is
+ * refused before a step, a reaper or a folder is touched. */
+function requireJobCount(jobs) {
+  if (!Number.isInteger(jobs) || jobs < 1)
+    throw new TypeError(`The number of steps at a time must be a positive integer, not ${String(jobs)}.`);
+}
+
 /**
  * Runs every step, at most `jobs` at a time, so one pass reports every failure. With one job the output streams as
  * before; otherwise each step writes its own log, and a failed step's log tail is printed when it ends.
@@ -931,17 +1354,21 @@ export async function runSteps(
     stopTree = endLaneTree,
     laneIdentity = processIdentityAsync,
     environment = process.env,
+    temporary = tmpdir(),
+    platform = process.platform,
   } = {},
 ) {
+  requireJobCount(jobs);
   const parallel = jobs > 1 && steps.length > 1;
-  const coverage = steps.some((step) => step.commands.some((command) => command.coverage));
+  const coverage = steps.some((step) => step.commands.some((command) => command.coverage))
+    ? { temporary, prefix: coveragePrefix(cwd), remove: removeDirectory }
+    : null;
   // Only the process that acquired the checkout's lease removes what an earlier run left in it. A member that
   // inherited the lease shares the owner's run folder, where the owner's lanes and coverage directories are live.
   const owner = leaseAcquiredHere(environment);
-  if (coverage && owner) removeLeftoverCoverage(assertOwnedCiState(cwd, 'runs'), removeDirectory);
-  if (owner) await reapLanes(assertOwnedCiState(cwd, 'runs'), { identityOf, stopTree });
+  if (owner) await clearEarlierRuns(cwd, coverage, { identityOf, stopTree });
   if (!logs) {
-    if (parallel || coverage) {
+    if (parallel) {
       const parent = assertOwnedCiState(cwd, 'runs');
       logs = path.join(fs.mkdtempSync(path.join(parent, `run-${process.pid}-`)), 'logs');
     } else logs = path.join(cwd, '.paqvilo/ci/runs/serial-logs');
@@ -953,7 +1380,12 @@ export async function runSteps(
   }
   const failed = [],
     timings = [];
+  // Only the lease owner reads and records step times: a member shares the owner's run folder.
+  const times = owner && parallel ? assertOwnedCiState(cwd, 'runs') : null;
+  if (times) steps = longestFirst(steps, recordedStepTimes(times));
+  const compiled = openCompileCache(steps, { cwd, temporary, owner, environment, platform });
   await runStepBatches(steps, jobs, async (step) => {
+    if (shutdown) throw new Error('Validation interrupted.');
     const start = performance.now();
     const log = path.join(logs, step.label.replace(/[^\w.-]+/g, '-') + '.log');
     const { output, logError } = openStepLog(parallel, log);
@@ -961,23 +1393,127 @@ export async function runSteps(
     const boundedStep = {
       ...step,
       env: { PAQ_TEST_PROCESS_SLOTS: String(budget), ...step.env },
+      commands: step.commands.map((command) => withCompileCache(command, compiled)),
     };
-    const code = await executeStepCommands(boundedStep, output, cwd, logError, run, removeDirectory, laneIdentity);
+    const code = await executeStepCommands(boundedStep, output, cwd, logError, run, coverage, laneIdentity);
+    if (shutdown) throw new Error('Validation interrupted.');
     reportStepResult(step, code, start, log, parallel, failed, timings);
-  });
+  }).finally(() => compiled && removeCompileCache(compiled));
   if (parallel) console.log(`[ci] step times: ${timings.map(([label, time]) => label + ' ' + time).join(', ')}`);
+  if (times) recordStepTimes(times, timings, failed);
   if (failed.length) throw new Error(`Validation failed: ${failed.join(', ')}.`);
 }
 
+/** A test lane that collects no coverage: Node disables its compile cache in a process that collects coverage. */
+const sharesCompiledModules = (command) =>
+  !Array.isArray(command) && !command.coverage && command.args[0] === 'scripts/ci.mjs' && command.args[1] === 'verify';
+
+/** The name every compile cache folder of one checkout starts with, as its coverage directories (coveragePrefix). */
+const compileCachePrefix = (cwd) => coveragePrefix(cwd).replace('v8-coverage', 'compile-cache');
+
+/**
+ * The Node compile cache of a run on Linux or macOS: a new folder in the temporary folder, outside the checkout, for
+ * the test lanes that collect no coverage, as each hosted Linux and macOS test job has one in the runner's temporary
+ * folder (ci.yml). A test file is a process of its own, and with the cache it reads what an earlier process compiled.
+ * The run removes the folder when its steps end. A process that outlives its lane writes the folder again when it
+ * exits, so the run that holds the checkout's lease first removes what earlier runs of this checkout left. No folder
+ * is made in a hosted job, which sets its own, or when the caller chose a folder or disabled the cache.
+ */
+function openCompileCache(steps, { cwd, temporary, owner, environment, platform }) {
+  if (platform === 'win32' || environment.GITHUB_ACTIONS === 'true') return null;
+  if (!steps.some((step) => step.commands.some(sharesCompiledModules))) return null;
+  const prefix = compileCachePrefix(cwd);
+  if (owner)
+    for (const entry of fs.readdirSync(temporary, { withFileTypes: true }))
+      if (entry.isDirectory() && entry.name.startsWith(prefix)) removeCompileCache(path.join(temporary, entry.name));
+  if (environment.NODE_COMPILE_CACHE || environment.NODE_DISABLE_COMPILE_CACHE) return null;
+  return fs.mkdtempSync(path.join(temporary, prefix));
+}
+
+const withCompileCache = (command, directory) =>
+  directory && sharesCompiledModules(command)
+    ? { ...command, env: { ...command.env, NODE_COMPILE_CACHE: directory } }
+    : command;
+
+/** A failed removal is reported and left to the next run; it never replaces the result of the run. */
+function removeCompileCache(directory) {
+  try {
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+  } catch (error) {
+    console.log(`[ci] Could not remove ${directory} (${error.code ?? error.message}); the next run removes it.`);
+  }
+}
+
+const STEP_TIMES = 'step-times.json';
+
+/** Seconds each step took when it last passed in this checkout, by label; an unreadable record is no record. */
+export function recordedStepTimes(runs) {
+  try {
+    const times = JSON.parse(fs.readFileSync(path.join(runs, STEP_TIMES), 'utf8'));
+    return times && typeof times === 'object' && !Array.isArray(times) ? times : {};
+  } catch {
+    return {};
+  }
+}
+
+/** A failed step keeps its earlier time: it may have stopped early. The record only orders later runs. */
+function recordStepTimes(runs, timings, failed) {
+  const times = recordedStepTimes(runs);
+  for (const [label, elapsed] of timings) if (!failed.includes(label)) times[label] = Number.parseFloat(elapsed);
+  try {
+    fs.writeFileSync(path.join(runs, STEP_TIMES), JSON.stringify(times, null, 2) + '\n');
+  } catch (error) {
+    console.log(`[ci] Step times were not recorded (${error.code ?? error.message}).`);
+  }
+}
+
+/**
+ * Queues the steps between two exclusive or overlapped ones longest first, by the time each took when it last passed
+ * here, so the workers finish together instead of leaving one long lane to run alone. A step without a record keeps
+ * its listed place ahead of the recorded ones.
+ */
+export function longestFirst(steps, times) {
+  const seconds = ({ label }) => (Number.isFinite(times[label]) && times[label] >= 0 ? times[label] : Infinity);
+  const ordered = [];
+  let group = [];
+  const flush = () => {
+    const ranked = group.map((step, index) => ({ step, index, weight: seconds(step) }));
+    ranked.sort((a, b) => {
+      if (a.weight === b.weight) return a.index - b.index;
+      return b.weight > a.weight ? 1 : -1;
+    });
+    ordered.push(...ranked.map(({ step }) => step));
+    group = [];
+  };
+  for (const step of steps) {
+    if (step.exclusive || step.overlap) {
+      flush();
+      ordered.push(step);
+    } else group.push(step);
+  }
+  flush();
+  return ordered;
+}
+
 export async function runStepBatches(steps, jobs, runStep) {
+  requireJobCount(jobs);
   let queued = [];
   const drain = async () => {
     const queue = queued;
     queued = [];
-    const worker = async () => {
+    // Start the capped scan once. Reserved workers join the same queue as soon as it finishes.
+    const overlap = queue[0]?.overlap;
+    if (overlap) console.log(`[ci] Capped CodeQL scan with at most ${overlap} concurrent steps`);
+    const scan = overlap ? runStep(queue.shift()) : null;
+    const worker = async (index) => {
+      if (scan && index >= overlap) await scan;
       for (let step = queue.shift(); step; step = queue.shift()) await runStep(step);
     };
-    await Promise.all(Array.from({ length: Math.min(jobs, queue.length) }, worker));
+    const workers = Array.from({ length: Math.min(jobs, queue.length) }, (_, index) => worker(index));
+    if (scan) workers.push(scan);
+    const results = await Promise.allSettled(workers);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
   };
   for (const step of steps) {
     if (!step.exclusive) {
@@ -1005,17 +1541,44 @@ function openStepLog(parallel, log) {
   return { output, logError };
 }
 
-async function executeStepCommands(step, output, cwd, logError, run, removeDirectory, laneIdentity) {
+/**
+ * The workflow-level `env` of .github/workflows/ci.yml, which every hosted job runs under. A local step runs under
+ * it too, so a test that depends on it (Node colours a number it prints to a pipe under FORCE_COLOR) fails here as it
+ * fails there.
+ */
+export const WORKFLOW_ENVIRONMENT = Object.freeze({ FORCE_COLOR: '1', NPM_CONFIG_FUND: 'false' });
+// A hosted runner sets neither; with FORCE_COLOR beside one of them, every Node process warns on its standard error.
+const COLOUR_REFUSALS = ['NO_COLOR', 'NODE_DISABLE_COLORS'];
+
+/**
+ * The environment of one command of a step: this process's, the workflow-level one where no workflow provides it
+ * (a hosted job already has it), then the step's and the command's own.
+ */
+export function stepEnvironment(step, command, base = process.env) {
+  const workflow = base.GITHUB_ACTIONS === 'true' ? {} : WORKFLOW_ENVIRONMENT;
+  const environment = { ...base, ...workflow, ...step, ...command };
+  // Windows passes only the first spelling of an environment key. Keep npm on the owned smoke cache, and the
+  // workflow-level values under their own spelling.
+  const owned = [...Object.keys(workflow), ...(step.npm_config_cache ? ['npm_config_cache'] : [])];
+  for (const key of Object.keys(environment))
+    if (owned.some((name) => name !== key && name.toLowerCase() === key.toLowerCase())) delete environment[key];
+  if (workflow.FORCE_COLOR)
+    for (const key of COLOUR_REFUSALS) if (!(key in step) && !(key in command)) delete environment[key];
+  return environment;
+}
+
+async function executeStepCommands(step, output, cwd, logError, run, coverage, laneIdentity) {
   let code = 0;
   const lane = { file: path.join(run, LANE_RECORD), label: step.label, identity: laneIdentity };
   try {
     for (const command of step.commands) {
+      if (shutdown) break;
       // A command is node arguments, or { args, env, cwd, coverage } for one lane's browser channel, package
       // directory or coverage mode.
       const { args, env = {}, cwd: directory = cwd } = Array.isArray(command) ? { args: command } : command;
-      const environment = { ...process.env, ...step.env, ...env };
+      const environment = stepEnvironment(step.env, env);
       code = command.coverage
-        ? await withCoverageDirectory(run, environment, removeDirectory, () =>
+        ? await withCoverageDirectory(coverage, environment, () =>
             spawnStepCommand(args, directory, environment, output, lane),
           )
         : await spawnStepCommand(args, directory, environment, output, lane);
@@ -1037,16 +1600,38 @@ async function executeStepCommands(step, output, cwd, logError, run, removeDirec
   return code;
 }
 
-/** Runs a command with NODE_V8_COVERAGE set to a new directory of its own under the run folder, never the caller's
- * value, and removes that directory when the command ends, whatever its result. */
-async function withCoverageDirectory(run, environment, removeDirectory, command) {
-  fs.mkdirSync(run, { recursive: true });
-  const directory = fs.mkdtempSync(path.join(run, 'v8-coverage-'));
+/** What the run that holds the checkout's lease removes of earlier runs: the lane trees they left running, then
+ * their run folders and coverage directories. The removal follows the reaper: a lane it ended can no longer write,
+ * and a run folder whose lanes it could not end stays with their logs. The coverage directories all go, also that of
+ * a lane that still runs: nothing reads them, the lane writes its own again when it exits, and the next run removes
+ * that. A failed removal never fails the run. */
+async function clearEarlierRuns(cwd, coverage, reaper) {
+  const runs = assertOwnedCiState(cwd, 'runs');
+  await reapLanes(runs, reaper);
+  try {
+    pruneRunFolders(runs);
+    if (coverage) removeLeftoverCoverage(coverage);
+  } catch (error) {
+    console.log(`[ci] Could not remove what earlier runs left (${error.code ?? error.message}); the next run retries.`);
+  }
+}
+
+/** The name every coverage directory of one checkout starts with. Checkouts share the temporary folder, so the name
+ * carries the checkout: a run removes only what earlier runs of its own checkout left. */
+const coveragePrefix = (cwd) =>
+  `paqvilo-v8-coverage-${createHash('sha256').update(fs.realpathSync(cwd)).digest('hex').slice(0, 12)}-`;
+
+/** Runs a command with NODE_V8_COVERAGE set to a new directory of its own, never the caller's value, and removes that
+ * directory when the command ends, whatever its result. The directory is made in the temporary folder of the run
+ * (local Windows validation: runnerTemporaryDirectory), outside the checkout, as the hosted SonarQube lanes write
+ * theirs under the runner's temporary folder. Nothing reads it locally. */
+async function withCoverageDirectory({ temporary, prefix, remove }, environment, command) {
+  const directory = fs.mkdtempSync(path.join(temporary, prefix));
   try {
     environment.NODE_V8_COVERAGE = directory;
     return await command();
   } finally {
-    removeCoverage(directory, removeDirectory);
+    removeCoverage(directory, remove);
   }
 }
 
@@ -1065,26 +1650,71 @@ function removeCoverage(directory, removeDirectory) {
   }
 }
 
-/** Coverage directories of earlier runs under .paqvilo/ci/runs/<run>/: an interrupted run leaves its own, and a
- * process that outlives its lane writes one again when it exits. The caller holds the checkout's validation lease,
- * so no other run of this checkout is writing them. */
-function removeLeftoverCoverage(runs, removeDirectory) {
-  for (const run of fs.readdirSync(runs, { withFileTypes: true })) {
-    if (!run.isDirectory()) continue;
-    for (const entry of fs.readdirSync(path.join(runs, run.name), { withFileTypes: true }))
-      if (entry.isDirectory() && entry.name.startsWith('v8-coverage-'))
-        removeCoverage(path.join(runs, run.name, entry.name), removeDirectory);
+/** Coverage directories of earlier runs of this checkout in the temporary folder: an interrupted run leaves its own,
+ * and a process that outlives its lane writes one again when it exits. The caller holds the checkout's validation
+ * lease, so no lane of a run that still validates writes them; a lane left by an earlier run that could not be ended
+ * loses nothing that is read (clearEarlierRuns). */
+function removeLeftoverCoverage({ temporary, prefix, remove }) {
+  for (const entry of fs.readdirSync(temporary, { withFileTypes: true }))
+    if (entry.isDirectory() && entry.name.startsWith(prefix)) removeCoverage(path.join(temporary, entry.name), remove);
+}
+
+// The newest run folders keep their step logs, which a failed step's output names; older ones are removed.
+const RUN_FOLDERS_KEPT = 5;
+const RUN_FOLDER = /^run-\d+-[A-Za-z0-9]{6}$/;
+
+/**
+ * Removes what earlier runs left under .paqvilo/ci/runs, of the names runSteps creates there: the `run-<pid>-xxxxxx`
+ * folders except the `keep` that a run changed last, and in those the coverage directories that runs once wrote
+ * there. A link with such a name is removed as a link. A folder whose lane record still names a lane stays whole:
+ * the reaper could not end it. The receipt, the step times, the serial logs and every other entry stay. The caller
+ * holds the checkout's validation lease, so every run folder is of a run that has ended. Returns what it removed;
+ * `list` only returns what would be removed. A failed removal is reported and left to the next run.
+ */
+export function pruneRunFolders(runs, { keep = RUN_FOLDERS_KEPT, remove = removeTree, list = false } = {}) {
+  const folders = [],
+    leftovers = [];
+  for (const entry of fs.readdirSync(runs, { withFileTypes: true })) {
+    if (!RUN_FOLDER.test(entry.name)) continue;
+    const folder = path.join(runs, entry.name);
+    if (entry.isSymbolicLink()) leftovers.push({ target: folder, remove: removeLink });
+    else if (entry.isDirectory() && !laneRecords(path.join(folder, LANE_RECORD), { repair: !list }).length)
+      folders.push({ folder, changed: fs.statSync(folder).mtimeMs });
   }
+  folders.sort((a, b) => b.changed - a.changed);
+  folders.forEach(({ folder }, index) => {
+    if (index >= keep) leftovers.push({ target: folder, remove });
+    else
+      for (const entry of fs.readdirSync(folder, { withFileTypes: true }))
+        if (entry.isDirectory() && entry.name.startsWith('v8-coverage-'))
+          leftovers.push({ target: path.join(folder, entry.name), remove });
+  });
+  if (!list)
+    for (const leftover of leftovers) {
+      try {
+        leftover.remove(leftover.target);
+      } catch (error) {
+        console.log(`[ci] Could not remove ${leftover.target} (${error.code ?? error.message}); the next run retries.`);
+      }
+    }
+  return leftovers.map((leftover) => leftover.target);
 }
 
 const LANE_RECORD = 'lanes.json';
-const SHUTDOWN_EXIT_CODES = { SIGINT: 130, SIGTERM: 143 };
 // The lane processes this process started and has not seen close, by PID.
 const liveLanes = new Map();
+// Closing a lane frees a worker. Once shutdown takes its snapshot no worker may start more work.
+let shutdown;
+
+/** A PID a lane record can name: an integer above 1. Zero and a negative number address a process group, and 1 is the
+ * first process of the system, whose group number addresses every process the user may signal. */
+const laneRecordPid = (pid) => Number.isSafeInteger(pid) && pid > 1;
 
 /** The root processes of one run folder's lanes with their start identities, until each lane closes. A record file
- * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. */
-function laneRecords(file) {
+ * that cannot be parsed is logged and removed: the processes it named cannot be identified, so none is ended. So is
+ * every entry of a readable file that names no such PID (laneRecordPid); the other entries stay. Without `repair` the
+ * file is only read: nothing is logged, written or removed. */
+function laneRecords(file, { repair = true } = {}) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -1097,7 +1727,20 @@ function laneRecords(file) {
   } catch {
     /* reported below as unreadable */
   }
-  if (Array.isArray(records)) return records.filter((record) => Number.isInteger(record?.pid) && record.pid > 0);
+  if (Array.isArray(records)) {
+    const named = records.filter((record) => laneRecordPid(record?.pid));
+    if (named.length === records.length || !repair) return named;
+    console.log(
+      `[ci] Lane record ${file} has ${records.length - named.length} entries that name no process by a valid PID; they are removed and nothing is ended from them.`,
+    );
+    try {
+      writeLaneRecords(file, named);
+    } catch {
+      /* the next run reports them again */
+    }
+    return named;
+  }
+  if (!repair) return [];
   console.log(`[ci] Lane record ${file} is unreadable; the processes it named cannot be identified, so none is ended.`);
   try {
     fs.rmSync(file, { force: true });
@@ -1182,8 +1825,10 @@ function spawnStepCommand(args, cwd, env, output, lane) {
   });
 }
 
-/** Ends the tree of a lane process that this run did not start, known only by its PID. */
-export function endLaneTree(pid) {
+/** Ends the tree of a lane process that this run did not start, known only by its PID. A number that is no PID of a
+ * lane (laneRecordPid) is refused before anything is signalled. */
+export async function endLaneTree(pid) {
+  if (!laneRecordPid(pid)) throw new TypeError(`Refusing to end the lane tree of pid ${String(pid)}.`);
   return stopCodeAppDevServer({ pid, exitCode: null, signalCode: null }, exitedPromise(pid));
 }
 
@@ -1224,9 +1869,18 @@ function laneRecordFiles(runs) {
   return files;
 }
 
-/** Ends one recorded lane tree when its PID still has the recorded start identity. Any other record is dropped without
- * signalling its PID: a record without an identity, a root that has already ended (its descendants cannot be identified
- * from the record) and a PID that now has another start identity. */
+/** Drops the record of a lane whose root has ended. */
+function forgetEndedLane(file, pid, label) {
+  console.log(
+    `[ci] lane "${label}" (pid ${pid}) left by an earlier run has already ended; any descendants it left running cannot be identified from its record`,
+  );
+  forgetLane(file, pid);
+}
+
+/** Ends one recorded lane tree when its PID still has the recorded start identity. A record is dropped without
+ * signalling its PID when it has no identity, when its root has already ended (its descendants cannot be identified
+ * from the record) and when its PID now has another start identity. A running process whose start identity cannot be
+ * read is neither: an unread identity is not a changed one, so its record stays and the next run reads again. */
 async function reapLane(file, { pid, identity, label }, { identityOf, stopTree, endRecorded, platform }) {
   if (liveLanes.has(pid)) return;
   if (typeof identity !== 'string') {
@@ -1235,17 +1889,24 @@ async function reapLane(file, { pid, identity, label }, { identityOf, stopTree, 
     return;
   }
   if (!isAlive(pid)) {
-    console.log(
-      `[ci] lane "${label}" (pid ${pid}) left by an earlier run has already ended; any descendants it left running cannot be identified from its record`,
-    );
-    forgetLane(file, pid);
+    forgetEndedLane(file, pid, label);
     return;
   }
   if (platform === 'win32' && identityOf === processIdentity && stopTree === endLaneTree) {
     await reapWindowsLane(file, pid, identity, label, endRecorded);
     return;
   }
-  if (identityOf(pid) !== identity) {
+  const current = identityOf(pid);
+  if (typeof current !== 'string') {
+    // The process can have ended while its identity was read: then nothing answers for the PID any more.
+    if (!isAlive(pid)) forgetEndedLane(file, pid, label);
+    else
+      console.log(
+        `[ci] lane "${label}" (pid ${pid}) left by an earlier run still runs, and its start identity cannot be read; it is not ended, and the next run reads it again.`,
+      );
+    return;
+  }
+  if (current !== identity) {
     console.log(`[ci] lane record "${label}" (pid ${pid}) names a process that has since changed; it is not ended`);
     forgetLane(file, pid);
     return;
@@ -1295,43 +1956,53 @@ async function endLiveLanes() {
   });
 }
 
-/** Until the returned function runs, SIGINT or SIGTERM ends this process's lane trees, then runs `release` (the
- * workspace lease) and exits with that signal's code. The first signal starts the stop; guardShutdownSignals absorbs
- * the signals that follow it. */
+/** Until the returned function runs, a shutdown signal ends this process's lane trees, then runs `release` (the
+ * workspace lease) and exits with that signal's code: SIGINT, SIGTERM, and SIGHUP for a terminal that closed (on
+ * Windows also SIGBREAK; onShutdownSignals). The lanes lead sessions of their own on POSIX, so a closing terminal
+ * reaches this process alone. Windows ends a process a few seconds after its console closed, whatever it still does:
+ * a lane that has not ended by then keeps its record, and the next run ends it. The first signal starts the stop;
+ * guardShutdownSignals absorbs the signals that follow it. */
 export function endOnShutdown(release) {
-  let stopping = false;
-  const onSignal = (signal) => {
-    if (stopping) return;
-    stopping = true;
-    guardShutdownSignals(async () => {
+  return onShutdownSignals((signal) => {
+    if (shutdown) return;
+    // The process exits before a running SDK gate ends, so what the gate printed is shown now.
+    showRunningSdkGates('interrupted');
+    shutdown = guardShutdownSignals(async () => {
       await endLiveLanes();
       await release();
     })
       .catch((error) => console.log(`[ci] shutdown did not finish cleanly (${error.message})`))
-      .finally(() => process.exit(SHUTDOWN_EXIT_CODES[signal]));
-  };
-  const listeners = Object.keys(SHUTDOWN_EXIT_CODES).map((signal) => [signal, () => onSignal(signal)]);
-  for (const [signal, listener] of listeners) process.on(signal, listener);
-  return () => {
-    for (const [signal, listener] of listeners) process.off(signal, listener);
-  };
+      .finally(() => process.exit(exitStatus(null, signal)));
+  });
 }
 
 function reportStepResult(step, code, start, log, parallel, failed, timings) {
-  timings.push([step.label, seconds(start)]);
+  const elapsed = seconds(start);
+  timings.push([step.label, elapsed]);
   if (code === 0) {
-    console.log(`[ci] ✔ ${step.label} (${seconds(start)})`);
+    console.log(`[ci] ✔ ${step.label} (${elapsed})`);
     return;
   }
   failed.push(step.label);
   if (parallel) reportStepLog(log);
   const fullLog = () => (parallel ? '; full log: ' + log : '');
-  console.log(`[ci] ✖ ${step.label} failed (${code}) after ${seconds(start)}${fullLog()}`);
+  console.log(`[ci] ✖ ${step.label} failed (${code}) after ${elapsed}${fullLog()}`);
+}
+
+/** True when what this process prints is shown with its colours: a terminal that has them, or a forced choice. */
+const printsColours = (stream = process.stdout, env = process.env) =>
+  stream.isTTY ? stream.hasColors() : Boolean(env.FORCE_COLOR) && env.FORCE_COLOR !== '0';
+
+/** The end of a failed step's log. A step writes colours into its log (WORKFLOW_ENVIRONMENT); where this process's
+ * output is not shown with colours, the tail is printed without them. */
+export function stepLogTail(text, colours = printsColours()) {
+  const tail = text.split('\n').slice(-200).join('\n');
+  return colours ? tail : stripVTControlCharacters(tail);
 }
 
 function reportStepLog(log) {
   try {
-    console.log(fs.readFileSync(log, 'utf8').split('\n').slice(-200).join('\n'));
+    console.log(stepLogTail(fs.readFileSync(log, 'utf8')));
   } catch (error) {
     console.log(`[ci] Step log unavailable (${error.code}): ${log}`);
   }
@@ -1362,6 +2033,55 @@ export function validationTree({ allowStaged = false, directory = root } = {}) {
   if (status.status !== 0 || status.stdout.trim()) return null;
   const tree = git(['rev-parse', 'HEAD^{tree}']);
   return tree.status === 0 ? tree.stdout.trim() : null;
+}
+
+/**
+ * The modification time and size of every tracked file, by path. The tree is compared before and after a run
+ * (validationTree); a file that was edited in between and put back byte for byte leaves the tree as it was, and the
+ * file with another modification time. The run keeps the stamps itself, so a Git command that refreshes the index
+ * meanwhile changes nothing here. Only tracked files are read, never what the lanes write (ignored state, coverage
+ * and temporary folders), and no change time, which the system also moves for an attribute or a link. A submodule is
+ * a folder and has no stamp; a file that is absent has the stamp of its absence.
+ */
+export function trackedFileStamps(directory = root) {
+  const listed = spawnSync(
+    'git', // NOSONAR: fixed tool name resolved through PATH by developer tooling
+    ['--no-optional-locks', 'ls-files', '--stage', '-z'],
+    { cwd: directory, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 },
+  );
+  if (listed.status !== 0)
+    throw new Error('Cannot list the tracked files; refusing to qualify validation.', { cause: listed.error });
+  const stamps = new Map();
+  for (const entry of listed.stdout.split('\0')) {
+    const tab = entry.indexOf('\t');
+    if (tab === -1 || entry.startsWith('160000 ')) continue;
+    const name = entry.slice(tab + 1);
+    try {
+      const { mtimeNs, size } = fs.lstatSync(path.join(directory, name), { bigint: true });
+      stamps.set(name, `${mtimeNs}:${size}`);
+    } catch {
+      stamps.set(name, 'absent');
+    }
+  }
+  return stamps;
+}
+
+/** The tracked files that were written between two readings of their stamps (trackedFileStamps), by path. */
+export function rewrittenFiles(before, after) {
+  const names = new Set([...before.keys(), ...after.keys()]);
+  // Each path is named once, so two of them never compare equal.
+  return [...names].filter((name) => before.get(name) !== after.get(name)).sort((a, b) => (a < b ? -1 : 1));
+}
+
+/** Refuses a run during which a tracked file was written: its steps may have read another content than the tree has
+ * at the end, although the tree is the one the run began with. */
+function requireUnwrittenFiles(before, phase) {
+  const written = rewrittenFiles(before, trackedFileStamps());
+  if (!written.length) return;
+  const shown = written.slice(0, 5).join(', ') + (written.length > 5 ? ` and ${written.length - 5} more` : '');
+  throw new Error(
+    `Tracked files were written during ${phase} and have their earlier content again (${shown}); the steps may have read another content. Rerun validation and leave the tree as it is until the run ends.`,
+  );
 }
 
 function chromiumHeadlessExecutable() {
@@ -1431,7 +2151,6 @@ async function verificationIdentity(allowStaged = false) {
   const sdk =
     process.env.PAQ_TEST_XRM_SDK ||
     path.join(root, '.paqvilo/ci/sdk-reference/reference/lib/net462/Microsoft.Xrm.Sdk.dll');
-  const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8', windowsHide: true }); // NOSONAR: fixed tool name resolved through PATH by developer tooling
   return {
     tree,
     node: process.version,
@@ -1446,7 +2165,7 @@ async function verificationIdentity(allowStaged = false) {
     localBrowsers: localBrowsers.join('|'),
     tedious: readPackageVersion(path.join(root, 'mirage/test-sdk/tds/node_modules/tedious/package.json')),
     clrSdk: fs.existsSync(sdk) ? createHash('sha256').update(fs.readFileSync(sdk)).digest('hex') : null,
-    dotnet: dotnet.status === 0 ? dotnet.stdout.trim() : null,
+    dotnet: dotnetVersion(),
   };
 }
 
@@ -1499,7 +2218,38 @@ function saveVerificationReceipt(file, receipt) {
   fs.writeFileSync(file, JSON.stringify(receipt, null, 2) + '\n');
 }
 
-function validateRunOptions(command, values) {
+// The scripts the commit hook selects (preCommitScripts) and the scope under which a full run has them as steps.
+const HOOK_SCRIPT_SCOPES = { quality: 'quality', 'release:check': 'package', 'site:build': 'site' };
+
+/**
+ * True when this checkout's receipt is of a full run of exactly `tree`, the staged tree of a commit, that run had
+ * every one of the hook's `scripts` as a step, and the toolchain, dependencies and fixtures are still those of the
+ * run. The commit hook then leaves those scripts out. The receipt is read and stays: the push of the committed tree
+ * can still reuse it.
+ */
+export async function fullPassCovers(tree, scripts, checks = {}) {
+  const runs = path.join(root, '.paqvilo', 'ci', 'runs');
+  const {
+    // A checkout that never validated has no state folder, and reading a receipt creates none.
+    file = fs.existsSync(runs) ? path.join(assertOwnedCiState(root, 'runs'), 'verification.json') : '',
+    identity = () => verificationIdentity(true),
+    ready = async () => dependencyReadiness(root).ready && (await verificationFixturesReady({ quality: true }, [])),
+  } = checks;
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return false; // Without a readable receipt nothing is proven.
+  }
+  if (receipt?.full !== true || !tree || receipt.identity?.tree !== tree) return false;
+  if (!scripts.every((script) => receipt.scope?.[HOOK_SCRIPT_SCOPES[script]] === true)) return false;
+  const current = await identity();
+  if (!current || !Object.entries(current).every(([name, value]) => receipt.identity[name] === value)) return false;
+  return Boolean(await ready());
+}
+
+// --pre-push, --quality and --sdk each select a whole run of their own and refuse the options of another selection.
+function validateRunModes(command, values) {
   if (values['pre-push'] && (command !== 'verify' || values.suite || values.unit || values.browser || values.prepared))
     throw new Error('--pre-push requires whole selected lanes on a clean worktree.');
   if (
@@ -1518,6 +2268,10 @@ function validateRunOptions(command, values) {
       values.base)
   )
     throw new Error('--sdk prepares full client gates; combine only with prepare --suite mirage --unit.');
+}
+
+function validateRunOptions(command, values) {
+  validateRunModes(command, values);
   if (values.unit && values.browser)
     throw new Error('--unit and --browser are mutually exclusive. Omit both to run both.');
   if (values.full && (values.unit || values.browser))
@@ -1525,6 +2279,8 @@ function validateRunOptions(command, values) {
   if (values.full && values.suite) throw new Error('--full selects every suite and cannot be combined with --suite.');
   if (values.base && values.suite) throw new Error('--base cannot be combined with an explicit --suite.');
   if (values.shard !== undefined) validateShard(values);
+  if (values['shard-files'] !== undefined && (command !== 'verify' || values.shard === undefined || !values.prepared))
+    throw new Error('--shard-files names the files of a --shard of verify --prepared.');
 }
 
 function validateShard(values) {
@@ -1590,6 +2346,7 @@ function parseRunArgs(args) {
       quality: { type: 'boolean' },
       sdk: { type: 'boolean' },
       shard: { type: 'string' },
+      'shard-files': { type: 'string' },
     },
     strict: true,
   }).values;
@@ -1624,8 +2381,9 @@ export function selectVerificationScope(suite, full, values, revisionRoot = root
   const comparisonBase = verificationBase(revisionRoot, base, full);
   if (full) {
     const scope = classifyChanges([], { full: true });
-    // Test kinds compare committed HEAD. A fully staged pass must recheck the range after commit.
+    // Sonar reads worktree contents. Test kinds read committed HEAD and need a recheck after a staged pass.
     if (!checkedGitStatus(revisionRoot)) scope.comparisonBase = comparisonBase;
+    else scope.stagedSonarBase = comparisonBase;
     return { scope, changed: [] };
   }
   const diff = spawnSync(
@@ -1661,8 +2419,7 @@ export function selectVerificationScope(suite, full, values, revisionRoot = root
 // A full receipt covers the suite commands. Rebuild just the changed-test commands with the same flags and coverage.
 function repeatSteps(suites, changed, repeat) {
   const steps = [];
-  for (const suite of ['mirage', 'lense'].filter((name) => suites.includes(name)))
-    appendSuiteSteps(steps, suite, { unit: true, channels: ['chromium'], changed, repeat, coverage: true });
+  appendTestLanes(steps, suites, { unit: true, channels: ['chromium'], changed, repeat, coverage: true });
   return steps.filter((step) => step.commands.length);
 }
 
@@ -1672,11 +2429,25 @@ function repeatDigest(scope, changed) {
   return steps.length ? createHash('sha256').update(JSON.stringify(steps)).digest('hex') : null;
 }
 
+const ONLINE_CHECKS = [
+  ['run', 'audit:dependencies'],
+  ['audit', 'signatures'],
+  ['audit', 'signatures', '--prefix', 'mirage'],
+  ['audit', 'signatures', '--prefix', 'examples/implicit-grant/functions'],
+];
 function runOnlineChecks() {
-  npmScript('audit:dependencies');
-  npm(['audit', 'signatures']);
-  npm(['audit', 'signatures', '--prefix', 'mirage']);
-  npm(['audit', 'signatures', '--prefix', 'examples/implicit-grant/functions']);
+  for (const check of ONLINE_CHECKS) npm(check);
+}
+
+/**
+ * The steps of a run with the dependency audits among them. The audits wait for the registry, not for a CPU, so they
+ * run beside the lanes instead of before them; a failed audit fails the run like any other step. They follow a scan
+ * that must start the queue (validationSteps), and come first otherwise.
+ */
+export function withOnlineChecks(steps, cli = npmCliPath()) {
+  const first = steps.findIndex((step) => !step.exclusive && !step.overlap);
+  const audits = { label: 'dependency audits', commands: ONLINE_CHECKS.map((check) => [cli, ...check]) };
+  return steps.toSpliced(first === -1 ? steps.length : first, 0, audits);
 }
 
 function canReuseVerification({ full, unit, browser, ready, fixturesReady, receipt, identity, scope }) {
@@ -1695,23 +2466,31 @@ async function recheckReceipt(receipt, scope, suites, changed) {
   if (!matchingVerification(receipt, await verificationIdentity(), scope))
     throw new Error('Source, toolchain or fixtures changed during dependency audits; rerun validation.');
   if (!receipt.full) return;
-  const needsRange = receipt.scope?.comparisonBase !== scope.comparisonBase;
+  const sameBase = receipt.scope?.comparisonBase === scope.comparisonBase;
+  const checkedSonar = receipt.scope?.sonar && (sameBase || receipt.scope.stagedSonarBase === scope.comparisonBase);
+  const needsRange = !sameBase || (scope.sonar && !checkedSonar);
   const needsRepeats =
     scope.changedDigest && (receipt.repeated !== scope.changedDigest || receipt.repeat !== scope.repeat);
   if (!needsRange && !needsRepeats) return;
   // A full run covers every suite, but these checks depend on the PR range.
-  if (needsRange) {
-    execute(process.execPath, ['scripts/check-test-tags.mjs', '--base', scope.comparisonBase]);
-    if (scope.sonar) execute(process.execPath, ['scripts/sonar-rules.mjs', '--base', scope.comparisonBase]);
-  }
+  const steps = needsRange ? rangeSteps(scope.comparisonBase, scope.sonar && !checkedSonar) : [];
   if (needsRepeats) {
     prepareLocalEnvironment(suites, { unit: true, browser: true });
-    await runSteps(repeatSteps(suites, changed, scope.repeat), validationJobs());
+    steps.push(...repeatSteps(suites, changed, scope.repeat));
+  }
+  const stamps = trackedFileStamps();
+  await runSteps(steps, validationJobs());
+  if (!matchingVerification(receipt, await verificationIdentity(), scope))
+    throw new Error('Source, toolchain or fixtures changed during range checks; rerun validation.');
+  requireUnwrittenFiles(stamps, 'range checks');
+  if (needsRepeats) {
     receipt.repeated = scope.changedDigest;
     receipt.repeat = scope.repeat;
   }
-  if (!matchingVerification(receipt, await verificationIdentity(), scope))
-    throw new Error('Source, toolchain or fixtures changed during range checks; rerun validation.');
+  if (needsRange) {
+    receipt.scope = { ...receipt.scope, comparisonBase: scope.comparisonBase, sonar: scope.sonar };
+    delete receipt.scope.stagedSonarBase;
+  }
 }
 
 async function verificationPreflight({
@@ -1733,11 +2512,12 @@ async function verificationPreflight({
     browser,
     shard,
   });
-  if (scope.dependencies && ready && fixturesReady) {
-    runOnlineChecks();
-    securityChecked = true;
-  }
   if (canReuseVerification({ full, unit, browser, ready, fixturesReady, receipt, identity, scope })) {
+    // No lane runs when the receipt is reused, so the audits run here; a fresh run has them as a step.
+    if (scope.dependencies) {
+      runOnlineChecks();
+      securityChecked = true;
+    }
     await recheckReceipt(receipt, scope, suites, changed);
     saveVerificationReceipt(receiptFile, receipt);
     const kind = receipt.full ? 'full' : 'scoped';
@@ -1779,25 +2559,25 @@ function prepareLocalEnvironment(suites, { unit, browser, shard }) {
 }
 
 function runVerificationLanes({ suites, scope, changed, unit, browser, shard, securityChecked, base }) {
-  if (scope.dependencies && !securityChecked) runOnlineChecks();
   prepareLocalEnvironment(suites, { unit, browser, shard });
   if (scope.smoke) assertOwnedCiState(root, 'npm-cache-smoke');
-  return runSteps(
-    validationSteps(scope, suites, {
-      unit,
-      browser,
-      changed,
-      repeat: scope.repeat ?? validationRepeat(),
-      base: scope.comparisonBase ?? base,
-    }),
-    validationJobs(),
-  );
+  const jobs = validationJobs();
+  const steps = validationSteps(scope, suites, {
+    jobs,
+    unit,
+    browser,
+    changed,
+    repeat: scope.repeat ?? validationRepeat(),
+    base: scope.comparisonBase ?? scope.stagedSonarBase ?? base,
+  });
+  return runSteps(scope.dependencies && !securityChecked ? withOnlineChecks(steps) : steps, jobs);
 }
 
-async function completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile }) {
+async function completeVerification({ unit, browser, full, scope, baselineIdentity, baselineStamps, receiptFile }) {
   const completedIdentity = await verificationIdentity(Boolean(full));
   if (JSON.stringify(baselineIdentity) !== JSON.stringify(completedIdentity))
     throw new Error('Source, toolchain or fixtures changed during validation; review the tree and rerun.');
+  requireUnwrittenFiles(baselineStamps, 'validation');
   if (unit && browser && baselineIdentity && completedIdentity && process.env.GITHUB_ACTIONS !== 'true') {
     saveVerificationReceipt(receiptFile, {
       identity: completedIdentity,
@@ -1818,7 +2598,7 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
   if (suite) {
     ciBrowser();
     if (!values.prepared) await prepareLane(suite, { browser, unit, shard: values.shard });
-    verifyLane(suite, { unit, browser, shard: values.shard });
+    verifyLane(suite, { unit, browser, shard: values.shard, given: values['shard-files']?.split(',') });
     console.log('Selected CI validation completed without errors.');
     return;
   }
@@ -1843,6 +2623,8 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
   if (preflight.reused) return;
   const preparation = prepareVerification({ values, suites, scope, browser, unit, shard: values.shard });
   if (preparation.shouldPrepare) await preparation.result;
+  // The stamps are read before the tree they belong to: a file written between the two readings is seen by one of them.
+  const baselineStamps = trackedFileStamps();
   const baselineIdentity = await verificationIdentity(Boolean(full));
   if (baselineIdentity?.tree !== startingTree)
     throw new Error('Source or toolchain changed during preparation; review the staged tree and rerun validation.');
@@ -1856,7 +2638,7 @@ async function runVerification({ values, suite, full, unit, browser, scope, suit
     securityChecked: preflight.securityChecked,
     base: values.base,
   });
-  await completeVerification({ unit, browser, full, scope, baselineIdentity, receiptFile });
+  await completeVerification({ unit, browser, full, scope, baselineIdentity, baselineStamps, receiptFile });
 }
 
 async function runMain() {
@@ -1898,6 +2680,8 @@ Options for verify:
   --full                 every suite, unit and browser lanes (npm run validate)
   --base <ref>           compare HEAD with <ref> to select suites (not with --suite)
   --prepared             skip preparation that an earlier prepare completed
+  --shard-files <list>   the files of that --shard, comma-separated, as the run that started it dealt them
+                         (with --prepared; without it the shard deals the files it finds itself)
   --pre-push             leave CodeQL to hosted Security for a scoped Git push
 Options for prepare and fixtures:
   --quality              the standalone quality lane
@@ -1944,6 +2728,8 @@ async function main() {
   } catch (error) {
     failure = error;
   }
+  // An interrupted scheduler can return while other lane trees are still closing. Only shutdown releases the lease then.
+  if (shutdown) return shutdown;
   stopShutdown();
   try {
     await endLease();

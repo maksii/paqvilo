@@ -1,6 +1,6 @@
 import { deflateRawSync } from 'node:zlib';
 
-// Stored or deflated entries, no ZIP64. The reader is solution-schema.mjs readSolutionZip.
+// Stored or deflated entries, no ZIP64. The reader is solution-documents.mjs readSolutionZip.
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;

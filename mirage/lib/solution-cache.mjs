@@ -82,6 +82,12 @@ export async function mapLimit(items, limit, mapper) {
   return orderedMap(list, workers, mapper);
 }
 
+/** A look at the disk for each call: the stat that a stamp is made from, and the bytes. */
+const fileReads = {
+  stat: (file) => fs.stat(file, { bigint: true }),
+  bytes: (file) => fs.readFile(file),
+};
+
 const DIGEST_SKIP = new Set(['.git', '.portalconfig', 'node_modules', '.paqvilo']);
 const digestCache = new Map();
 
@@ -94,24 +100,25 @@ const digestCache = new Map();
  * `inSteps` reads the files in short synchronous steps: a runtime that answers requests meanwhile
  * needs far fewer turns for that than for many small asynchronous reads. `bytes` (a SourceBytes)
  * keeps the small files for the next digest, which then opens only the ones that changed. When it follows a file
- * watcher, the next digest also lists no folder and checks only the reported files.
+ * watcher, the next digest also lists no folder and checks only the reported files. `reads` (a SourceStartReads) is
+ * what the import before this digest saw of the files, which the digest then does not look at again.
  */
-export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null } = {}) {
+export async function sourceDirectoryDigest(dir, { inSteps = false, bytes = null, reads = fileReads } = {}) {
   const pass = bytes?.begin();
   let digest = null;
   try {
-    digest = await digestPass(path.resolve(dir), pass, inSteps);
+    digest = await digestPass(path.resolve(dir), pass, inSteps, reads);
   } finally {
     if (digest === null) pass?.fail();
   }
   return digest;
 }
 
-async function digestPass(root, pass, inSteps) {
+async function digestPass(root, pass, inSteps, reads) {
   const listed = pass?.listed(root);
   const files = listed?.files ?? (await directoryFiles(root, { skip: DIGEST_SKIP, concurrency: 1024 }));
   const stampOf = async (file) => {
-    const stat = await fs.stat(file, { bigint: true });
+    const stat = await reads.stat(file);
     return recordedStamp(
       stat,
       `${path.relative(root, file)}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}\0${stat.ino}`,
@@ -128,7 +135,7 @@ async function digestPass(root, pass, inSteps) {
   }
   const digest = inSteps
     ? await runInSteps(digestSteps(root, files, stamps, pass))
-    : await digestFiles(root, files, stamps, pass);
+    : await digestFiles(root, files, stamps, pass, reads);
   pass?.finish();
   digestCache.set(root, { signature, digest });
   return digest;
@@ -138,6 +145,63 @@ async function digestPass(root, pass, inSteps) {
 const DIGEST_BLOCK = 128;
 const KEPT_FILE_BYTES = 64 * 1024;
 const KEPT_TOTAL_BYTES = 32 * 1024 * 1024;
+const readText = (file) => fs.readFile(file, 'utf8');
+/**
+ * What the first portal import of a start saw of each file, for the digest that follows it: one stat and one read of a
+ * file for both. The import asks while this is `open`: its stat and its text are kept, the text read as the import
+ * always reads it. After `seal()` nothing more is kept and the import looks at the disk for itself again; the digest
+ * then gets the kept stat of a file, which was taken before its text was read, so the stamp it makes from it is one it
+ * could have taken itself, and the bytes of that text. Text that holds U+FFFD may stand for bytes that were no UTF-8:
+ * those bytes, like every file the import did not read, the digest reads itself. `end()` forgets everything.
+ */
+export class SourceStartReads {
+  #stats = new Map();
+  #texts = new Map();
+  #open = true;
+
+  /** True while the import of the start may still ask. */
+  get open() {
+    return this.#open;
+  }
+
+  #kept(kept, file, look) {
+    let found = kept.get(file);
+    if (!found && this.#open) {
+      found = look(file);
+      kept.set(file, found);
+      // A look that failed is forgotten: the next reader looks for itself.
+      found.catch(() => kept.get(file) === found && kept.delete(file));
+    }
+    return found ?? look(file);
+  }
+
+  stat(file) {
+    return this.#kept(this.#stats, file, fileReads.stat);
+  }
+
+  /** For the import, after its stat of the file. */
+  text(file) {
+    return this.#open ? this.#kept(this.#texts, file, readText) : readText(file);
+  }
+
+  /** For the digest, after its stat of the file. */
+  async bytes(file) {
+    const text = await this.#texts.get(file)?.catch(() => undefined);
+    if (text === undefined || text.includes('\uFFFD')) return fileReads.bytes(file);
+    return Buffer.from(text, 'utf8');
+  }
+
+  seal() {
+    this.#open = false;
+  }
+
+  end() {
+    this.seal();
+    this.#stats.clear();
+    this.#texts.clear();
+  }
+}
+
 /**
  * The bytes of the small files of one source folder, kept between the digests of one runtime. An export has thousands
  * of them, and opening each costs far more than hashing it. A file is reused only while its stamp is the same. Digests
@@ -246,12 +310,12 @@ function* digestSteps(root, files, stamps, bytes) {
   return hash.digest('hex');
 }
 
-async function digestFiles(root, files, stamps, bytes) {
+async function digestFiles(root, files, stamps, bytes, reads) {
   const hash = createHash('sha256');
   const window = 256;
   for (let start = 0; start < files.length; start += window) {
     const slice = files.slice(start, start + window);
-    const contents = await mapLimit(slice, 32, (file) => fs.readFile(file));
+    const contents = await mapLimit(slice, 32, (file) => reads.bytes(file));
     slice.forEach((file, index) => {
       bytes?.keep(file, stamps[start + index], contents[index]);
       digestFile(hash, root, file, contents[index]);
@@ -280,24 +344,30 @@ export function shareSolutionParses(stored = null) {
   };
 }
 
+const withResult = (current, stamp, hash, id, value) => ({
+  stamp,
+  hash,
+  results: { ...(current?.hash === hash ? current.results : {}), [id]: value },
+});
+
 function shareEntry(file, entry, parserId) {
-  if (!processEntries) return;
-  const current = processEntries.get(file);
+  if (!processEntries || !entry) return;
+  const shared = processEntries.get(file);
+  // The owner may have edited its copy. A stamp refresh needs only the original shared result.
+  if (shared?.hash === entry.hash && Object.hasOwn(shared.results, parserId)) {
+    processEntries.set(file, { ...shared, stamp: entry.stamp });
+    return;
+  }
   const value = structuredClone(entry.results[parserId]);
-  processEntries.set(
-    file,
-    current?.stamp === entry.stamp && current.hash === entry.hash
-      ? { ...current, results: { ...current.results, [parserId]: value } }
-      : { stamp: entry.stamp, hash: entry.hash, results: { [parserId]: value } },
-  );
+  processEntries.set(file, withResult(shared, entry.stamp, entry.hash, parserId, value));
 }
 
 /**
  * File identity used to reuse parsed results: size, modification/change time and inode. A file
  * changed too recently for its stat to prove it unchanged gets a stamp that matches nothing.
  */
-export async function fileStamp(file) {
-  const stat = await fs.stat(file, { bigint: true });
+export async function fileStamp(file, reads = fileReads) {
+  const stat = await reads.stat(file);
   return {
     stamp: recordedStamp(stat, `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.ino}`),
     size: Number(stat.size),
@@ -371,53 +441,51 @@ export class SolutionFileCache {
     const { stamp, size } = known?.stamp ? known : await fileStamp(file);
     this.used.add(file);
     const entry = this.entries.get(file);
-    if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
-      this.stats.hits++;
-      const shared = processEntries?.get(file);
-      if (processEntries && (shared?.stamp !== stamp || !Object.hasOwn(shared.results, parserId)))
-        shareEntry(file, entry, parserId);
-      return { value: entry.results[parserId], hash: entry.hash, cached: true };
-    }
     const shared = processEntries?.get(file);
     const isShared = shared !== undefined && Object.hasOwn(shared.results, parserId);
-    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared);
-    const { bytes, hash } = await readHashed(file, size);
-    const matchesContent = entry?.hash === hash;
-    if (matchesContent && Object.hasOwn(entry.results, parserId)) {
-      const current = { ...entry, stamp };
-      this.entries.set(file, current);
-      shareEntry(file, current, parserId);
-      this.dirty = true;
+    if (entry?.stamp === stamp && Object.hasOwn(entry.results, parserId)) {
       this.stats.hits++;
-      return { value: current.results[parserId], hash, cached: true };
+      if (!isShared || shared.stamp !== stamp) shareEntry(file, entry, parserId);
+      return { value: entry.results[parserId], hash: entry.hash, cached: true };
+    }
+    if (isShared && shared.stamp === stamp) return this.#takeShared(file, parserId, stamp, shared, entry);
+    const { bytes, hash } = await readHashed(file, size);
+    if (entry?.hash === hash && Object.hasOwn(entry.results, parserId)) {
+      const value = entry.results[parserId];
+      const current = this.#store(file, entry, stamp, hash, parserId, value);
+      shareEntry(file, current, parserId);
+      this.stats.hits++;
+      return { value, hash, cached: true };
     }
     // A stored result carries the stamp of its own time: the same bytes written again, or read just after they were written.
-    if (isShared && shared.hash === hash) {
-      const taken = this.#takeShared(file, parserId, stamp, shared);
-      shareEntry(file, this.entries.get(file), parserId);
-      return taken;
-    }
+    if (isShared && shared.hash === hash) return this.#takeShared(file, parserId, stamp, shared, entry);
     this.stats.misses++;
     const value = await parser(binary ? bytes : bytes.toString('utf8'), file);
-    const next = { stamp, hash, results: { ...(matchesContent ? entry.results : {}), [parserId]: value } };
-    this.entries.set(file, next);
-    coalesceSourceText(next.results);
-    shareEntry(file, next, parserId);
-    this.dirty = true;
+    const next = this.#store(file, entry, stamp, hash, parserId, value);
+    if (next) {
+      coalesceSourceText(next.results);
+      shareEntry(file, next, parserId);
+    }
     return { value, hash, cached: false };
   }
+  // Reads, parsers and computations can finish in either order. Keep concurrent results for the same
+  // bytes, and never replace a different version another operation stored while this one was pending.
+  #store(file, initial, stamp, hash, id, value) {
+    const current = this.entries.get(file);
+    if (current !== initial && current?.hash && current.hash !== hash) return;
+    const next = withResult(current, stamp, hash, id, value);
+    this.entries.set(file, next);
+    this.dirty = true;
+    return next;
+  }
   /** Takes over a copy of the result another cache of this process shares for the same content. */
-  #takeShared(file, parserId, stamp, { hash, results }) {
-    const entry = this.entries.get(file),
-      value = structuredClone(results[parserId]);
+  #takeShared(file, parserId, stamp, shared, entry) {
+    const { hash, results } = shared;
+    const value = structuredClone(results[parserId]);
     this.stats.hits++;
     this.processHits++;
-    this.entries.set(file, {
-      stamp,
-      hash,
-      results: { ...(entry?.hash === hash ? entry.results : {}), [parserId]: value },
-    });
-    this.dirty = true;
+    const next = this.#store(file, entry, stamp, hash, parserId, value);
+    if (shared.stamp !== stamp) shareEntry(file, next, parserId);
     return { value, hash, cached: true };
   }
   /**
@@ -440,10 +508,7 @@ export class SolutionFileCache {
     }
     if (cached && cached.key === key) {
       this.stats.hits++;
-      if (entry.stamp !== stamp) {
-        this.entries.set(file, { ...entry, stamp });
-        this.dirty = true;
-      }
+      if (entry.stamp !== stamp) this.#store(file, entry, stamp, hash, resultId, cached);
       return cached.value;
     }
     this.stats.misses++;
@@ -453,10 +518,7 @@ export class SolutionFileCache {
       .update(await fs.readFile(file))
       .digest('hex');
     const value = await compute();
-    const results = entry && entry.hash === hash ? { ...entry.results } : {};
-    results[resultId] = { key, value };
-    this.entries.set(file, { stamp, hash, results });
-    this.dirty = true;
+    this.#store(file, entry, stamp, hash, resultId, { key, value });
     return value;
   }
   /**

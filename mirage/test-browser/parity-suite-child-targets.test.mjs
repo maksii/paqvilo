@@ -977,8 +977,12 @@ test('a dedicated worker of a popup opened by the page runs, and its write is re
       res.end(workerScript);
       return;
     }
-    // The popup's document, and with it its worker, is served once the driver has decided the popup.
-    fateHandler({ writes: posts.popup, fates, reports }, () => guards.decided(1).then(() => workerPopupPage))(req, res);
+    // The popup's document, and with it its worker, is served once the driver has decided the popup. The handler
+    // answers the request itself, as it does where it is the server's listener: nothing waits for its promise.
+    void fateHandler({ writes: posts.popup, fates, reports }, () => guards.decided(1).then(() => workerPopupPage))(
+      req,
+      res,
+    );
   });
   const popupOrigin = `http://localhost:${popupServer.address().port}`;
   const reference = await listen(

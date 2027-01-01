@@ -406,19 +406,9 @@
   min-height: 24px;
 }
 .ui-activity-pick {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
+  margin: 2px 0 0;
   color: var(--ui-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-.ui-activity-pick > input {
-  width: 24px;
-  height: 24px;
-  margin: 0;
-  accent-color: var(--ui-accent);
+  white-space: nowrap;
 }
 .ui-activity-live-status,
 .ui-table[data-table^='activity-'] td {

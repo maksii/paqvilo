@@ -6,8 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { stringColumn as column, tableBody, startAdminApi } from './support/web-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { readSolutionZip } from '../lib/solution-schema.mjs';
-import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { readSolutionZip } from '../lib/solution-documents.mjs';
+import { solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 
 // ImportSolution's non-nullable value parameters are required by the Web API parameter reader (live operations-actions
 // ImportSolution.empty lists OverwriteUnmanagedCustomizations, PublishWorkflows, CustomizationFile and ImportJobId).

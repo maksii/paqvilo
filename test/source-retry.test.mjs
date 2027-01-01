@@ -117,15 +117,38 @@ test('a file that stays held is only looked at, and read once it is released', a
   await retry.failed();
   assert.equal(looked.made(), 1);
   t.mock.timers.tick(30_000);
-  // The next look is armed once this one has found the file still held.
-  while (!retry.pending) await new Promise((resolve) => setImmediate(resolve));
+  // A look is still to come as the wait for it was: what waits for the sources does not take it for the end.
+  assert.equal(retry.pending, true);
   assert.deepEqual([looked.made(), made()], [2, 0]);
+  // The next look is armed once this one has found the file still held.
+  const nextLook = async () => {
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(retry.pending, true);
+    t.mock.timers.tick(30_000);
+  };
+  while (looked.made() < 3) await nextLook();
+  assert.equal(made(), 0);
   release();
-  t.mock.timers.tick(30_000);
+  // The look under way had found the file held; the one after it finds it free.
+  await nextLook();
   await reached(1);
   // Held when the reload began, and released before it ended: it is still to be read.
   await retry.failed([{ file: files[0], code: 'EBUSY' }]);
   assert.equal(retry.pending, true);
+});
+
+test('a look that cannot list its files is not left pending', async (t) => {
+  const retry = createSourceRetry({
+    run() {},
+    files() {
+      throw new Error('unlisted');
+    },
+    delays: [],
+  });
+  t.after(() => retry.close());
+  await assert.rejects(retry.failed([]), /unlisted/);
+  // What waits for the sources ends: no look is still to come.
+  assert.equal(retry.pending, false);
 });
 
 test('a model-driven reload waits for a held file, says so once and reads it after its release', async (t) => {

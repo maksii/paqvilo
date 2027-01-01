@@ -445,7 +445,7 @@ function refreshPcfParameter(context, property, bindings, field, value, options,
   else if (link?.field) source = options.record?.[link.field];
   else source = link?.value ?? property.defaultValue ?? property['default-value'] ?? null;
   const propertyType = property.ofType ?? property['of-type'] ?? '';
-  source = normalizePcfInput(source, link, property, propertyType);
+  if (!link?.field) source = normalizeStaticPcfInput(source, property, propertyType);
   const raw = /DateAndTime/i.test(propertyType) && source != null ? clientDate(source, field) : source;
   context.parameters[property.name] = {
     raw,
@@ -458,8 +458,8 @@ function refreshPcfParameter(context, property, bindings, field, value, options,
   };
 }
 
-function normalizePcfInput(source, link, property, propertyType) {
-  if (!link?.field && source != null) {
+function normalizeStaticPcfInput(source, property, propertyType) {
+  if (source != null) {
     if (/^(Whole|Decimal|FP|Currency|Enum|OptionSet)/i.test(propertyType)) source = Number(source);
     if (/TwoOptions/i.test(propertyType)) {
       if (![true, false, 'true', 'false', '1', '0'].includes(source))
@@ -1051,6 +1051,7 @@ export function createDatasetHost({
   query,
   openRecord,
   baseFilters = [],
+  active = () => true,
   updated = () => {},
 }) {
   let page = 1,
@@ -1211,6 +1212,7 @@ export function createDatasetHost({
       selected = [];
     },
     openDatasetItem: (reference) => {
+      if (!active()) return Promise.resolve();
       const id = String(reference?.id?.guid ?? reference?.id ?? '').replace(/[{}]/g, '');
       const entity = reference?.etn ?? reference?.entityType ?? table.entity;
       if ((!tables[entity] && entity !== table.entity) || !id)
@@ -1218,7 +1220,27 @@ export function createDatasetHost({
       return Promise.resolve(openRecord(entity, id));
     },
   };
+  function queryPage() {
+    const sort = assertDatasetSorting(dataset, table, fail);
+    return query({
+      ...(view?.id ? { view: view.id } : {}),
+      page,
+      pageSize,
+      ...(sort ? { sort: sort.name, direction: sort.sortDirection === 1 ? 'desc' : 'asc' } : {}),
+      filters: [...baseFilters, ...conditionsOf(filter)],
+      columns: dataset.columns.filter((column) => !column.name.includes('.')).map((column) => column.name),
+      ...(linked.length
+        ? {
+            links: linked.map((link) => ({
+              ...link,
+              columns: linkedColumns.filter((column) => column.alias === link.alias).map((column) => column.name),
+            })),
+          }
+        : {}),
+    });
+  }
   async function load() {
+    if (!active()) return;
     const revision = ++generation;
     dataset.loading = true;
     dataset.error = false;
@@ -1226,24 +1248,8 @@ export function createDatasetHost({
     dataset.errorCode = 0;
     updated();
     try {
-      const sort = assertDatasetSorting(dataset, table, fail);
-      const result = await query({
-        ...(view?.id ? { view: view.id } : {}),
-        page,
-        pageSize,
-        ...(sort ? { sort: sort.name, direction: sort.sortDirection === 1 ? 'desc' : 'asc' } : {}),
-        filters: [...baseFilters, ...conditionsOf(filter)],
-        columns: dataset.columns.filter((column) => !column.name.includes('.')).map((column) => column.name),
-        ...(linked.length
-          ? {
-              links: linked.map((link) => ({
-                ...link,
-                columns: linkedColumns.filter((column) => column.alias === link.alias).map((column) => column.name),
-              })),
-            }
-          : {}),
-      });
-      if (revision !== generation) return;
+      const result = await queryPage();
+      if (revision !== generation || !active()) return;
       const { records, ids } = datasetRecords(result.rows, table, valueOf);
       dataset.records = records;
       dataset.sortedRecordIds = ids;
@@ -1259,7 +1265,7 @@ export function createDatasetHost({
         lastPageNumber: total >= 0 ? Math.max(1, Math.ceil(total / pageSize)) : page,
       });
     } catch (error) {
-      if (revision !== generation) return;
+      if (revision !== generation || !active()) return;
       dataset.records = {};
       dataset.sortedRecordIds = [];
       selected = [];
@@ -1277,7 +1283,7 @@ export function createDatasetHost({
     } finally {
       if (revision === generation) {
         dataset.loading = false;
-        updated();
+        if (active()) updated();
       }
     }
   }
@@ -1360,6 +1366,7 @@ export function renderPcfDataset(cell, options) {
     componentName: cell.pcf.name,
     formFactor: cell.pcf.formFactor ?? 0,
   });
+  const active = () => !destroyed && !failed;
   const datasetName =
     definition.datasets?.[0]?.name ??
     Object.keys(cell.pcf.bindings ?? {}).find((name) => cell.pcf.bindings[name]?.dataset);
@@ -1392,7 +1399,7 @@ export function renderPcfDataset(cell, options) {
         unsupported('fullscreen');
       },
     },
-    ...pcfServices(definition, options, staff, () => !destroyed && !failed),
+    ...pcfServices(definition, options, staff, active),
   };
   const rerender = (changed = ['dataset', datasetName]) => {
     if (!instance || destroyed || failed) return;
@@ -1421,23 +1428,24 @@ export function renderPcfDataset(cell, options) {
     query: options.query,
     openRecord: options.openRecord,
     baseFilters: options.baseFilters,
+    active,
     updated: rerender,
   });
   context.parameters[datasetName] = host.dataset;
-  for (const property of definition.properties ?? []) {
-    const source =
-      cell.pcf.bindings?.[property.name]?.value ?? property.defaultValue ?? property['default-value'] ?? null;
-    const type = property.ofType ?? property['of-type'] ?? '';
-    context.parameters[property.name] = {
-      raw: source != null && /^(Whole|Decimal|FP|Currency|Enum|OptionSet)/i.test(type) ? Number(source) : source,
-      formatted: source == null ? '' : String(source),
-      error: false,
-      errorMessage: '',
-      type,
-    };
-  }
   const ready = (async () => {
     try {
+      for (const property of definition.properties ?? []) {
+        const source =
+          cell.pcf.bindings?.[property.name]?.value ?? property.defaultValue ?? property['default-value'] ?? null;
+        const type = property.ofType ?? property['of-type'] ?? '';
+        context.parameters[property.name] = {
+          raw: normalizeStaticPcfInput(source, property, type),
+          formatted: source == null ? '' : String(source),
+          error: false,
+          errorMessage: '',
+          type,
+        };
+      }
       const constructorName = Object.hasOwn(definition, 'constructor') ? definition.constructor : definition.name;
       if (!safeName(constructorName)) throw new Error('Invalid PCF constructor namespace.');
       element.classList.add('customControl', constructorName.split('.').at(-1), constructorName);

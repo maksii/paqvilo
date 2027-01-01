@@ -89,7 +89,7 @@ test('every read of the published rows leaves a change out, and RetrieveUnpublis
 
 // @test-kind unproven: what a second change, a publish of another table and a restart do is not recorded
 test('changes add up, and a publish applies only what it names', async (t) => {
-  const org = await published(t);
+  const org = await published(t, { stateFile: true });
   await org.publish(ALL);
   const representation = { Prefer: 'return=representation' };
   const written = await patchAll(org, { name: 'New' }, 200, representation);
@@ -112,7 +112,7 @@ test('changes add up, and a publish applies only what it names', async (t) => {
 
   await patchAll(org, { name: 'Newer' });
   await org.sim.close();
-  const again = withReads(await organization(t, [], { dir: org.dir }));
+  const again = withReads(await organization(t, [], { dir: org.dir, stateFile: true }));
   assert.deepEqual(
     [await again.plain(), await again.unpublished()],
     [[['Old', 0], ...each('New', 0).slice(1)], each('Newer', 1)],
@@ -169,11 +169,11 @@ test('a changed source file shows at once, and the change of a person stays unti
   await author.publish(ALL);
   const { zip: second } = await author.exported();
 
-  const org = withReads(await organization(t, [first]));
+  const org = withReads(await organization(t, [first], { stateFile: true }));
   assert.deepEqual(await org.plain(), each('Old', 0));
   await patchAll(org, { name: 'New' });
   await org.sim.close();
-  const start = async () => withReads(await organization(t, [second], { dir: org.dir }));
+  const start = async () => withReads(await organization(t, [second], { dir: org.dir, stateFile: true }));
   const again = await start();
   assert.deepEqual([await again.plain(), await again.unpublished()], [each('Changed', 0), each('New', 1)]);
   await again.publish(ALL);

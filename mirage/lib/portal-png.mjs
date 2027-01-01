@@ -1,5 +1,8 @@
 import { constants, crc32, deflateSync } from 'node:zlib';
-import { PNG } from 'pngjs';
+import { createRequire } from 'node:module';
+
+// The PNG codec (22 modules) loads with the first image to shrink.
+const require = createRequire(import.meta.url);
 
 const SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex');
 const THUMBNAIL_EDGE = 144;
@@ -131,6 +134,8 @@ export function pngThumbnail(bytes) {
   // A PNG that already is its thumbnail is re-encoded too, so no thumbnail carries eXIf or other ancillary metadata.
   if (!walkChunks(bytes)) return bytes;
 
+  // Outside the try: a codec that cannot be loaded is a broken installation, not an image that cannot be decoded.
+  const { PNG } = require('pngjs');
   try {
     const source = PNG.sync.read(bytes);
     const target = new PNG({ width: edge, height: edge });

@@ -20,6 +20,7 @@ import { stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { once } from 'node:events';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
+import { ownedClrRuntime } from './support/clr-workspace.mjs';
 
 const objectId = '71000000-0000-0000-0000-000000000001';
 // The response class follows the request class, as the recorded native sdkSurface scenario shows: WhoAmIRequest answers
@@ -48,7 +49,10 @@ try{notifier.Execute(new EntityReference("serviceendpoint",new Guid("76000000-00
 trace.Trace("probe completed");
 }}}`;
 
-async function prepareProbe(root, sourceText, profile) {
+// With `pooled`, the test that is given, one host runs every execution of the probe and ends before the folder of that
+// test goes (support/clr-workspace.mjs: the host is a closer of the test, and its folder must be a remover). Without it
+// every execution has its own host, as the organization of the last test starts them.
+async function prepareProbe(root, sourceText, profile, pooled) {
   const sdk = clrSdk(),
     proxy = path.join(path.dirname(sdk), 'Microsoft.Crm.Sdk.Proxy.dll'),
     source = path.join(root, 'Probe.cs'),
@@ -58,7 +62,7 @@ async function prepareProbe(root, sourceText, profile) {
     references: [sdk, proxy, 'System.ServiceModel.dll', 'System.Runtime.Serialization.dll'],
   });
   const user = profile.userId;
-  return prepareClrRuntime({
+  const runtime = await prepareClrRuntime({
     trust: 'execute-local-assembly',
     root,
     assembly: path.basename(assembly),
@@ -66,9 +70,11 @@ async function prepareProbe(root, sourceText, profile) {
     sdkRoot: path.dirname(sdk),
     sdkAssembly: path.basename(sdk),
     cacheRoot: path.join(root, 'cache'),
+    persistentHost: Boolean(pooled),
     serviceProfile: profile,
     context: { executionUserId: user, initiatingUserId: user, organizationId: user, businessUnitId: user },
   });
+  return pooled ? ownedClrRuntime(pooled, runtime) : runtime;
 }
 
 // @test-kind compatibility: Learn database transactions, synchronous PreOperation joins the transaction but an outermost PreValidation does not
@@ -107,11 +113,16 @@ namespace Invented {
     }
   }
 }`;
-    const runtime = await prepareProbe(root, source, {
-      userId: objectId,
-      evidence: 'Invented SetState probe',
-      grants: [{ entity: 'x_item', operations: ['read', 'update'] }],
-    });
+    const runtime = await prepareProbe(
+      root,
+      source,
+      {
+        userId: objectId,
+        evidence: 'Invented SetState probe',
+        grants: [{ entity: 'x_item', operations: ['read', 'update'] }],
+      },
+      t,
+    );
     for (const [stage, boundary, refuseState] of [
       [10, 'plain', false],
       [20, 'plain', false],
@@ -212,11 +223,16 @@ namespace Invented {
     }
   }
 }`;
-    const runtime = await prepareProbe(root, source, {
-      userId: objectId,
-      evidence: 'Invented Service Bus probe',
-      grants: [{ entity: 'x_item', operations: ['read', 'create'] }],
-    });
+    const runtime = await prepareProbe(
+      root,
+      source,
+      {
+        userId: objectId,
+        evidence: 'Invented Service Bus probe',
+        grants: [{ entity: 'x_item', operations: ['read', 'create'] }],
+      },
+      t,
+    );
     const state = emptyState();
     state.mappings.x_item = { entitySet: 'x_items', idColumn: 'x_itemid' };
     state.tables.x_item = [];
@@ -377,12 +393,13 @@ test(
   async (t) => {
     const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-sdk-runtime-'));
     let hook, organization;
-    // The organization closes its hosts, and the receiver stops, before their folder is removed.
+    // The organization closes, the receiver stops and the probe's host ends before their folder is removed: the folder
+    // is a remover, which runs after every closer of the test.
     ownedFixture(t).add(async () => {
       await organization?.close();
       await hook?.stop();
-      await removeFixtureDirectory(root);
     });
+    ownedFixture(t).remove(() => removeFixtureDirectory(root));
     hook = await receiver(root);
 
     const state = emptyState();

@@ -1,9 +1,9 @@
 // Bounded, read-only source inventory. No project modules, commands or URLs are executed.
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { createHash } from 'node:crypto';
-import { readLocalFileSync, realLocalPath, stripByteOrderMark } from '../local-file.mjs';
+import { readLocalFileSync, realLocalPath, stripByteOrderMark, withRootAdmission } from '../local-file.mjs';
 import { componentPayload, componentContentSpan, componentIdentity, componentEnvelope } from '../portal-model.mjs';
 import { COMPONENT_KINDS } from '../../mirage/lib/portal-component-types.mjs';
 import {
@@ -503,7 +503,8 @@ function inspectRoot(state, selected, prefix, real) {
       skip(state, id, 'ignored-root');
     } else {
       const root = fs.realpathSync.native(requested);
-      inspectResolvedRoot(state, root, id);
+      // The walk of one root is one admission: its reads resolve the root once, not once for every file.
+      withRootAdmission(() => inspectResolvedRoot(state, root, id));
     }
   } catch {
     skip(state, id, 'unreadable-source-root');

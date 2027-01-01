@@ -1,21 +1,28 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { stampSeededVersions } from './dataverse-changes.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
+import { completeElasticMappings } from './dataverse-standard.mjs';
 import { guidKey } from './dataverse-values.mjs';
-import { packDirectory } from './preset-registry.mjs';
-import { validatePackDataFiles } from './pack-data-files.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
+import { packDirectory, validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { jsonChunks, stateDigest } from './state-stream.mjs';
-import { readStateFile } from './state-storage.mjs';
-import { INTERNAL_TABLES } from './dataverse-organization.mjs';
-import { WEBAPI_UNSUPPORTED_TABLES, POWER_PAGES_TABLES } from './webapi-policy.mjs';
+import { readStateFile, StateStorage } from './state-storage.mjs';
+import { INTERNAL_TABLES } from './organization-tables.mjs';
 import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
-import { INVITE_REDEMPTION, SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import {
+  INVITE_REDEMPTION,
+  SITE_MEMBERSHIPS,
+  WEBAPI_UNSUPPORTED_TABLES,
+  POWER_PAGES_TABLES,
+} from './platform-tables.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 
 // Platform infrastructure belongs to the private runtime, independently of the
@@ -170,7 +177,10 @@ const schemaHashes = (state, platformMappings) => {
     : mappings;
   return { mappings: schemaDigest(compared), rest: schemaDigest(rest) };
 };
-const rowHashes = (state) => new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, hash(rows)]));
+// A definition whose members are in another order is unchanged for both schema policy and DATA ownership.
+const recordHash = (table, value) => (schemaTables.includes(table) ? schemaDigest(value) : hash(value));
+const rowHashes = (state) =>
+  new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, recordHash(table, rows)]));
 // The table hashes after a transaction that names its written tables (DataStore passes the row
 // transaction's touched tables): unchanged tables keep their baseline hash instead of being rehashed.
 const dirtyRowHashes = (state, baseline, dirty) => {
@@ -178,7 +188,7 @@ const dirtyRowHashes = (state, baseline, dirty) => {
     rows = new Map(baseline);
   for (const table of baseline.keys()) if (!Object.hasOwn(tables, table)) rows.delete(table);
   for (const table of Object.keys(tables))
-    if (!baseline.has(table) || dirty.has(table)) rows.set(table, hash(tables[table]));
+    if (!baseline.has(table) || dirty.has(table)) rows.set(table, recordHash(table, tables[table]));
   return rows;
 };
 const rowIdentity = (row, mapping, idColumn = mapping?.idColumn) =>
@@ -222,7 +232,75 @@ function loadSchemaRecords(state, schemaRecords, schemaTables, authoritativeSche
     }
 }
 
+// A preset can repeat the same custom API signature beside different business data. Keep exactly
+// those definitions, including the absence of a version in older checkpoints. The normal schema
+// policy still checks every new, edited or removed definition.
+function retainPresetSchema(state, tables) {
+  const retained = new Map();
+  for (const table of schemaTables) {
+    const rows = tables?.[table];
+    const prior = state.tables?.[table];
+    if (!rows?.length || !prior?.length) continue;
+    const id = state.mappings?.[table]?.idColumn ?? `${table}id`;
+    const previous = new Map(prior.map((row) => [row[id], row]));
+    const kept = new Set();
+    for (const [index, row] of rows.entries()) {
+      const before = previous.get(row[id]);
+      if (!before) continue;
+      const versionnumber = before.versionnumber;
+      if (
+        !isDeepStrictEqual({ ...row, versionnumber: row.versionnumber ?? versionnumber }, { ...before, versionnumber })
+      )
+        continue;
+      rows[index] = cloneStateData(before);
+      kept.add(index);
+    }
+    retained.set(table, kept);
+  }
+  return retained;
+}
+
+function restoreVersion(row, before, systemId) {
+  if (before?.versionnumber == null) return;
+  // Compare the values a restart will expose. Only SYSTEM defaults can be filled back in by stampSeededOwnership.
+  const current = { ...row, versionnumber: before.versionnumber };
+  const automatic = (name) =>
+    systemId && row[name] == null && before[name]?.logical_name === 'systemuser' && before[name].id === systemId;
+  for (const name of ['createdby', 'modifiedby']) if (automatic(name)) current[name] = before[name];
+  if (automatic('ownerid'))
+    for (const name of ['ownerid', 'owninguser', 'owningteam', 'owningbusinessunit'])
+      if (Object.hasOwn(before, name)) current[name] = before[name];
+  if (isDeepStrictEqual(current, before)) row.versionnumber = before.versionnumber;
+}
+
+// A DATA file without versions is authoritative, but reading the same row again is not a write. Reuse its
+// checkpoint version when the file agrees, disregarding the owner and creator columns the runtime itself adds.
+function loadRows(state, table, rows, owner) {
+  const prior = state.tables[table];
+  const loaded = structuredClone(rows);
+  if (prior?.length && loaded.some((row) => row.versionnumber == null)) {
+    const organization = guidKey(state.dataverse?.organizationId);
+    const systemId = organization && uuidV5(organization, 'systemuser:SYSTEM');
+    const identity = (row) => rowIdentity(row, state.mappings?.[table], owner.idColumn);
+    const previous = new Map(prior.map((row) => [identity(row), row]));
+    for (const row of loaded) {
+      if (row.versionnumber != null) continue;
+      const before = previous.get(identity(row));
+      restoreVersion(row, before, systemId);
+    }
+  }
+  state.tables[table] = loaded;
+}
+
 function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
+  // DATA loads before organization startup. Validation, version restoration and later writes must all
+  // use the same partition-aware mapping, including when a schema file supplies just the column names.
+  const load = (table, rows, owner) => {
+    state.mappings ??= {};
+    completeElasticMappings(state.mappings, [table]);
+    validateRows(table, rows, owner, state);
+    loadRows(state, table, rows, owner);
+  };
   if (entry.newTablesPath) {
     const tables = at(entry.document, entry.newTablesPath);
     if (!plain(tables)) throw fail(`The new tables location in ${entry.file} must already exist as an object.`);
@@ -235,15 +313,13 @@ function loadEntryTables(state, entry, owners, runtimeTables, validateRows) {
       )
         throw fail(`Invalid or conflicting new table owner ${table}.`);
       const owner = { entry, path: [...entry.newTablesPath, table], idColumn: state.mappings?.[table]?.idColumn };
-      validateRows(table, rows, owner, state);
+      load(table, rows, owner);
       owners.set(table, owner);
-      state.tables[table] = structuredClone(rows);
     }
   }
   for (const [table, owner] of Object.entries(entry.tables)) {
     const rows = at(entry.document, owner.path);
-    validateRows(table, rows, owner, state);
-    state.tables[table] = structuredClone(rows);
+    load(table, rows, owner);
   }
 }
 
@@ -269,8 +345,8 @@ function updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, 
   }
   const value = state.tables?.[table] ?? [];
   validateRows(table, value, owner, state);
-  const document = documentOf(owner.entry);
-  documents.set(owner.entry, put(document, owner.path, cloneStateData(value)));
+  const rows = cloneStateData(value);
+  documents.set(owner.entry, owner.path.length ? put(documentOf(owner.entry), owner.path, rows) : rows);
 }
 
 function assertInsidePack(root, file, message) {
@@ -342,6 +418,23 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
         (table) => (rows.get(table) ?? absent) !== (baselineRows.get(table) ?? absent),
       )
     : [];
+}
+
+// Read the state and its compare-and-swap digest together. A later edit must never supply the digest for older data.
+async function loadCheckpoint(file, io) {
+  const storage = new StateStorage(file);
+  let state;
+  try {
+    state = await storage.loadDetached();
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { state: undefined, digest: null };
+  }
+  if (!storage.recoveredTail) return { state, digest: storage.digest };
+  // A recovered journal's digest covers only committed bytes. Pack publication compares the whole file.
+  const digest = bytesHash(await io.readFile(file));
+  await storage.assertUnchanged();
+  return { state, digest };
 }
 
 /** Explicit storage adapter used by DataStore before any surface is composed.
@@ -476,6 +569,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
     },
     /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
     dataOwned: (table) => owners.has(table),
+    retainPresetSchema,
     /** Names a mapping that the runtime itself declares (DataStore.ensurePlatformTable, declarePlatformTables). */
     platformMapping: (table, mapping) => platformMappings.set(table, schemaDigest(mapping)),
     /** Runs fn (a preset application) with the preset's table mappings accepted as declared schema. */
@@ -514,7 +608,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       };
     },
     async load(initial) {
-      let state = initial;
+      let state;
       if (!memory) {
         keepFolder(path.dirname(runtimeFile));
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
@@ -528,14 +622,10 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
             if (error.code === 'StateVersion') throw error;
           });
         await recoverTransactionalFiles({ journalFile, files: allFiles, io, onReclaim: diagnostic });
-        try {
-          state = await readStateFile(runtimeFile);
-          runtimeDigest = bytesHash(await io.readFile(runtimeFile));
-        } catch (error) {
-          if (error.code !== 'ENOENT') throw error;
-        }
+        ({ state, digest: runtimeDigest } = await loadCheckpoint(runtimeFile, io));
       }
-      state = cloneStateData(state);
+      // Loaded records are already detached. A dry run or first start still owns a copy of the caller's seed.
+      state ??= cloneStateData(initial);
       for (const entry of descriptors) {
         const raw = await io.readFile(entry.file);
         const text = savedText(raw.toString('utf8'), entry.file);
@@ -549,6 +639,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
       }
       state.tables ??= {};
       for (const entry of descriptors) loadEntryTables(state, entry, owners, runtimeTables, validateRows);
+      stampSeededVersions(state, owners.keys());
       return state;
     },
     activate(state) {
@@ -562,7 +653,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
         initialRecords.set(table, {
           idColumn,
           mapping,
-          rows: new Map(rows.map((row) => [rowIdentity(row, mapping), hash(row)])),
+          rows: new Map(rows.map((row) => [rowIdentity(row, mapping), recordHash(table, row)])),
         });
       }
     },
@@ -671,7 +762,7 @@ function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffer
           idColumn = state.mappings?.[table]?.idColumn ?? before?.idColumn;
         const mapping = state.mappings?.[table] ?? before?.mapping;
         const after = new Map(
-          (state.tables?.[table] ?? []).map((row) => [rowIdentity(row, mapping, idColumn), hash(row)]),
+          (state.tables?.[table] ?? []).map((row) => [rowIdentity(row, mapping, idColumn), recordHash(table, row)]),
         );
         return (
           total +

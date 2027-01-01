@@ -15,11 +15,12 @@ import {
 } from '../lib/dataverse-security.mjs';
 import { dataverseError, encodeSkipToken, parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
+import { rawText } from '../lib/dataverse-values.mjs';
 import { createMetadataService } from '../lib/dataverse-metadata.mjs';
 import { fieldSecurity } from '../lib/dataverse-fls.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
-import { stringifyExactJson } from '../lib/exact-numeric.mjs';
+import { fixedScaleNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { readFile } from 'node:fs/promises';
 
 const ORIGIN = 'http://127.0.0.1:5555';
@@ -175,6 +176,47 @@ async function failure(promise) {
 }
 
 const lowerId = (value) => String(value?.id ?? value).toLowerCase();
+
+// @test-kind compatibility: records and metadata use invariant text for raw $value properties.
+test('raw property text retains exact scales, booleans and UTC timestamps', () => {
+  const price = fixedScaleNumeric('123.45', 4);
+  assert.equal(rawText(price, 'Decimal'), '123.4500');
+  assert.equal(rawText(price, 'Double'), '123.45');
+  assert.equal(rawText(false, 'Boolean'), 'False');
+  assert.equal(rawText(true), 'True');
+  assert.equal(rawText('2026-12-17T02:03:04+02:00', 'DateTimeOffset'), '12/17/2026 12:03:04 AM +00:00');
+  assert.equal(rawText('2026-12-17T12:03:04Z', 'DateTimeOffset'), '12/17/2026 12:03:04 PM +00:00');
+});
+
+// @test-kind contract: page projection reuses only identical selections and validates changes made by a record hook.
+test('row formatting keeps root and expanded selections separate and observes changes to the current list', async (t) => {
+  const hooks = createRecordHooks();
+  const orders = [];
+  let nextSelect = 'code';
+  hooks.add('project', (c, mapping, _row, { ordered }) => {
+    if (mapping.logicalName !== 'widget') return;
+    orders.push(ordered);
+    if (orders.length === 1) c.url.searchParams.set('$select', nextSelect);
+  });
+  const runtime = await setup({ hooks });
+  ownedFixture(t).add(() => runtime.handlers.close());
+  for (const code of ['a', 'b', 'c']) {
+    const widgetid = randomUUID();
+    runtime.store.state.tables.widget.push({ widgetid, code, name: code });
+    runtime.store.state.tables.gadget.push({ gadgetid: randomUUID(), widgetid, name: 'child-' + code });
+  }
+  const path = `/api/data/${VERSION}/widgets?$select=name&$orderby=code&$expand=widget_gadgets($select=name)`;
+  const result = await runtime.send('GET', path);
+  assert.deepEqual(orders, [['code'], [], []]);
+  assert.deepEqual(
+    result.body.value.map((row) => row.widget_gadgets[0].name),
+    ['child-a', 'child-b', 'child-c'],
+  );
+  nextSelect = 'name,!';
+  orders.length = 0;
+  await assert.rejects(runtime.send('GET', path), /Unsupported \$select item !/);
+  assert.deepEqual(orders, [['code']]);
+});
 
 test('wide single-record reads reuse metadata during projection and observe later changes', async (t) => {
   const fields = {

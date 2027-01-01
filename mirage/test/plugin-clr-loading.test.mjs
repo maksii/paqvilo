@@ -14,9 +14,9 @@ import { inspectAssembly } from '../lib/clr-assembly-reader.mjs';
 import { sweepClrDirectories } from '../lib/clr-cache-owner.mjs';
 import { dotnetBuildInputs } from '../lib/clr-dotnet.mjs';
 import { nugetPackageFiles } from '../lib/clr-nuget.mjs';
-import { clrToolchain } from '../lib/clr-toolchain.mjs';
+import { clrHostCommand, clrHostEnvironment, clrToolchain } from '../lib/clr-toolchain.mjs';
 import { workflowAssemblies } from '../lib/clr-workflow-assemblies.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import {
   buildClrRuntime,
   closeClrHostPool,
@@ -349,7 +349,7 @@ test(
   async (t) => {
     const root = await folder(t);
     const [supplied] = nugetPackageFiles('Newtonsoft.Json', '13.0.4', [
-      `lib/${process.platform === 'win32' ? 'net45' : 'net6.0'}/Newtonsoft.Json.dll`,
+      `lib/${CLR_FRAMEWORK ? 'net45' : 'net6.0'}/Newtonsoft.Json.dll`,
     ]);
     const json = await otherVersion(
       root,
@@ -645,7 +645,8 @@ test(
     const runtime = await prepareClrRuntime(descriptor(root));
     // A share whose server name has a dot is in this zone too. The mark on the file needs no share.
     await fs.writeFile(runtime.assembly + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n');
-    const host = spawn(runtime.executable, ['--parent', String(process.pid)], { windowsHide: true });
+    const [program, args] = clrHostCommand(runtime.launcher, runtime.executable, ['--parent', String(process.pid)]);
+    const host = spawn(program, args, { env: clrHostEnvironment(runtime.launcher), windowsHide: true });
     const exited = once(host, 'exit');
     ownedFixture(t).add(async () => {
       host.kill();
@@ -755,12 +756,22 @@ test(
       installed = path.join(root, 'Contoso', 'installed');
     const assembly = await build(root, 'Contoso.Plugins', plugin(''), { references: [clrSdk()] });
     // Of .NET Framework the compiler is missing. Of modern .NET the dotnet command is there, but not what it needs.
-    const program = path.join(installed, CLR_FRAMEWORK ? 'Microsoft.NET/Framework64/v4.0.30319/csc.exe' : 'dotnet');
+    const dotnet = process.platform === 'win32' ? 'dotnet.exe' : 'dotnet';
+    const program = path.join(installed, CLR_FRAMEWORK ? 'Microsoft.NET/Framework64/v4.0.30319/csc.exe' : dotnet);
     if (!CLR_FRAMEWORK) {
       const compiler = path.join(installed, 'sdk/10.0.100/Roslyn/bincore/csc.dll');
       await fs.mkdir(path.dirname(compiler), { recursive: true });
       await fs.writeFile(compiler, '');
       await fs.writeFile(program, '#!' + path.join(root, 'missing') + '\n', { mode: 0o755 });
+      // Windows does not use the shebang. Remove the fixture after discovery, before the real spawn.
+      if (process.platform === 'win32') {
+        const read = syncFs.readdirSync;
+        t.mock.method(syncFs, 'readdirSync', (dir, ...args) => {
+          const entries = read(dir, ...args);
+          if (dir === path.join(installed, 'sdk')) syncFs.rmSync(program, { force: true });
+          return entries;
+        });
+      }
     }
     const variable = CLR_FRAMEWORK ? 'WINDIR' : 'DOTNET_ROOT',
       previous = process.env[variable],

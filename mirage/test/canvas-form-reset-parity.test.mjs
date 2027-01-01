@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { parse, stringify } from 'yaml';
+import { parse, stringify } from '../../test/helpers/yaml.mjs';
 import { createCanvasApp } from '../lib/canvas-runtime.mjs';
 import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 import { powerFxEngine } from '../lib/power-fx.mjs';

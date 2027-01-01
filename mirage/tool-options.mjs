@@ -13,6 +13,16 @@ const catalogue = {
   env: string('ID'),
   repo: string('DIR'),
 };
+/** Operations, scenes and time target a running runtime by address, project or catalogue site. */
+export const RUNTIME_SELECTION = { ...catalogue, origin: string('LOOPBACK_ORIGIN'), project: string('FILE') };
+
+export function checkRuntimeSelection(values) {
+  const selector = ['config', 'site', 'env', 'repo', 'source-profile'].find((name) => values[name] !== undefined);
+  if (selector && (values.origin || values.project))
+    throw new Error(`Use --origin, --project or the catalogue site; --${selector} selects a catalogue site.`);
+  if (values.origin && values.project) throw new Error('Use either --origin or --project.');
+}
+
 /** The public help and parsers share these option tables. */
 export const TOOL_SCHEMAS = {
   'bootstrap-report': {
@@ -272,19 +282,21 @@ export const TOOL_SCHEMAS = {
     help: { ...flag(), short: 'h' },
   },
   operations: {
-    ...catalogue,
-    origin: string('LOOPBACK_ORIGIN'),
-    project: string('FILE'),
+    ...RUNTIME_SELECTION,
     kind: string('cloud-flow|plugin-step|server-logic'),
     mode: string('MODE'),
     'uploaded-assemblies': string('clr|placeholder|default'),
     json: flag(),
     help: { ...flag(), short: 'h' },
   },
+  scene: {
+    ...RUNTIME_SELECTION,
+    'run-id': string('RUN_ID'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
   time: {
-    ...catalogue,
-    origin: string('LOOPBACK_ORIGIN'),
-    project: string('FILE'),
+    ...RUNTIME_SELECTION,
     freeze: flag(),
     'max-runs': string('N'),
     part: string('server|records'),
@@ -383,6 +395,7 @@ function assertPathOption(option, kind, value) {
 
 // The input path options of each tool that must name an existing file or directory (assertPathOptions).
 const catalogueInputs = { config: 'file', repo: 'dir' };
+const runtimeInputs = { ...catalogueInputs, project: 'file' };
 const TOOL_PATHS = {
   'bootstrap-report': {
     ...catalogueInputs,
@@ -428,8 +441,9 @@ const TOOL_PATHS = {
   },
   'portal-matrix': { ...catalogueInputs, project: 'file', samples: 'dir' },
   trace: { config: 'file', project: 'file' },
-  operations: { ...catalogueInputs, project: 'file' },
-  time: { ...catalogueInputs, project: 'file' },
+  operations: runtimeInputs,
+  scene: runtimeInputs,
+  time: runtimeInputs,
 };
 
 /** Refuses a tool's missing input file or directory in one line naming the option and the path. */
@@ -535,6 +549,7 @@ export const TOOL_ACTIONS = {
   'baseline-suite': ['capture', 'compare'],
   trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
   operations: ['list', 'set'],
+  scene: ['list', 'start', 'status', 'stop'],
   time: ['show', 'set', 'shift', 'freeze', 'resume', 'advance', 'records', 'apply', 'reset'],
 };
 
@@ -542,6 +557,9 @@ export const TOOL_ACTIONS = {
 const ACTION_VALUES = {
   'trace show': 1,
   'operations set': 1,
+  'scene start': 1,
+  'scene status': 1,
+  'scene stop': 1,
   'time set': 4,
   'time shift': 1,
   'time advance': 1,

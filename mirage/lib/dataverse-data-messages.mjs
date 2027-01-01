@@ -1,18 +1,18 @@
+import { bindOrganizationHook } from './store-hooks.mjs';
 import { cloneStateData } from './state-clone.mjs';
 // Dataverse data messages: the recycle bin (the delete record hook, Restore, EmptyRecycleBin) and the classic import job
 // (ParseImport, TransformImport, ImportRecordsImport). Assumptions: undocumented error codes and message texts, the
 // privilege names, and the asyncoperation operationtype values chosen below.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { unsupportedTable } from './dataverse-operation-signatures.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { idsOf, stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { fieldKind, guidKey } from './dataverse-values.mjs';
 import { parseNumericLiteral } from './exact-numeric.mjs';
 
 import { fileColumnKind } from './dataverse-files.mjs';
 import { denied } from './dataverse-fls.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { parseXmlDocument, xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs';
@@ -67,10 +67,10 @@ function writeReference(store, entries, identity) {
   const mapping = store.resolveMapping(root.logicalName),
     snapshot = root.row,
     id = snapshot[mapping.idColumn];
-  const refId = randomUUID();
+  const refId = store.ids.uuid();
   const name = `${mapping.logicalName}.json`;
   const data = Buffer.from(JSON.stringify(entries));
-  const fileId = randomUUID();
+  const fileId = store.ids.uuid();
   store.state.dataverse ??= {};
   store.state.dataverse.files ??= {};
   store.state.dataverse.files[fileId] = {
@@ -438,7 +438,7 @@ const mapOf = (store, file) => {
 const logFailure = (store, file, phase, line, message) => {
   store.state.tables.importlog ??= [];
   return store.insertRow('importlog', store.state.tables.importlog, {
-    importlogid: randomUUID(),
+    importlogid: store.ids.uuid(),
     importfileid: file.importfileid,
     linenumber: line,
     logphasecode: phase,
@@ -793,7 +793,7 @@ function importMappings(api) {
     const map = parseXmlDocument(MappingsXml, { root: 'Map' });
     authorize(api, c, 'importmap', 'create');
     const id = (node, attribute) =>
-      ReplaceIds === false && guidKey(node.attrs[attribute]) ? guidKey(node.attrs[attribute]) : randomUUID();
+      ReplaceIds === false && guidKey(node.attrs[attribute]) ? guidKey(node.attrs[attribute]) : idsOf(api).uuid();
     const mapId = id(map, 'ImportMapId'),
       row = {
         importmapid: mapId,
@@ -971,7 +971,7 @@ function installImportMessages(api) {
                 targets[name]?.dataverseType === definition.dataverseType
               )
                 api.store.insertRow('attributemap', rows, {
-                  attributemapid: randomUUID(),
+                  attributemapid: idsOf(api).uuid(),
                   entitymapid: map.entitymapid,
                   sourceattributename: name,
                   targetattributename: name,
@@ -1145,7 +1145,7 @@ function installRetentionMessages(api) {
         .join('');
       const workbook = `<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="Retained data"><Table>${headerRow}${dataRows}</Table></Worksheet></Workbook>`;
       authorize(api, c, 'retaineddataexcel', 'create');
-      const id = randomUUID();
+      const id = idsOf(api).uuid();
       await api.change(() =>
         api.store.transact(
           () => {
@@ -1179,12 +1179,12 @@ function installRetentionMessages(api) {
 export function install(api) {
   const { store, registry } = api;
   // DataStore's Dataverse-only delete collector includes cascaded rows, children first and root last.
-  store.recycleDeleted = (entries, identity) => {
+  bindOrganizationHook(api, 'recycleDeleted', (entries, identity) => {
     const root = entries.at(-1);
     if (root && eligible(store.resolveMapping(root.logicalName)) && recycleBinEnabled(store, root.logicalName))
       writeReference(store, entries, identity);
-  };
-  store.datasourceRows = (source, logical, identity, context = {}) => {
+  });
+  bindOrganizationHook(api, 'datasourceRows', (source, logical, identity, context = {}) => {
     // Retained queries read one table; joins and aggregate functions are unsupported natively.
     // The Dataverse-only fourth argument comes from the planned query, so ordinary portal fetches are untouched.
     if (source === 'retained' && (context.plan?.aggregate || context.plan?.links?.length))
@@ -1202,7 +1202,7 @@ export function install(api) {
     const filter = api.principals.readFilter({ user, entity: logical });
     const visible = filter ? rows.filter(filter) : rows;
     return api.fieldSecurity?.maskAll?.(user, logical, visible) ?? visible;
-  };
+  });
   registry.register({
     name: 'GetEntitiesEligibleForRecycleBin',
     kind: 'action',

@@ -15,7 +15,7 @@ import { OverlaySession } from '../lense/session.mjs';
 import { attachSession } from '../lense/browser.mjs';
 import { enablePanel } from '../lense/panel.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createFixture, HOME_ID, SITE } from '../test/fixture.mjs';
 
 const PAGE_JS = 'web-pages/home/content-pages/Home.en-US.webpage.custom_javascript.js';

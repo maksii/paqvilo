@@ -7,7 +7,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
@@ -80,7 +80,7 @@ test('IsInTransaction and Mode follow the pipeline stage, its transaction and th
       { admin: true },
     );
   }
-  const webhooks = webhookDelivery(store);
+  const webhooks = serviceEndpointDelivery(store);
   const runner = wireRegisteredSteps(store, webhooks);
   ownedFixture(t).add(async () => {
     await runner.close();

@@ -27,7 +27,8 @@ export async function workerAnswer(source, { signal, ...options } = {}) {
       };
       worker.once('message', settle(resolve));
       worker.once('error', settle(reject));
-      exited.then((code) => reject(new Error(`The worker exited (${code}) before it answered.`)));
+      // Only turns an early exit into the rejection of this promise; `exited` never rejects and is awaited below.
+      void exited.then((code) => reject(new Error(`The worker exited (${code}) before it answered.`)));
       signal?.addEventListener('abort', onAbort, { once: true });
     });
   } finally {

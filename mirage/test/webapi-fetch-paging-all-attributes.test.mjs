@@ -53,6 +53,26 @@ test('the portal refuses a FetchXML top it cannot read and a count page size wit
   );
 });
 
+// @test-kind contract: Prefer paging, authored page sizes and optional totals share the validated fetch attributes.
+test('a preferred FetchXML page size preserves authored paging, totals and malformed-query errors', async (t) => {
+  const call = await startPortalSite(t, { settings: SETTINGS, initial: state(), name: 'fetch-prefer' });
+  const read = (url) => call(url, { headers: { Prefer: 'odata.maxpagesize=1' } });
+  const preferred = await read(fetch(''));
+  assert.deepEqual(
+    preferred.json.value.map((row) => row.x_name),
+    ['Bolt'],
+  );
+  assert.equal(Object.hasOwn(preferred.json, '@odata.count'), false);
+  const authored = await read(fetch(' count="2" returntotalrecordcount="true"'));
+  assert.deepEqual(
+    authored.json.value.map((row) => row.x_name),
+    ['Bolt', 'Nut'],
+  );
+  assert.equal(authored.json['@odata.count'], 2);
+  assert.deepEqual(code(await read(fetch('', undefined, '&$count=true'))), [500, '9004010A']);
+  assert.deepEqual(code(await read(fetch('', '<attribute>'))), [500, '9004010A']);
+});
+
 test('all-attributes reads a table with a column list as All Columns, with and without the former setting', async (t) => {
   const allAttributes = fetch('', '<all-attributes/>');
   for (const observed of [undefined, { webApiFetchAllAttributes: 'refused', evidence: 'invented site' }]) {

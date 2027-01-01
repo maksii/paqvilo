@@ -207,6 +207,33 @@ test('joins stop early when the order allows it; the work stays bounded (perform
   assert.ok(counted.stats.joinedRows <= 5050, `joined ${counted.stats.joinedRows} rows`);
 });
 
+test('a limited fetch discovers root joins once regardless of how many candidates it must visit', () => {
+  const account = Array.from({ length: 200 }, (_, i) => ({ accountid: G(i + 1) }));
+  const contact = [{ contactid: G(999), parentcustomerid: G(200), fullname: 'Last' }];
+  const plan = planFetch(
+    parseXmlDocument(`<fetch top="1"><entity name="account"><attribute name="accountid"/>${JOIN}</entity></fetch>`),
+  );
+  const children = plan.root.children;
+  let reads = 0;
+  Object.defineProperty(plan.root, 'children', {
+    get() {
+      reads++;
+      return children;
+    },
+  });
+  const run = (accounts) =>
+    executeFetch(plan, {
+      mapping: (name) => ({ logicalName: name, idColumn: name + 'id' }),
+      readableRows: (name) => (name === 'account' ? accounts : contact),
+    });
+  const expected = run(account.slice(-1));
+  assert.equal(expected.entities[0].accountid, G(200));
+  const oneRowReads = reads;
+  reads = 0;
+  assert.deepEqual(run(account).entities, expected.entities);
+  assert.equal(reads, oneRowReads);
+});
+
 test('a root-only order reads each key once even when the first matching account fills the page', () => {
   let reads = 0;
   const account = [1, 2].map((id) => ({

@@ -12,7 +12,7 @@
 // The canvas app `document` column is limited to 32768 KB
 // (https://learn.microsoft.com/power-apps/developer/data-platform/reference/entities/canvasapp), so a larger .msapp is
 // listed by name and size only unless a local analysis budget opts into larger archives.
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
 import { describedIn, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { yamlNode } from './solution-yaml.mjs';
@@ -1233,6 +1233,16 @@ export function inventoryVariants(records) {
 }
 /** The records of inventoryVariants alone. */
 export const currentInventory = (records) => inventoryVariants(records).map((entry) => entry.record);
+
+/** `{ component: { level: count } }` for Solution inventory records. */
+export function inventoryCounts(records = []) {
+  const counts = {};
+  for (const record of records) {
+    const row = (counts[record.component] ??= {});
+    row[record.level] = (row[record.level] ?? 0) + 1;
+  }
+  return counts;
+}
 
 /** Canvas payloads and metadata may be supplied by separate selected layers. */
 export function mergeCanvasLayers(records) {

@@ -2,36 +2,10 @@
 // client gave a topic subscription. Both are rows of internal tables, so restart, snapshot and reset follow the store.
 import { DataError } from './data-error.mjs';
 import { QUEUE_RULE_TABLE, QUEUE_SESSION_TABLE } from './service-state.mjs';
+import { QUEUE_SESSION_MAPPING, QUEUE_RULE_MAPPING } from './organization-tables.mjs';
 
-export { QUEUE_RULE_TABLE, QUEUE_SESSION_TABLE } from './service-state.mjs';
-const SESSION_ID = 'paqvilo_queuesessionid';
-export const QUEUE_SESSION_MAPPING = Object.freeze({
-  logicalName: QUEUE_SESSION_TABLE,
-  idColumn: SESSION_ID,
-  dataverseOnly: true,
-  fields: {
-    [SESSION_ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-    sessionid: { dataverseType: 'nvarchar' },
-    state: { dataverseType: 'nvarchar' },
-    stateupdatedat: { dataverseType: 'bigint' },
-    locktoken: { dataverseType: 'nvarchar' },
-    lockeduntil: { dataverseType: 'bigint' },
-  },
-  relationships: {},
-});
-const RULE_ID = 'paqvilo_queueruleid';
-export const QUEUE_RULE_MAPPING = Object.freeze({
-  logicalName: QUEUE_RULE_TABLE,
-  idColumn: RULE_ID,
-  dataverseOnly: true,
-  fields: {
-    [RULE_ID]: { dataverseType: 'uniqueidentifier' },
-    entity: { dataverseType: 'nvarchar' },
-  },
-  relationships: {},
-});
-
+const SESSION_ID = QUEUE_SESSION_MAPPING.idColumn;
+const RULE_ID = QUEUE_RULE_MAPPING.idColumn;
 const sessionLost = () =>
   new DataError('The session lock has expired or was released. Accept the session again.', 410, 'SessionLockLost');
 

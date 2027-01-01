@@ -9,16 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { runProcess } from '../lense/dataverse/connection.mjs';
 import { readInputFile } from '../lense/dataverse/input-file.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
-const run = (...args) =>
-  spawnSync(process.execPath, [cli, 'dataverse', ...args], {
-    encoding: 'utf8',
-    timeout: CLI_HANG_GUARD_MS,
-    windowsHide: true,
-  });
+// A command read by its exit status and what it prints runs in the CLI host of this file (helpers/cli-host.mjs), which
+// test/cli-host.test.mjs holds to a process of its own. The command watched for PAC (sentinel.run) is such a process.
+const run = (...args) => hostedCli(['dataverse', ...args], { cwd: process.cwd() });
 const commands = {
   register: ['--connection', '--name'],
   connect: ['--registration', '--secret-file', '--connection'],
@@ -138,9 +136,9 @@ test('Dataverse unknown commands and a terminated --help preserve CLI contracts 
 });
 
 // @test-kind contract: an unknown command or option is one line naming it, with a stable JSON code and exit 1
-test('Dataverse unknown commands and options are named in one line with stable JSON codes', () => {
+test('Dataverse unknown commands and options are named in one line with stable JSON codes', async () => {
   for (const extra of [[], ['--help']]) {
-    const human = run('bogus', ...extra);
+    const human = await run('bogus', ...extra);
     assert.equal(human.status, 1);
     assert.equal(human.stdout, '');
     assert.match(
@@ -148,26 +146,26 @@ test('Dataverse unknown commands and options are named in one line with stable J
       /^paqvilo dataverse: Unknown dataverse command "bogus"; choose register, .*data-query\. Run .* dataverse --help for details\.\n$/,
     );
   }
-  const machine = run('bogus', '--json');
+  const machine = await run('bogus', '--json');
   assert.equal(machine.status, 1);
   assert.equal(JSON.parse(machine.stdout).error.code, 'unknown_command');
   for (const args of [
     ['plan', '--bogus', '--json'],
     ['plan', '--manifest', 'x.json', '--role', 'y', '--json'],
   ]) {
-    const result = run(...args);
+    const result = await run(...args);
     assert.equal(result.status, 1, args.join(' '));
     assert.equal(JSON.parse(result.stdout).error.code, 'unsupported_option', args.join(' '));
   }
 });
 
 // @test-kind contract: Dataverse diagnostics use the requested stream and retain the JSON error payload
-test('Dataverse diagnostics use the requested stream and retain the JSON error payload', () => {
-  const human = run('verify');
+test('Dataverse diagnostics use the requested stream and retain the JSON error payload', async () => {
+  const human = await run('verify');
   assert.equal(human.status, 1);
   assert.equal(human.stdout, '');
   assert.match(human.stderr, /^paqvilo dataverse: .*--connection/);
-  const machine = run('plan', '--json');
+  const machine = await run('plan', '--json');
   assert.equal(machine.status, 1);
   assert.equal(machine.stderr, '');
   assert.deepEqual(JSON.parse(machine.stdout), {
@@ -175,12 +173,12 @@ test('Dataverse diagnostics use the requested stream and retain the JSON error p
     ok: false,
     error: { code: 'DATAVERSE_COMMAND_FAILED', message: '--manifest required for dataverse plan' },
   });
-  const commonJson = run('verify', '--json');
+  const commonJson = await run('verify', '--json');
   assert.equal(commonJson.stderr, '');
   assert.match(JSON.parse(commonJson.stdout).error.message, /--connection/);
-  const blank = run('export', '--connection', 'missing.json', '--solution', '', '--out', 'out.zip', '--json');
+  const blank = await run('export', '--connection', 'missing.json', '--solution', '', '--out', 'out.zip', '--json');
   assert.match(JSON.parse(blank.stdout).error.message, /--solution must not be empty/);
-  const terminator = run('plan', '--', '--json');
+  const terminator = await run('plan', '--', '--json');
   assert.equal(terminator.status, 1);
   assert.equal(terminator.stdout, '');
   assert.match(terminator.stderr, /^paqvilo dataverse:/);
@@ -193,7 +191,7 @@ test('malformed credential input does not expose file contents in diagnostics', 
   const file = path.join(root, 'connection.json');
   await fs.writeFile(file, '{"credential":"invented-private-value" INVALID');
   for (const command of ['inspect', 'verify']) {
-    const result = run(command, '--connection', file, '--json');
+    const result = await run(command, '--connection', file, '--json');
     assert.equal(result.status, 1);
     assert.equal(result.stderr, '');
     assert.equal(
@@ -209,21 +207,21 @@ test('JSON inputs take a byte order mark and refuse anything but an object', asy
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-dataverse-input-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'input.json');
-  const answer = (...args) => {
-    const result = run(...args, '--json');
+  const answer = async (...args) => {
+    const result = await run(...args, '--json');
     assert.doesNotMatch(result.stdout + result.stderr, /invented-private-value/);
     return { status: result.status, ...JSON.parse(result.stdout) };
   };
   const refused = async (content, message, option = 'connection', command = 'inspect') => {
     await fs.writeFile(file, content);
-    const result = answer(command, `--${option}`, file);
+    const result = await answer(command, `--${option}`, file);
     assert.equal(result.status, 1, content);
     assert.equal(result.error.message, message);
   };
   // The record of a registration that did not finish is shown like a connection.
   const pending = { schemaVersion: 1, environmentUrl: 'https://contoso.example.test', state: 'FailedOrUnknown' };
   await fs.writeFile(file, `\uFEFF${JSON.stringify(pending)}`);
-  const shown = answer('inspect', '--connection', file);
+  const shown = await answer('inspect', '--connection', file);
   assert.equal(shown.status, 0);
   assert.equal(shown.environmentUrl, pending.environmentUrl);
 
@@ -316,11 +314,11 @@ test('offline data plan writes its complete report and --json prints that report
       queries: [],
     }),
   );
-  const result = run('data-plan', '--catalogue', catalogue, '--out', report, '--json');
+  const result = await run('data-plan', '--catalogue', catalogue, '--out', report, '--json');
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   assert.deepEqual(JSON.parse(result.stdout), { ok: true, ...JSON.parse(await fs.readFile(report, 'utf8')) });
-  const summary = run('data-plan', '--catalogue', catalogue, '--out', report);
+  const summary = await run('data-plan', '--catalogue', catalogue, '--out', report);
   assert.equal(summary.status, 0, summary.stderr);
   assert.equal(JSON.parse(summary.stdout).savedTo, report);
 });
@@ -351,7 +349,7 @@ test('report outputs cannot replace their input or connection, including hard-li
     [['data-plan', '--catalogue', catalogue, '--connection', connection, '--out', connection], '--connection'],
     [['plan', '--manifest', catalogue, '--out', catalogue], '--manifest'],
   ]) {
-    const result = run(...args, '--json');
+    const result = await run(...args, '--json');
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(JSON.parse(result.stdout).error.message, new RegExp(expected));
     assert.equal(result.stderr, '');
@@ -370,13 +368,13 @@ test('inspect does not print URL credentials, query values or fragments', async 
     environmentUrl: 'https://user:password@example.test/?token=invented-secret#private-fragment',
   });
   await fs.writeFile(connection, input);
-  const result = run('inspect', '--connection', connection);
+  const result = await run('inspect', '--connection', connection);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).environmentUrl, 'https://example.test?[redacted]');
   assert.doesNotMatch(result.stdout, /user|password|invented-secret|private-fragment/);
   assert.equal(await fs.readFile(connection, 'utf8'), input);
   await fs.writeFile(connection, JSON.stringify({ environmentUrl: 'data:invented-private-value' }));
-  const invalid = run('inspect', '--connection', connection, '--json');
+  const invalid = await run('inspect', '--connection', connection, '--json');
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stderr, '');
   assert.equal(JSON.parse(invalid.stdout).error.message, 'Connection environmentUrl is invalid.');
@@ -426,7 +424,7 @@ test('connect refuses registration and consumable secret aliases before reading 
   await fs.writeFile(registration, original);
   await fs.link(registration, alias);
   for (const secret of [registration, alias]) {
-    const result = run(
+    const result = await run(
       'connect',
       '--registration',
       registration,
@@ -449,7 +447,7 @@ test('connect refuses registration and consumable secret aliases before reading 
 test('export rejects invalid solution names before loading a connection', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-invalid-export-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const result = run(
+  const result = await run(
     'export',
     '--connection',
     path.join(root, 'missing.json'),

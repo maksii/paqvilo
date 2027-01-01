@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
-import { createFixture, FILES } from './fixture.mjs';
+import { createFixture, emptyRepository, FILES } from './fixture.mjs';
 import { runToolkit, runToolkitIn } from './toolkit-cli.mjs';
 import { settledClockEnv } from '../mirage/test/support/file-times.mjs';
 import { inspectProcessResult } from '../lense/commands/mirage.mjs';
@@ -62,7 +62,7 @@ test('inspect parses a Solution file once, or not at all when a start has stored
     fs.writeFileSync(path.join(dir, file), text);
   };
   // The Solution lies beside the repository of the portal, where inspect finds it.
-  fs.mkdirSync(path.join(dir, 'site', '.git'), { recursive: true });
+  emptyRepository(path.join(dir, 'site'));
   for (const [file, text] of Object.entries(FILES)) write(path.join('site/portal', file), text);
   write(
     'solution/Other/Solution.xml',

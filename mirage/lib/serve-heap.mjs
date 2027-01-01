@@ -7,7 +7,7 @@ async function configuredHeap(args, cwd) {
   const { launchChoices } = await import('./config-keys.mjs');
   let project = null;
   if (args.project) {
-    const { loadProjectConfig } = await import('./project-config.mjs');
+    const { loadProjectConfig } = await import('./project-settings.mjs');
     project = await loadProjectConfig(args.project, { checkSources: false });
     if (!args.config && !args.site) return launchChoices(args, { project }).nodeHeapMb;
   }

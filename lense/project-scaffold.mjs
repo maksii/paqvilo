@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { newCatalogueSchemaComment } from './config-schema-comment.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 import { readPackageManifest } from './local-file.mjs';

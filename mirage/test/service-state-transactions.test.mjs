@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from '../lib/message-bus.mjs';
+import { QUEUE_MESSAGE_TABLE, QUEUE_SEQUENCE_TABLE } from '../lib/service-state.mjs';
 import { pagedRecordsOf } from '../lib/record-tables.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';

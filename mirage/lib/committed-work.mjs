@@ -720,6 +720,61 @@ export const jobOrigin = (traces, parentSpanId) => {
   const parent = parentSpanId ? traces.span(parentSpanId)?.origin : null;
   return { host: 'job', portal: parent?.portal ?? null, preset: parent?.preset ?? null };
 };
+
+/**
+ * The staging half of a traced job (docs/design/tracing.md decision 4): remembers the current span under `key`
+ * (`job:<id>`) for the runner and records a `job-staged` event on it. Nothing happens at level off or without a current
+ * span (the job then starts a new root). A remembered overflow handle keeps the job in its full trace.
+ */
+export function stageJob(store, key, attributes = {}) {
+  const traces = store?.traces;
+  if (!traces?.enabled) return;
+  const staging = traces.current();
+  if (!staging?.traceId) return;
+  traces.remember(key, { traceId: staging.traceId, spanId: staging.spanId ?? null });
+  staging.event('job-staged', { attributes });
+}
+
+/**
+ * The running half: work(span) runs detached (outside every span and request context the scheduler inherited) under a
+ * `job` span (module `jobs`, operation `run`, async, origin host `job`) named by the process display name alone
+ * (D-R3-24), parented by the span stageJob remembered for `key` (a `staged-by` link on the job, a `triggered` link on the staging span), else a new root. A throw or
+ * rejection fails the span; work may fail or end it itself (a job that records its failure on its row). span is null
+ * without tracing.
+ */
+export function runJob(
+  store,
+  { key = null, name, kind, entity = null, recordId = null, actor = null, attributes = {} },
+  work,
+) {
+  return detached(store, () => {
+    const traces = store?.traces;
+    if (!traces?.enabled) return work(null);
+    const parent = key ? traces.recall(key) : null,
+      traceId = parent?.traceId ?? null,
+      parentSpanId = parent?.spanId ?? null;
+    const span = traces.start({
+      kind: 'job',
+      name: name ?? kind,
+      module: 'jobs',
+      operation: 'run',
+      entity,
+      recordId,
+      async: true,
+      traceId,
+      parentSpanId,
+      origin: jobOrigin(traces, parentSpanId),
+      ...(actor ? { actor } : {}),
+      links: parentSpanId ? [{ traceId, spanId: parentSpanId, relation: 'staged-by' }] : [],
+      // D-R3-24: processType and processName name the process, as committed-work.mjs traceJob does.
+      attributes: { kind, processType: kind, processName: name ?? null, ...attributes },
+    });
+    if (parentSpanId && span.spanId)
+      traces.link(parentSpanId, { traceId: span.traceId, spanId: span.spanId, relation: 'triggered' });
+    return runJobSpan(traces, span, work);
+  });
+}
+
 /**
  * Runs one committed job under its `job` span (docs/design/tracing.md), parented explicitly by the staging span the trace
  * store remembered for its id (jobParent), else a new root, never by the context the scheduler inherited; async: true marks
@@ -780,9 +835,13 @@ export function traceJob(
   if (parentSpanId && span.spanId)
     traces.link(parentSpanId, { traceId: span.traceId, spanId: span.spanId, relation: 'triggered' });
   if (attempt > 1) span.event('retry', { attributes: { attempt } });
+  return runJobSpan(traces, span, run);
+}
+
+function runJobSpan(traces, span, work) {
   let result;
   try {
-    result = traces.run(span, () => run(span));
+    result = traces.run(span, () => work(span));
   } catch (error) {
     span.fail(error);
     throw error;

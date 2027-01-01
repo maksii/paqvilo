@@ -1,3 +1,4 @@
+// @test-kind unproven: synthetic exports model seeded defaults, grid metadata and localized values
 // Seeded record defaults, platform AttributeMetadata and user time-zone formatting of the
 // native grid data.
 import test from 'node:test';
@@ -5,7 +6,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { scanSolutionSources, buildSolutionSchema, tableFields, seedPresetBody } from '../lib/solution-schema.mjs';
+import { scanSolutionSources, buildSolutionSchema, tableFields } from '../lib/solution-schema.mjs';
+import { seedPresetBody } from '../lib/preset-defaults.mjs';
 import { attributeMetadata } from '../lib/attribute-metadata.mjs';
 import { requestTimeZone, userLocalDate, formatDotNetDate } from '../lib/native-services.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -213,6 +215,7 @@ test("user-local grid dates follow the user's zone with daylight saving", () => 
   );
 });
 
+// @test-kind security+unproven: the local grid model omits record privileges when item actions are absent
 test('grid records without item actions report no record privileges; a subgrid with item actions is assessed whatever the grant scope', async () => {
   const { gridRecord } = await import('../lib/native-services.mjs');
   const settings = { ItemActions: [{ Type: 'CrmEntityFormView-DetailsAction' }] };

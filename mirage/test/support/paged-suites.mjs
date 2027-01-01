@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
+import { PROCESS_SLOTS } from '../process-slots.mjs';
 
 const here = (name) => fileURLToPath(new URL('../' + name, import.meta.url));
 const guard = new URL('paged-tables.mjs', import.meta.url).href;
@@ -45,3 +46,16 @@ export async function checkPagedSuites(t, suites) {
     assert.ok(run.paged > 0, `${suite} paged no row`);
   }
 }
+
+/**
+ * An area has a file of its own, paged-tables-<area>.test.mjs, with one test per suite: the runner spreads the files over
+ * its own workers and over the shards of a lane. These are the options of the file's `describe`. The suites of an area
+ * are independent processes, as the same files are in the run of the whole package, so as many run at once as the file
+ * may run processes. Each test runs a whole suite in its own process, so its limit is the one of a suite (SUITE_LIMIT)
+ * and not the one of a single test.
+ */
+export const PAGED_AREA = { concurrency: PROCESS_SLOTS };
+
+/** The name of the test that runs one suite of `area` paged (checkPagedSuites). */
+export const pagedSuiteTitle = (area, suite) =>
+  `${area}, ${suite}: every table can be paged, and no paged row is copied as plain data`;

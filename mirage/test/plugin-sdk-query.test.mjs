@@ -3,13 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { DataStore } from '../lib/data.mjs';
-import { dispatchSdkCall, recordToSdkEntity, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { dispatchSdkCall, recordToSdkEntity, sdkQueryParameters } from '../lib/plugin-clr.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
-import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { clrWorkspace } from './support/clr-workspace.mjs';
 import { queryExpressionToFetch, fetchResultToSdkCollection } from '../lib/plugin-sdk-query.mjs';
+import { convertSdkQuery } from '../lib/plugin-query-conversion.mjs';
 import { sdkFault } from '../lib/plugin-sdk-messages.mjs';
 const user = '10000000-0000-0000-0000-000000000001',
   rootId = '20000000-0000-0000-0000-000000000001',
@@ -85,6 +85,51 @@ const query = () => ({
 });
 const run = (store, q, p = profile) =>
   dispatchSdkCall({ store, profile: p, message: { method: 'RetrieveMultiple', userId: user, arguments: [q] } });
+
+// @test-kind contract: SDK projection retains query validation order and SDK wire value faults.
+test('SDK projection reads each order once and preserves query and value fault codes', () => {
+  for (const $type of ['QueryExpression', 'QueryByAttribute']) {
+    let reads = 0;
+    const order = {
+      get attributeName() {
+        reads++;
+        return 'title';
+      },
+      descending: true,
+    };
+    const query = { $type, orders: [order] };
+    assert.deepEqual(sdkQueryParameters(query), { $orderby: 'title desc', $filter: '' });
+    assert.equal(reads, 1);
+    assert.throws(
+      () => sdkQueryParameters({ $type, orders: [{ attributeName: 'bad-column' }], attributes: ['value'] }),
+      { status: 501, code: 'LocalPluginSdkUnsupported', message: 'Unsupported SDK query column.' },
+    );
+  }
+  assert.throws(
+    () =>
+      sdkQueryParameters({
+        $type: 'QueryByAttribute',
+        attributes: ['value'],
+        values: [{ $type: 'Double', value: 'invalid' }],
+      }),
+    {
+      status: 501,
+      code: 'LocalOrganizationServiceUnsupported',
+      message: 'SDK Double requires a finite numeric value.',
+    },
+  );
+});
+
+// @test-kind contract: the SDK converter cannot represent raw choice ordering in a QueryExpression.
+test('FetchXmlToQueryExpression accepts only the default ordering mode', () => {
+  const store = data();
+  const convert = (mode) =>
+    convertSdkQuery(store, 'FetchXmlToQueryExpression', {
+      FetchXml: `<fetch useraworderby="${mode}"><entity name="leaf"><attribute name="flag"/><order attribute="flag"/></entity></fetch>`,
+    });
+  for (const mode of ['false', '0']) assert.equal(convert(mode).Query.orders[0].attributeName, 'flag');
+  for (const mode of ['true', '1', 'invalid']) assert.throws(() => convert(mode), /useraworderby/);
+});
 
 test('the SDK uses the executed FetchXML root with XML whitespace around the attribute separator', () => {
   const query = '<fetch><entity name = "root"><attribute name="title"/></entity></fetch>';
@@ -323,8 +368,8 @@ test(
   'Original CLR QueryExpression count controls survive both SDK codec directions and provider metadata',
   { skip: CLR_SKIP },
   async (t) => {
-    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-sdk-count-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    // The folder goes after every runtime of the test has closed (support/clr-workspace.mjs).
+    const { root, prepare } = await clrWorkspace(t, 'paq-sdk-count-');
     const sdk = clrSdk(),
       source = path.join(root, 'Count.cs'),
       assembly = path.join(root, 'Count.dll');
@@ -357,8 +402,8 @@ test(
           operationCreatedOnEvidence: 'Invented explicit framework timestamp fixture',
         },
       };
-    const caller = await prepareClrRuntime({ ...descriptor, typeName: 'Invented.Caller' }),
-      observer = await prepareClrRuntime({ ...descriptor, typeName: 'Invented.Observer' }),
+    const caller = await prepare({ ...descriptor, typeName: 'Invented.Caller' }),
+      observer = await prepare({ ...descriptor, typeName: 'Invented.Observer' }),
       steps = [
         { id: rootId, entity: 'trigger', message: 'Create', stage: 20, typeName: 'Invented.Caller' },
         { id: childId, entity: 'sample', message: 'RetrieveMultiple', stage: 40, typeName: 'Invented.Observer' },

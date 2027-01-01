@@ -135,6 +135,57 @@ test('HTTP capability status reuses private snapshots and bytes, with fresh publ
   );
 });
 
+test('close lets an accepted transaction publish its audit before detaching the organization', async (t) => {
+  const { host, store } = await composed(t);
+  await host.createBackend();
+  await host.createOrganization({ settings: dataverseSettings({ enabled: true, tds: { enabled: false } }) });
+  store.state.tables.organization[0].isauditenabled = true;
+  store.state.mappings.account.dataverseMetadata = { IsAuditEnabled: true };
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const write = store.transactLater(
+    async () => {
+      await store.create('account', { name: 'pending' }, { admin: true });
+      entered.resolve();
+      await release.promise;
+    },
+    { isolated: true },
+  );
+  await Promise.race([entered.promise, write]);
+  const finishWrites = store.finishWrites.bind(store);
+  t.mock.method(store, 'finishWrites', () => {
+    release.resolve();
+    return finishWrites();
+  });
+  try {
+    await host.close();
+  } finally {
+    release.resolve();
+  }
+  await write;
+  assert.equal(store.state.tables.account.length, 1);
+  assert.deepEqual(
+    store.state.tables.audit.map((row) => row.objectid.id),
+    [store.state.tables.account[0].accountid],
+  );
+});
+
+test('a stalled transaction uses one idle wait and reports one unfinished write during close', async (t) => {
+  const { host, store, notes } = await composed(t);
+  const release = Promise.withResolvers();
+  const write = store.transactLater(() => release.promise);
+  const finishWrites = store.finishWrites.bind(store);
+  const drain = t.mock.method(store, 'finishWrites', () => finishWrites({ idleMs: 0 }));
+  try {
+    await host.close();
+  } finally {
+    release.resolve();
+  }
+  await assert.rejects(write, { code: 'HostEnded' });
+  assert.equal(drain.mock.callCount(), 1);
+  assert.equal(notes.filter(({ code }) => code === 'STATE_WRITES_UNFINISHED').length, 1);
+});
+
 test('close runs backend, organization, Dataverse API and managed identity in that order', async (t) => {
   const { host } = await composed(t);
   await host.createBackend();
@@ -263,6 +314,29 @@ test('the operation catalogue is memoised on an unchanged store revision and reb
     (store.state.simulator ??= {}).operations = {};
   });
   assert.notEqual(host.operations(), first, 'a commit rebuilds the catalogue');
+});
+
+test('dashboard counts follow isolated writes without publishing them to the committed cache', async (t) => {
+  const store = await new DataStore({ state: emptyState(), clock: fixedClock(0) }).init();
+  const { host } = await composed(t, { store });
+  const running = () => host.topology().activity.flows.running;
+  assert.equal(running(), 0);
+  await assert.rejects(
+    store.transact(
+      () => {
+        store.state.tables.flowrun = [{ status: 'Running' }];
+        assert.equal(running(), 1, 'the transaction sees its own changes despite the cached dashboard');
+        throw new Error('roll back the flow');
+      },
+      { isolated: true },
+    ),
+    /roll back the flow/,
+  );
+  assert.equal(running(), 0, 'the rolled back flow never enters the shared dashboard');
+  await store.transact(() => {
+    store.state.tables.flowrun = [{ status: 'Running' }];
+  });
+  assert.equal(running(), 1, 'committing the flow invalidates the shared dashboard');
 });
 
 test('host clock and ids reach the store and the organization in the standalone host', async (t) => {

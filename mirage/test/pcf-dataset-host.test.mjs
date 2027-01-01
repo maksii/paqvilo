@@ -162,7 +162,7 @@ test('a dataset PCF links an imported table and opens its records', async () => 
 });
 
 test('the view query engine joins linked tables for dataset components', async (t) => {
-  const { origin, sim } = await modelDrivenFixture(t);
+  const { origin, sim } = await modelDrivenFixture(t, { stateFile: false });
   const input = {
     view: 'children-view',
     links: [

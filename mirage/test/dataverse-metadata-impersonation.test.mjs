@@ -35,7 +35,8 @@ const table = (schema) => ({
 });
 
 // One server for the file: each test writes differently named components.
-const secret = `PAQVILO_METADATA_IMPERSONATION_${process.pid}`;
+// Not a PAQVILO_ name: it is set for the whole file, and the toolkit refuses unknown PAQVILO_ settings in a spawned CLI.
+const secret = `PAQ_TEST_METADATA_IMPERSONATION_${process.pid}`;
 let store, server, request;
 after(async () => {
   delete process.env[secret];

@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { DataStore } from '../lib/data.mjs';
-import { renderComponent, schemaFromFormXml } from '../lib/platform.mjs';
+import { renderComponent } from '../lib/platform.mjs';
+import { schemaFromFormXml } from '../lib/native-form-fields.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 
 const ID = 'e0000000-0000-4000-8000-000000000001';

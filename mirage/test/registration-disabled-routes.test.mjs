@@ -1,7 +1,6 @@
 // @test-kind observation: hosted Power Pages capture (2026-12-05, one site, anonymous curl and a signed-in browser): with Authentication/Registration/Enabled false, /register answers an empty 404 and /Account/Login/Register a plain "Not found." 404; /_services/about answers the platform's "Portals" status page, which Mirage answers only with observed.servicesAbout status-page
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { makeFixtureDirectory, writeFixtureFiles } from './support/origin-requests.mjs';
@@ -55,7 +54,6 @@ async function simulator(t, { registration = false, observed = null } = {}) {
   await writeFixtureFiles(dir, portalFiles(registration));
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial,

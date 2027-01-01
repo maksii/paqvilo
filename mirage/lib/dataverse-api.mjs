@@ -7,7 +7,7 @@ import { retrievePrincipalAccess } from './dataverse-principal-access.mjs';
 import { unsimulatedOperation } from './dataverse-unsimulated-operations.mjs';
 import { reportOperationGap } from './dataverse-operation-gaps.mjs';
 import { dataverseHttpReaderContext } from './dataverse-scalar-reader.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { entitySetMapping, entitySetOwner } from './dataverse-values.mjs';
 import { untrackedValues } from './state-tracking.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
@@ -36,7 +36,7 @@ import {
 // Dataverse HTTP listeners: STS, discovery, SOAP and the Web API router.
 // Table rows are delegated to dataverse-records.mjs; metadata to dataverse-metadata.mjs.
 // Order in the router: managed identity, STS, Prefer, extension routes (bearer first), discovery, SOAP, then the Web API.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import {
   metadataPath,
   metadataPropertyAnswer,
@@ -100,7 +100,6 @@ import { createDataverseFaults } from './dataverse-faults.mjs';
 import { createDiscovery } from './dataverse-discovery.mjs';
 import { GRAPH_PATH, graphAnswer } from './dataverse-graph.mjs';
 import { handleSoap } from './dataverse-soap.mjs';
-import { startDataverseTds } from './dataverse-tds.mjs';
 import {
   annotationMatcher,
   BULK_ACTIONS,
@@ -1404,12 +1403,9 @@ export function metadataRead(c, metadata, route) {
   if (set === 'RelationshipDefinitions') return relationshipMetadata(contextState);
   if (set === 'ManagedPropertyDefinitions') return managedPropertyMetadata(contextState);
   if (key == null) {
-    let entities = metadata.entities({ http: true });
-    if (expand.length)
-      entities = entities.map((entity) =>
-        expandedEntity(metadata, metadata.entity(entity.LogicalName, { expand, http: true }), parsedExpand),
-      );
-    else entities = c.registered?.entityDefinitions ?? entities;
+    const entities = expand.length
+      ? metadata.entities({ http: true, expand }).map((entity) => expandedEntity(metadata, entity, parsedExpand))
+      : (c.registered?.entityDefinitions ?? metadata.entities({ http: true }));
     return collection(shape(entities), `${set}${expandedContext(select, parsedExpand)}`, 'EntityMetadata');
   }
   return entityMetadata(contextState);
@@ -3376,7 +3372,10 @@ async function organizationRoute(d, c) {
 
 // One solution metadata epoch per request (api.readMetadata forwards these options to the overlay's withReadEpoch):
 // per-column field security and record checks resolve the overlay once. A resolution is reused only outside store
-// transactions or inside an unmodified read, and expires at every commit.
+// transactions or inside an unmodified read, and expires at every commit. store.revision counts the commits and is the
+// whole key: the overlay reads the source metadata and the state, which the epoch compares itself, and no site table, so
+// the site part of dataRevision() (the key of a portal request in server.mjs, which a replaced portal moves) guards
+// nothing here.
 const requestMetadata = (d, fn) =>
   d.api?.readMetadata && d.store
     ? d.api.readMetadata(fn, {
@@ -3760,6 +3759,8 @@ export async function startDataverseApi({
   beforeListen,
   traces = null,
   diagnostic = null,
+  // The token signing pair of the authority (createAuthority signingKey); by default every listener generates its own.
+  signingKey = null,
 }) {
   const ownsOrganization = !suppliedOrganization;
   const organization =
@@ -3826,6 +3827,7 @@ export async function startDataverseApi({
         },
       },
       clock: tokenClock,
+      signingKey,
       resourcesAt: (at) => names.resourcesAt(at),
       onUnknownClient: ({ clientId, grant }) =>
         log('dataverse token refused: unknown application', {
@@ -3920,6 +3922,8 @@ export async function startDataverseApi({
     // organization row can each switch it off.
     const tdsSettings = settings.tds ?? { enabled: true, port: 0 };
     const tdsSetting = () => (typeof tdsSettings.enabled === 'function' ? tdsSettings.enabled() : tdsSettings.enabled);
+    // Loaded with the first organization that listens: a process that only imports this module starts no endpoint.
+    const { startDataverseTds } = await import('./dataverse-tds.mjs');
     tds = await startDataverseTds({
       store,
       names,

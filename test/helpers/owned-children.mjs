@@ -15,7 +15,8 @@ export function ownedChildren({ endTree = endProcessTree } = {}) {
         child.once('error', () => child.pid === undefined && resolve());
       });
       running.set(child, closed);
-      closed.then(() => running.delete(child));
+      // Only forgets the child once it has closed; `closed` never rejects and `end()` awaits it.
+      void closed.then(() => running.delete(child));
       return child;
     },
     /** Ends every recorded child that is still running, with the processes it started, and resolves once all have gone. */

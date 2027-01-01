@@ -10,6 +10,7 @@ import { readSolutionAssetEntries } from '../../lib/dataverse-solution-assets.mj
 import { envelope } from '../../lib/dataverse-soap-xml.mjs';
 import { parseSolutionXml } from '../../lib/solution-xml.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
+import { stateWithClient } from './signed-in-dataverse.mjs';
 import { clientCredentialsCall, clientCredentialsSoap } from './web-api.mjs';
 
 const APP = '55555555-5555-4555-8555-555555555555';
@@ -32,9 +33,11 @@ export const TABLE = metadata('EntityMetadata', {
 
 /**
  * An organization over the Solution files `zips`, with an administrator's `call` that answers the body of the response.
- * `settings` are more options of the simulator.
+ * `settings` are more options of the simulator. `stateFile: true` keeps its state in dir/state/state.json, for a test that
+ * starts it again over `dir` or reads the file; a path names the file. The project folder is `dir`, so nothing of the
+ * organization lies in the checkout, and its first state holds the client with the secret record of this process.
  */
-export async function organization(t, zips = [], { dir, ...settings } = {}) {
+export async function organization(t, zips = [], { dir, stateFile = false, ...settings } = {}) {
   if (!dir) {
     dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'solution-membership-'));
     ownedFixture(t).remove(() => removeFixtureDirectory(dir));
@@ -48,7 +51,9 @@ export async function organization(t, zips = [], { dir, ...settings } = {}) {
   });
   const sim = await createSimulator({
     ...{ runtime: { kind: 'dataverse-api' }, solutionRoots, solutionOrder: 'explicit', port: 0, watch: false },
-    stateFile: path.join(dir, 'state/state.json'),
+    projectRoot: dir,
+    initial: stateWithClient({ appId: APP, displayName: 'Invented', secret: 'invented' }),
+    ...(stateFile ? { stateFile: stateFile === true ? path.join(dir, 'state/state.json') : stateFile } : {}),
     ...settings,
     dataverse: {
       ...{ enabled: true, port: 0 },

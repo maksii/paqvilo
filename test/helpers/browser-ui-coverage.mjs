@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { adminAssetFile } from '../../mirage/lib/runtime-admin.mjs';
+import { readAdminAsset } from '../../mirage/lib/runtime-admin.mjs';
 import { ownedFixture } from '../../mirage/testing/owned-fixture.mjs';
 
 const setupModules = new Set(['app.mjs', 'quick.mjs']);
@@ -12,13 +12,16 @@ async function localScript(script, origin) {
   if (url?.origin !== origin || script.source === undefined) return null;
   const route = uiModulePath.exec(url.pathname)?.groups;
   if (!route) return null;
-  const file =
-    route.surface === '_setup' && setupModules.has(route.name)
-      ? new URL(`../../lense/setup/${route.name}`, import.meta.url)
-      : await adminAssetFile(route.name);
+  const asset = await scriptAsset(route);
   // Coverage offsets describe the served source. Count only scripts identical to their checkout files.
-  if (!file || (await fs.readFile(file, 'utf8')) !== script.source) return null;
-  return { url: file.href, scriptId: script.scriptId, functions: script.functions };
+  if (!asset || asset.bytes.toString('utf8') !== script.source) return null;
+  return { url: asset.file.href, scriptId: script.scriptId, functions: script.functions };
+}
+
+async function scriptAsset({ surface, name }) {
+  if (surface !== '_setup' || !setupModules.has(name)) return readAdminAsset(name);
+  const file = new URL(`../../lense/setup/${name}`, import.meta.url);
+  return { file, bytes: await fs.readFile(file) };
 }
 
 /** Starts real browser coverage before navigation. Stop it before closing the page. */

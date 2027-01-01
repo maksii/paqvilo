@@ -6,7 +6,7 @@
 //   Error codes: https://learn.microsoft.com/rest/api/storageservices/blob-service-error-codes
 // Path-style addressing only (http://127.0.0.1:<port>/<account>/<container>/<blob>), as Azurite's IP-style URLs.
 // Not a production server: no leases, snapshots, tiers, page or append blobs.
-import http from 'node:http';
+import http from '../lib/node-builtins.mjs';
 import { keepIdleConnections } from '../lib/idle-connections.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 

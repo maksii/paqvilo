@@ -2,7 +2,7 @@
 // process speaks the Functions host's side of the worker protocol, listens for HTTP triggers, runs timers on request or at
 // an interval, and dispatches Service Bus triggers and outputs.
 import fs from 'node:fs';
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -707,15 +707,22 @@ export async function startFunctionsHost({
       server.listen(port, '127.0.0.1', resolve);
     });
     starting.signal.throwIfAborted();
+    await Promise.race([startEnded, dispatcher.start?.()]);
+    starting.signal.throwIfAborted();
     ready = true;
     signal?.removeEventListener('abort', stopStart);
-    await dispatcher.start?.();
     for (const fn of functions) if (timers[fn.name]) intervals.push(repeat(fn, timers[fn.name]));
     return { origin: `http://127.0.0.1:${server.address().port}`, functions: functions.map(listed), drain, close };
   } catch (error) {
     signal?.removeEventListener('abort', stopStart);
     const cause = starting.signal.aborted ? starting.signal.reason : error;
-    await close();
+    await close().catch((cleanupError) => {
+      try {
+        log('warn', `Functions host cleanup failed: ${cleanupError.message}`);
+      } catch {
+        // A failed diagnostic must not replace the startup error either.
+      }
+    });
     throw maskedError(cause);
   }
 }

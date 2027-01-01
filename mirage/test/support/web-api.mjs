@@ -1,6 +1,7 @@
 // Shared invented-client helpers for tests that call a running local Dataverse Web API.
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
 
 const ADMIN_APP = '55555555-5555-4555-8555-555555555555';
@@ -47,7 +48,7 @@ export async function startAdminApi(owner, store, { extensions } = {}) {
       },
     ],
   });
-  const api = await startDataverseApi({ store, settings, extensions, log: () => {} });
+  const api = await startDataverseApi({ store, settings, extensions, log: () => {}, signingKey: testSigningKey() });
   ownedFixture(owner).add(async () => {
     delete process.env[variable];
     await api.close();
@@ -60,7 +61,7 @@ export async function startAdminApi(owner, store, { extensions } = {}) {
  * application `appId` in with `secret`. Answers `{ transport, token }`, the access token.
  */
 export async function serveOrganization(owner, runtime, appId, secret) {
-  const transport = await startDataverseApi({ organization: runtime });
+  const transport = await startDataverseApi({ organization: runtime, signingKey: testSigningKey() });
   ownedFixture(owner).add(async () => {
     await transport.close();
     await runtime.close();

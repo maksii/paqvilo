@@ -2,7 +2,7 @@
 // comments, layout and line endings. Every edit is checked against the same edit of the plain data, so a construct this
 // module does not handle refuses the save instead of changing another setting.
 import { isDeepStrictEqual } from 'node:util';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { savedText } from '../local-file.mjs';
 
 export const setupError = (message, status = 400) => Object.assign(new Error(message), { status });

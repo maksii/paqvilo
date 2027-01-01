@@ -166,3 +166,121 @@ test("the app's value wins over text that was already sent, and typing continues
   assert.equal((await next).ok(), true);
   assert.equal(await search.inputValue(), 'c');
 });
+
+function recordTextActions(page, path) {
+  const sent = [];
+  page.on('request', (request) => {
+    if (!request.url().endsWith(path) || request.method() !== 'POST') return;
+    const { action, value } = request.postDataJSON();
+    if (action === 'input' || action === 'text') sent.push([action, value]);
+  });
+  return sent;
+}
+
+// Dispatch an unrelated driver action without moving focus away from the pending input.
+async function redraw(page) {
+  await page.getByTestId('canvas-resolution').evaluate((picker) => picker.dispatchEvent(new Event('change')));
+  await page.locator('[data-testid="canvas-stage"][aria-busy="false"]').waitFor();
+}
+
+// @test-kind contract: a redraw preserves the original delayed deadline but a newer commit cancels it
+test('delayed text follows the redrawn input and cannot overwrite a later commit', async (t) => {
+  const { page, path } = await playerPage(t, { clock: true, textInput: { DelayOutput: '=true' } });
+  const search = page.locator('[data-control="Search"]');
+  const sent = recordTextActions(page, path);
+  await search.fill('a');
+  await page.clock.runFor(300);
+  await redraw(page);
+  assert.equal(await search.inputValue(), 'a');
+  await page.clock.runFor(199);
+  assert.deepEqual(sent, []);
+  await page.clock.runFor(1);
+  await redraw(page);
+  assert.deepEqual(sent, [['text', 'a']]);
+
+  await search.fill('al');
+  await redraw(page);
+  await search.fill('be');
+  await page.keyboard.press('Tab');
+  await page.clock.runFor(500);
+  await redraw(page);
+  assert.deepEqual(sent, [
+    ['text', 'a'],
+    ['input', 'be'],
+  ]);
+  assert.equal(await search.inputValue(), 'be');
+  assert.equal(await page.locator('[data-control="Flag"]').innerText(), 'changed');
+});
+
+// @test-kind contract: removing a pending input discards its delayed output
+test('an input removed by a redraw sends no delayed text', async (t) => {
+  const { page, path } = await playerPage(t, {
+    clock: true,
+    textInput: { TriggerOutput: '=TriggerOutput.Delayed', Visible: '=Not(typed)' },
+    extra: [control('Hide', 'Classic/Button@2.2.0', { OnSelect: '=Set(typed, true)' })],
+  });
+  const sent = recordTextActions(page, path);
+  const search = page.locator('[data-control="Search"]');
+  await search.fill('b');
+  await page.locator('[data-control="Hide"]').evaluate((button) => button.click());
+  await search.waitFor({ state: 'detached' });
+  await page.clock.runFor(500);
+  await redraw(page);
+  assert.deepEqual(sent, []);
+  assert.equal(await page.locator('[data-control="Rows"] [data-item-index]').count(), 2);
+});
+
+// @test-kind contract: Restart must discard pending typing from the previous instance
+test('restarting the player drops unsent delayed text and its dirty mark', async (t) => {
+  const { page, path, actionIs } = await playerPage(t, { clock: true, textInput: { DelayOutput: '=true' } });
+  const sent = recordTextActions(page, path);
+  const search = page.locator('[data-control="Search"]');
+  await search.fill('be');
+  const started = page.waitForResponse(actionIs('start'));
+  await page.getByTestId('canvas-restart').evaluate((button) => button.click());
+  assert.equal((await started).ok(), true);
+  await page.clock.runFor(500);
+  await redraw(page);
+  assert.deepEqual(sent, []);
+  assert.equal(await search.inputValue(), '');
+  assert.notEqual(await search.getAttribute('data-dirty'), 'true');
+});
+
+// @test-kind contract: a pending text input follows its gallery record through a sort
+test('delayed text follows the focused gallery row when its position changes', async (t) => {
+  const { page } = await playerPage(t, {
+    clock: true,
+    extra: [
+      control('Flip', 'Classic/Button@2.2.0', { OnSelect: '=Set(typed, true)' }),
+      control(
+        'Entries',
+        'Gallery@2.15.0',
+        {
+          Items: '=If(typed, Sort(rows, name, SortOrder.Descending), rows)',
+          Y: '=360',
+          Width: '=300',
+          Height: '=150',
+          TemplateSize: '=60',
+        },
+        [
+          control('Edit', 'Classic/TextInput@2.3.2', {
+            Default: '=ThisItem.name',
+            DelayOutput: '=true',
+            Width: '=200',
+            Height: '=40',
+          }),
+        ],
+      ),
+    ],
+  });
+  const edits = page.locator('[data-control="Edit"]');
+  await edits.first().fill('Alpha edit');
+  await page.locator('[data-control="Flip"]').evaluate((button) => button.click());
+  await page.locator('[data-testid="canvas-stage"][aria-busy="false"]').waitFor();
+  assert.equal(await edits.first().inputValue(), 'Beta');
+  assert.equal(await edits.last().evaluate((input) => input === document.activeElement), true);
+  await page.clock.runFor(500);
+  await redraw(page);
+  assert.equal(await edits.first().inputValue(), 'Beta');
+  assert.equal(await edits.last().inputValue(), 'Alpha edit');
+});

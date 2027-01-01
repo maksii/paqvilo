@@ -5,7 +5,7 @@
 // Stored lookups are { id, logical_name, name } objects; exported metadata keeps column
 // facts under columnMetadata. Secured columns pass through api.fieldSecurity?.mask.
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { LINKED_JSON_TYPE } from './dataverse-json-response.mjs';
 import { contextUrl, preferenceApplied } from './dataverse-odata.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';

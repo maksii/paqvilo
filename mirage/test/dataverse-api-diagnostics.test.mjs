@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
-import { standalonePreflight as preflight } from '../lib/capability-report.mjs';
+import { standalonePreflight as preflight } from '../lib/preflight.mjs';
+import { StateStorage } from '../lib/state-storage.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const SECRET = 'invented-diagnostic-secret';
@@ -183,7 +184,13 @@ for (const kind of ['dataverse-api', 'power-pages'])
       ).diagnostics
         .filter(({ code }) => code === UNSET)
         .map((item) => item.message);
+    const load = t.mock.method(StateStorage.prototype, 'load');
     assert.deepEqual(await checked({ stateFile }), []);
+    const reads = load.mock.calls.filter(({ this: storage }) => storage.file === stateFile);
+    load.mock.restore();
+    assert.equal(reads.length, 1, 'pack and application diagnostics use the same saved revision');
+    assert.ok(reads[0].arguments[0].sections.includes('dataverse'));
+    assert.ok(!reads[0].arguments[0].sections.includes('tables'));
     assert.deepEqual(await checked({ stateFile: path.join(root, 'fresh.json') }), [message]);
     if (kind === 'power-pages') assert.deepEqual(await checked({ dataverse: { ...dataverse, enabled: false } }), []);
   });

@@ -138,9 +138,9 @@ async function createGlobalSet(api, name) {
   });
 }
 
-test('install adds write routes for metadata paths only', () => {
+test('install adds write routes for metadata paths only', async () => {
   const routes = [];
-  install({ addRoute: (match) => routes.push(match) });
+  await install({ addRoute: (match) => routes.push(match) });
   const [match] = routes;
   assert.equal(match(`/api/data/${VERSION}/EntityDefinitions`, 'POST'), true);
   assert.equal(match(`/api/data/${VERSION}/EntityDefinitions(LogicalName='new_x')/Attributes`, 'POST'), true);

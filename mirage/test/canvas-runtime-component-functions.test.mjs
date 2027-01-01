@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createCanvasApp } from '../lib/canvas-runtime.mjs';
 import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 import { powerFxEngine } from '../lib/power-fx.mjs';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { fixtureApp } from './canvas-runtime-fixture.mjs';
 
 const parameter = (name, dataType, optional = false, value = null) => ({ name, dataType, optional, default: value });

@@ -117,12 +117,12 @@ const REASONS = {
     'mirage/lib/flow-runs.mjs createFlowRunStore',
     'mirage/lib/form-service.mjs submitForm',
     'mirage/lib/liquid.mjs visitorAccess',
-    'mirage/lib/organization-host.mjs buildProviders',
-    'mirage/lib/organization-host.mjs createServiceBusEmulatorBus',
     'mirage/lib/organization-host.mjs startDataverseApi',
+    'mirage/lib/organization-providers.mjs buildProviders',
+    'mirage/lib/organization-providers.mjs createServiceBusEmulatorBus',
     'mirage/lib/page-access.mjs visitorAccess',
+    'mirage/lib/preset-defaults.mjs seedRecordDefaults',
     'mirage/lib/runtime-clock.mjs tokenNow', // the clock's own method
-    'mirage/lib/solution-schema.mjs seedRecordDefaults',
     'mirage/lib/standalone-runtime.mjs createRequestContext',
     'mirage/server.mjs createRequestContext',
   ],
@@ -179,6 +179,7 @@ const DIRECT = {
     'mirage/lib/asset-cache.mjs',
     'mirage/lib/audit-log.mjs',
     'mirage/lib/evidence.mjs',
+    'mirage/lib/fingerprint-store.mjs', // the age of stored digests and of what interrupted writes left
     'mirage/lib/footer-capture.mjs',
     'mirage/lib/header-notification-capture.mjs',
     'mirage/lib/observed-pagecopy-layout.mjs',

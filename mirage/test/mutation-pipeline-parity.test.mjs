@@ -11,7 +11,7 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { DATAVERSE_CONNECTOR, createConnectorRuntime } from '../lib/connector-runtime.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 import { dispatchSdkCall } from '../lib/plugin-clr.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -107,7 +107,6 @@ async function organization(t) {
   );
   const sim = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, 'state.json'),
     initial: state(),
     port: 0,
     watch: false,

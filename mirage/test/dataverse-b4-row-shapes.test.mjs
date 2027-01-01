@@ -72,7 +72,10 @@ function fixtureState() {
   return state;
 }
 
-async function start(t, { document = DOCUMENT, rowPropertyOrders, entityDefinitions, metadataVersion = '1' } = {}) {
+async function start(
+  t,
+  { document = DOCUMENT, rowPropertyOrders, entityDefinitions, metadataVersion = '1', state = fixtureState() } = {},
+) {
   const metadataDocument = document
     ? validateDataverseMetadataDocument({
         version: 1,
@@ -84,7 +87,7 @@ async function start(t, { document = DOCUMENT, rowPropertyOrders, entityDefiniti
         ...(entityDefinitions ? { entityDefinitions } : {}),
       })
     : null;
-  const client = await signedInDataverse(t, { app: APP, secret: SECRET, state: fixtureState(), metadataDocument });
+  const client = await signedInDataverse(t, { app: APP, secret: SECRET, state, metadataDocument });
   const { api, store } = client;
   const root = `${api.origin}/api/data/v9.2/`;
   const send = jsonRequests(client);
@@ -376,4 +379,31 @@ test('RetrieveAllEntities answers the supplied table definitions at their metada
   // At another metadata version the organization's own tables answer.
   const stale = await (await start(t, { entityDefinitions: definitions, metadataVersion: '1' })).get(path);
   assert.ok(stale.json.EntityMetadata.some((entity) => entity.LogicalName === 'x_child'));
+});
+
+// @test-kind contract: registered scalar definitions cannot answer requested relationship collections.
+test('RetrieveAllEntities respects relationship filters when the first table has no relationships', async (t) => {
+  const state = fixtureState();
+  state.mappings.aaa = { logicalName: 'aaa', entitySet: 'aaas', idColumn: 'aaaid', fields: {}, relationships: {} };
+  const probe = await start(t, { state: structuredClone(state) });
+  const metadataVersion = /\d+/.exec(probe.api.organization.metadata.etag())[0];
+  const entityDefinitions = [{ MetadataId: ITEM, LogicalName: 'x_item' }];
+  const { get } = await start(t, { state, entityDefinitions, metadataVersion });
+  const path = (filter) =>
+    `RetrieveAllEntities(EntityFilters=@f,RetrieveAsIfPublished=false)?@f=${NS}EntityFilters'${filter}'`;
+  const scalar = await get(path('Entity'));
+  assert.deepEqual(
+    scalar.json.EntityMetadata.map((entity) => entity.LogicalName),
+    ['x_item'],
+  );
+  const result = await get(path('Relationships'));
+  assert.equal(result.status, 200);
+  const list = result.json.EntityMetadata;
+  assert.equal(list[0].LogicalName, 'aaa');
+  assert.deepEqual(list[0].OneToManyRelationships, []);
+  assert.ok(
+    list
+      .find((entity) => entity.LogicalName === 'x_item')
+      .OneToManyRelationships.some((rel) => rel.ReferencingEntity === 'x_child'),
+  );
 });

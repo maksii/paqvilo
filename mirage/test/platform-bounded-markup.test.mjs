@@ -1,7 +1,8 @@
 // @test-kind security: contextual condition substitution and label stripping of hostile markup do work linear in its length.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contextualViewFetchXml, plainText, renderComponent } from '../lib/platform.mjs';
+import { plainText, renderComponent } from '../lib/platform.mjs';
+import { contextualViewFetchXml } from '../lib/native-view.mjs';
 
 // The work bound, at both sizes: each scan that must read the hostile run steps over it (so the counted scanners, not an
 // uncounted pattern, decided the input), and the total stays within a small multiple of the input length. A rescan or

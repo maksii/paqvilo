@@ -3,15 +3,14 @@
 // column (ttlinseconds). This module holds the TableType rules the metadata writers consult and the TTL expiry.
 // Every rule keys on mapping.tableType === "Elastic", so portal and Solution mappings are unaffected.
 // The restrictions are documented without error codes: each refusal is a guessed 400 InvalidRequest.
+import { bindStoreHook } from './store-hooks.mjs';
 import { DataError } from './data-error.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 import { onClockChange } from './runtime-clock.mjs';
 import { createHash } from 'node:crypto';
 import { contextUrl } from './dataverse-url.mjs';
 import { compileCosmosQuery, cosmosParameters } from './dataverse-cosmos-query.mjs';
-// runJob is imported when a job runs: a static import of dataverse-async.mjs would close an import cycle through
-// dataverse-security.mjs and data.mjs (config-keys.mjs loads this module early).
-const runJob = async (...args) => (await import('./dataverse-async.mjs')).runJob(...args);
+import { runJob } from './committed-work.mjs';
 const refuse = (message) => new DataError(message, 400, 'InvalidRequest'); // status and code are guesses
 const bare = (type) => String(type ?? '').replace(/^#?Microsoft\.Dynamics\.CRM\./, '');
 const flagOf = (value) => (value !== null && typeof value === 'object' ? value.Value === true : value === true);
@@ -19,6 +18,17 @@ const valueOf = (value) => (value !== null && typeof value === 'object' ? value.
 
 const TABLE_TYPES = ['Standard', 'Elastic'];
 export const isElastic = (mapping) => mapping?.tableType === 'Elastic';
+
+// Elastic collections, groups and views, and SQL queries on any table, resume by page number.
+// Read the original size from the opaque token so a different or omitted preference cannot change the offset.
+export const ELASTIC_PAGE_SIZE = 500;
+export function numberedPageSize(url, cap) {
+  const size = Number(/ pagesize="([1-9]\d{0,3})" \/>$/.exec(url.searchParams.get('$skiptoken'))?.[1]);
+  return size <= cap ? size : undefined;
+}
+export function elasticContinuationSize(url, mapping) {
+  return isElastic(mapping) ? numberedPageSize(url, ELASTIC_PAGE_SIZE) : undefined;
+}
 /** The session token of a write: a read that sends it back sees at least this version. */
 export const sessionToken = (store, logical) => `mirage:${logical}:${store.state.rowVersion ?? 0}`;
 
@@ -214,7 +224,7 @@ export function sweepExpired(api) {
 }
 
 /**
- * The TTL purge the install timer runs: sweepExpired through api.change as a job root (dataverse-async.mjs runJob, kind
+ * The TTL purge the install timer runs: sweepExpired through api.change as a job root (committed-work.mjs runJob, kind
  * elastic-ttl-purge) whose rows event counts the purged rows; the delete events it commits stage their asynchronous steps
  * and flows under it. Nothing is traced when nothing has expired. Resolves to the number of rows purged.
  */
@@ -353,10 +363,10 @@ function installCosmosQuery(api) {
 export function close(api) {
   const lifecycle = lifecycles.get(api);
   if (!lifecycle) return;
-  clearInterval(lifecycle.timer);
-  lifecycle.stopClock();
-  if (api.store.expiryFilter === lifecycle.filter) api.store.expiryFilter = lifecycle.previous;
   lifecycles.delete(api);
+  clearInterval(lifecycle.timer);
+  lifecycle.unbind();
+  lifecycle.stopClock();
 }
 
 export function install(api) {
@@ -364,12 +374,10 @@ export function install(api) {
   const { store } = api;
   installCosmosQuery(api);
   // Reads filter first, so an expired row is invisible from the moment its time runs out; the purge only removes it.
-  const previous = store.expiryFilter;
   const filter = (logical, rows) => {
     if (rows.some((row) => expiresAt(row) !== null)) store.noteOutsideRead?.();
     return liveRows(rows, api.clock());
   };
-  store.expiryFilter = filter;
   // The lazy filter hides expired rows immediately; the timer removes their storage and reports the system deletes.
   const purge = () => {
     if (!hasExpired(store, api.clock())) return;
@@ -377,13 +385,14 @@ export function install(api) {
       .then(() => purgeExpired(api))
       .catch((error) => api.log?.('elastic TTL purge failed', { message: error?.message }));
   };
-  const timer = setInterval(purge, 1000);
-  timer.unref?.();
   // With a jump ahead the rows go at once: how soon the time is set back must not decide whether they return.
   const stopClock = onClockChange(store.clock, ({ previous: before, current }) => {
     if (current > before) purge();
   });
-  lifecycles.set(api, { timer, stopClock, filter, previous });
+  const unbind = bindStoreHook(store, 'expiryFilter', filter);
+  const timer = setInterval(purge, 1000);
+  timer.unref?.();
+  lifecycles.set(api, { timer, stopClock, unbind });
 }
 
 /** Capability record for the capability registry; dataverse-extensions.mjs adds the operations install registered. */

@@ -24,11 +24,12 @@ async function workspace(t) {
 }
 
 // `runtime` null is the Power Pages host; 'dataverse-api' the standalone one.
-async function start(t, directory, runtime = null) {
+async function start(t, directory, runtime = null, initial) {
   process.env[SECRET_VAR] = 'limit-settings-test-secret';
   const app = await createSimulator({
     ...(runtime ? { runtime: { kind: runtime }, projectRoot: directory } : { sourceDir: directory }),
     stateFile: path.join(directory, '.paqvilo', 'state.json'),
+    initial,
     watch: false,
     dataverse: {
       enabled: true,
@@ -93,6 +94,25 @@ async function assertLimited(response, code, message) {
   assert.equal(error.code, code);
   assert.match(error.message, message);
 }
+
+// An old or imported state can bypass the positive-integer checks of settings and the admin PATCH.
+for (const [limit, code] of [
+  ['requestsPer300s', '0x80072322'],
+  ['executionMsPer300s', '0x80072321'],
+])
+  test(`an imported zero ${limit} refuses the first request with a full retry window`, async (t) => {
+    const { who, set } = await start(t, await workspace(t), null, {
+      version: 1,
+      dataverse: { environment: { [limit]: 0 } },
+    });
+    const refused = await who();
+    assert.equal(refused.status, 429);
+    assert.equal(refused.headers.get('retry-after'), '300');
+    assert.equal((await refused.json()).error.code, code);
+    assert.equal((await set({ [limit]: 0 })).status, 400);
+    assert.equal((await set({ [limit]: null })).status, 200);
+    assert.equal((await who()).status, 200);
+  });
 
 for (const runtime of [null, 'dataverse-api']) {
   const host = runtime ?? 'power-pages';

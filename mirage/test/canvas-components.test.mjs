@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { readCanvasSource, canvasInventoryRecord } from '../lib/canvas-source.mjs';
 import { prepareCanvasSource } from '../lib/canvas-components.mjs';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';

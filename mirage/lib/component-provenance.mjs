@@ -763,14 +763,13 @@ class Classifier {
  * the exported source text. `components` are the onComponentRendered reports, `explicit` the offset bindings
  * (code component onRendered, onProgressRendered with sourceSelectors).
  */
-export function platformComponentIntervals({
-  html,
-  components = [],
-  explicit = [],
-  index = null,
-  tag = null,
-  args = null,
-}) {
+export function platformComponentIntervals(options) {
+  // The elements of one component name the same Solution files many times (a table's columns, a form's controls): the
+  // metadata index checks each file once for this computation, which is synchronous and ends the admission as it returns.
+  const admit = options.index?.metadataIndex?.withSourceReads;
+  return admit ? admit(() => componentIntervals(options)) : componentIntervals(options);
+}
+function componentIntervals({ html, components = [], explicit = [], index = null, tag = null, args = null }) {
   if (typeof html !== 'string' || !html) return [];
   const refs = sourceResolver(index);
   const classifier = new Classifier({ html, components, refs, tag, args });

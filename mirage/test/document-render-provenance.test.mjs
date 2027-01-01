@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'parse5';
-import YAML from 'yaml';
+import YAML from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../api.mjs';
 import { signInHeaders } from '../testing.mjs';
 import { importPortal } from '../lib/importer.mjs';
@@ -48,7 +48,6 @@ function exampleSimulator() {
       preset: config.preset,
       presetMode: config.presetMode,
       observed: config.observed,
-      stateFile: path.join(root, 'state.json'),
       projectRoot: root,
       head: { stylesheets: ['local/invented.css'], scripts: ['local/invented.js'] },
       port: 0,

@@ -12,9 +12,9 @@ import { privateJson } from '../lense/dataverse/connection.mjs';
 import { saveProtectedState } from '../lense/dataverse/index.mjs';
 import { temporaryKeychain } from './helpers/temporary-keychain.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 
 const CLI_HANG_GUARD_MS = 170_000; // hang guard only: a blocked synchronous child cannot be ended by the test runner
-const bin = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const dataverseCli = fileURLToPath(new URL('../lense/dataverse/cli.mjs', import.meta.url));
 const guard = new URL('./cli-help-guard.mjs', import.meta.url).href;
 const commands = Object.keys(DATAVERSE_COMMAND_OPTIONS);
@@ -53,14 +53,9 @@ before(async () => {
 });
 after(() => fixture.root && fs.rm(fixture.root, { recursive: true, force: true }));
 
-const run = (...args) =>
-  spawnSync(process.execPath, [bin, 'dataverse', ...args], {
-    cwd: fixture.root,
-    env: fixture.env,
-    encoding: 'utf8',
-    timeout: CLI_HANG_GUARD_MS,
-    windowsHide: true,
-  });
+// A command read by its exit status and what it prints runs in the CLI host of this file (helpers/cli-host.mjs), which
+// test/cli-host.test.mjs holds to a process of its own.
+const run = (...args) => hostedCli(['dataverse', ...args], { cwd: fixture.root, env: fixture.env });
 const oneLineFailure = (result, pattern, label) => {
   assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`);
   assert.equal(result.stdout, '', label);
@@ -70,10 +65,10 @@ const oneLineFailure = (result, pattern, label) => {
 };
 const listedOptions = (help) => [...help.matchAll(/^ {2}--([\w-]+)/gm)].map((match) => match[1]);
 
-test('each dataverse command help describes that command and lists exactly the options it accepts', () => {
+test('each dataverse command help describes that command and lists exactly the options it accepts', async () => {
   const texts = new Set();
   for (const command of commands) {
-    const result = run(command, '--help');
+    const result = await run(command, '--help');
     assert.equal(result.status, 0, command);
     assert.equal(result.stderr, '', command);
     assert.match(result.stdout, new RegExp(String.raw`^paqvilo dataverse ${command} — \S`), command);
@@ -85,13 +80,13 @@ test('each dataverse command help describes that command and lists exactly the o
   assert.equal(texts.size, commands.length, 'every command has its own help');
 });
 
-test('every dataverse command refuses, in one line, exactly the options its help does not list', () => {
+test('every dataverse command refuses, in one line, exactly the options its help does not list', async () => {
   for (const command of commands) {
     const refused = Object.keys(DATAVERSE_OPTIONS).filter((key) => key !== 'help' && !accepted(command).includes(key));
     const args = refused.flatMap((key) =>
       DATAVERSE_OPTIONS[key].type === 'string' ? [`--${key}`, 'x'] : [`--${key}`],
     );
-    const result = run(command, ...args);
+    const result = await run(command, ...args);
     oneLineFailure(result, /not valid for dataverse/, command);
     const named = /^paqvilo dataverse: (.+) (?:is|are) not valid for dataverse /.exec(result.stderr)[1].split(', ');
     assert.deepEqual(named.sort(), refused.map((key) => `--${key}`).sort(), command);
@@ -104,11 +99,11 @@ test('every dataverse command refuses, in one line, exactly the options its help
       command,
     );
     // The same refusal holds with --help: help never accepts an option the command refuses.
-    assert.equal(run(command, ...args, '--help').status, 1, command);
+    assert.equal((await run(command, ...args, '--help')).status, 1, command);
   }
 });
 
-test('every dataverse command accepts each option its help lists', () => {
+test('every dataverse command accepts each option its help lists', async () => {
   const values = {
     environment: 'https://invented.example.test',
     solution: 'invented',
@@ -120,7 +115,7 @@ test('every dataverse command accepts each option its help lists', () => {
       if (DATAVERSE_OPTIONS[key].type === 'boolean') return [`--${key}`];
       return [`--${key}`, values[key] ?? path.join(fixture.root, 'absent', `${command}-${key}.json`)];
     });
-    const result = run(command, ...args.filter((arg) => arg !== '--json'));
+    const result = await run(command, ...args.filter((arg) => arg !== '--json'));
     assert.equal(result.status, 1, command);
     assert.doesNotMatch(result.stderr, /not valid for dataverse|network attempted|pac-attempted/, command);
   }
@@ -181,7 +176,7 @@ test(
         if (command === 'connect') selected.connection = path.join(state, `${command}-connection.json`);
         const args = required.flatMap((key) => [`--${key}`, selected[key]]);
         if (!required.includes(option)) args.push(`--${option}`, missing);
-        const result = run(command, ...args);
+        const result = await run(command, ...args);
         const expected = `--${option} ${missing} does not exist; check the path.`;
         oneLineFailure(
           result,
@@ -192,7 +187,7 @@ test(
       }
     }
     assert.equal(cases, 25);
-    const directory = run('plan', '--manifest', fixture.root);
+    const directory = await run('plan', '--manifest', fixture.root);
     oneLineFailure(directory, /--manifest .+ is a directory; give a file path\./, 'directory');
   },
 );
@@ -211,7 +206,7 @@ test('directory errors identify the exact input even when a different option poi
     ['registration', 'connect', '--registration', state, '--secret-file', registration, ...connection],
     ['secret-file', 'connect', '--registration', registration, '--secret-file', state, ...connection],
   ]) {
-    const result = run(...args, '--json');
+    const result = await run(...args, '--json');
     assert.equal(result.status, 1, option);
     assert.equal(result.stderr, '', option);
     const file = args[args.indexOf(`--${option}`) + 1];
@@ -228,7 +223,7 @@ test('a directory referenced as form XML is reported by its path without blaming
   const directory = `${manifest}.xml`;
   await fs.mkdir(path.join(fixture.root, directory));
   await fs.writeFile(path.join(fixture.root, manifest), JSON.stringify({ forms: [{ formXmlFile: directory }] }));
-  const result = run('plan', '--manifest', manifest);
+  const result = await run('plan', '--manifest', manifest);
   oneLineFailure(result, /form\.json\.xml is a directory; give a file path\./, 'form XML');
   assert.doesNotMatch(result.stderr, /--manifest/);
 });
@@ -244,7 +239,7 @@ test('an exclusive --out that already exists is refused before contacting Datave
     ['data-apply', '--catalogue', manifest],
     ['export', '--solution', 'invented'],
   ]) {
-    const result = run(...args, '--connection', fixture.connection, '--out', existing);
+    const result = await run(...args, '--connection', fixture.connection, '--out', existing);
     oneLineFailure(result, /existing\.json already exists; choose another path or remove it\.$/m, args[0]);
   }
   assert.equal(await fs.readFile(existing, 'utf8'), 'kept');
@@ -281,7 +276,7 @@ test('connect names the option whose path lies outside .paqvilo and the rule it 
   const state = path.join(fixture.root, '.paqvilo');
   await fs.mkdir(state, { recursive: true });
   const outside = path.join(fixture.root, 'secret.txt');
-  const result = run(
+  const result = await run(
     'connect',
     '--registration',
     path.join(state, 'registration.json'),

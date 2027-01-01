@@ -13,6 +13,7 @@ import { FILES } from './fixture.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 import { cliArgs } from '../lense/commands/mirage.mjs';
 import { discoverExtracts } from '../lense/commands/list.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 
 const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PAQVILO_')));
@@ -28,19 +29,10 @@ const runWithEnv = (cwd, overrides, ...args) =>
         );
       }),
   );
-const run = (cwd, ...args) => runWithEnv(cwd, {}, ...args);
-const runBin = (cwd, ...args) =>
-  withProcessSlot(
-    () =>
-      new Promise((resolve) => {
-        execFile(
-          process.execPath,
-          [cli, ...args],
-          { cwd, env, encoding: 'utf8', windowsHide: true },
-          (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr }),
-        );
-      }),
-  );
+// A command read by its exit status and what it prints runs in the CLI host of this file (helpers/cli-host.mjs), which
+// test/cli-host.test.mjs holds to a process of its own. A command with variables of its own (runWithEnv) is a process.
+const runBin = (cwd, ...args) => hostedCli(args, { cwd, env });
+const run = (cwd, ...args) => runBin(cwd, 'lense', ...args);
 
 test('invalid action arguments return structured errors without reported writes', async (t) => {
   const cwd = makeTemporaryDirectorySync(path.join(os.tmpdir(), 'paqvilo cli \u00fc '));

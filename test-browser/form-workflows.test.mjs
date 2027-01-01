@@ -13,7 +13,7 @@ import { chromium } from 'playwright-core';
 import { interceptOrigin } from '../lense/intercept.mjs';
 import { attachSession } from '../lense/browser.mjs';
 import { OverlaySession } from '../lense/session.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { editSource } from '../lense/source-edit.mjs';
 import { componentContent } from '../lense/portal-model.mjs';
 import { createFixture, SITE } from '../test/fixture.mjs';

@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createSimulator} from '../../server.mjs';
 import {ownedFixture} from '../../testing/owned-fixture.mjs';
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator=async(options)=>(await import('../../server.mjs')).createSimulator(options);
 export const parentId='11111111-1111-1111-1111-111111111111';
 export const otherParentId='22222222-2222-2222-2222-222222222222';
 export const pendingId='33333333-3333-3333-3333-333333333333';
@@ -39,7 +40,7 @@ export async function simulatorFixture(t,{edit=null,observed=null}={}){
   const bridge='<script>window.jQuery=(target)=>({trigger:name=>{const nodes=typeof target==="string"?document.querySelectorAll(target):[target];for(const node of nodes)node.dispatchEvent(new Event(name));}});window.jQuery.fn={load(){}};</script>';
   files['Main.webtemplate.source.html']=bridge+files['Main.webtemplate.source.html'];
   for(const [name,contents]of Object.entries(files))await fs.writeFile(path.join(directory,name),contents);
-  const app=await createSimulator({sourceDir:directory,stateFile:path.join(directory,'state.json'),initial:state,watch:false,...(observed?{observed}:{})});
+  const app=await createSimulator({sourceDir:directory,projectRoot:directory,initial:state,watch:false,...(observed?{observed}:{})});
   ownedFixture(t).add(()=>app.close());
   return app;
 }

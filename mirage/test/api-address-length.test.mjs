@@ -13,9 +13,9 @@ import { contact, grant, id, openPathSite } from './support/permission-path-site
 const LIMIT = 4096;
 const CODE = 'WEBAPI_ADDRESS_TOO_LONG';
 /** `start` with an ending that makes its query string (or without one its path) `length` characters long. */
-const padded = (start, length) => {
+const padded = (start, length, character = 'a') => {
   const mark = start.indexOf('?');
-  return start + 'a'.repeat(length - (mark < 0 ? start.length : start.length - mark - 1));
+  return start + character.repeat(length - (mark < 0 ? start.length : start.length - mark - 1));
 };
 const EMPTY_404 = { status: 404, type: null, body: '' };
 /** The answer to a signed-in request of an address. */
@@ -160,8 +160,9 @@ test('a fetchXml address takes 4,096 characters of query string', async (t) => {
 // @test-kind contract: the refused request is one finding for its path, with the length, the limit and the part, and no value of the query
 test('the refusal is reported once for its path and names the part that is too long', async (t) => {
   const { send, findings } = await openSite(t);
+  // A hex marker such as aaa can occur naturally in the diagnostic's trace or span ID.
   for (const tail of ['b1', 'b2'])
-    await send(padded(`/_api/x_children(${id(tail)})?$select=x_name&unused=`, LIMIT + 1));
+    await send(padded(`/_api/x_children(${id(tail)})?$select=x_name&unused=`, LIMIT + 1, 'z'));
   const [row, ...others] = await findings(CODE);
   const { path: address, queryLength, limit, count, severity } = row;
   assert.deepEqual(
@@ -170,7 +171,7 @@ test('the refusal is reported once for its path and names the part that is too l
   );
   assert.match(row.message, /has a query string of 4,097 characters\. The limit is 4,096/);
   assert.match(row.message, /so does Mirage/);
-  assert.doesNotMatch(JSON.stringify(row), /aaa/);
+  assert.doesNotMatch(JSON.stringify(row), /zzz/);
   await send(padded('/_api/x_none', LIMIT + 1));
   const long = (await findings(CODE)).find(({ pathLength }) => pathLength === LIMIT + 1);
   assert.match(long.message, /has a path of 4,097 characters\./);

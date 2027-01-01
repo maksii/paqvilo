@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { miragePaths } from './lib/source-state.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { ownedChildOptions } from '../lense/launcher-link.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
@@ -67,7 +68,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import YAML from 'yaml';
+import YAML from '../lense/yaml-lazy.mjs';
 import { printable, printableText } from '../lense/printable.mjs';
 
 const MIRAGE_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -1296,7 +1297,8 @@ async function sweepStage(target, context) {
 }
 
 async function api(simulator, route, { method = 'GET', body } = {}) {
-  const csrf = simulator.state({ summary: true }).csrf;
+  // A runtime made by target.createRuntime may name no token on its handle: its state does.
+  const csrf = simulator.csrf ?? simulator.state({ summary: true }).csrf;
   const response = await fetch(`${simulator.url}/__sim/api${route}`, {
     method,
     headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },
@@ -1907,7 +1909,7 @@ async function /* NOSONAR */ serveStage(resolved, context) {
       ready.discovery ?? null,
     );
     try {
-      const { mirageStatus, miragePaths } = await import('../lense/commands/mirage.mjs');
+      const { mirageStatus } = await import('../lense/mirage-status.mjs');
       const paths = miragePaths(null, { project: projectFile });
       // The child reported its portals after writing the discovery file with every runtime listening, so one status
       // lists them all. Its probes wait for each runtime's answer within this stage's own deadline, not the toolkit's

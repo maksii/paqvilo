@@ -109,7 +109,7 @@ test('the check names a text of the visitor only where a hosted site prints it w
 });
 
 test('inspect warns with file and line about visitor text', { timeout: SCENARIO_HANG_GUARD_MS }, async (t) => {
-  const { write, run } = smallPortal(t);
+  const { write, hosted: run } = smallPortal(t);
   const id = (n) => `77777777-7777-4777-8777-77777777777${n}`;
   write('portal/web-templates/x_top/x_top.webtemplate.yml', `adx_name: x_top\nadx_webtemplateid: ${id(1)}\n`);
   write(

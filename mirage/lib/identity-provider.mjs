@@ -1,4 +1,4 @@
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { createHash, createPublicKey, generateKeyPair, randomBytes, randomUUID, sign, verify } from 'node:crypto';
 import { promisify } from 'node:util';

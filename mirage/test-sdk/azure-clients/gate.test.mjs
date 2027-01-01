@@ -1,15 +1,15 @@
 // @test-kind compatibility: unmodified Azure.Storage.Blobs, Azure.Storage.Queues, Azure.Data.Tables and Azure.Messaging.ServiceBus .NET clients against the loopback Azure endpoints of a standalone runtime; expected refusals follow results recorded from Azure on 2026-12-22.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDotnetProject, dotnetGateFiles, dotnetGateSkip, jsonLines } from '../dotnet-gate.mjs';
 import { connectionSettings } from '../../lib/connection-settings.mjs';
 import { outboundGuard } from '../../lib/outbound-guard.mjs';
 import { startAzureRuntime } from '../../test/support/azure-runtime.mjs';
 
-const project = path.join(path.dirname(fileURLToPath(import.meta.url)), 'Gate');
-const exe = path.join(project, 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'Gate.exe' : 'Gate');
+const { directory, exe } = dotnetGateFiles(path.dirname(fileURLToPath(import.meta.url)));
 const REQUIRED = {
   full: [
     ...['container', 'taggedUpload', 'tags', 'blocks', 'conditions', 'tagConditions', 'list', 'sas'].map(
@@ -48,11 +48,7 @@ const messaging = {
   },
 };
 
-const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });
-const skip =
-  dotnet.status === 0 || process.env.PAQ_TEST_REQUIRE_SDK_GATES === '1'
-    ? false
-    : 'dotnet is not installed: Azure client gate skipped';
+const skip = dotnetGateSkip('Azure client gate');
 
 /** Runs the client process. Async: spawnSync would block this event loop and starve the in-process endpoints. */
 function runClients({ storage, serviceBus }, { phase, signal, guard }) {
@@ -69,8 +65,7 @@ function runClients({ storage, serviceBus }, { phase, signal, guard }) {
     child.stderr.on('data', (chunk) => (stderr += chunk));
     child.on('error', reject);
     child.on('close', (status) => {
-      const lines = stdout.split(/\r?\n/).filter((line) => line.startsWith('{'));
-      resolve({ status, stderr: stderr.slice(-2000), steps: lines.map((line) => JSON.parse(line)) });
+      resolve({ status, stderr: stderr.slice(-2000), steps: jsonLines(stdout) });
     });
   });
 }
@@ -96,11 +91,7 @@ test(
   'Azure SDK clients use the local Blob, Queue, Table and Service Bus endpoints',
   { timeout: 600_000, skip },
   async (t) => {
-    const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
+    buildDotnetProject(directory);
     const start = await startAzureRuntime(t, { connections, providers: { azureEndpoints: true, messaging } });
     const guard = outboundGuard([]);
     t.after(guard.close);

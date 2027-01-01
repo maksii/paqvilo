@@ -2,7 +2,7 @@
 // error value or of a formula that does not check. The fault of a custom API or a low-code plug-in is not recorded and not made
 // here.
 import { DataError } from './data-error.mjs';
-import { ErrorKind, SPAN } from './power-fx.mjs';
+import { ErrorKind, SPAN } from './power-fx-values.mjs';
 
 // The full texts, spaces included.
 const OPERAND_EXPECTED =

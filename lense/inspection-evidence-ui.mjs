@@ -662,10 +662,12 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
   </section>`;
 }
 
-// The kit travels inside the renderer's own source, so a host that embeds the renderer embeds the kit with it.
-// Only this module's own functions are compiled; page data arrives as arguments.
+// A serialized draw embeds these declarations once, even when both the panel and X-ray use them.
+// Only this module's own functions are compiled. Page data arrives as arguments.
+export const inspectionUiSource = `const lenseUiKit=(${lenseUiKit.toString()});const renderInspectionEvidence=(${renderInspectionEvidenceImpl.toString()});`;
+
 /* NOSONAR: owned source */ export const renderInspectionEvidence = new Function(
   'evidence',
   'options',
-  `const lenseUiKit=(${lenseUiKit.toString()}); return (${renderInspectionEvidenceImpl.toString()})(evidence, options);`,
+  `${inspectionUiSource}return renderInspectionEvidence(evidence, options);`,
 );

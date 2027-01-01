@@ -10,8 +10,8 @@
 // (SOLUTION_YAML_COMPONENT_NOT_IMPORTED) instead of guessed. Mixed text and attributes on one element ('#text') follow the common XML→YAML convention.
 // The file layout of modernflows/ (Power Automate cloud flows, YAML format only) is not described on Learn, so a
 // modern flow stays an inventory record (solution-inventory.mjs, MODERNFLOW_YAML_NOT_IMPORTED) that strict preflight blocks on.
-import YAML from 'yaml';
-import { child, descendants } from './solution-xml.mjs';
+import YAML from '../../lense/yaml-lazy.mjs';
+import { child, descendants, systemForms } from './solution-xml.mjs';
 
 const YAML_FILE = /\.ya?ml$/i;
 /** The element each YAML component file describes (its root element in the classic XML layout). */
@@ -145,9 +145,19 @@ const TABLE_PARTS = {
     add: ({ header }, keys) => ensure(header, 'EntityKeys').children.push(...keys),
   },
   form: {
-    find: (file) => all(file, 'systemform').filter((form) => child(form, 'form')),
-    add: ({ node }, forms, type) =>
-      ensure(node, 'FormXml').children.push({ ...empty('forms'), attrs: type ? { type } : {}, children: forms }),
+    find: systemForms,
+    add: ({ node }, forms, fallback) => {
+      const container = ensure(node, 'FormXml');
+      let group;
+      for (const { systemform, formType } of forms) {
+        const type = formType ?? fallback;
+        if (!group || group.attrs.type !== type) {
+          group = { ...empty('forms'), attrs: type == null ? {} : { type } };
+          container.children.push(group);
+        }
+        group.children.push(systemform);
+      }
+    },
   },
   view: {
     find: (file) => all(file, 'savedquery').filter((view) => child(view, 'savedqueryid')),

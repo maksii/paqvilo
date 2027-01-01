@@ -1,5 +1,5 @@
 import { siteSetting } from './redirects.mjs';
-import { normalizePortalPath } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 
 // Cross-origin reads of authored exported pages (Learn "Set up HTTP headers in Power Pages", the HTTP/Access-Control-*
 // settings; the Azure AD B2C custom page layout recipe serves such a page to the B2C origin). Hosted sites that set

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { modelDrivenFixture } from './model-driven-fixture.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { randomBytes } from 'node:crypto';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { assemblyBase64 } from './clr-assembly-fixture.mjs';
 
 const CLIENT = '99999999-9999-4999-8999-999999999998';

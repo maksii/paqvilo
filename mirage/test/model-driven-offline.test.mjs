@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
-import { createModelDrivenWebApi } from '../lib/dataverse-model-driven.mjs';
+import { createModelDrivenWebApi } from '../lib/dataverse-model-driven-webapi.mjs';
 import { inventoryFacts } from '../lib/solution-inventory.mjs';
 import { parseSolutionXml } from '../lib/solution-xml.mjs';
 import { buildSourceGraph } from '../lib/source-graph.mjs';

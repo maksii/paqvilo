@@ -266,12 +266,13 @@ export async function interceptOrigins(
   const sessions = new Map();
   const pendingAttachments = new Set();
   const pendingClosures = new Set();
-  const activeRoutes = new Set(); // NOSONAR: collection is written for its side effect
   let stopped = false;
   let disposal;
   // Aborts when interception stops: a tab whose DevTools session has not been answered yet stops waiting for it.
   const stopping = new AbortController();
   setMaxListeners(0, stopping.signal);
+  const disposeAttachment = async (attachment) =>
+    typeof attachment === 'function' ? attachment() : attachment?.dispose?.();
   const release = (record) => {
     if (record.closing) return record.closing;
     record.closed = true;
@@ -280,9 +281,13 @@ export async function interceptOrigins(
     if (record.onClose) record.page.off('close', record.onClose);
     if (record.onCrash) record.page.off('crash', record.onCrash);
     // The frame targets below this one go with it.
-    for (const child of record.children ?? []) release(child).catch(() => {});
+    for (const child of record.children ?? []) {
+      if (record.crashed) child.crashed = true;
+      release(child).catch(() => {});
+    }
     if (record.late) record.page.off('domcontentloaded', record.late);
     record.cdp.off('Fetch.requestPaused', record.onPaused);
+    if (record.onCancelled) record.cdp.off('Network.loadingFailed', record.onCancelled);
     record.navigations?.dispose();
     // A request whose response was asked for and has not arrived stops being waited for.
     for (const waiting of record.staged?.values() ?? []) waiting.reject(new Error('Browser page closed'));
@@ -290,13 +295,6 @@ export async function interceptOrigins(
     if (record.onDraftSignal) record.cdp.off('Runtime.bindingCalled', record.onDraftSignal);
     for (const [name, listener] of record.repairListeners ?? []) record.cdp.off(name, listener);
     record.closing = (async () => {
-      // A crashed tab has no renderer and answers no DevTools command, the detach included: nothing of it is left to
-      // restore, so its release drops what this process holds and asks the browser nothing.
-      if (record.crashed) {
-        for (const route of record.routes) activeRoutes.delete(route);
-        record.routes.clear();
-        return;
-      }
       // Each DevTools answer is bounded: an unanswered command must not keep the release waiting.
       const step = async (label, action) => {
         if (!(await settlesWithin(Promise.resolve().then(action), CDP_RELEASE_MS, clock)))
@@ -307,11 +305,21 @@ export async function interceptOrigins(
             ),
           );
       };
+      // A crashed renderer or detached frame cannot answer DevTools. Retire its local hooks and requests
+      // without trying to restore browser settings or resume a paused request.
+      if (record.crashed) {
+        for (const route of record.routes.keys()) {
+          route.answered = true;
+          route.disposeResponses().catch(() => {});
+        }
+        record.routes.clear();
+        if (record.attachment) await step('attachment cleanup', () => disposeAttachment(record.attachment));
+        return;
+      }
       // Abort before disabling interception, so an in-flight POST cannot be resumed and repeated.
       await step('pending requests', () =>
         Promise.allSettled(
-          [...record.routes].map(async (route) => {
-            activeRoutes.delete(route);
+          [...record.routes.keys()].map(async (route) => {
             await route.abort();
             await route.disposeResponses();
           }),
@@ -338,10 +346,7 @@ export async function interceptOrigins(
         await step('draft tracker binding', () =>
           record.cdp.send('Runtime.removeBinding', { name: record.draftBinding }),
         );
-      if (record.attachment)
-        await step('attachment cleanup', () =>
-          typeof record.attachment === 'function' ? record.attachment() : record.attachment.dispose?.(),
-        );
+      if (record.attachment) await step('attachment cleanup', () => disposeAttachment(record.attachment));
       const restore = [
         ['Network.setCacheDisabled', { cacheDisabled: false }],
         ['Network.setBypassServiceWorker', { bypass: false }],
@@ -372,8 +377,9 @@ export async function interceptOrigins(
       return;
     }
     const isMainDocument = mainDocument(event);
-    const route = makeRoute({
-      cdp,
+    const { route, end } = makeRoute({
+      command: (method, params) =>
+        record.crashed ? Promise.reject(new Error('Browser target is gone')) : cdp.send(method, params),
       context,
       page,
       event,
@@ -408,8 +414,7 @@ export async function interceptOrigins(
           ),
         ),
     });
-    activeRoutes.add(route);
-    record.routes.add(route);
+    record.routes.set(route, { end, networkId: event.networkId, main: isMainDocument });
     // whatever the handler does or fails to do, the request is not left paused
     Promise.resolve()
       .then(() => {
@@ -420,11 +425,89 @@ export async function interceptOrigins(
       .catch(() => {})
       .then(() => route.answered || route.fallback())
       .finally(async () => {
-        activeRoutes.delete(route);
         record.routes.delete(route);
         await route.disposeResponses();
       })
       .catch(() => {});
+  };
+  // What asked for a request can give it up while it is paused or with the portal: a fetch is aborted, the page is
+  // stopped, a frame is removed, a navigation is superseded. Chromium reports that as a cancelled load. It refuses an
+  // answer for the request then or takes one to no effect, unless the request outlives its document (keepalive): that
+  // one goes on. A document that is replaced reports nothing for its requests, and the browser may keep it with them
+  // to show it again.
+  const watchCancelled = (record) => {
+    record.onCancelled = ({ requestId, errorText }) => {
+      if (!requestId || errorText !== 'net::ERR_ABORTED') return;
+      for (const paused of record.routes.values())
+        if (paused.networkId === requestId)
+          paused.end(new Error(paused.main ? 'Navigation cancelled' : 'Request cancelled'));
+    };
+    record.cdp.on('Network.loadingFailed', record.onCancelled);
+  };
+  // A tab or frame can disappear before any of its setup commands (even opening the session) answers.
+  const setupFor = (signal) => async (phase, work) => {
+    const closed = () => new Error('Browser page closed during interception setup');
+    if (stopped || signal.aborted) throw closed();
+    let timer, onEnd;
+    try {
+      return await new Promise((resolve, reject) => {
+        onEnd = () => reject(closed());
+        signal.addEventListener('abort', onEnd, { once: true });
+        timer = clock.setTimeout(
+          () => reject(Object.assign(new Error(`${phase} did not answer within ${CDP_SETUP_HANG_MS} ms`), { phase })),
+          CDP_SETUP_HANG_MS,
+        );
+        Promise.resolve(work()).then(resolve, reject);
+      });
+    } finally {
+      clock.clearTimeout(timer);
+      signal.removeEventListener('abort', onEnd);
+    }
+  };
+  const attachHooks = (record, step, configure) => {
+    const { page, cdp, frame } = record;
+    const report = (error) => {
+      if (!stopped && !record.closed) provenanceIncomplete(error);
+    };
+    return step('interception attachment', () => {
+      const opening = Promise.resolve(
+        onAttach({ page, cdp, configure, report, clock, frame, isGone: () => record.crashed }),
+      );
+      opening
+        .then((attachment) => {
+          if (record.closed) return disposeAttachment(attachment);
+          record.attachment = attachment;
+        })
+        .catch(() => {});
+      return opening;
+    });
+  };
+  const enableInterception = async (record, step, configure) => {
+    // A file the browser has cached from the online site would not be asked for again when its
+    // local version comes into play (scope 'changed': the moment you first edit it).
+    await configure('Network.enable');
+    await configure('Network.setCacheDisabled', { cacheDisabled: true });
+    // Attached profiles can already have a worker serving cached resources before
+    // Fetch sees them. Bypass it only in this admitted target; never unregister it.
+    await configure('Network.setBypassServiceWorker', { bypass: true });
+    if (onAttach) await attachHooks(record, step, configure);
+    await configure('Fetch.enable', { patterns: [...allowed].map((origin) => ({ urlPattern: `${origin}/*` })) });
+    record.fetchEnabled = true;
+    // Out-of-process frames (lense/frame-targets.mjs): each is held while it is instrumented as this tab is.
+    record.children = new Set();
+    record.stopFrames = await watchFrameTargets(record.cdp, (child, info) => instrumentFrame(record, child, info), {
+      clock,
+      onError: (error) => {
+        if (!stopped && !record.closed) diagnose(error);
+      },
+      rollback(child) {
+        // A refused watch of nested frames leaves interception of the frame itself usable.
+        const frame = sessions.get(child);
+        if (frame && !frame.fetchEnabled) return release(frame);
+      },
+      configure,
+      page: record.frame ? undefined : record.page,
+    });
   };
   // Instruments an out-of-process frame target of `owner`'s tab while it waits to run: the portal origins' requests
   // it makes are intercepted (a portal page nested in it is served by Lense, local changes applied), and the provenance
@@ -437,7 +520,7 @@ export async function interceptOrigins(
       page: owner.page,
       cdp: child,
       frame: info,
-      routes: new Set(),
+      routes: new Map(),
       staged: new Map(),
       closed: false,
       ending: new AbortController(),
@@ -452,88 +535,60 @@ export async function interceptOrigins(
     });
     record.onPaused = pausedListener(record, () => false);
     child.on('Fetch.requestPaused', record.onPaused);
-    const step = async (phase, work) => {
-      let timer;
-      try {
-        return await Promise.race([
-          work(),
-          new Promise((_, reject) => {
-            timer = clock.setTimeout(
-              () =>
-                reject(Object.assign(new Error(`${phase} did not answer within ${CDP_SETUP_HANG_MS} ms`), { phase })),
-              CDP_SETUP_HANG_MS,
-            );
-          }),
-        ]);
-      } finally {
-        clock.clearTimeout(timer);
-      }
-    };
+    watchCancelled(record);
+    const step = setupFor(record.ending.signal);
     const configure = (method, params) => step(method, () => child.send(method, params));
     await configure('Page.enable');
     await configure('Runtime.enable');
-    await configure('Network.enable');
-    await configure('Network.setCacheDisabled', { cacheDisabled: true });
-    await configure('Network.setBypassServiceWorker', { bypass: true });
-    if (onAttach) {
-      const report = (error) => {
-        if (!stopped && !record.closed) provenanceIncomplete(error);
-      };
-      const attachment = await step('interception attachment', () =>
-        onAttach({ page: owner.page, cdp: child, configure, report, clock, frame: info }),
-      );
-      if (record.closed) await Promise.resolve(attachment?.dispose?.()).catch(() => {});
-      else record.attachment = attachment;
-    }
-    await configure('Fetch.enable', { patterns: [...allowed].map((origin) => ({ urlPattern: `${origin}/*` })) });
-    record.children = new Set();
-    record.stopFrames = await step('Target.setAutoAttach', () =>
-      watchFrameTargets(child, (grandchild, grandInfo) => instrumentFrame(record, grandchild, grandInfo), {
-        clock,
-        onError: diagnose,
-      }),
-    );
+    await enableInterception(record, step, configure);
   };
   const attach = async (page) => {
     if (stopped || attached.has(page) || !ownsPage(page)) return;
     attached.add(page);
-    let cdp;
-    try {
-      const opening = Promise.resolve(context.newCDPSession(page));
-      let onStop;
-      cdp = await Promise.race([
-        opening,
-        new Promise((resolve) => {
-          onStop = () => resolve(null);
-          stopping.signal.addEventListener('abort', onStop, { once: true });
-        }),
-      ]).finally(() => stopping.signal.removeEventListener('abort', onStop));
-      if (!cdp) {
-        // Interception stopped first. Nothing waits for the session; one that still arrives is detached.
-        opening.then((late) => late.detach?.()).catch(() => {});
-        return;
-      }
-    } catch (error) {
-      if (stopped || page.isClosed()) return;
-      throw Object.assign(new Error(`Could not attach development interception: ${error.message}`, { cause: error }), {
-        scope: 'target',
-        phase: 'CDP attachment',
-      });
-    }
-    if (stopped || page.isClosed()) {
-      await cdp.detach?.().catch(() => {});
-      return;
-    }
-    // `ending` aborts when the page closes or interception stops, which ends every wait of this setup at once.
     const record = {
       page,
-      cdp,
-      routes: new Set(),
+      // paused requests whose handler has not finished, with what a cancelled load is matched against
+      routes: new Map(),
       // requests the browser sent itself whose response is to be paused (route.response()), by request id
       staged: new Map(),
       closed: false,
       ending: new AbortController(),
     };
+    const setupStep = setupFor(record.ending.signal);
+    const cancel = () => record.ending.abort();
+    const cancelled = () => record.ending.signal.aborted || page.isClosed();
+    record.onClose = () => {
+      if (record.cdp) release(record).catch(() => {});
+      else cancel();
+    };
+    record.onCrash = () => {
+      record.crashed = true;
+      record.onClose();
+    };
+    page.once('close', record.onClose);
+    page.once('crash', record.onCrash);
+    stopping.signal.addEventListener('abort', cancel, { once: true });
+    let opening;
+    try {
+      const session = await setupStep('CDP attachment', () => (opening = Promise.resolve(context.newCDPSession(page))));
+      if (cancelled()) return;
+      record.cdp = session;
+    } catch (error) {
+      if (cancelled()) return;
+      throw Object.assign(new Error(`Could not attach development interception: ${error.message}`, { cause: error }), {
+        scope: 'target',
+        phase: 'CDP attachment',
+      });
+    } finally {
+      stopping.signal.removeEventListener('abort', cancel);
+      if (!record.cdp) {
+        page.off('close', record.onClose);
+        page.off('crash', record.onCrash);
+        // The browser can still deliver a session after shutdown, close or timeout.
+        if (!record.crashed) opening?.then((late) => late.detach?.()).catch(() => {});
+      }
+    }
+    const { cdp } = record;
     sessions.set(cdp, record);
     let mainFrameId = null;
     let sawDocument = false;
@@ -545,36 +600,7 @@ export async function interceptOrigins(
     });
     cdp.on('Fetch.requestPaused', record.onPaused);
     record.navigations = trackNavigations(cdp);
-    record.onClose = () => {
-      release(record).catch(() => {});
-    };
-    page.once('close', record.onClose);
-    record.onCrash = () => {
-      record.crashed = true;
-    };
-    page.once('crash', record.onCrash);
-    // Waits for `work` until the page closes or interception stops; the hang guard names a renderer that never answers.
-    const setupStep = async (phase, work) => {
-      if (stopped || record.closed) throw new Error('Browser page closed during interception setup');
-      let timer, onEnd;
-      try {
-        return await Promise.race([
-          work(),
-          new Promise((_, reject) => {
-            onEnd = () => reject(new Error('Browser page closed during interception setup'));
-            record.ending.signal.addEventListener('abort', onEnd, { once: true });
-            timer = clock.setTimeout(
-              () =>
-                reject(Object.assign(new Error(`${phase} did not answer within ${CDP_SETUP_HANG_MS} ms`), { phase })),
-              CDP_SETUP_HANG_MS,
-            );
-          }),
-        ]);
-      } finally {
-        clock.clearTimeout(timer);
-        record.ending.signal.removeEventListener('abort', onEnd);
-      }
-    };
+    watchCancelled(record);
     const configure = (method, params) => setupStep(method, () => cdp.send(method, params));
     // Every initial-document warning of this tab goes through one latch: one tab, at most one warning.
     const warnOnce = () => {
@@ -655,37 +681,9 @@ export async function interceptOrigins(
       );
       // CSP remains enforced unless explicitly disabled for this development session.
       if (bypassCSP) await configure('Page.setBypassCSP', { enabled: true });
-      // A file the browser has cached from the online site would not be asked for again when its
-      // local version comes into play (scope 'changed': the moment you first edit it).
-      await configure('Network.enable');
-      await configure('Network.setCacheDisabled', { cacheDisabled: true });
-      // Attached profiles can already have a worker serving cached resources before
-      // Fetch sees them. Bypass it only in this admitted target; never unregister it.
-      await configure('Network.setBypassServiceWorker', { bypass: true });
-      if (onAttach) {
-        const report = (error) => {
-          if (!stopped && !record.closed) provenanceIncomplete(error);
-        };
-        const opening = Promise.resolve().then(() => onAttach({ page, cdp, configure, report, clock }));
-        opening
-          .then((attachment) => {
-            if (record.closed)
-              Promise.resolve(typeof attachment === 'function' ? attachment() : attachment?.dispose?.()).catch(
-                () => {},
-              );
-            else record.attachment = attachment;
-          })
-          .catch(() => {});
-        await setupStep('interception attachment', () => opening);
-      }
-      await configure('Fetch.enable', { patterns: [...allowed].map((origin) => ({ urlPattern: `${origin}/*` })) });
-      // Out-of-process frames (lense/frame-targets.mjs): each is held while it is instrumented as this tab is.
-      record.children = new Set();
-      record.stopFrames = await setupStep('Target.setAutoAttach', () =>
-        watchFrameTargets(cdp, (child, info) => instrumentFrame(record, child, info), { clock, onError: diagnose }),
-      );
+      await enableInterception(record, setupStep, configure);
     } catch (error) {
-      const pageClosed = stopped || record.closed || page.isClosed();
+      const pageClosed = cancelled();
       await release(record);
       if (pageClosed) return;
       throw Object.assign(new Error(`Could not enable development interception: ${error.message}`, { cause: error }), {
@@ -693,7 +691,7 @@ export async function interceptOrigins(
         phase: error.phase ?? 'interception setup',
       });
     }
-    if (record.closed || stopped) {
+    if (cancelled()) {
       await release(record);
       return;
     }
@@ -768,7 +766,7 @@ export async function interceptOrigins(
           warnOnce();
         }
       } finally {
-        if (objectId) cdp.send('Runtime.releaseObject', { objectId }).catch(() => {});
+        if (objectId && !record.crashed) cdp.send('Runtime.releaseObject', { objectId }).catch(() => {});
         latePending = false;
         // A native navigation already in flight before Fetch.enable can finish
         // while the old loader is checked. Its DOMContentLoaded is admission
@@ -816,7 +814,6 @@ export async function interceptOrigins(
       await Promise.allSettled(pendingAttachments);
       await Promise.allSettled([...sessions.values()].map(release));
       await Promise.allSettled(pendingClosures);
-      activeRoutes.clear();
     })();
     return disposal;
   };
@@ -831,7 +828,7 @@ export async function interceptOrigins(
 }
 
 function makeRoute({
-  cdp,
+  command,
   context,
   page,
   event,
@@ -847,18 +844,40 @@ function makeRoute({
   let fetched = false,
     staged = false,
     headersChanged = false;
+  // Why nothing waits for this request any more, and the wait of this route that ends with it.
+  let over = null,
+    interrupt = null;
+  const interruption = () => {
+    const ended = new Promise((_, reject) => {
+      interrupt = reject;
+    });
+    ended.catch(() => {});
+    return ended;
+  };
+  /**
+   * The browser reports the request cancelled. Chromium does not pause its response then, unless the request outlives
+   * its document: the wait for it ends here, and a response that still arrives goes on untouched. The request is
+   * answered as after any wait that failed: the browser refuses the answer or takes it, and a request that goes on
+   * needs it.
+   */
+  const end = (error) => {
+    if (route.answered || over) return;
+    over = error;
+    if (staged) unstageResponse?.();
+    interrupt?.(error);
+  };
   const responses = new Set();
   const headers = Object.fromEntries(Object.entries(request.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
   const send = (method, params) => {
     if (route.answered) return Promise.resolve(false);
     route.answered = true;
-    return cdp.send(method, { requestId, ...params }).then(
+    return command(method, { requestId, ...params }).then(
       () => true,
       async (error) => {
         // The tab may have moved on or closed; nothing is waiting for the answer then. A request that still
         // exists would stay paused until interception stops: fail it, and report it only when it was still there.
         if (method !== 'Fetch.failRequest') {
-          const failed = await cdp.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }).then(
+          const failed = await command('Fetch.failRequest', { requestId, errorReason: 'Failed' }).then(
             () => true,
             () => false,
           );
@@ -876,7 +895,7 @@ function makeRoute({
     if (request.postData != null) return request.postData;
     if (!request.hasPostData) return undefined;
     if (!event.networkId) throw new Error('Cannot read the paused request body without its network ID');
-    const body = await cdp.send('Network.getRequestPostData', { requestId: event.networkId });
+    const body = await command('Network.getRequestPostData', { requestId: event.networkId });
     if (typeof body.postData !== 'string') throw new Error('The browser did not provide the request body');
     return body.base64Encoded ? Buffer.from(body.postData, 'base64') : body.postData;
   };
@@ -914,11 +933,15 @@ function makeRoute({
     /** Asks the online portal, with the cookies of the browser. Redirects are not followed unless asked. */
     async fetch({ url, maxRedirects = 0, timeout = 120_000 } = {}) {
       if (route.answered) throw new Error('Request already answered');
-      const data = await postData();
+      const data = await postData().catch((error) => {
+        throw over ?? error;
+      });
+      // A request cancelled before this is not asked of the portal.
+      if (over) throw over;
       if (route.answered) throw new Error('Request already answered');
       const forwarded = Object.fromEntries(Object.entries(headers).filter(([name]) => !NOT_FORWARDED.has(name)));
       fetched = true;
-      const response = await context.request.fetch(url ?? request.url, {
+      const asked = context.request.fetch(url ?? request.url, {
         method: request.method,
         headers: forwarded,
         data,
@@ -926,6 +949,16 @@ function makeRoute({
         timeout,
         failOnStatusCode: false,
       });
+      let response;
+      try {
+        response = await Promise.race([asked, interruption()]);
+      } catch (error) {
+        // The portal's answer is not waited for any more; it is released when it arrives.
+        if (error === over) asked.then((late) => late.dispose?.()).catch(() => {});
+        throw error;
+      } finally {
+        interrupt = null;
+      }
       if (route.answered) {
         try {
           await response.dispose?.();
@@ -962,8 +995,12 @@ function makeRoute({
       const arrival = stageResponse();
       // Observed here so an arrival that loses the race below is not an unhandled rejection.
       arrival.catch(() => {});
+      const ended = interruption();
+      // A request cancelled before this is sent on all the same, since one that outlives its document would stay
+      // paused. Its response is not waited for.
+      if (over) interrupt(over);
       try {
-        await cdp.send('Fetch.continueRequest', {
+        await command('Fetch.continueRequest', {
           requestId,
           interceptResponse: true,
           ...(headersChanged
@@ -972,13 +1009,16 @@ function makeRoute({
         });
       } catch (error) {
         unstageResponse?.();
-        throw error;
+        interrupt = null;
+        // The browser refuses a request that was cancelled; the report of that is the reason.
+        throw over ?? error;
       }
       let timer;
       let stage;
       try {
         stage = await Promise.race([
           arrival,
+          ended,
           new Promise((_, reject) => {
             timer = setTimeout(() => reject(new Error('The response did not arrive in time')), timeout);
             timer.unref?.();
@@ -991,13 +1031,14 @@ function makeRoute({
         throw error;
       } finally {
         clearTimeout(timer);
+        interrupt = null;
       }
       const names = Object.fromEntries((stage.responseHeaders ?? []).map((h) => [h.name.toLowerCase(), h.value]));
       let bytes;
       const readBody = () =>
-        (bytes ??= cdp
-          .send('Fetch.getResponseBody', { requestId })
-          .then((answer) => Buffer.from(answer.body ?? '', answer.base64Encoded ? 'base64' : 'utf8')));
+        (bytes ??= command('Fetch.getResponseBody', { requestId }).then((answer) =>
+          Buffer.from(answer.body ?? '', answer.base64Encoded ? 'base64' : 'utf8'),
+        ));
       return {
         staged: true,
         error: stage.responseErrorReason ?? null,
@@ -1070,9 +1111,10 @@ function makeRoute({
     },
     abort: () => send('Fetch.failRequest', { errorReason: 'Aborted' }),
     disposeResponses: async () => {
-      await Promise.allSettled([...responses].map((response) => response.dispose?.()));
+      const owned = [...responses];
       responses.clear();
+      await Promise.allSettled(owned.map(async (response) => response.dispose?.()));
     },
   };
-  return route;
+  return { route, end };
 }

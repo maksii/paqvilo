@@ -45,12 +45,14 @@ export function localServiceConnectOrigins(services) {
   ];
 }
 
-export function portalContentSecurityPolicy(config = {}, serviceOrigins = []) {
+export function portalContentSecurityPolicy(config = {}, serviceOrigins = [], signInOrigin = null) {
   const frames = externalFrameOrigins(config.externalFrameOrigins);
   if (config.externalAssets === true) return null;
   const connect = ["'self'", ...serviceOrigins].join(' ');
+  // Chromium checks form-action again on the redirect from ExternalLogin to the local provider.
+  const forms = signInOrigin ? `'self' ${signInOrigin}` : "'self'";
   return (
-    `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ${connect}; form-action 'self'; frame-ancestors 'self'; frame-src 'self'` +
+    `default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src ${connect}; form-action ${forms}; frame-ancestors 'self'; frame-src 'self'` +
     (frames.length ? ' ' + frames.join(' ') : '')
   );
 }

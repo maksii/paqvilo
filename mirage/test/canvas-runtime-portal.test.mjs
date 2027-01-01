@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../api.mjs';
 import { signInHeaders } from '../testing.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -82,7 +82,6 @@ async function site(t, state) {
   }
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'state.json'),
     projectRoot: root,
     port: 0,
     watch: false,

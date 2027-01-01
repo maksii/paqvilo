@@ -17,6 +17,7 @@ async function temp(t, label) {
 // @test-kind contract: setup save starts its revision recheck before a later validation callback
 test('setup save starts its revision recheck before a later validation callback', async (t) => {
   const directory = await temp(t, 'paqvilo-save-order-');
+  await fs.writeFile(path.join(directory, 'paqvilo.config.yml'), 'original');
   const events = [];
   let revision = 'original';
   class FakeStore extends SetupStore {

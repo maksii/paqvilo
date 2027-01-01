@@ -7,18 +7,19 @@ import { readLocalFileSync } from './local-file.mjs';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { panelUi, removePanelUi } from './panel-ui.mjs';
+import { inspectionUiSource } from './inspection-evidence-ui.mjs';
+import { panelUiSource, removePanelUi } from './panel-ui.mjs';
 import { panelPresets, applyPanelPreset, startupReceipt } from './panel-presets.mjs';
-import { xrayUi } from './xray-ui.mjs';
-import { DEFAULT_PORT } from './commands/mirage.mjs';
-
+import { panelScenes } from './panel-scenes.mjs';
+import { xrayUiSource } from './xray-ui.mjs';
+import { DEFAULT_PORT } from '../mirage/lib/runtime-port.mjs';
 import { indexPersonaCatalog, PERSONA_TRANSLITERATIONS } from '../mirage/lib/persona-search.mjs';
 import { personaStartPath } from '../mirage/lib/persona-catalog.mjs';
 import { diffLines } from './line-diff.mjs';
-import { pageKey, INLINE_PREFIX } from './html-rewriter.mjs';
+import { INLINE_PREFIX } from './html-rewriter.mjs';
 import { redactSnapshotElement, redactText, redactUrl } from './agent-server.mjs';
 import { piercedElementAt } from './dom-pierce.mjs';
-import { isPageSource, urlKey, sourceText } from './portal-model.mjs';
+import { isPageSource, pageKey, urlKey, sourceText } from './portal-model.mjs';
 import { portalResourceUrl, withoutSourceMapComments } from './online.mjs';
 import { filesForPage } from './browser.mjs';
 import { browserProfileInfo } from './browser-profile.mjs';
@@ -38,9 +39,11 @@ const PLATFORM_RULES = REQUEST_RULES.map((rule) => ({
   cdn: Boolean(rule.cdn),
 }));
 
-// Compose the two self-contained browser functions on the Node side. A redraw remains one
-// bounded browser evaluation, including when the tab is paused at a debugger breakpoint.
-const drawPanelUi = new Function('data', `(${xrayUi.toString()})(data); (${panelUi.toString()})(data);`); // NOSONAR: intentional local script execution or generated handler
+// Share the kit and evidence renderer in one evaluation, also when the tab is paused at a breakpoint.
+/* NOSONAR: intentional local script execution or generated handler */ const drawPanelUi = new Function(
+  'data',
+  `${inspectionUiSource}${xrayUiSource}${panelUiSource}drawXray(data);drawPanel(data);`,
+);
 
 /** Alt+Shift+<key>, by key position so they work on any keyboard layout. */
 const KEYS = { hide: 'KeyL', panel: 'KeyP', mode: 'KeyO' };
@@ -106,8 +109,8 @@ const MAX_API_BYTES = 32 * 1024;
 const MIRAGE_READ_GUARD_MS = 60_000;
 // Every persona and scenario, also the ones a startup profile's personaGroups leave out of the lists.
 const ALL_PERSONAS = '/personas?personaGroups=all';
-// Hang guard for opening a launched scenario runtime's first document; matches the launch write's 120 s.
-const SCENARIO_NAVIGATION_GUARD_MS = 120_000;
+// Budget for one session request, including host reads and in-page work, or for a scenario's first navigation.
+const SESSION_REQUEST_GUARD_MS = 120_000;
 // Hang guard for removing the panel from one tab: it ends the wait on a tab whose debugger is paused, which never
 // answers. A closed tab ends the wait at once; an unanswered removal is reported by dispose().
 const PANEL_REMOVAL_HANG_MS = 30_000;
@@ -465,10 +468,26 @@ function storeMissingMirageStatus(page, runtimeByPage, runtimeFilesByPage) {
   });
   runtimeFilesByPage.delete(page);
 }
-function storeMiragePageSummary(page, pathname, session, summaryResponse, answer, context) {
+// Playwright keeps response bodies until disposal. Each parallel read owns its response, even when a sibling
+// fails or the user navigates away before the whole group settles.
+async function mirageReply(pending, { write = false } = {}) {
+  const response = await pending;
+  try {
+    const ok = response.ok();
+    let data = null;
+    if (write) data = await response.json().catch(() => null);
+    else if (ok) data = await response.json();
+    return { ok, status: response.status(), data };
+  } finally {
+    await response.dispose?.().catch(() => {});
+  }
+}
+
+function storeMiragePageSummary(page, pathname, session, summaryResponse, context) {
+  const answer = summaryResponse.data;
   const { validInspectionReport, trustedRoots, annotateRuntime, summarize, runtimeByPage, runtimeFilesByPage } =
     context;
-  if (summaryResponse.ok() && !validInspectionReport(answer))
+  if (summaryResponse.ok && !validInspectionReport(answer))
     throw new Error('Page inspection returned an invalid report.');
   // Mirages without summaries answer with the whole report.
   const report = answer && answer.view !== 'summary' ? answer : null;
@@ -486,7 +505,7 @@ function storeMiragePageSummary(page, pathname, session, summaryResponse, answer
     origin: context.origin,
     path: pathname,
     version: context.nextVersion(),
-    error: answer ? null : `Page inspection returned HTTP ${summaryResponse.status()}.`,
+    error: answer ? null : `Page inspection returned HTTP ${summaryResponse.status}.`,
   });
   runtimeFilesByPage.set(page, files);
 }
@@ -723,15 +742,31 @@ export function openInEditor(editor, file, line = 1, col = 1, { foregroundMs = 4
  * token in this document (removePanelUi); the deferred navigation then does not run.
  */
 export async function runSessionFlow(flow) {
-  // ponytail: any session retired in this document while the flow runs cancels it; pass the token if two sessions ever share a document.
-  const retired = () => globalThis.__paqviloRetiredSessions?.at(-1);
-  const before = retired();
-  if (flow.navigate) {
-    setTimeout(() => retired() === before && location.assign(flow.navigate), 50);
+  // The tab can switch portals between the host's last check and this evaluation.
+  if (flow.origin && location.origin !== flow.origin) return 'The page left the portal origin.';
+  // The scenario may have a different panel of its own. Only the initiating session can cancel this action.
+  const retired = () => globalThis.__paqviloRetiredSessions;
+  const before = retired()?.at(-1);
+  const stopped = () => (flow.scope ? retired()?.includes(flow.scope) : retired()?.at(-1) !== before);
+  if (stopped()) return 'The dev loop has stopped.';
+  // Date may be simulated by Mirage. Use the same real clock as the panel request.
+  const now = () => Math.floor(performance.timeOrigin + performance.now());
+  const deadline = flow.deadline ?? now() + 120_000;
+  const delay = 50;
+  const defer = (action) => {
+    if (now() + delay >= deadline) return 'The session request timed out.';
+    setTimeout(() => {
+      if (!stopped() && now() < deadline) action();
+    }, delay);
     return true;
-  }
-  if (flow.logOff) await fetch(flow.logOff, { credentials: 'same-origin', redirect: 'manual', cache: 'no-store' });
-  const response = await fetch(flow.token, { credentials: 'same-origin', cache: 'no-store' });
+  };
+  if (flow.navigate) return defer(() => location.assign(flow.navigate));
+  const remaining = deadline - now();
+  if (remaining <= delay) return 'The session request timed out.';
+  const options = { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(remaining) };
+  if (flow.logOff) await fetch(flow.logOff, { ...options, redirect: 'manual' });
+  if (stopped()) return 'The dev loop has stopped.';
+  const response = await fetch(flow.token, options);
   const html = response.ok ? await response.text() : '';
   const token = new DOMParser()
     .parseFromString(html, 'text/html')
@@ -748,9 +783,10 @@ export async function runSessionFlow(flow) {
     input.value = value;
     form.append(input);
   }
-  (document.body ?? document.documentElement).append(form);
-  setTimeout(() => retired() === before && HTMLFormElement.prototype.submit.call(form), 50);
-  return true;
+  return defer(() => {
+    (document.body ?? document.documentElement).append(form);
+    HTMLFormElement.prototype.submit.call(form);
+  });
 }
 
 /**
@@ -1121,18 +1157,9 @@ export function enablePanel(context, session, opts = {}) {
   const mirageUrl = (route) => new URL(route, cfg.origin).href;
   /** GET a Mirage admin route, preferring the documented /_sim alias over /__sim. */
   const mirageGet = async (route, timeout, request = context.request) => {
-    let response = await request.get(mirageUrl(`/_sim/api${route}`), {
-      timeout,
-      failOnStatusCode: false,
-      maxRedirects: 0,
-    });
-    if (response.status() === 404)
-      response = await request.get(mirageUrl(`/__sim/api${route}`), {
-        timeout,
-        failOnStatusCode: false,
-        maxRedirects: 0,
-      });
-    return response;
+    const options = { timeout, failOnStatusCode: false, maxRedirects: 0 };
+    const response = await mirageReply(request.get(mirageUrl(`/_sim/api${route}`), options));
+    return response.status === 404 ? mirageReply(request.get(mirageUrl(`/__sim/api${route}`), options)) : response;
   };
   /**
    * This browser's Mirage sign-in session. The request goes through the page's own browser
@@ -1142,16 +1169,18 @@ export function enablePanel(context, session, opts = {}) {
     const response =
       origin === cfg.origin
         ? await mirageGet('/session', MIRAGE_READ_GUARD_MS, page.context().request)
-        : await page.context().request.get(origin + '/_sim/api/session', { timeout: MIRAGE_READ_GUARD_MS });
-    if (response.status() === 404) return { supported: false };
-    if (!response.ok())
+        : await mirageReply(
+            page.context().request.get(origin + '/_sim/api/session', { timeout: MIRAGE_READ_GUARD_MS }),
+          );
+    if (response.status === 404) return { supported: false };
+    if (!response.ok)
       return {
         supported: true,
         signedIn: false,
         roles: [],
-        error: `The session endpoint answered HTTP ${response.status()}.`,
+        error: `The session endpoint answered HTTP ${response.status}.`,
       };
-    const data = await response.json();
+    const data = response.data;
     return {
       supported: true,
       signedIn: Boolean(data?.signedIn),
@@ -1171,8 +1200,7 @@ export function enablePanel(context, session, opts = {}) {
     const response = await mirageGet('/session/preview', MIRAGE_READ_GUARD_MS, page.context().request).catch(
       () => null,
     );
-    if (!response?.ok()) return null;
-    const data = await response.json().catch(() => null);
+    const data = response?.data;
     return data && typeof data === 'object'
       ? { eligible: data.eligible === true, enabled: data.enabled === true }
       : null;
@@ -1207,9 +1235,9 @@ export function enablePanel(context, session, opts = {}) {
   /** The current status shape, or the summary state of Mirages without /status. */
   const readMirageStatus = async () => {
     let response = await mirageGet('/status', MIRAGE_READ_GUARD_MS);
-    if (response.status() === 404) response = await mirageGet('/state?summary=1', MIRAGE_READ_GUARD_MS);
-    if (!response.ok()) return null;
-    const data = await response.json();
+    if (response.status === 404) response = await mirageGet('/state?summary=1', MIRAGE_READ_GUARD_MS);
+    if (!response.ok) return null;
+    const data = response.data;
     if (!data?.status) return data && typeof data === 'object' ? data : null;
     return {
       csrf: data.csrf,
@@ -1291,11 +1319,10 @@ export function enablePanel(context, session, opts = {}) {
     });
     runtimeFilesByPage.set(page, annotateRuntime(result.report, roots));
   };
-  // Stores the summary of one Mirage page. The status becomes the latest Mirage status before the summary is read.
-  const storeMirageSummary = async (page, pathname, status, summaryResponse, session) => {
+  // Stores the summary and status read for one Mirage page.
+  const storeMirageSummary = (page, pathname, status, summaryResponse, session) => {
     lastMirageStatus = status;
-    const answer = summaryResponse.ok() ? await summaryResponse.json() : null;
-    storeMiragePageSummary(page, pathname, session, summaryResponse, answer, {
+    storeMiragePageSummary(page, pathname, session, summaryResponse, {
       status,
       origin: new URL(pathname, cfg.origin).origin,
       validInspectionReport,
@@ -1340,7 +1367,7 @@ export function enablePanel(context, session, opts = {}) {
         if (mayReadAgain()) return 'retry';
         storeMissingMirageStatus(page, runtimeByPage, runtimeFilesByPage);
       } else {
-        await storeMirageSummary(page, pathname, status, summaryResponse, session);
+        storeMirageSummary(page, pathname, status, summaryResponse, session);
       }
     } catch (error) {
       if (mayReadAgain()) return 'retry';
@@ -1471,29 +1498,32 @@ export function enablePanel(context, session, opts = {}) {
       },
     };
   };
+  const mirageWriteResult = ({ data: result, ok, status }, deadline) => {
+    if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
+    if (ok) return { ok: true, result };
+    const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${status}`;
+    return { ok: false, error: String(message) };
+  };
   /** Write through the Mirage admin API with its CSRF token; a restarted runtime gets one retry. */
-  const mirageWrite = async (route, method, body, request = context.request) => {
+  const mirageWrite = async (route, method, body, { request = context.request, deadline = Infinity } = {}) => {
+    const data = body === undefined ? undefined : JSON.stringify(body);
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!lastMirageStatus?.csrf || attempt) lastMirageStatus = await readMirageStatus();
+      if (disposed) return { ok: false, error: 'The dev loop has stopped.' };
+      if (Date.now() >= deadline) return { ok: false, error: 'The scenario request timed out.' };
       const csrf = lastMirageStatus?.csrf;
       if (!csrf) return { ok: false, error: 'The Mirage did not provide an administration token.' };
-      const response = await request.fetch(mirageUrl(`/_sim/api${route}`), {
+      const response = request.fetch(mirageUrl(`/_sim/api${route}`), {
         method,
         headers: { 'content-type': 'application/json', 'x-sim-csrf': csrf },
-        data: body === undefined ? undefined : JSON.stringify(body),
+        data,
         failOnStatusCode: false,
         timeout: 120_000,
       });
-      let result;
-      try {
-        result = await response.json();
-      } catch {
-        result = null;
-      }
-      if (response.ok()) return { ok: true, result };
-      const message = result?.error?.message ?? result?.error ?? `Mirage answered HTTP ${response.status()}`;
-      if (response.status() === 403 && /CSRF/i.test(String(message)) && !attempt) continue;
-      return { ok: false, error: String(message) };
+      const reply = await mirageReply(response, { write: true });
+      const result = mirageWriteResult(reply, deadline);
+      if (reply.status === 403 && /CSRF/i.test(result.error) && !attempt) continue;
+      return result;
     }
     return { ok: false, error: 'The Mirage rejected the administration token.' };
   };
@@ -1545,49 +1575,71 @@ export function enablePanel(context, session, opts = {}) {
       fields: external ? { provider: idp.provider.id, login_hint: contactId } : { contactId },
     };
   };
+  const sessionPersonaName = async (page, origin, contactId) => {
+    const known = personaNames.get(origin)?.get(contactId);
+    if (!contactId || known) return known;
+    try {
+      const response =
+        origin === cfg.origin
+          ? await mirageGet('/personas', MIRAGE_READ_GUARD_MS)
+          : await mirageReply(
+              page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS }),
+            );
+      if (!response.ok) return null;
+      const report = response.data;
+      const person = [...(report.personas ?? []), ...(report.other ?? report.contacts ?? [])].find(
+        (person) => person.contactId === contactId,
+      );
+      return person?.label ?? person?.name;
+    } catch {
+      // A missing display name must not block the portal's sign-in flow.
+      return null;
+    }
+  };
+  // A catalogue scenario can run in a separate local portal. It gets an independent cancellation ID,
+  // never the panel's token. A closed tab does not need to be retained for that cleanup.
+  const scenarioOrigins = new WeakMap();
+  const scenarioScope = crypto.randomUUID();
   /**
    * Sign this page's browser in as a contact (or out, null) through the portal: the page posts
    * the sign-in form, or goes to /Account/Login/LogOff, which ends the session through the
    * provider's end-session. The page then navigates and comes back to the return path.
    */
-  /* NOSONAR */ const startSessionFlow = async (page, contactId, { origin = cfg.origin, returnPath } = {}) => {
+  const startSessionFlow = async (
+    page,
+    contactId,
+    { origin = cfg.origin, returnPath, deadline = Date.now() + SESSION_REQUEST_GUARD_MS } = {},
+  ) => {
     const session = await readSession(page, origin);
     if (!session.supported) return { ok: false, error: 'This Mirage has no browser sessions.' };
+    if (session.error) return { ok: false, error: session.error };
     if (!contactId && !session.signedIn) return { ok: true, navigating: false, session };
     const returnUrl =
       returnPath === undefined ? localReturnPath(page, session) : personaStartPath(returnPath, 'returnUrl');
     const flow = contactId
       ? signInFlow(session, contactId, returnUrl)
       : { navigate: `/Account/Login/LogOff?returnUrl=${encodeURIComponent(returnUrl)}` };
-    let personaName = personaNames.get(origin)?.get(contactId);
-    if (contactId && !personaName) {
-      try {
-        const response =
-          origin === cfg.origin
-            ? await mirageGet('/personas', MIRAGE_READ_GUARD_MS)
-            : await page.context().request.get(origin + '/_sim/api/personas', { timeout: MIRAGE_READ_GUARD_MS });
-        if (response.ok()) {
-          const report = await response.json();
-          const person = [...(report.personas ?? []), ...(report.other ?? report.contacts ?? [])].find(
-            (person) => person.contactId === contactId,
-          );
-          personaName = person?.label ?? person?.name;
-        }
-      } catch {
-        /* A missing display name must not block the portal's sign-in flow. */
-      }
-    }
+    const personaName = await sessionPersonaName(page, origin, contactId);
     // The session and persona reads above can outlast the dev loop: a stopped loop starts no flow in the page.
     if (disposed) return { ok: false, error: 'The dev loop has stopped.' };
+    if (Date.now() >= deadline) return { ok: false, error: 'The session request timed out.' };
+    if (!runtimePageUsable(page, origin, disposed, adminPage))
+      return { ok: false, error: 'The page left the portal origin.' };
     let started;
     // The flow's own loads, from before it starts: the first one back on the return path ends it.
     const landed = watchSessionFlow(page, origin, contactId, personaName ?? contactId, returnUrl);
     try {
-      started = await page.evaluate(runSessionFlow, flow);
+      if (origin !== cfg.origin) scenarioOrigins.set(page, origin);
+      started = await page.evaluate(runSessionFlow, {
+        ...flow,
+        origin,
+        deadline,
+        scope: origin === cfg.origin ? token : scenarioScope,
+      });
     } catch (error) {
       started = error.message.split('\n')[0];
     }
-    const failure = sessionFlowStartFailure(started);
+    const failure = sessionFlowStartFailure(disposed ? 'The dev loop has stopped.' : started);
     if (failure) {
       landed.cancel();
       return failure;
@@ -1602,6 +1654,8 @@ export function enablePanel(context, session, opts = {}) {
   };
   /** Why a sign-in or sign-out did not take, from the session the browser has now. */
   const unfinishedSessionFlow = (contactId, name, session) => {
+    if (session?.error) return session.error;
+    if (!session?.supported) return 'The browser session could not be verified.';
     if (!contactId) return 'Sign-out did not finish: this browser is still signed in';
     const now = session?.signedIn
       ? 'this browser is signed in as ' + (session.name ?? session.contactId)
@@ -1615,48 +1669,33 @@ export function enablePanel(context, session, opts = {}) {
    */
   const watchSessionFlow = (page, origin, contactId, name, returnUrl) => {
     let loads = 0,
-      current = null,
       stopped = false;
-    const back = () => {
-      try {
-        return new URL(page.url()).pathname === new URL(returnUrl, origin).pathname;
-      } catch {
-        return false;
-      }
+    const back = () =>
+      sameOrigin(page.url(), origin) && new URL(page.url()).pathname === new URL(returnUrl, origin).pathname;
+    // Keep observing while the provider's session read runs. Only the latest load can finish the flow.
+    const check = async () => {
+      const load = ++loads;
+      const returned = back();
+      const session = await readSession(page, origin).catch(() => null);
+      if (stopped || disposed || page.isClosed() || load !== loads) return;
+      const done =
+        session?.supported &&
+        !session.error &&
+        (contactId ? session.signedIn && session.contactId === contactId : !session.signedIn);
+      if (!done && !returned && loads < 4) return;
+      cancel();
+      if (done) log({ type: 'signin', text: contactId ? `Signed in as ${name}` : 'Signed out' });
+      else log({ type: 'signin', failed: true, text: unfinishedSessionFlow(contactId, name, session) });
+      scheduleAll();
     };
-    const next = () => {
-      if (stopped) return;
-      current = nextLoad(page);
-      void current.promise.then(async () => {
-        if (stopped || disposed || page.isClosed()) return;
-        loads++;
-        let session = null;
-        try {
-          session = await readSession(page, origin);
-        } catch {
-          /* read again on the next load */
-        }
-        const done = contactId ? session?.signedIn && session.contactId === contactId : session && !session.signedIn;
-        if (done) {
-          log({ type: 'signin', text: contactId ? `Signed in as ${name}` : 'Signed out' });
-          scheduleAll();
-          return;
-        }
-        if (back() || loads >= 4) {
-          log({ type: 'signin', failed: true, text: unfinishedSessionFlow(contactId, name, session) });
-          scheduleAll();
-          return;
-        }
-        next();
-      });
+    const cancel = () => {
+      stopped = true;
+      stopLoading();
+      stopClosing();
     };
-    next();
-    return {
-      cancel() {
-        stopped = true;
-        current?.cancel();
-      },
-    };
+    const stopLoading = on(page, 'load', check);
+    const stopClosing = on(page, 'close', cancel);
+    return { cancel };
   };
   /**
    * The page's next load; cancel() drops it. A Mirage write reloads every portal page through its
@@ -1669,6 +1708,7 @@ export function enablePanel(context, session, opts = {}) {
     // Registered with the panel's listeners, so dispose() drops a load that never came.
     const cancel = () => {
       page.off?.('load', listener);
+      page.off?.('close', cancel);
       listeners.delete(cancel);
     };
     const promise = new Promise((resolve) => {
@@ -1677,8 +1717,10 @@ export function enablePanel(context, session, opts = {}) {
         resolve();
       };
       page.on?.('load', listener);
+      page.on?.('close', cancel);
     });
     listeners.add(cancel);
+    if (disposed || page.isClosed()) cancel();
     return { promise, cancel };
   };
   const lineOf = (file, find) => {
@@ -1707,6 +1749,8 @@ export function enablePanel(context, session, opts = {}) {
     const insync = syncedItems(documents, shown, session.disabled, changed);
     const notApplied = notAppliedItems(documents, shown, session.disabled, changed, cfg.site.scope);
     const pathname = currentPagePath(page);
+    const info = pageInfo(pathname);
+    const inspection = mirageSummary(page);
     const requests = session.requestSummary ? session.requestSummary(page) : null;
     // Paused sources this page uses (E18): loaded, recognised in its documents or bound to the page. Sources paused
     // for other pages are only counted, so the page's counts and lists agree.
@@ -1714,7 +1758,7 @@ export function enablePanel(context, session, opts = {}) {
       ...hits.flatMap((hit) => (hit.sources ?? []).map((source) => source.rel)),
       ...matchedSources(documents).map((match) => match.rel),
       ...(requests?.items ?? []).map((item) => item.rel).filter(Boolean),
-      ...(pageInfo(pathname)?.sources ?? []).map((source) => source.rel),
+      ...(info?.sources ?? []).map((source) => source.rel),
     ]);
     const allPaused = pausedItems(session.disabled, indexSources, changed, sourceFile, session);
     const paused = allPaused.filter((item) => pageRels.has(item.rel));
@@ -1722,8 +1766,8 @@ export function enablePanel(context, session, opts = {}) {
     return {
       token,
       origin: cfg.origin,
-      mirage: cfg.mirage ? mirageSummary(page) : null,
-      inspection: mirageSummary(page),
+      mirage: cfg.mirage ? inspection : null,
+      inspection,
       sourceRevision:
         runtimeByPage.get(page)?.report?.sourceRevision ?? runtimeByPage.get(page)?.summary?.sourceRevision,
       provenanceSlot: session.provenanceSlot ?? null,
@@ -1764,7 +1808,7 @@ export function enablePanel(context, session, opts = {}) {
       ui,
       keys: Object.fromEntries(Object.entries(KEYS).map(([k, code]) => [k, keyName(code)])),
       keyCodes: KEYS,
-      page: pageInfo(pathname),
+      page: info,
       items: listed,
       insync,
       paused,
@@ -2032,6 +2076,7 @@ export function enablePanel(context, session, opts = {}) {
     schedule(page);
   });
   on(session, 'head', scheduleAll);
+  on(session, 'solution-edits', scheduleAll);
   // Files the portal serves in another version than the baseline, and what Git says about them (served-version.mjs).
   on(session, 'served', scheduleAll);
   // A local Mirage renders the working copy: there is no other version for a page to show.
@@ -2181,6 +2226,54 @@ export function enablePanel(context, session, opts = {}) {
     } finally {
       await cdp.send('Runtime.releaseObjectGroup', { objectGroup: 'paqvilo-sealed' }).catch(() => {});
     }
+  };
+  const launchCatalogueScenario = async (id, page, deadline) => {
+    const { data: report } = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS);
+    const selected = report?.scenarios?.find((item) => item.id === id);
+    if (!selected) return { ok: false, error: 'Catalogue scenario not found.' };
+    const result = await mirageWrite('/personas/launch', 'POST', { scenario: selected.id }, { deadline });
+    if (!result.ok) return result;
+    const opened = result.result,
+      destination = new URL(opened.origin);
+    if (!isLocalScenarioOrigin(destination))
+      return { ok: false, error: 'The scenario returned an invalid local runtime origin.' };
+    const returnPath = personaStartPath(opened.path, 'returnUrl');
+    if (opened.origin === cfg.origin) return startSessionFlow(page, opened.contactId, { returnPath, deadline });
+    // Answer the panel request before navigating away from its document.
+    setTimeout(async () => {
+      if (!runtimePageUsable(page, cfg.origin, disposed, adminPage)) return;
+      try {
+        await page.goto(destination.origin + '/', {
+          waitUntil: 'domcontentloaded',
+          timeout: SESSION_REQUEST_GUARD_MS,
+        });
+        if (disposed || page.isClosed()) return;
+        const started = await startSessionFlow(page, opened.contactId, {
+          origin: destination.origin,
+          returnPath,
+        });
+        if (!started.ok) log({ type: 'switch', text: 'Scenario sign-in failed: ' + started.error });
+      } catch (error) {
+        log({ type: 'switch', text: 'Scenario sign-in failed: ' + error.message.split('\n')[0] });
+      }
+    }, 100);
+    return {
+      ok: true,
+      navigating: true,
+      origin: destination.origin,
+      returnUrl: returnPath,
+      contactId: opened.contactId,
+    };
+  };
+  const localScenes = () => cfg.mirage === true && isLocalScenarioOrigin(new URL(cfg.origin));
+  const scenes = (command, refresh) => {
+    if (!localScenes()) return { ok: false, error: 'Scenes run in a local Mirage preview only.' };
+    // A progress poll only needs the compact list. A manual refresh or a command verifies the instance again.
+    const status = async () => {
+      if (command || refresh || !lastMirageStatus) lastMirageStatus = await readMirageStatus();
+      return lastMirageStatus;
+    };
+    return panelScenes(cfg, context.request, status, command, () => disposed);
   };
   const actions = {
     ui: (body) => {
@@ -2376,8 +2469,8 @@ export function enablePanel(context, session, opts = {}) {
               30_000,
               page.context().request,
             );
-            if (!response.ok()) throw new Error(`Page inspection returned HTTP ${response.status()}.`);
-            const report = await response.json();
+            if (!response.ok) throw new Error(`Page inspection returned HTTP ${response.status}.`);
+            const report = response.data;
             if (!validInspectionReport(report) || report.view === 'summary')
               throw new Error('Page inspection returned an invalid full report.');
             const files = annotateRuntime(report, runtime.roots);
@@ -2468,16 +2561,20 @@ export function enablePanel(context, session, opts = {}) {
       if (!cfg.mirage) return { ok: false, error: 'Tweaks change the local Mirage runtime only.' };
       // The panel's "Show all groups": without it a startup profile's personaGroups shorten the list.
       const personasRoute = body?.allPersonaGroups === true ? ALL_PERSONAS : '/personas';
-      const [status, personasResponse, session, preview] = await Promise.all([
-        readMirageStatus(),
-        mirageGet(personasRoute, MIRAGE_READ_GUARD_MS),
-        readSession(page),
-        readPreview(page),
-      ]).catch(() => []);
-      if (!status || (status.presets !== undefined && !Array.isArray(status.presets)))
+      // The Mirage tab needs current content policy and the tables from the page inspection only.
+      const runtimeOnly = body?.runtimeOnly === true;
+      const [status, personasResponse, session, preview] = await Promise.all(
+        runtimeOnly
+          ? [readMirageStatus()]
+          : [readMirageStatus(), mirageGet(personasRoute, MIRAGE_READ_GUARD_MS), readSession(page), readPreview(page)],
+      ).catch(() => []);
+      if (!status || (!runtimeOnly && status.presets !== undefined && !Array.isArray(status.presets)))
         return { ok: false, error: 'The Mirage status endpoint is unavailable.' };
       lastMirageStatus = status;
-      const personas = personasResponse.ok() ? await personasResponse.json() : null;
+      const tables = runtimeByPage.get(page)?.summary?.tables;
+      const details = { ok: true, tables: Array.isArray(tables) ? tables : [], status: publicStatus(status) };
+      if (runtimeOnly) return details;
+      const personas = personasResponse.data;
       const report = personas?.enabled
         ? { groups: personas.groups ?? [], personas: personas.personas ?? [], other: personas.other ?? [] }
         : { groups: [], personas: [], other: personas?.other ?? personas?.contacts ?? personas?.personas ?? [] };
@@ -2512,9 +2609,8 @@ export function enablePanel(context, session, opts = {}) {
         cfg.origin,
         new Map(publicPersonas.map((person) => [person.contactId, person.label ?? person.name])),
       );
-      const summary = runtimeByPage.get(page)?.summary;
       return {
-        ok: true,
+        ...details,
         revision: status.revision ?? null,
         // This browser's session; `identity` is the Mirage default (the sign-in page persona).
         session,
@@ -2541,6 +2637,7 @@ export function enablePanel(context, session, opts = {}) {
         permissionMode: status.permissionMode ?? personas?.permissionMode ?? null,
         permissionSource: status.permissionSource ?? personas?.permissionSource ?? null,
         ...panelPresets(status, cfg),
+        sceneCount: localScenes() && Number.isSafeInteger(status.sceneCount) ? status.sceneCount : 0,
         scenarios: [
           ...(personas?.scenarios ?? []).map(({ id, label, description, persona, startPath, context, preset }) => ({
             id: '@catalogue/' + id,
@@ -2558,8 +2655,6 @@ export function enablePanel(context, session, opts = {}) {
             : []),
         ],
         activeScenario: status.activeScenario ?? null,
-        tables: Array.isArray(summary?.tables) ? summary.tables : [],
-        status: publicStatus(status),
       };
     },
     persona: async (body) => {
@@ -2571,21 +2666,26 @@ export function enablePanel(context, session, opts = {}) {
         afterTweak(`Persona: ${result.result?.identity?.name ?? (body.contactId ? body.contactId : 'Anonymous')}`);
       return result.ok ? { ok: true, identity: result.result?.identity ?? null } : result;
     },
-    signin: async (body, page) => {
+    signin: async (body, page, deadline) => {
       if (!cfg.mirage) return { ok: false, error: 'Sign-in sessions belong to the local Mirage runtime.' };
       if (typeof body.contactId !== 'string' || !body.contactId)
         return { ok: false, error: 'choose a persona to sign in as' };
-      return startSessionFlow(page, body.contactId);
+      return startSessionFlow(page, body.contactId, { deadline });
     },
-    signout: async (body, page) => {
+    signout: async (body, page, deadline) => {
       if (!cfg.mirage) return { ok: false, error: 'Sign-in sessions belong to the local Mirage runtime.' };
-      return startSessionFlow(page, null);
+      return startSessionFlow(page, null, { deadline });
     },
     // The classic publishing preview cookie of this page's browser: the Mirage refuses a contact without the right.
     preview: async (body, page) => {
       if (!cfg.mirage) return { ok: false, error: 'Publishing preview belongs to the local Mirage runtime.' };
       if (typeof body.enabled !== 'boolean') return { ok: false, error: 'publishing preview is on or off' };
-      const result = await mirageWrite('/session/preview', 'POST', { enabled: body.enabled }, page.context().request);
+      const result = await mirageWrite(
+        '/session/preview',
+        'POST',
+        { enabled: body.enabled },
+        { request: page.context().request },
+      );
       if (result.ok) log({ type: 'switch', text: `Publishing preview: ${body.enabled ? 'on' : 'off'}` });
       return result.ok ? { ok: true, enabled: result.result?.enabled === true } : result;
     },
@@ -2597,6 +2697,8 @@ export function enablePanel(context, session, opts = {}) {
       if (result.ok) afterTweak(`Table permissions: ${body.mode}`);
       return result.ok ? { ok: true } : result;
     },
+    scenes: (body) => scenes(null, body.refresh === true),
+    scene: (body) => scenes(body),
     preset: async (body) => {
       if (cfg.mirage !== true || !isLocalScenarioOrigin(new URL(cfg.origin)))
         return { ok: false, error: 'Presets change the local Mirage runtime only.' };
@@ -2604,38 +2706,10 @@ export function enablePanel(context, session, opts = {}) {
       if (result.ok) afterTweak(`Preset applied: ${body.id}`);
       return result.ok ? { ok: true } : result;
     },
-    /* NOSONAR: single-pass routine, splitting it would change shared state */ scenario: async (body, page) => {
+    scenario: async (body, page, deadline) => {
       if (!cfg.mirage) return { ok: false, error: 'Scenarios change the local Mirage runtime only.' };
       if (typeof body.id !== 'string' || !/^[\w.-]+$/.test(body.id)) return { ok: false, error: 'choose a scenario' };
-      if (body.catalogue === true) {
-        const response = await mirageGet(ALL_PERSONAS, MIRAGE_READ_GUARD_MS),
-          report = response.ok() ? await response.json() : null;
-        const selected = report?.scenarios?.find((item) => item.id === body.id);
-        if (!selected) return { ok: false, error: 'Catalogue scenario not found.' };
-        const result = await mirageWrite('/personas/launch', 'POST', { scenario: selected.id });
-        if (!result.ok) return result;
-        const opened = result.result,
-          destination = new URL(opened.origin);
-        if (!isLocalScenarioOrigin(destination))
-          return { ok: false, error: 'The scenario returned an invalid local runtime origin.' };
-        const returnPath = personaStartPath(opened.path, 'returnUrl');
-        if (opened.origin === cfg.origin) return startSessionFlow(page, opened.contactId, { returnPath });
-        // Answer the panel request before navigating away from its document.
-        setTimeout(async () => {
-          if (disposed || page.isClosed()) return;
-          try {
-            await page.goto(destination.origin + '/', {
-              waitUntil: 'domcontentloaded',
-              timeout: SCENARIO_NAVIGATION_GUARD_MS,
-            });
-            if (!disposed && !page.isClosed())
-              await startSessionFlow(page, opened.contactId, { origin: destination.origin, returnPath });
-          } catch (error) {
-            log({ type: 'switch', text: 'Scenario sign-in failed: ' + error.message.split('\n')[0] });
-          }
-        }, 100);
-        return { ok: true, navigating: true, origin: destination.origin, returnUrl: returnPath };
-      }
+      if (body.catalogue === true) return launchCatalogueScenario(body.id, page, deadline);
       const status = lastMirageStatus ?? (await readMirageStatus());
       const scenario = (Array.isArray(status?.scenarios) ? status.scenarios : []).find((item) => item.id === body.id);
       // A scenario persona (null = anonymous) also applies to this browser, through the portal's
@@ -2643,26 +2717,32 @@ export function enablePanel(context, session, opts = {}) {
       // the sign-in runs once the page has taken the Mirage's reload, so the two navigations
       // never race.
       const session = scenario?.persona !== undefined ? await readSession(page) : null;
+      if (session?.error) return { ok: false, error: session.error };
       const contactId = scenario?.persona?.contactId ?? null;
       const change = Boolean(session?.supported) && (session.signedIn ? session.contactId : null) !== contactId;
       const reloaded = change ? nextLoad(page) : null;
-      const result = await mirageWrite(`/scenarios/${encodeURIComponent(body.id)}/apply`, 'POST', {});
-      if (!result.ok) {
-        reloaded?.cancel();
-        return result;
+      let result;
+      try {
+        result = await mirageWrite(`/scenarios/${encodeURIComponent(body.id)}/apply`, 'POST', {}, { deadline });
+      } finally {
+        if (!result?.ok) reloaded?.cancel();
       }
+      if (!result.ok) return result;
       afterTweak(`Scenario applied: ${body.id}`);
       if (!change) return { ok: true };
-      reloaded.promise
+      // The panel has accepted this scenario. The new document gets its own sign-in budget after the reload.
+      void reloaded.promise
         .then(() => (disposed || page.isClosed() ? null : startSessionFlow(page, contactId)))
+        .catch((error) => ({ ok: false, error: String(error?.message ?? error).split('\n')[0] }))
         .then((started) => {
-          if (started && !started.ok)
-            log({
-              type: 'switch',
-              text: `Scenario applied, but this browser's session did not change: ${started.error}`,
-            });
-        })
-        .catch(() => {});
+          if (!started || started.ok || disposed || page.isClosed()) return;
+          log({
+            type: 'signin',
+            failed: true,
+            text: `Scenario applied, but this browser's session did not change: ${started.error}`,
+          });
+          scheduleAll();
+        });
       return { ok: true, navigating: true, contactId };
     },
   };
@@ -2696,13 +2776,17 @@ export function enablePanel(context, session, opts = {}) {
       const raw = await request.postData();
       if (raw && Buffer.byteLength(raw) > MAX_API_BYTES) return json(413, { ok: false, error: 'request too large' });
       const body = raw ? JSON.parse(raw.toString()) : {};
-      result = await actions[name](body && typeof body === 'object' ? body : {}, page);
+      const requested = Number(request.headers()['x-paqvilo-deadline']);
+      const limit = Date.now() + SESSION_REQUEST_GUARD_MS;
+      const deadline = Number.isSafeInteger(requested) ? Math.min(requested, limit) : limit;
+      if (Date.now() >= deadline) return json(200, { ok: false, error: 'The panel request timed out.' });
+      result = await actions[name](body && typeof body === 'object' ? body : {}, page, deadline);
     } catch (err) {
       result = { ok: false, error: err.message.split('\n')[0] };
     }
     await json(200, result);
     // every tab shows the new state, not only the one that asked
-    if (!['ui', 'diff', 'catalog', 'inspect', 'tweaks', 'open', 'pierce'].includes(name)) scheduleAll();
+    if (!['ui', 'diff', 'catalog', 'inspect', 'tweaks', 'scenes', 'open', 'pierce'].includes(name)) scheduleAll();
   };
 
   session.api = api;
@@ -2717,7 +2801,17 @@ export function enablePanel(context, session, opts = {}) {
     if (session.sourceInspector === sourceInspector) session.sourceInspector = null;
     // Resolves once every tab confirmed the removal or closed; rejects naming the tabs that did neither.
     disposal = Promise.all([
-      Promise.all(portalPages().map(removeFrom)),
+      Promise.all(
+        context
+          .pages()
+          .filter(
+            (page) =>
+              !page.isClosed() &&
+              !adminPage(page.url()) &&
+              (sameOrigin(page.url(), cfg.origin) || sameOrigin(page.url(), scenarioOrigins.get(page))),
+          )
+          .map(removeFrom),
+      ),
       Promise.allSettled([...errorObservers].map((observer) => observer.close())),
     ]).then(([outcomes]) => {
       const unconfirmed = outcomes.filter(Boolean);
@@ -2749,11 +2843,14 @@ export function enablePanel(context, session, opts = {}) {
       next?.resolve(true);
     };
     page.on('framenavigated', committed);
-    const ask = () =>
-      page.evaluate(removePanelUi, { token }).then(
+    const ask = () => {
+      const own = sameOrigin(page.url(), cfg.origin);
+      if (!own && !sameOrigin(page.url(), scenarioOrigins.get(page))) return Promise.resolve(null);
+      return page.evaluate(removePanelUi, { token: own ? token : scenarioScope }).then(
         () => null,
         (error) => (page.isClosed() ? null : { failed: String(error?.message ?? error).split('\n')[0] }),
       );
+    };
     try {
       for (;;) {
         const seen = commits;

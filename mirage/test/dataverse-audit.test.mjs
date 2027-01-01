@@ -9,7 +9,10 @@ import { join } from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { AUDIT_ACTION, install, recordUserAccess, reset, writeAudit } from '../lib/dataverse-audit.mjs';
 import { DataError } from '../lib/data-error.mjs';
+import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
+import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { privilegeDeniedError, uuidV5 } from '../lib/dataverse-security.mjs';
+import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const ORG = '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f';
@@ -96,6 +99,71 @@ test('seeds the read-only audit mapping once and keeps an existing mapping', asy
   store.state.mappings.audit = { logicalName: 'audit', entitySet: 'custom', dataverseOnly: true, fields: {} };
   install(apiFor(store, allowed()));
   assert.equal(store.state.mappings.audit.entitySet, 'custom');
+});
+
+function organizationFixture(t) {
+  const store = new DataStore({ state: fixtureState() });
+  const settings = dataverseSettings({ enabled: false, organizationId: ORG });
+  const extensions = EXTENSIONS.filter(({ name }) => ['dataverse-audit', 'dataverse-security-messages'].includes(name));
+  const open = async (...extra) => {
+    const runtime = await createOrganizationRuntime({
+      store,
+      settings,
+      extensions: [...extensions, ...extra],
+      resume: false,
+    });
+    t.after(() => runtime.close());
+    return runtime;
+  };
+  return { store, open, extensions };
+}
+
+// @test-kind contract: retry and reopen on a caller-owned store must not duplicate committed writes
+test('a failed organization start and a normal reopen each leave one audit per write', async (t) => {
+  const { store, open, extensions } = organizationFixture(t);
+  // A duplicate installer fails during operation registration, after subscribing to the store.
+  for (const extension of extensions) await assert.rejects(open(extension), /already registered/);
+  for (const name of ['retry', 'reopen']) {
+    const runtime = await open();
+    await store.create('widget', { name }, IDENTITY);
+    await flush(runtime.api);
+    assert.equal(auditRows(runtime.api).filter((row) => row.objectid.id === widgetId(runtime.api)).length, 1);
+    await runtime.close();
+    assert.equal(store.mutationObservers.size, 0);
+    assert.equal(store.committedEventConsumers.size, 0);
+  }
+});
+
+// @test-kind contract: a shared store has one audit log, while each API owns its own listeners
+test('overlapping organizations audit each write once and keep the remaining listeners in either close order', async (t) => {
+  for (const newestFirst of [true, false]) {
+    const { store, open } = organizationFixture(t);
+    const older = await open();
+    const formerRoles = new Set(store.mutationObservers);
+    const formerConsumers = new Set(store.committedEventConsumers);
+    const newer = await open();
+    const currentRoles = store.mutationObservers.difference(formerRoles);
+    const currentConsumers = store.committedEventConsumers.difference(formerConsumers);
+    assert.equal(currentRoles.size, 1);
+    const firstChange = t.mock.method(older.api, 'change');
+    const secondChange = t.mock.method(newer.api, 'change');
+    await store.create('widget', { name: 'both' }, IDENTITY);
+    await flush(newer.api);
+    assert.equal(auditRows(newer.api).length, 1);
+    assert.equal(firstChange.mock.callCount(), 0);
+    assert.equal(secondChange.mock.callCount(), 1);
+
+    const [leaving, remaining] = newestFirst ? [newer, older] : [older, newer];
+    await leaving.close();
+    assert.deepEqual(store.mutationObservers, newestFirst ? formerRoles : currentRoles);
+    assert.deepEqual(store.committedEventConsumers, newestFirst ? formerConsumers : currentConsumers);
+    await store.create('widget', { name: 'remaining' }, IDENTITY);
+    await flush(remaining.api);
+    assert.deepEqual(
+      auditRows(remaining.api).map((row) => row.objectid.id),
+      store.state.tables.widget.map((row) => row.widgetid),
+    );
+  }
 });
 
 test('audit rows need organization, table and column flags', async () => {
@@ -200,21 +268,105 @@ test("the schema's object-keyed table flag drives auditing when the mapping says
   ]) {
     const store = new DataStore({ state: fixtureState() });
     delete store.state.mappings.widget.dataverseMetadata;
+    delete store.state.mappings.widget.logicalName;
     const api = apiFor(store, allowed(...READ), { tables: { widget: { logicalName: 'widget', isAuditEnabled } } });
     install(api);
     await store.create('widget', { name: 'A' }, IDENTITY);
     await flush(api);
     assert.equal(auditRows(api).length, expected, `isAuditEnabled ${isAuditEnabled}`);
     await assert.doesNotReject(
-      api.hooks.afterWrite({ identity: IDENTITY }, store.state.mappings.widget, {
+      api.hooks.afterWrite({ identity: IDENTITY }, store.resolveMapping('widget'), {
         operation: 'associate',
         id: 'w1',
         relationship: 'widget_tags',
       }),
     );
     assert.equal(auditRows(api).length, expected + (isAuditEnabled ? 1 : 0));
+    await writeAudit(api, { entity: 'widget', id: 'w1', action: AUDIT_ACTION.share, identity: IDENTITY });
+    assert.deepEqual(
+      auditRows(api).map((row) => row.action),
+      isAuditEnabled ? [1, 33, 14] : [],
+    );
   }
 });
+
+test('one changeset shares an audit transaction id across record, association and share writes', async () => {
+  const api = await setup();
+  const { store } = api;
+  await store.create('widget', { name: 'Before' }, IDENTITY);
+  await flush(api);
+  const id = widgetId(api);
+  const write = () =>
+    store.transact(
+      async () => {
+        await store.update('widget', id, { name: 'After' }, IDENTITY);
+        await api.hooks.afterWrite({ identity: IDENTITY }, store.resolveMapping('widget'), {
+          operation: 'associate',
+          id,
+          relationship: 'widget_tags',
+        });
+        await writeAudit(api, { entity: 'widget', id, action: AUDIT_ACTION.share, identity: IDENTITY });
+      },
+      { isolated: true },
+    );
+  await write();
+  await flush(api);
+  const [creation, ...changes] = auditRows(api);
+  assert.deepEqual(
+    changes.map((row) => row.action).sort((a, b) => a - b),
+    [2, 14, 33],
+  );
+  assert.ok(changes.every((row) => row.transactionid && row.transactionid !== creation.transactionid));
+  assert.equal(new Set(changes.map((row) => row.transactionid)).size, 1);
+});
+
+for (const path of ['failed transaction', 'failed read lane', 'successful read lane']) {
+  test(`independent SDK writes retain a single audit transaction id after a ${path}`, async () => {
+    const api = await setup();
+    const { store } = api;
+    await store.create('widget', { name: 'Before' }, IDENTITY);
+    await flush(api);
+    const id = widgetId(api);
+    const write = async (name, action) => {
+      store.updateRecord('widget', id, { name }, IDENTITY);
+      await writeAudit(api, { entity: 'widget', id, action, identity: IDENTITY });
+    };
+    const independentWrites = async () => {
+      await store.sdkMutationAsync(() => write('First', AUDIT_ACTION.share), { joined: false });
+      await store.sdkMutationAsync(() => write('Second', AUDIT_ACTION.modifyShare), { joined: false });
+    };
+    if (path === 'failed transaction') {
+      await assert.rejects(
+        store.transact(
+          async () => {
+            await independentWrites();
+            await write('Rolled back', AUDIT_ACTION.unshare);
+            throw new Error('Rejected');
+          },
+          { tracked: true },
+        ),
+        /Rejected/,
+      );
+    } else {
+      await store.withOperationContext(async () => {
+        store.pluginReadOnly = true;
+        store.openReadLane();
+        await independentWrites();
+        store.closeReadLane(null, path === 'failed read lane' ? new Error('Rejected') : null);
+      });
+      await store.settleReadLanes();
+    }
+    await flush(api);
+    assert.equal(store.state.tables.widget[0].name, 'Second');
+    const [creation, ...changes] = auditRows(api);
+    assert.deepEqual(
+      changes.map((row) => row.action).sort((a, b) => a - b),
+      [2, 2, 14, 48],
+    );
+    assert.ok(changes.every((row) => row.transactionid && row.transactionid !== creation.transactionid));
+    assert.equal(new Set(changes.map((row) => row.transactionid)).size, 1);
+  });
+}
 
 test('an association audit joins the open write transaction and rolls back with it', async () => {
   const api = await setup();
@@ -346,6 +498,7 @@ test('owner and customer columns read as lookups with the navigation of the refe
   assert.equal(created[1]._secretid_value, null);
   assert.equal(Object.hasOwn(created[1], 'secretid'), false);
   // A value stored as a plain id belongs to the table that holds the row.
+  delete mappings.person.logicalName;
   const row = tables.audit.at(-2);
   api.store.state.dataverse.auditDetails[row.auditid].newValue.buyerid = CALLER;
   const attribute = await op(api, 'RetrieveAttributeChangeHistory').handle({

@@ -54,6 +54,15 @@ test('a profile follows the selected environment into a real Mirage child and ca
   const ordinary = await work.start([...target, '--source-profile', 'default']);
   assert.equal(await fs.realpath(ordinary.sourceDir), await fs.realpath(repo));
   assert.notEqual(ordinary.stateFile, preview.stateFile);
+  const drift = async (session) =>
+    (await (await fetch(new URL('/_sim/api/status', session.adminUrl))).json()).running.configuration;
+  site.environments.test.sourceProfile = 'default';
+  await save();
+  assert.equal((await drift(preview)).changed, true);
+  assert.deepEqual(await drift(ordinary), { changed: false, settings: [] });
+  site.environments.test.sourceProfile = 'preview';
+  await save();
+  assert.deepEqual(await drift(preview), { changed: false, settings: [] });
   assert.equal((await work.start(target)).pid, preview.pid);
   const selected = ['--source-profile', 'preview'];
   assert.deepEqual(
@@ -65,6 +74,7 @@ test('a profile follows the selected environment into a real Mirage child and ca
   assert.equal(await fs.readFile(local, 'utf8'), edit);
   site.sourceProfiles.preview.portal.repo = 'removed';
   await save();
+  assert.deepEqual(await drift(restarted), { changed: true, settings: [], loadable: false });
   const status = await command('status', selected);
   assert.deepEqual(
     status.sessions.map((s) => [s.pid, s.sourceSelection.portal.branch]),
@@ -122,6 +132,18 @@ test('preflight compares the state of the site and source profile that serve sel
   await save();
   await reads(catalogueStateFile(stateRoot, await loadConfig({ config, site: 'sample' }, {}), [roots[0]]));
   await reads(path.join(stateRoot, 'sample', 'state.json'), '--source-profile', 'default');
+});
+
+test('direct render does not start the catalogue site companions', async (t) => {
+  const { directory, config, site, save } = await directProfile(t);
+  site.mirage = { companionServices: [{ name: 'worker', command: [process.execPath, 'absent.mjs'] }] };
+  await save();
+  const errors = [];
+  const code = await runMirageCommand(
+    ['render', '--config', config, '--site', 'sample', '--state-dir', directory, '--path', '/'],
+    { stdout: { write() {} }, stderr: { write: (line) => errors.push(line) } },
+  );
+  assert.equal(code, 0, errors.join(''));
 });
 
 test('direct render keeps state separate for different reference origins and reversed explicit Solution layers', async (t) => {

@@ -30,7 +30,6 @@ async function start(t, preset) {
   await fs.writeFile(path.join(root, 'website.yml'), 'adx_websiteid: invented\nadx_name: Invented index warm');
   const sim = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     port: 0,
     packs: [pack],

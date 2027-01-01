@@ -19,6 +19,7 @@ import { setupNotice } from './helpers/setup-notice.mjs';
 import { browserClosed, stopOwnedChild } from './helpers/workspace-task.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../test/helpers/bounded-command.mjs';
 import { captureBrowserUiCoverage } from '../test/helpers/browser-ui-coverage.mjs';
+import { sourceProfileWorkspace } from '../test/helpers/setup-source-profiles.mjs';
 
 // These cases exercise the All settings view of /_setup/ (Quick setup is the default for a new browser).
 const allSettings = (page) =>
@@ -301,10 +302,146 @@ async function advancedPage(t, sites) {
   t.resources.push(() => server.close());
   const page = await newPage(t, server.url);
   await allSettings(page);
-  return { page, server };
+  return { page, server, work };
 }
 const opened = (page) =>
   page.waitForFunction(() => document.querySelector('#content')?.getAttribute('aria-busy') === null);
+
+async function holdPreviewPoll(t, page, preview) {
+  const polling = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.resources.push(() => resume.resolve());
+  await page.route(
+    '**/_setup/api/preview',
+    async (route) => {
+      const json = preview();
+      polling.resolve(route.request());
+      await resume.promise;
+      await route.fulfill({ json });
+    },
+    { times: 1 },
+  );
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  return { oldPoll: await polling.promise, resume };
+}
+
+test('saving a source profile discovers its running preview despite a pending background poll', async (t) => {
+  const { directory } = await sourceProfileWorkspace(t);
+  const server = await startSetupServer({ directory, processEnv: {} });
+  t.resources = [() => server.close()];
+  ownedFixture(t).add(() => drainFixture(t.resources.toReversed()));
+  const page = await newPage(t, server.url);
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+  let selected = false;
+  const preview = () => ({
+    sessions: [
+      {
+        site: 'example',
+        env: 'test',
+        sourceProfile: 'current',
+        profileMismatch: !selected,
+        pid: 222,
+        ready: true,
+        owned: true,
+        url: 'http://127.0.0.1:9/',
+      },
+    ],
+  });
+  await page.route('**/_setup/api/preview', (route) => route.fulfill({ json: preview() }));
+  await page.route('**/_setup/api/runtime/**', (route) =>
+    route.fulfill({ json: { modelDrivenApps: [{ id: 'current-app' }], nodes: [], packs: [] } }),
+  );
+  await page.goto(server.url + '#portals');
+  await opened(page);
+  const form = page.locator('form[data-form="source-profile"][data-key="test"]');
+  await form.locator('select').selectOption('current');
+  const { oldPoll, resume } = await holdPreviewPoll(t, page, preview);
+  selected = true;
+  await form.evaluate((element) => element.requestSubmit());
+  await setupNotice(page, /^Saved\./);
+  assert.equal(await page.locator('#app-options option[value="current-app"]').count(), 1);
+  assert.equal(await page.locator('[data-preview=restart]').count(), 1);
+  assert.match(await page.locator('#notice').textContent(), /Restart the preview/);
+  resume.resolve();
+  assert.equal(await oldPoll.response(), null, 'Save cancelled the earlier poll');
+});
+
+// @test-kind contract: a requirements check belongs to the preview that answered it, even on a manual refresh.
+test('Refresh status keeps requirements for the same preview and clears completed and pending checks on restart', async (t) => {
+  const { page, server, work } = await advancedPage(t, ['example', 'second']);
+  // Only Refresh status should discover the restart, not the periodic preview poll.
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+  let pid = 111;
+  const release = Promise.withResolvers();
+  t.resources.push(() => release.resolve());
+  const preview = () => ({
+    sessions: [
+      { site: 'example', sourceProfile: 'current', ready: true, url: 'http://127.0.0.1:9/', pid },
+      { site: 'second', sourceProfile: 'current', ready: true, url: 'http://127.0.0.1:10/', pid: 444 },
+    ],
+  });
+  await page.route('**/_setup/api/preview', (route) => route.fulfill({ json: preview() }));
+  await page.route('**/_setup/api/runtime/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (!url.pathname.endsWith('/preflight')) return route.fulfill({ json: { nodes: [] } });
+    const owner = url.searchParams.get('pid');
+    if (owner === '222') await release.promise;
+    await route.fulfill({
+      json: {
+        summary: { total: 1, satisfied: 1, blocking: 0 },
+        requirements: [{ id: 'table:example-' + owner, status: 'satisfied', message: 'ready' }],
+      },
+    });
+  });
+  const idle = () => page.locator('#content:not([aria-busy])').waitFor({ state: 'attached' });
+  await page.goto(server.url + '#advanced');
+  await idle();
+  const result = page.locator('#setup-check-result');
+  const submit = page.locator('#setup-check button[type=submit]');
+  const check = () => page.locator('#setup-check').evaluate((form) => form.requestSubmit());
+  const refresh = async (expected = pid) => {
+    const status = page.waitForResponse(isRelay('status'));
+    await page.locator('#refresh').evaluate((button) => button.click());
+    assert.equal(new URL((await status).url()).searchParams.get('pid'), String(expected));
+    await idle();
+  };
+  await check();
+  await result.getByText('table:example-111').waitFor({ state: 'attached' });
+  await refresh();
+  assert.match(await result.textContent(), /table:example-111/);
+  // A background poll started before the restart still has the previous preview's identity.
+  const { oldPoll, resume } = await holdPreviewPoll(t, page, preview);
+  pid = 222;
+  await refresh();
+  resume.resolve();
+  assert.equal(await oldPoll.response(), null, 'Refresh cancelled the earlier poll');
+  assert.equal(await result.textContent(), '');
+
+  const started = page.waitForRequest((request) => new URL(request.url()).pathname.endsWith('/preflight'));
+  await check();
+  const pending = await started;
+  assert.equal(await submit.isEnabled(), false);
+  assert.equal(await page.getByRole('button', { name: 'About Strict mode', includeHidden: true }).isEnabled(), true);
+  assert.match(await result.textContent(), /Checking preview requirements/);
+  pid = 333;
+  await refresh();
+  assert.equal(await submit.isEnabled(), true);
+  release.resolve();
+  assert.equal(await pending.response(), null, 'the previous preview check was aborted');
+  assert.equal(await result.textContent(), '');
+
+  // Both previews stay running while another editor changes the project's default site.
+  await check();
+  await result.getByText('table:example-333').waitFor({ state: 'attached' });
+  const file = path.join(work, 'paqvilo.config.yml');
+  const config = YAML.parse(await fs.readFile(file, 'utf8'));
+  config.defaultSite = 'second';
+  await fs.writeFile(file, YAML.stringify(config));
+  await refresh(444);
+  assert.equal(await result.textContent(), '');
+});
 
 async function catalogueDrafts(t, personal, processEnv = {}) {
   const work = await temporary(t);
@@ -1085,6 +1222,50 @@ async function runningWebsites(t, page, sites) {
     },
   };
 }
+
+test('returning to a website keeps its latest app choices and releases the previous dashboard read', async (t) => {
+  const sites = ['example', 'second'];
+  const { page, server } = await advancedPage(t, sites);
+  // Only the user's selections should start reads in this test.
+  await page.clock.install({ time: new Date('2030-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2030-01-01T00:01:00Z'));
+  const release = Promise.withResolvers();
+  t.resources.push(() => release.resolve());
+  await page.route('**/_setup/api/preview', (route) =>
+    route.fulfill({ json: { sessions: sites.map((site) => ({ site, ready: true, url: 'http://127.0.0.1:9/' })) } }),
+  );
+  let version = 'first';
+  await page.route('**/_setup/api/runtime/**', async (route) => {
+    const site = new URL(route.request().url()).searchParams.get('site');
+    const id = site === 'example' ? site : version;
+    if (id === 'first') await release.promise;
+    await route.fulfill({ json: { modelDrivenApps: [{ id }], nodes: [], packs: [] } });
+  });
+  const select = (site) =>
+    page.locator('#run-site').evaluate((element, id) => {
+      element.value = id;
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+    }, site);
+  const app = (id) => page.locator(`#app-options option[value="${id}"]`).waitFor({ state: 'attached' });
+  const dashboard = page.waitForResponse(isRelay('dashboard'));
+  await page.goto(server.url + '#advanced');
+  await opened(page);
+  await (await dashboard).finished();
+  await gate(page);
+  const started = ['status', 'packs', 'dashboard'].map((name) => page.waitForRequest(isRelay(name)));
+  await select('second');
+  const held = await Promise.all(started);
+  await select('example');
+  await app('example');
+  version = 'latest';
+  await select('second');
+  await app('latest');
+  release.resolve();
+  const responses = await Promise.all(held.map((request) => request.response()));
+  await gate(page);
+  assert.equal(await page.locator('#app-options option').first().getAttribute('value'), 'latest');
+  assert.deepEqual(responses, [null, null, null]);
+});
 
 test('runtime details read after choosing another website leave a pressed Save in place', async (t) => {
   const { page, server } = await advancedPage(t, ['example', 'second']);

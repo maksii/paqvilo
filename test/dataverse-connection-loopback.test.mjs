@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { registerApplication, tokenProvider } from '../lense/dataverse/connection.mjs';
-import { DataverseClient, connectedClient, isLoopbackOrigin } from '../lense/dataverse/client.mjs';
+import { registerApplication, tokenProvider, isLoopbackOrigin } from '../lense/dataverse/connection.mjs';
+import { DataverseClient, connectedClient } from '../lense/dataverse/client.mjs';
 import { loopbackServer } from './fixture.mjs';
 
 const TENANT = '11111111-1111-1111-1111-111111111111';

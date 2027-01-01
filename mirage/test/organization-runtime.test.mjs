@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { createModelDrivenRecordService } from '../lib/dataverse-model-driven.mjs';
 import { createStaffSessions, createStaffSessionHandler } from '../lib/staff-session.mjs';
@@ -385,6 +386,95 @@ test('readable lookup labels retain the native contract while target candidates,
   assert.equal(securedLink.rows[0]['target.new_secret'], undefined);
   assert.equal(securedLink.rows[0].hidden_alias, undefined);
   assert.ok(!JSON.stringify(securedLink).includes('Restricted linked value'));
+});
+
+test('computed tables use registered functions and never fall back to stored rows for an invalid provider', () => {
+  const store = new DataStore({ state: emptyState() });
+  store.state.tables.x_items = [{ name: 'stored' }];
+  store.computedTables = new Map([['x_items', () => [{ name: 'computed' }]]]);
+  assert.deepEqual(store.tableRows('x_items'), [{ name: 'computed' }]);
+  for (const invalid of [null, {}]) {
+    store.computedTables.set('x_items', invalid);
+    assert.throws(() => store.tableRows('x_items'), /Computed table provider must be a function/);
+  }
+  store.computedTables.delete('x_items');
+  assert.deepEqual(store.tableRows('x_items'), [{ name: 'stored' }]);
+});
+
+test('failed and overlapping organizations restore the active record pipeline and extension hooks', async (t) => {
+  const store = new DataStore({ state: emptyState() });
+  const settings = dataverseSettings({ enabled: false });
+  const existing = () => [{ name: 'original' }];
+  const tables = new Map([['entity', existing]]);
+  store.computedTables = tables;
+  const names = [
+    'dataverse-hierarchy',
+    'dataverse-data-messages',
+    'dataverse-solutions',
+    'dataverse-entity-table',
+    'dataverse-message-tables',
+    'sharepoint-document-table',
+  ];
+  const extensions = EXTENSIONS.filter(({ name }) => names.includes(name));
+  const keys = ['reportHierarchyJoin', 'recycleDeleted', 'datasourceRows', 'rowDeleted'];
+  const open = async (...extra) => {
+    const runtime = await createOrganizationRuntime({ store, settings, extensions: [...extensions, ...extra] });
+    ownedFixture(t).add(() => runtime.close());
+    const computed = new Map(tables);
+    assert.equal(computed.size, 6);
+    assert.notEqual(computed.get('entity'), existing);
+    const hooks = keys.map((key) => [key, store[key]]);
+    const documentHooks = ['tableReadGuards', 'portalReadRowSources'].map((key) => [
+      key,
+      store[key].get('sharepointdocument'),
+    ]);
+    for (const [key, hook] of [...hooks, ...documentHooks]) assert.equal(typeof hook, 'function', key);
+    return {
+      close: runtime.close,
+      assertActive() {
+        assert.ok(store.recordPipeline === runtime.records, 'recordPipeline');
+        for (const [key, hook] of hooks) assert.equal(store[key], hook, key);
+        for (const [key, hook] of documentHooks) assert.equal(store[key].get('sharepointdocument'), hook, key);
+        assert.equal(store.computedTables, tables);
+        for (const [key, hook] of computed) assert.equal(tables.get(key), hook, key);
+      },
+    };
+  };
+  const first = await open();
+  await assert.rejects(
+    open({
+      install() {
+        throw Error('installer failed');
+      },
+    }),
+    /installer failed/,
+  );
+  first.assertActive();
+  const middle = await open();
+  const newest = await open();
+  const unrelated = () => [];
+  tables.set('x_other', unrelated);
+  await middle.close();
+  newest.assertActive();
+  await newest.close();
+  first.assertActive();
+  const replacement = () => [];
+  tables.set('sdkmessagepair', replacement);
+  store.portalReadRowSources.set('sharepointdocument', replacement);
+  await first.close();
+  assert.equal(store.tableReadGuards.has('sharepointdocument'), false);
+  assert.equal(store.portalReadRowSources.get('sharepointdocument'), replacement);
+  assert.equal(store.computedTables, tables);
+  assert.deepEqual(
+    tables,
+    new Map([
+      ['entity', existing],
+      ['x_other', unrelated],
+      ['sdkmessagepair', replacement],
+    ]),
+  );
+  assert.deepEqual(store.tableRows('entity'), existing());
+  for (const key of ['recordPipeline', ...keys]) assert.equal(store[key], undefined, key);
 });
 
 test('failed organization bootstrap closes partial and prior installers exactly once', async () => {

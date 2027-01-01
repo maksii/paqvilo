@@ -54,6 +54,8 @@ try {
 ```
 
 The starter preset has no contacts. To test protected pages, first load data with an active synthetic contact.
+Add [scenes](../mirage/docs/scenes.md) to a pack to run concurrent user activity against that data from Lense,
+the local administration page, the CLI or a test.
 Import `signInHeaders` from `paqvilo/mirage/testing` and pass `signInHeaders(simulator, contactId)` as the request
 headers while the simulator is running. Assert the page content and the access decision you expect.
 

@@ -207,7 +207,7 @@ running ones as they are; `start --portals selected --site service` starts only 
 Under each runtime, `status` prints what it runs, and the same facts are in `sessions[].running` of `status --json`:
 
 ```text
-profile billing · persona manager · plug-ins clr (steps: 4 clr, 1 placeholder) · companions ready (worker) · up 5m 12s · paqvilo 1.0.0
+profile billing · persona manager · plug-ins clr (steps: 4 clr, 1 placeholder) · companions ready (worker) · up 5m 12s · paqvilo 1.0.1
 configuration changed since start (uploadedAssemblies): restart needed
 ```
 

@@ -7,15 +7,24 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { limitText, passesLinkLimit, unreportedFinding } from './permission-limit.mjs';
-import { DataError } from './data.mjs';
+import { DataError } from './data-error.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
-import { xmlAttributes, xmlStartTag, xmlTokens } from './xml-text.mjs';
-import { parseDateValue, choiceFieldOptions, fieldKind, formattedValue } from './dataverse-values.mjs';
+import { contextualViewFetchXml, xmlEscape, parseFetchTree, serializeFetchTree } from './native-view.mjs';
+import {
+  canonicalId as canonical,
+  scalarValue as scalar,
+  localizedText,
+  settingsJson,
+} from './native-component-settings.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
+import { parseDateValue, choiceFieldOptions, fieldKind, formatNumber, formattedValue } from './dataverse-values.mjs';
+import { isTimeZoneName, zoneFormatter } from './portal-query-time-zone.mjs';
 import { baseCurrency } from './record-currency.mjs';
-import { normalizePortalPath, portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
 import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
@@ -24,13 +33,7 @@ import { sendPlatformError } from './portal-file-api.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
 import { isAnonymous } from './permission-query.mjs';
 import { respondedJson } from './private-site-challenge.mjs';
-import {
-  closeActivityValues,
-  notesFilter,
-  openRegardingActivities,
-  portalRecordWrites,
-  runFormMessageAction,
-} from './form-service.mjs';
+import { closeActivityValues, notesFilter, openRegardingActivities, runFormMessageAction } from './form-service.mjs';
 import {
   activityTables,
   displayAllActivitiesOnTimeline,
@@ -54,12 +57,11 @@ import {
   contentDisposition,
 } from './response-headers.mjs';
 import {
-  contextualViewFetchXml,
   hasTimelineMetadata,
   isTimelineCell,
   missingCommentRights,
   timelineCommentRules,
-} from './platform.mjs';
+} from './native-form-timeline.mjs';
 import {
   NATIVE_STATE_ACTIONS,
   assertActionSource,
@@ -119,10 +121,6 @@ import { clockFunction, systemClock, tokenNow } from './runtime-clock.mjs';
  */
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const canonical = (value) =>
-  String(value ?? '')
-    .replace(/[{}]/g, '')
-    .toLowerCase();
 const fail = (message, status = 400, code = 'InvalidRequest') => {
   throw new DataError(message, status, code);
 };
@@ -130,88 +128,7 @@ const chooseLazily = (condition, yes, no) => {
   if (condition()) return yes();
   return no();
 };
-const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value) : value);
 const safeName = (value) => /^[a-z_][a-z0-9_]*$/i.test(String(value ?? ''));
-const xmlEscape = (value) =>
-  String(value ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c],
-  );
-const xmlDecode = (value) =>
-  String(value ?? '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (_, entity) =>
-    chooseLazily(
-      () => entity[0] === '#',
-      () =>
-        String.fromCodePoint(
-          chooseLazily(
-            () => entity[1].toLowerCase() === 'x',
-            () => Number.parseInt(entity.slice(2), 16),
-            () => Number(entity.slice(1)),
-          ),
-        ),
-      () => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" })[entity.toLowerCase()],
-    ),
-  );
-
-/** Localised PAC values are either plain text or [{LCID, Value}] JSON. */
-export function localizedText(value, fallback = '', lcid = 1033) {
-  if (value == null || value === '') return fallback;
-  if (Array.isArray(value)) return (value.find((v) => Number(v?.LCID) === Number(lcid)) ?? value[0])?.Value || fallback;
-  if (typeof value === 'string' && /^\s*\[\s*\{/.test(value)) {
-    try {
-      return localizedText(JSON.parse(value), fallback, lcid);
-    } catch {
-      return value;
-    }
-  }
-  return typeof value === 'string' ? value : fallback;
-}
-
-// ---- Minimal FetchXML tree (parse, edit and serialize without guessing by regex).
-
-export function parseFetchTree(source) {
-  if (/<!DOCTYPE|<!ENTITY/i.test(source)) fail('FetchXML declarations are not supported', 400, 'UnsupportedQuery');
-  const root = { name: '#document', attrs: {}, children: [], text: '' };
-  const stack = [root];
-  for (const token of xmlTokens(source)) {
-    parseFetchToken(token, stack);
-  }
-  if (stack.length !== 1 || root.children.length !== 1)
-    fail('One complete FetchXML root is required', 400, 'UnsupportedQuery');
-  return root.children[0];
-}
-
-function parseFetchToken(token, stack) {
-  if (token.startsWith('<!--') || token.startsWith('<?')) return;
-  if (token.startsWith('</')) {
-    const name = token.slice(2, -1).trim();
-    if (stack.length === 1 || stack.pop().name !== name)
-      fail('Malformed FetchXML closing element', 400, 'UnsupportedQuery');
-    return;
-  }
-  if (!token.startsWith('<')) {
-    stack.at(-1).text += xmlDecode(token);
-    return;
-  }
-  const tag = xmlStartTag(token);
-  if (!tag) fail('Malformed FetchXML element', 400, 'UnsupportedQuery');
-  const attrs = {};
-  for (const [name, value] of xmlAttributes(tag.markup)) attrs[name] = xmlDecode(value);
-  const node = { name: tag.name, attrs, children: [], text: '' };
-  stack.at(-1).children.push(node);
-  if (!tag.selfClosing) stack.push(node);
-}
-
-export function serializeFetchTree(node) {
-  const attrs = Object.entries(node.attrs)
-    .filter(([, value]) => value != null)
-    .map(([key, value]) => ` ${key}="${xmlEscape(value)}"`)
-    .join('');
-  const text = node.text?.trim() ? xmlEscape(node.text.trim()) : '';
-  const inner = text + node.children.map(serializeFetchTree).join('');
-  return inner ? `<${node.name}${attrs}>${inner}</${node.name}>` : `<${node.name}${attrs}/>`;
-}
-
 const childNodes = (node, name) => (node?.children ?? []).filter((child) => child.name === name);
 const rootEntity = (fetch) => {
   const entity = childNodes(fetch, 'entity')[0];
@@ -303,16 +220,6 @@ for (const [name, [type]] of Object.entries(RECORD_ACTION_LINKS)) {
   ACTION_TYPES[`CrmEntityFormView-${name}`] = type;
 }
 const recordActionLink = (type) => Object.values(RECORD_ACTION_LINKS).find(([candidate]) => candidate === type);
-
-export function settingsJson(value, label = 'settings') {
-  if (value == null || value === '') return {};
-  if (typeof value === 'object') return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    fail(`Grid ${label} JSON is malformed`, 501, 'GRID_SETTINGS_INVALID');
-  }
-}
 
 function solutionView(metadata, viewId, entity) {
   const id = canonical(viewId);
@@ -777,7 +684,8 @@ function listViews(list, metadata) {
   const ids = (Array.isArray(selectedViews) ? selectedViews : [])
     .map((view) => {
       const values = typeof view === 'string' ? [view] : [view?.ViewId, view?.viewId, view?.id, view?.value];
-      const identifiers = [...new Set(values.filter((value) => typeof value === 'string' && value).map(canonical))];
+      const strings = values.filter((value) => typeof value === 'string' && value);
+      const identifiers = [...new Set(strings.map((value) => canonical(value)))];
       return { id: identifiers.length === 1 ? identifiers[0] : '', displayName: localizedText(view?.DisplayName, '') };
     })
     .filter((view) => view.id);
@@ -1993,34 +1901,17 @@ export function requestTimeZone(req, offset, now = new Date()) {
   } catch {
     // A cookie that is not valid percent-encoding names no zone.
   }
-  if (zone && validTimeZone(zone)) return zone;
+  if (zone && (zone.includes('/') || zone === 'UTC') && isTimeZoneName(zone)) return zone;
   const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
   return offset !== undefined && offset !== null && offset !== '' && Number(offset) === now.getTimezoneOffset()
     ? local
     : null;
 }
-const validTimeZone = (zone) => {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: zone });
-    return zone.includes('/') || zone === 'UTC';
-  } catch {
-    return false;
-  }
-};
 /** A Date whose UTC fields are the wall-clock time in the user's zone (or fixed offset). */
 export function userLocalDate(date, { timeZone, timezoneOffset = 0 } = {}) {
   if (!timeZone) return new Date(date.getTime() - Number(timezoneOffset || 0) * 60000);
   const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    })
+    zoneFormatter(timeZone)
       .formatToParts(date)
       .map((part) => [part.type, part.value]),
   );
@@ -2214,10 +2105,7 @@ function formatDecimalEntry(entry, inner, field) {
   const number = inner == null || inner === '' ? null : Number(inner);
   entry.Value = number;
   const precision = Number(field?.precision ?? 2);
-  entry.FormattedValue = entry.DisplayValue =
-    number == null
-      ? ''
-      : number.toLocaleString('en-US', { minimumFractionDigits: precision, maximumFractionDigits: precision });
+  entry.FormattedValue = entry.DisplayValue = number == null ? '' : formatNumber(number, precision);
 }
 
 function formatIntegerEntry(entry, inner) {
@@ -2289,25 +2177,17 @@ function gridAttributes(row, model, layout, context, fetch, id) {
   const fields = entityFields(context.metadata, model.entity);
   const attributes = [];
   const seen = new Set();
+  const record = { row, model, context, fetch, id };
   // The service returns only the attributes a record has a value for.
   for (const column of layout.Columns) {
-    if (column.Type === 0)
-      pushGridAttribute(attributes, seen, {
-        name: column.LogicalName,
-        value: row[column.LogicalName],
-        row,
-        model,
-        context,
-        fetch,
-        id,
-      });
+    if (column.Type === 0) pushGridAttribute(attributes, seen, record, column.LogicalName, row[column.LogicalName]);
   }
   for (const [key, value] of Object.entries(row)) {
     if (key.includes('@') || key.startsWith('__') || /^_.*_value$/.test(key)) continue;
     if (!key.includes('.') && !fields[key] && key !== model.idColumn && !/^(statecode|statuscode)$/.test(key)) continue;
-    pushGridAttribute(attributes, seen, { name: key, value, row, model, context, fetch, id });
+    pushGridAttribute(attributes, seen, record, key, value);
   }
-  pushGridAttribute(attributes, seen, { name: model.idColumn, value: id, row, model, context, fetch, id });
+  pushGridAttribute(attributes, seen, record, model.idColumn, id);
   // The columns of the listed table come first, its id and state included, then those of joined tables (recorded
   // 2026-12-23, two runs).
   const joined = ({ Name: name }) => name.includes('.');
@@ -2331,10 +2211,19 @@ function gridChoiceField(field, context) {
   return local;
 }
 
-function pushGridAttribute(attributes, seen, { name, value, row, model, context, fetch, id }) {
+function gridColumn({ context, model, fetch }, name) {
+  const cached = context.gridColumns?.get(name);
+  if (cached) return cached;
+  const column = columnMetadata(context.metadata, model.entity, fetch, name);
+  context.gridColumns?.set(name, column);
+  return column;
+}
+
+function pushGridAttribute(attributes, seen, record, name, value) {
   if (seen.has(name) || value == null || value === '') return;
   seen.add(name);
-  const { table, field } = columnMetadata(context.metadata, model.entity, fetch, name);
+  const { model, context } = record;
+  const { table, field } = gridColumn(record, name);
   attributes.push(
     attributeEntry(name, value, {
       field: gridChoiceField(field, context),
@@ -2343,10 +2232,7 @@ function pushGridAttribute(attributes, seen, { name, value, row, model, context,
       primaryName: model.primaryName,
       timezoneOffset: context.timezoneOffset,
       timeZone: context.timeZone,
-      currency: () =>
-        isBaseAmount(context, model.entity, fetch, name)
-          ? baseCurrency(context.store)
-          : recordCurrency(context, model.entity, row, id),
+      currency: () => gridCurrency(record, name),
       columnFacts: context.columnFacts,
     }),
   );
@@ -2368,10 +2254,20 @@ const UNASSESSED = {
   StatusCode: 0,
 };
 const hasItemActions = (model) => gridItemActions(model.settings).some((action) => ACTION_TYPES[action?.Type]);
+// Resolve each currency only when a visible money value needs it, for this synchronous row conversion only.
+function gridCurrency(record, name) {
+  const { context, model, row, id } = record;
+  if (isBaseAmount(record, name)) {
+    record.baseCurrency ??= baseCurrency(context.store);
+    return record.baseCurrency;
+  }
+  if (record.currency === undefined) record.currency = recordCurrency(context, model.entity, row, id);
+  return record.currency;
+}
 /** Whether a column is the `_base` companion of a money column: its amount is in the base currency (same recording). */
-function isBaseAmount(context, entity, fetch, name) {
+function isBaseAmount(record, name) {
   if (!name.endsWith('_base')) return false;
-  return fieldKind(columnMetadata(context.metadata, entity, fetch, name.slice(0, -'_base'.length)).field) === 'money';
+  return fieldKind(gridColumn(record, name.slice(0, -'_base'.length)).field) === 'money';
 }
 /** The transactioncurrency row of a record (read as the platform's formatter, not the persona). */
 function recordCurrency(context, entity, row, id) {
@@ -2560,7 +2456,8 @@ export async function gridData(model, request, context) {
   const { identity, readProvider } = context;
   model = query.model;
   const result = { more_records: query.moreRecords };
-  const rowContext = { ...context, choiceFields: new Map() };
+  // All rows on this page share the view and its aliases. Never carry these lookups into another request.
+  const rowContext = { ...context, choiceFields: new Map(), gridColumns: new Map() };
   const records = rows.map((row) => gridRecord(row, model, layout, rowContext));
   // A download writes record values only; item actions are not evaluated per record.
   const itemActions = request.download
@@ -3820,7 +3717,7 @@ async function runRecordActionService(key, body, context) {
   );
 }
 
-// A local portal write through the one portal write path (form-service.mjs portalRecordWrites) in its own store transaction.
+// A local portal write through the one portal write path (portal-record-writes.mjs) in its own store transaction.
 const portalWrite = (context, fn) =>
   context.store.transact(() => fn(portalRecordWrites(context.store)), { incremental: true });
 /**
@@ -4996,6 +4893,19 @@ export function antiForgeryCookie(csrf) {
  * Dispatch native portal services. Returns true when the request was handled.
  * The caller supplies the current portal, store, providers and persona.
  */
+/**
+ * A copy of `context` with `members`, like a spread, except that a member the caller computes on its first read (the
+ * model metadata and the component schemas of mirage/server.mjs) stays unread: every request passes handleNativeService,
+ * and only a route reads them.
+ */
+const contextWith = (context, members) =>
+  Object.defineProperties(
+    {},
+    { ...Object.getOwnPropertyDescriptors(context), ...Object.getOwnPropertyDescriptors(members) },
+  );
+/** The context of a route that is taken: its members are read now, before the route does anything. */
+const routeContext = (context) => ({ ...context });
+
 /* NOSONAR */ /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ export async function handleNativeService(
   req,
   res,
@@ -5015,13 +4925,13 @@ export function antiForgeryCookie(csrf) {
     return true;
   }
   if (context.config?.pageMode === 'live') return false;
-  context = { ...context, identity: throughService(context.identity) };
+  context = contextWith(context, { identity: throughService(context.identity) });
   const annotation = /^\/_entity\/annotation\/([0-9a-f-]{36})(?:\/(?:documentbody|[0-9a-f-]{36}))?\/?$/i.exec(
     url.pathname,
   );
   if (annotation) {
     try {
-      await handleAnnotation(req, res, annotation[1], context);
+      await handleAnnotation(req, res, annotation[1], routeContext(context));
     } catch (error) {
       sendError(res, error);
     }
@@ -5030,7 +4940,14 @@ export function antiForgeryCookie(csrf) {
   const websiteId = canonical(context.portal.website?.id);
   if (await serveNativeEquivalent(req, res, url, context, websiteId)) return true;
   if (await handleCalendarService(req, res, url, context, websiteId)) return true;
-  if (await handleODataFeed(req, res, url, { ...context, reportUncheckedRead: uncheckedReadReport(context, url) }))
+  if (
+    await handleODataFeed(
+      req,
+      res,
+      url,
+      contextWith(context, { reportUncheckedRead: uncheckedReadReport(context, url) }),
+    )
+  )
     return true;
   if (
     await handleImplicitGrant(req, res, url, {
@@ -5068,6 +4985,7 @@ export function antiForgeryCookie(csrf) {
   const activities = /^\/_portal\/([^/]+)\/EntityActivity\/GetActivities\/?$/i.exec(url.pathname);
   if (activities) {
     if (canonical(activities[1]) !== websiteId) return false;
+    const started = routeContext(context);
     const traces = context.store?.traces;
     const span = traces?.start({
       kind: 'native-service',
@@ -5075,7 +4993,7 @@ export function antiForgeryCookie(csrf) {
       module: 'native',
       operation: 'entity-activity-getactivities',
     });
-    const call = () => handleTimelineActivities(req, res, context).catch((error) => sendError(res, error));
+    const call = () => handleTimelineActivities(req, res, started).catch((error) => sendError(res, error));
     try {
       await (span ? traces.run(span, call) : call());
     } finally {
@@ -5086,6 +5004,7 @@ export function antiForgeryCookie(csrf) {
   const comment = /^\/_portal\/([^/]+)\/EntityActivity\/AddPortalComment\/?$/i.exec(url.pathname);
   if (comment) {
     if (canonical(comment[1]) !== websiteId) return false;
+    const started = routeContext(context);
     const traces = context.store?.traces;
     const span = traces?.start({
       kind: 'native-service',
@@ -5093,7 +5012,7 @@ export function antiForgeryCookie(csrf) {
       module: 'native',
       operation: 'entity-activity-addportalcomment',
     });
-    const call = () => handleAddPortalComment(req, res, context).catch((error) => sendError(res, error));
+    const call = () => handleAddPortalComment(req, res, started).catch((error) => sendError(res, error));
     try {
       await (span ? traces.run(span, call) : call());
     } finally {
@@ -5126,6 +5045,7 @@ export function antiForgeryCookie(csrf) {
     'entity-form-deletenote',
   ]);
   if (!handled.has(action.toLowerCase())) return false;
+  context = routeContext(context);
   // One native-service span per service call (docs/design/tracing.md); store reads inside it nest under it.
   const traces = context.store?.traces;
   const span = traces?.start({

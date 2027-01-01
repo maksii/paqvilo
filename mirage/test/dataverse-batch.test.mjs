@@ -642,6 +642,44 @@ test('changeset response nests a changesetresponse part that echoes Content-ID',
   assert.equal(count(res.body, /HTTP\/1\.1 204 No Content/g), 2);
 });
 
+test('binary answers snapshot reused bytes and copy them at most once per MIME layer', async (t) => {
+  const get = part(B, undefined, httpReq('GET', '/api/data/v9.2/widgets'));
+  const cs = changeset('changeset_1', [{ cid: '2', request: httpReq('POST', '/api/data/v9.2/widgets', '{}') }]);
+  const parsed = parseBatch(ct, batchOf([get, cs]));
+  const bytes = Buffer.alloc(4096, 0xff);
+  bytes.set([0, 0x80, 13, 10]);
+  const first = bytes.toString('latin1');
+  const concat = t.mock.method(Buffer, 'concat');
+  const res = await run(parsed, async ({ method }) => {
+    if (method === 'POST') bytes[0] = 42;
+    return { status: 200, body: bytes };
+  });
+  const outer = /boundary=(batchresponse_\S+)/.exec(res.headers['content-type'])[1];
+  const inner = /boundary=(changesetresponse_\S+)/.exec(res.body.toString('latin1'))[1];
+  const http = (body) =>
+    [
+      'HTTP/1.1 200 OK',
+      'X-Content-Type-Options: nosniff',
+      'Content-Type: application/octet-stream',
+      'OData-Version: 4.0',
+      '',
+      body,
+    ].join(CRLF);
+  const expected = [
+    part(outer, undefined, http(first)),
+    `--${outer}`,
+    `Content-Type: multipart/mixed; boundary=${inner}`,
+    '',
+    part(inner, '2', http(bytes.toString('latin1'))),
+    `--${inner}--`,
+    `--${outer}--`,
+    '',
+  ].join(CRLF);
+  assert.deepEqual(res.body, Buffer.from(expected, 'latin1'));
+  // Two HTTP parts, the change set and the batch.
+  assert.ok(concat.mock.calls.filter(({ result }) => result.length >= bytes.length).length <= 4);
+});
+
 test('a top-level part answers without Content-ID, while a change set part keeps its echo', async () => {
   const { dispatch } = fakeDispatch();
   const cs = changeset('changeset_5', [

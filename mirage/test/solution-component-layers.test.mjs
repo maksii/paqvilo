@@ -8,7 +8,7 @@ import { createSimulator } from '../server.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { processActionRows } from '../lib/custom-process-actions.mjs';
 import { solutionPluginRows } from '../lib/dataverse-plugin-registration.mjs';
-import { importSolutionPlugins } from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
 import {
   currentInventory,
   inventoryRecord,

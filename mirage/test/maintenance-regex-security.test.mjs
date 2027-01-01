@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createPortalRenderer } from '../lib/liquid.mjs';
 import { NetDecimal, toNetDecimal } from '../lib/liquid-dotnet.mjs';
-import { invariantNumberText } from '../lib/power-fx.mjs';
+import { invariantNumberText } from '../lib/power-fx-values.mjs';
 import { entryParameters } from '../lib/plugin-platform-messages.mjs';
 import { redactSecureConfigurationTokens } from '../lib/capture-control-redaction.mjs';
 import { readCanvasSource } from '../lib/canvas-source.mjs';

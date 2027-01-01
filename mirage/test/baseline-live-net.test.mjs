@@ -13,6 +13,24 @@ const origin = 'https://portal.invalid';
 const cdpUrl = 'http://127.0.0.1:9222';
 const NO_CDP_LINE = 'live.cdpUrl is not set: writes are guarded per page by the capture runner only';
 
+// @test-kind contract: tool discovery is part of setup and must release a failed bridge before starting the saver.
+test('a malformed tool inventory closes the bridge before capture', async () => {
+  const calls = [];
+  await assert.rejects(
+    liveSide({
+      matrix: { origin, live: { command: 'invented-bridge' } },
+      startBridge: () => ({
+        initialize: async () => {},
+        listTools: async () => [null],
+        close: async () => calls.push('close'),
+      }),
+      startEvidenceSaver: async () => calls.push('saver'),
+    }),
+    /tool/i,
+  );
+  assert.deepEqual(calls, ['close']);
+});
+
 const evidenceFor = (blockedWrites = []) => ({
   summary: { id: 'sign-in', status: 'captured', problems: [], steps: 1 },
   raw: { requests: [], console: [], pageErrors: [], blockedWrites, identityTraffic: [], dialogs: [] },

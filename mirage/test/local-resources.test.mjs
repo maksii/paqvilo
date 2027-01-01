@@ -28,7 +28,6 @@ async function site(t, localResources, options = {}) {
   const app = await createSimulator({
     sourceDir: fixture.sourceDir,
     projectRoot: fixture.root,
-    stateFile: path.join(fixture.root, 'state.json'),
     port: 0,
     watch: false,
     contentPolicyDefaults: { confinePortalPages: true },

@@ -1,5 +1,5 @@
 // @test-kind observation: two equal live runs on one site, 2026-12-24 (paqvilo-developer list-z-fetch RESULTS.md): portal Web API FetchXML joins on two text columns to a table that is not enabled for the Web API, for a signed-in contact with Global Read on every table; each row below is one recorded cell; invented schema
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
 
@@ -105,6 +105,17 @@ async function site(t, { permissions = {}, identity = { id: VISITOR, contactId: 
   };
 }
 
+// The tests that start no site of their own only read, as one signed-in visitor: they share this site, which is
+// started for the file and closed after it.
+const closers = [];
+let shared;
+before(async () => {
+  shared = await site({ after: (close) => closers.push(close) });
+});
+after(async () => {
+  for (const close of closers) await close();
+});
+
 const NAMES = '<attribute name="x_name"/><order attribute="x_name"/>';
 const COUNT = '<attribute name="x_itemid" alias="n" aggregate="count"/>';
 const fetchItems = (content, head = NAMES, attributes = '') =>
@@ -135,8 +146,8 @@ const LIKE_INNER = ['inner', 'exists', 'in', 'matchfirstrowusingcrossapply'];
 const JOINED = ['I1', 'I1', 'I2'];
 const ALL = ['I1', 'I1', 'I2', 'I3', 'I4'];
 
-test('a text join to a table that is not enabled answers its rows for every link type', async (t) => {
-  const read = await site(t);
+test('a text join to a table that is not enabled answers its rows for every link type', async () => {
+  const read = shared;
   for (const type of LIKE_INNER) {
     assert.deepEqual(names(await read(fetchItems(textJoin(type)))), JOINED, type);
     assert.deepEqual(pairs(await read(fetchItems(line(textJoin(type))))), ['I1,L1', 'I1,L1', 'I3,L3'], type);
@@ -147,8 +158,8 @@ test('a text join to a table that is not enabled answers its rows for every link
   assert.deepEqual(pairs(await read(fetchItems(line(textJoin('outer'), 'outer')))), [...below, 'I4,']);
 });
 
-test('a text join inside a filter answers for any and fails as recorded for the other link types', async (t) => {
-  const read = await site(t);
+test('a text join inside a filter answers for any and fails as recorded for the other link types', async () => {
+  const read = shared;
   assert.deepEqual(names(await read(fetchItems(inFilter(textJoin('any'))))), ['I1', 'I2']);
   assert.deepEqual(pairs(await read(fetchItems(line(inFilter(textJoin('any')))))), ['I1,L1', 'I3,L3']);
   for (const type of ['not any', 'all', 'not all'])
@@ -158,8 +169,8 @@ test('a text join inside a filter answers for any and fails as recorded for the 
     assert.deepEqual(await read(fetchItems(inFilter(textJoin(type)))), unreadable, type);
 });
 
-test('the same joins along a relationship and to an enabled table are the recorded controls', async (t) => {
-  const read = await site(t);
+test('the same joins along a relationship and to an enabled table are the recorded controls', async () => {
+  const read = shared;
   const kind = (type) => link('x_kind', 'x_kindref', '', type);
   for (const type of LIKE_INNER) {
     assert.deepEqual(names(await read(fetchItems(kind(type)))), ['I1'], type);
@@ -173,8 +184,8 @@ test('the same joins along a relationship and to an enabled table are the record
 });
 
 // @test-kind security+observation: the same two runs: a column of the table that is not enabled stays refused by its name in each of these joins
-test('a column of the joined table stays refused by its name', async (t) => {
-  const read = await site(t);
+test('a column of the joined table stays refused by its name', async () => {
+  const read = shared;
   assert.deepEqual(await read(fetchItems(textJoin('inner', '<attribute name="x_name"/>'))), closed('x_name'));
   for (const [content, column] of [
     [inFilter(condition('x_num', 1)), 'x_num'],
@@ -185,8 +196,8 @@ test('a column of the joined table stays refused by its name', async (t) => {
     assert.deepEqual(await read(outer(content)), closed(column), content);
 });
 
-test('an outer text join answers with each recorded content', async (t) => {
-  const read = await site(t);
+test('an outer text join answers with each recorded content', async () => {
+  const read = shared;
   for (const [content, expected] of [
     ['', ALL],
     ['<filter/>', ALL],
@@ -204,8 +215,8 @@ test('an outer text join answers with each recorded content', async (t) => {
     assert.deepEqual(names(await read(outer(content))), expected, content);
 });
 
-test('an aggregate over a text join counts as recorded', async (t) => {
-  const read = await site(t);
+test('an aggregate over a text join counts as recorded', async () => {
+  const read = shared;
   const counted = async (query) => {
     const rows = await read(query);
     return typeof rows[0] === 'number' ? rows : rows.map((entry) => entry.n);
@@ -229,8 +240,8 @@ test('an aggregate over a text join counts as recorded', async (t) => {
 });
 
 // @test-kind security: a text join tells whether a value is stored in a table that is not enabled, so what the two runs did not cover stays refused: another scope or no permission, a visitor without a sign-in, a second text join, other contents and other aggregates
-test('a text join outside the recorded cases stays refused', async (t) => {
-  const read = await site(t);
+test('a text join outside the recorded cases stays refused', async () => {
+  const read = shared;
   const second = textJoin('inner').replace('alias="p"', 'alias="s"');
   const named = '<filter><condition entityname="q" attribute="x_name" operator="eq" value="G1"/></filter>';
   const aliased = grade().replace('<link-entity ', '<link-entity alias="q" ');

@@ -1,4 +1,12 @@
 import { expectedKeys } from './close-matches.mjs';
+
+// A loaded pack resolves its data files relative to the module, even when its frozen export has no parity settings.
+const packDirectories = new WeakMap();
+export function recordPackDirectory(pack, directory) {
+  packDirectories.set(pack, directory);
+}
+export const packDirectory = (pack) => packDirectories.get(pack) ?? pack.parity?.directory;
+
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const tableName = /^[a-z][a-z0-9_]*$/i;
 const unsafe = new Set(['__proto__', 'constructor', 'prototype']);

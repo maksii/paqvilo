@@ -3,6 +3,7 @@ import { makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
@@ -17,12 +18,40 @@ const scriptsFor = (options) =>
     Object.entries(developmentWorkflows(options)).map(([name, workflow]) => [name, developmentScript(name, workflow)]),
   );
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
-const differentVolumes = async (left, right) => {
-  const [physicalLeft, physicalRight] = await Promise.all([fs.realpath(left), fs.realpath(right)]);
-  return path.parse(physicalLeft).root.toLowerCase() !== path.parse(physicalRight).root.toLowerCase();
-};
-async function fixture(t) {
-  const root = await tempDir('paqvilo-editor-refresh-');
+const volumeOf = async (directory) => path.parse(await fs.realpath(directory)).root.toLowerCase();
+const differentVolumes = async (left, right, volume = volumeOf) => (await volume(left)) !== (await volume(right));
+/** The folders a project can be made in, the temporary folder first and then those a Windows account has. */
+const projectFolders = (env = process.env) =>
+  [os.tmpdir(), env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Temp'), env.RUNNER_TEMP, env.USERPROFILE].filter(
+    Boolean,
+  );
+/**
+ * The first of `folders` on another Windows volume than `anchor`, or null. The cross-volume tests need a project that
+ * no relative path joins to the toolkit checkout. They do not depend on where the temporary folder is: a hosted job
+ * can have it on the checkout's drive, and the account's own folders are then still on the system drive.
+ */
+async function otherVolume(anchor, folders = projectFolders(), volume = volumeOf) {
+  for (const folder of folders) {
+    // A folder that is not there is passed over.
+    if (await differentVolumes(folder, anchor, volume).catch(() => false)) return folder;
+  }
+  return null;
+}
+/**
+ * Skips a test that needs two volumes on a machine that has one. A GitHub-hosted Windows runner has two (the checkout
+ * on its work drive, the account on the system drive), so there the test fails instead: it cannot stop running
+ * without anyone noticing.
+ */
+function withoutSecondVolume(t, env = process.env, platform = process.platform) {
+  const reason = 'Requires the toolkit checkout and a project folder on different Windows volumes';
+  if (platform === 'win32' && env.GITHUB_ACTIONS === 'true')
+    throw new Error(`${reason}. A hosted Windows runner has both, so this test may not be skipped there.`);
+  t.skip(reason);
+}
+async function fixture(t, parent) {
+  const root = parent
+    ? await makeTemporaryDirectory(path.join(parent, 'paqvilo-editor-refresh-'))
+    : await tempDir('paqvilo-editor-refresh-');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const directory = path.join(root, 'project');
   await prepareProject(directory, { name: 'invented', noPack: true, sites: ['alpha'] });
@@ -232,21 +261,49 @@ test('selected catalogue proposals retain portable quoted paths and unsafe shell
   }
 });
 
+test('the cross-volume tests find their own second volume, and a hosted Windows runner may not skip them', async () => {
+  const volumes = { checkout: 'd:\\', temporary: 'd:\\', account: 'c:\\', home: 'c:\\' };
+  const volume = async (folder) => {
+    if (!volumes[folder]) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    return volumes[folder];
+  };
+  // The temporary folder comes first; where it is on the checkout's volume, the next folder on another one is taken.
+  assert.equal(await otherVolume('checkout', ['temporary', 'absent', 'account', 'home'], volume), 'account');
+  assert.equal(await otherVolume('checkout', ['home', 'temporary'], volume), 'home');
+  assert.equal(await otherVolume('checkout', ['temporary', 'absent'], volume), null);
+  assert.equal(await otherVolume('checkout', [], volume), null);
+  assert.equal(projectFolders({})[0], os.tmpdir());
+  assert.deepEqual(projectFolders({ LOCALAPPDATA: 'L', RUNNER_TEMP: 'R', USERPROFILE: 'U' }).slice(1), [
+    path.join('L', 'Temp'),
+    'R',
+    'U',
+  ]);
+  // Without a second volume the tests skip, except where one is known to exist.
+  const skipped = [];
+  const context = { skip: (reason) => skipped.push(reason) };
+  withoutSecondVolume(context, {}, 'win32');
+  withoutSecondVolume(context, { GITHUB_ACTIONS: 'true' }, 'linux');
+  assert.equal(skipped.length, 2);
+  assert.throws(
+    () => withoutSecondVolume(context, { GITHUB_ACTIONS: 'true' }, 'win32'),
+    /different Windows volumes\. A hosted Windows runner has both, so this test may not be skipped there\./,
+  );
+  assert.equal(skipped.length, 2);
+});
+
 test('cross-volume capability resolves directory aliases before choosing the assertion path', async (t) => {
   if (process.platform !== 'win32') {
     t.skip('Requires Windows volume semantics');
     return;
   }
-  const temporary = await tempDir('paqvilo-editor-volume-alias-');
-  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const evidenceRoot = path.join(fileURLToPath(new URL('../', import.meta.url)), '.paqvilo');
   await fs.mkdir(evidenceRoot, { recursive: true });
+  const parent = await otherVolume(evidenceRoot);
+  if (!parent) return withoutSecondVolume(t);
+  const temporary = await makeTemporaryDirectory(path.join(parent, 'paqvilo-editor-volume-alias-'));
+  t.after(() => fs.rm(temporary, { recursive: true, force: true }));
   const physical = await makeTemporaryDirectory(path.join(evidenceRoot, 'editor-volume-target-'));
   t.after(() => fs.rm(physical, { recursive: true, force: true }));
-  if (!(await differentVolumes(temporary, physical))) {
-    t.skip('Requires temporary and toolkit storage on different physical Windows volumes');
-    return;
-  }
   const alias = path.join(temporary, 'alias');
   await fs.symlink(physical, alias, 'junction');
   assert.equal(await differentVolumes(alias, physical), false, 'a junction is on its target volume');
@@ -255,19 +312,18 @@ test('cross-volume capability resolves directory aliases before choosing the ass
 
 test('cross-volume refresh retains working absolute debugger paths and explicitly requests review before commit', async (t) => {
   // Only Windows paths have volumes that no relative path crosses; POSIX paths share one root. The sources live in
-  // the toolkit checkout's ignored .paqvilo, so this runs where the checkout and the temporary folder are on
-  // different drives (GitHub-hosted Windows runners check out to D: and keep the temporary folder on C:).
+  // the toolkit checkout's ignored .paqvilo and the project in a folder on another drive (otherVolume): a
+  // GitHub-hosted Windows runner checks out to D: and keeps the account's folders on C:.
   const evidenceRoot = path.join(fileURLToPath(new URL('../', import.meta.url)), '.paqvilo');
   if (process.platform !== 'win32') {
     t.skip('Requires a toolkit checkout and temporary project on different Windows volumes');
     return;
   }
-  const fx = await fixture(t);
   await fs.mkdir(evidenceRoot, { recursive: true });
-  if (!(await differentVolumes(fx.directory, evidenceRoot))) {
-    t.skip('Requires a toolkit checkout and temporary project on different Windows volumes');
-    return;
-  }
+  const parent = await otherVolume(evidenceRoot);
+  if (!parent) return withoutSecondVolume(t);
+  const fx = await fixture(t, parent);
+  assert.equal(await differentVolumes(fx.directory, evidenceRoot), true);
   const sources = await makeTemporaryDirectory(path.join(evidenceRoot, 'editor-cross-volume-'));
   t.after(() => fs.rm(sources, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const configFile = path.join(sources, 'selected.config.yml');

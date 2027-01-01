@@ -1,5 +1,5 @@
 import { withoutEvidence } from './merge-settings.mjs';
-import { normalizePortalPath } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 import { observedRedundancies, observedValue } from './observed-settings.mjs';
 
 /**

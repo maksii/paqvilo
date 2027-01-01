@@ -88,25 +88,23 @@ function addGrant(
   grants.set(name, grant);
 }
 
-function addDerivedOperations(context, logical, grants) {
+// A permission describes the same branch and operations for every linked web role. Only each role's
+// accumulated grants differ, e.g. another permission may also grant one of those roles Global Read.
+function addDerivedOperations(context, logical, targets) {
   const { rule, noun, activity } = context;
-  const branch = scopeBranch(rule, logical, context);
+  const details = {
+    logical,
+    root: recordFilterRoot(logical, activity(logical)),
+    wildcard: rule.entity === '*',
+    branch: scopeBranch(rule, logical, context),
+  };
+  let table;
   for (const operation of rule.operations ?? ['read']) {
     if (!RIGHT[operation]) continue;
-    addGrant(grants, privilegeName(RIGHT[operation], noun(logical)), {
-      logical,
-      root: recordFilterRoot(logical, activity(logical)),
-      wildcard: rule.entity === '*',
-      branch,
-    });
+    table ??= noun(logical);
+    const name = privilegeName(RIGHT[operation], table);
+    for (const role of targets) addGrant(role.grants, name, details);
   }
-}
-
-function addDerivedRoleRule(context, roleId) {
-  const { out, securityRoleId, rule, everyTable } = context;
-  const grants = out.get(securityRoleId(roleId)).grants;
-  for (const logical of rule.entity === '*' ? everyTable() : [rule.entity])
-    addDerivedOperations(context, logical, grants);
 }
 
 // The grants every generated role holds besides its table permissions (portal-record-filters.mjs).
@@ -117,12 +115,49 @@ function addImplicitGrants(grants) {
     if (!grants.has(name)) grants.set(name, { logical: null, mask: DEPTH.Global, implicit: true, branches: new Set() });
 }
 
-function addDerivedRule(context) {
-  const { roles, byId, rule, ruleRoles } = context;
-  for (const roleId of ruleRoles(rule, roles)) {
-    if (!byId.has(roleId)) continue;
-    addDerivedRoleRule(context, roleId);
+// Captures are partial. Only remove a privilege already inferred for this web role. In particular, a
+// confirmed privilege without a local permission supplies neither a scope nor a record filter.
+function reconcileReadGrants(entries, byWebRole, diagnostic, reported) {
+  const names = new Map();
+  for (const { webRoleId, privilege, state } of entries) {
+    const role = byWebRole.get(key(webRoleId));
+    if (role && !names.has(role))
+      names.set(
+        role,
+        Map.groupBy(role.grants.keys(), (name) => name.toLowerCase()),
+      );
+    const inferred = names.get(role)?.get(privilege.toLowerCase());
+    const reportKey = `${webRoleId}:${privilege}:${state}`;
+    if (role && Boolean(inferred) === (state === 'granted')) {
+      reported.delete(reportKey);
+      continue;
+    }
+    for (const name of inferred ?? []) role.grants.delete(name);
+    if (reported.has(reportKey)) continue;
+    reported.add(reportKey);
+    let reason = 'The recorded web role is absent from this export.';
+    if (inferred) reason = 'Mirage inferred this privilege and omitted it from the generated role.';
+    else if (role) reason = 'Mirage inferred no such privilege and added none.';
+    diagnostic({
+      code: 'PORTAL_AUTHORIZATION_READ_GRANT_MISMATCH',
+      severity: 'warning',
+      model: 'enhanced',
+      webRoleId,
+      privilege,
+      state,
+      message: `For web role ${webRoleId}, observed.enhancedReadGrants records ${privilege} as ${state}. ${reason}`,
+    });
   }
+}
+
+function addDerivedRule(context) {
+  const { roles, byWebRole, rule, ruleRoles, everyTable } = context;
+  const targets = ruleRoles(rule, roles)
+    .map((roleId) => byWebRole.get(roleId))
+    .filter(Boolean);
+  if (!targets.length) return;
+  for (const logical of rule.entity === '*' ? everyTable() : [rule.entity])
+    addDerivedOperations(context, logical, targets);
 }
 
 function ensureKnownPrivilege(context, id, logical) {
@@ -404,11 +439,11 @@ export function createPortalAuthorization({
     }
   };
 
+  const reportedReadGrants = new Set();
   // Security role id -> { name, grants: Map(privilege name -> { logical, mask, wildcard }) }, from the enabled table permissions.
   // A wildcard (*) permission expands to every mapped table that has privileges in the organization.
-  function derivedRoles() {
-    const roles = webRoles(),
-      byId = new Map(roles.map((role) => [role.id, role]));
+  function derivedRoles(roles) {
+    const byWebRole = new Map(roles.map(({ id, name }) => [id, { name, grants: new Map() }]));
     const permissions = (store.portalPermissions ?? store.state.permissions ?? []).filter(
       (rule) => rule.enabled !== false && rule.entity,
     );
@@ -417,31 +452,34 @@ export function createPortalAuthorization({
         (logical) => store.state.mappings[logical]?.dataverseOnly !== true,
       );
     const byRule = new Map(permissions.map((rule) => [key(rule.id), rule]));
-    const out = new Map();
-    for (const role of roles) out.set(securityRoleId(role.id), { name: role.name, grants: new Map() });
     for (const rule of permissions)
       addDerivedRule({
         store,
-        out,
         roles,
-        byId,
+        byWebRole,
         rule,
         everyTable,
         byRule,
         ruleRoles,
-        securityRoleId,
         noun,
         activity,
         mappingOf,
       });
-    for (const role of out.values()) addImplicitGrants(role.grants);
+    // Permissions and captures both name web roles. Resolve the security role ID just once per web role.
+    const out = new Map();
+    for (const [id, role] of byWebRole) {
+      addImplicitGrants(role.grants);
+      out.set(securityRoleId(id), role);
+    }
+    const captured = store.observed?.enhancedReadGrants;
+    if (captured?.length) reconcileReadGrants(captured, byWebRole, diagnostic, reportedReadGrants);
     return out;
   }
   // A hosted site writes its roles and record filters some minutes after a permission or web role changes. With a delay the
   // roles stay as they were for that time, then take the state of that moment; the first request of a run takes it at once.
   let generated = null;
-  function generatedRoles() {
-    const derived = derivedRoles(),
+  function generatedRoles(roles) {
+    const derived = derivedRoles(roles),
       wait = Number(delaySeconds() ?? 0) * 1000;
     if (!(wait > 0)) return derived; // NOSONAR: NaN means no delay
     const signature = [...derived].map(([id, role]) => `${id}=${signatureOf(role.grants)}`).join('\n');
@@ -486,10 +524,11 @@ export function createPortalAuthorization({
     if (!enhanced(identity)) return;
     try {
       applicationUserId ??= await applicationUser();
-      const derived = generatedRoles(),
+      const roles = webRoles(),
+        derived = generatedRoles(roles),
         userId = userIdOf(identity);
       const wanted = new Set(
-        identityRoles(identity, webRoles())
+        identityRoles(identity, roles)
           .map(securityRoleId)
           .filter((id) => derived.has(id)),
       );
@@ -590,14 +629,17 @@ export function createPortalAuthorization({
     }
     return held.map.get(roleId) ?? new Set();
   };
-  const mappedUser = (identity) => (unusable.has(userIdOf(identity)) ? null : principals.byId(userIdOf(identity)));
+  const mappedUser = (identity) => {
+    const userId = userIdOf(identity);
+    return unusable.has(userId) ? null : principals.byId(userId);
+  };
   // The security roles prepare() would link the visitor to and the privileges sync() would grant them (organization-defined only).
-  const previewMapping = (identity) => {
-    const derived = generatedRoles(),
+  const previewMapping = (identity, roles) => {
+    const derived = generatedRoles(roles),
       known = new Set(store.tableRows('privilege').map((row) => key(row.privilegeid)));
     return {
       roles: new Set(
-        identityRoles(identity, webRoles())
+        identityRoles(identity, roles)
           .map(securityRoleId)
           .filter((id) => derived.has(id)),
       ),
@@ -633,20 +675,29 @@ export function createPortalAuthorization({
     /** Whether the visitor's last sync failed, which denies it everything; kept in memory, so no data revision tells it. */
     mappingFailed: (identity = {}) => enhanced(identity) && unusable.has(userIdOf(identity)),
     /** The table permissions of `granted` that the mapped user's Dataverse privileges keep (data.mjs rules()). */
-    filterRules(granted, entity, operation, identity = {}) {
+    filterRules(granted, entity, operation, identity = {}, readThrough = false) {
       if (!enhanced(identity) || !granted.length || !RIGHT[operation]) return granted;
       const user = mappedUser(identity);
       // A /_sim read (identity.mappingPreview: the record counts of the session's visitor) never provisions: a visitor no portal
       // request has mapped yet is evaluated against the mapping prepare() would write, without writing it.
       // ponytail: a mapped visitor whose table permissions changed since its last portal request reads its last mapping.
-      const preview =
-        !user && identity.mappingPreview === true && !unusable.has(userIdOf(identity))
-          ? previewMapping(identity)
-          : null;
-      if (!user && !preview) return [];
+      if (!user && (identity.mappingPreview !== true || unusable.has(userIdOf(identity)))) return [];
       const roles = webRoles(),
+        preview = user ? null : previewMapping(identity, roles),
         holds = preview ? preview.roles : new Set(principals.roles(user).map((role) => key(role.roleid)));
-      const privilege = privilegeId(organizationId, privilegeName(RIGHT[operation], noun(entity)), store);
+      const name = privilegeName(RIGHT[operation], noun(entity));
+      const privilege = privilegeId(organizationId, name, store);
+      // A recorded missing Read on an intermediate table closes that table. The descendant's own
+      // record filter still follows its lookup through this permission, including its full scope.
+      const through = (roleId, rule) =>
+        readThrough &&
+        rule.scope === 'parent' &&
+        store.observed?.enhancedReadGrants?.some(
+          (entry) =>
+            entry.webRoleId === roleId &&
+            entry.privilege.toLowerCase() === name.toLowerCase() &&
+            entry.state === 'missing',
+        );
       // ponytail: Dataverse-level checks (records.mjs) still name a custom activity's own privilege; only the portal
       // mapping uses the shared activity privileges.
       return granted.filter((rule) =>
@@ -654,7 +705,8 @@ export function createPortalAuthorization({
           const securityRole = securityRoleId(roleId);
           return (
             holds.has(securityRole) &&
-            (preview ? preview.privileges(securityRole) : rolePrivileges(securityRole)).has(privilege)
+            ((preview ? preview.privileges(securityRole) : rolePrivileges(securityRole)).has(privilege) ||
+              through(roleId, rule))
           );
         }),
       );

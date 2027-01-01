@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../api.mjs';
 import { writeSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
@@ -195,7 +195,7 @@ export async function canvasPlayerFixture(t, format, { gaps = false, watch = fal
   const sources = { ...files };
   if (gaps) {
     sources['Src/Broken.pa.yaml'] = 'Screens: [';
-    const home = (await import('yaml')).parse(sources['Src/HomeScreen.pa.yaml']);
+    const home = (await import('../../test/helpers/yaml.mjs')).parse(sources['Src/HomeScreen.pa.yaml']);
     home.Screens.HomeScreen.Children.push(
       control('Unsupported', 'PieChart@1.0.0', { X: '=350', Y: '=20', Width: '=100', Height: '=100' }),
     );

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { auditCodeComponents } from '../lense/pcf-audit.mjs';
-import { codeComponentReferences } from '../lense/source-inspection.mjs';
+import { codeComponentReferences } from '../lense/pcf-references.mjs';
 import { pcfSettings } from '../mirage/lib/pcf-sources.mjs';
 import { tempDirSync } from './fixture.mjs';
 

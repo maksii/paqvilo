@@ -2,21 +2,22 @@
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
 import { OverlaySession } from '../lense/session.mjs';
 import { attachSession } from '../lense/browser.mjs';
 import { enablePanel } from '../lense/panel.mjs';
 import { SITE } from '../test/fixture.mjs';
 import { personaFixture, contactId } from '../mirage/test/fixtures/persona-catalog.mjs';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
 import { panelUi } from '../lense/panel-ui.mjs';
 import { panelSession } from './helpers/panel-session.mjs';
 
+// One browser for the file; every test gets a context of its own.
+const shared = sharedBrowser({ headless: true });
+
 async function openCatalogue(t, tweaks) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   const origin = 'http://127.0.0.1:11114';
-  const { state, page } = await panelSession(t, browser, origin);
-  ownedFixture(t).add(() => browser.close());
+  const { state, page } = await panelSession(t, shared.browser, origin);
+  ownedFixture(t).add(() => page.context().close());
   await page.route('**/*', (route) =>
     route.request().resourceType() === 'document'
       ? route.fulfill({ contentType: 'text/html', body: '<!doctype html><main>Invented page</main>' })
@@ -66,6 +67,37 @@ test('co-occurring web roles beyond the first 24 can be selected by keyboard and
   assert.equal(await role.count(), 0);
 });
 
+test('persona filters offer alternatives matching every other filter and the current search', async (t) => {
+  const personas = [
+    ['Sample A', 'reader', 'north'],
+    ['Sample B', 'writer', 'north'],
+    ['Sample C', 'reader', 'south'],
+    ['Sample D', 'helper', 'west'],
+    ['Other', 'reviewer', 'north'],
+  ].map(([name, role, tag], i) => ({ name, contactId: contactId(i + 1), roles: [role], tags: [tag] }));
+  const panel = await openCatalogue(t, {
+    ok: true,
+    session: { supported: true },
+    personas,
+    personaIndex: personas.map((person) => ({
+      ...person,
+      key: person.contactId,
+      text: person.name.toLowerCase(),
+      group: '__other',
+    })),
+  });
+  await panel.locator('[data-act=persona-filters]').click();
+  await panel.locator('[data-panel-persona-query]').fill('sample');
+  const options = (name) => panel.locator(`[data-act=persona-facet][data-facet=${name}]`);
+  await options('roles').filter({ hasText: 'reader' }).click();
+  await options('tags').filter({ hasText: 'north' }).click();
+  assert.deepEqual(await options('roles').allTextContents(), ['reader', 'writer']);
+  assert.deepEqual(await options('tags').allTextContents(), ['north', 'south']);
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 1);
+  await options('roles').filter({ hasText: 'writer' }).click();
+  assert.equal(await panel.locator('[data-panel-persona-row]').count(), 2);
+});
+
 test('a partial subgroup shortcut filters to that subgroup, excluding siblings and direct members', async (t) => {
   const teams = [...Array(3).fill(undefined), ...Array(45).fill('red'), ...Array(15).fill('blue')];
   const personas = teams.map((subgroup, i) => ({
@@ -97,8 +129,7 @@ test('a partial subgroup shortcut filters to that subgroup, excluding siblings a
 
 // The panel of a real Mirage, on its Tweaks tab.
 async function openTweaks(t, { app, sourceDir, root: stateDir }) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true })),
-    context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+  const context = await shared.browser.newContext({ viewport: { width: 1400, height: 1000 } });
   const session = new OverlaySession({
     sourceDir,
     origin: app.url,
@@ -123,7 +154,7 @@ async function openTweaks(t, { app, sourceDir, root: stateDir }) {
     await detach();
   });
   ownedFixture(t).add(async () => {
-    await browser.close();
+    await context.close();
   });
   page.on('pageerror', (e) => {
     errors.push(e.message);

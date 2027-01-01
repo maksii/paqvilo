@@ -122,7 +122,7 @@ async function organization(sim) {
 test('PAGE-05c: publishing-state writes apply without a transition rule, and the portal follows', async (t) => {
   for (const dataModel of ['standard', 'enhanced'])
     await t.test(dataModel, async (t) => {
-      const fixture = await modelDrivenFixture(t, { defer: true });
+      const fixture = await modelDrivenFixture(t, { defer: true, stateFile: false });
       await fs.writeFile(
         path.join(fixture.sourceDir, 'publishingstate.yml'),
         [

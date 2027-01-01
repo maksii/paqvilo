@@ -41,6 +41,7 @@ const DOCS = Object.freeze({
   runtimePerformance: 'mirage/docs/runtime-performance.md',
   tracing: 'mirage/docs/tracing.md',
   time: 'mirage/docs/time.md',
+  scenes: 'mirage/docs/scenes.md',
 });
 
 const label = (path) =>

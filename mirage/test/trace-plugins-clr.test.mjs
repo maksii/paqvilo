@@ -6,7 +6,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
@@ -15,9 +14,9 @@ import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
-import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
-import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { clrWorkspace } from './support/clr-workspace.mjs';
 
 const USER = '77777777-7777-4777-8777-0000000000c1';
 const STEP = '30000000-0000-4000-8000-0000000000c1';
@@ -43,14 +42,14 @@ test(
   'a CLR step nests plugin-step (module clr), sdk-call and the dataverse write; trace lines are events',
   { skip: CLR_SKIP },
   async (t) => {
+    // The folder goes after the runtime and the organization of the test have closed (support/clr-workspace.mjs).
     const sdkAssembly = clrSdk(),
-      root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-trace-clr-'));
-    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+      { root, prepare } = await clrWorkspace(t, 'paqvilo-trace-clr-');
     await fs.writeFile(path.join(root, 'NoteWriter.cs'), SOURCE);
     compileClr(path.join(root, 'NoteWriter.cs'), path.join(root, 'NoteWriter.dll'), {
       references: [sdkAssembly, 'System.Runtime.Serialization.dll', 'System.ServiceModel.dll'],
     });
-    const runtime = await prepareClrRuntime({
+    const runtime = await prepare({
       trust: 'execute-local-assembly',
       root,
       assembly: 'NoteWriter.dll',
@@ -142,15 +141,15 @@ test(
   'a CLR step span carries the host bridge images by alias and filter, parameters, shared variables, context and fault identity',
   { skip: CLR_SKIP },
   async (t) => {
+    // The folder goes after the runtime and the organization of the test have closed (support/clr-workspace.mjs).
     const sdkAssembly = clrSdk(),
-      root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-trace-clr-'));
-    ownedFixture(t).remove(() => removeFixtureDirectory(root));
+      { root, prepare } = await clrWorkspace(t, 'paqvilo-trace-clr-');
     await fs.writeFile(path.join(root, 'Context.cs'), CONTEXT_SOURCE);
     compileClr(path.join(root, 'Context.cs'), path.join(root, 'Context.dll'), {
       references: [sdkAssembly, 'System.Runtime.Serialization.dll', 'System.ServiceModel.dll'],
     });
     const UNIT = '60000000-0000-4000-8000-0000000000c2';
-    const runtime = await prepareClrRuntime({
+    const runtime = await prepare({
       trust: 'execute-local-assembly',
       root,
       assembly: 'Context.dll',

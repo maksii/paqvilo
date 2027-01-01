@@ -62,6 +62,12 @@ for (const persistentHost of [false, true])
           message: /invented startup failure/,
           stack: /broken-worker\.mjs:1/,
         },
+        {
+          entry,
+          source: 'import "./missing-worker-host.mjs";',
+          message: /missing-worker-host\.mjs/,
+          stack: /ERR_MODULE_NOT_FOUND|Cannot find module/,
+        },
         { entry, source: 'process.exit(7);', message: /exit code 7/ },
         { entry, source: 'process.exit(0);', message: /exit code 0/ },
         {
@@ -262,6 +268,191 @@ for (const persistentHost of [false, true])
       );
     },
   );
+
+// @test-kind contract+security: distinguish unavailable host files from altered execution bytes and keep local paths out of API errors
+for (const failure of ['missing runtime', 'missing copy', 'read denied', 'copy denied', 'changed bytes'])
+  test(`a pooled CLR host reports ${failure} before the step runs`, async (t) => {
+    const runtime = await silentHostRuntime(t, { persistentHost: true }, null);
+    const root = path.dirname(runtime.directory);
+    const { writeFileSync, openSync } = syncFs;
+    let host = runtime.executable;
+    if (failure === 'missing runtime') await fs.unlink(host);
+    t.mock.method(syncFs, 'writeFileSync', (file, bytes, options) => {
+      if (path.basename(file) !== 'Silent.exe') return writeFileSync(file, bytes, options);
+      host = file;
+      if (failure === 'copy denied') throw Object.assign(new Error(file), { code: 'EPERM' });
+      writeFileSync(file, failure === 'changed bytes' ? 'different bytes' : bytes, options);
+      if (failure === 'missing copy') syncFs.unlinkSync(file);
+    });
+    t.mock.method(syncFs, 'openSync', (file, ...args) => {
+      if (failure === 'read denied' && args[0] === 'r' && file === host && host !== runtime.executable)
+        throw Object.assign(new Error(file), { code: 'EACCES' });
+      return openSync(file, ...args);
+    });
+    // A worker cannot launch the invented executable while the parent checks the snapshot.
+    const workers = [],
+      notes = [];
+    const restore = wrapClrWorkers('./fixtures/clr-spawn-refused-worker.mjs', {}, workers);
+    try {
+      const invoke = () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) });
+      if (failure === 'changed bytes') {
+        assert.throws(invoke, { status: 409, code: 'LocalPluginSourceChanged' });
+        assert.deepEqual(notes, []);
+      } else {
+        assert.throws(invoke, (error) => {
+          assert.equal(error.status, 503);
+          assert.equal(error.code, 'LocalPluginHostUnavailable');
+          assert.match(error.message, /Silent\.exe.*antivirus/);
+          assert.ok(!error.message.includes(root));
+          return true;
+        });
+        assert.deepEqual(
+          notes.map((note) => note.code),
+          ['PLUGIN_CLR_HOST_REFUSED'],
+        );
+        assert.ok(notes[0].message.includes(host));
+        const reason = { 'read denied': 'EACCES', 'copy denied': 'EPERM' }[failure] ?? 'ENOENT';
+        assert.ok(notes[0].message.includes(reason));
+      }
+    } finally {
+      restore();
+      await Promise.all(workers);
+    }
+    assert.deepEqual(clrHostPoolStatus(), []);
+    assert.deepEqual(await fs.readdir(root), ['runtime']);
+  });
+
+// @test-kind contract+security: every prepared file is checked before launch and a missing file reveals its path only locally
+for (const persistentHost of [false, true])
+  test(`a ${persistentHost ? 'pooled' : 'fresh'} CLR host reports a missing prepared dependency`, async (t) => {
+    const runtime = await silentHostRuntime(t, { persistentHost }, null);
+    const manifest = path.join(runtime.directory, 'Silent.runtimeconfig.json');
+    runtime.files.push({ path: manifest, sha256: 'absent', toolchain: true });
+    runtime.allowedFiles.push(path.basename(manifest));
+    const notes = [];
+    const invoke = () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) });
+    assert.throws(invoke, (error) => {
+      assert.equal(error.status, 503);
+      assert.equal(error.code, 'LocalPluginHostUnavailable');
+      assert.match(error.message, /Silent\.runtimeconfig\.json \(ENOENT\)/);
+      assert.ok(!error.message.includes(runtime.directory));
+      return true;
+    });
+    assert.equal(notes.length, 1);
+    assert.equal(notes[0].code, 'PLUGIN_CLR_HOST_REFUSED');
+    assert.ok(notes[0].message.includes(manifest));
+    assert.deepEqual(clrHostPoolStatus(), []);
+  });
+
+// @test-kind contract: a prepared host's failure takes precedence over the invocation size limit
+test('a missing prepared host is reported even when the input is oversized', async (t) => {
+  const input = { name: 'oversized' };
+  const context = JSON.stringify(input);
+  const { byteLength } = Buffer;
+  t.mock.method(Buffer, 'byteLength', (value, encoding) =>
+    value === context ? 128 * 1024 * 1024 : byteLength(value, encoding),
+  );
+  for (const persistentHost of [false, true]) {
+    const runtime = await silentHostRuntime(t, { persistentHost }, null);
+    const invoke = () => executeClrPlugin(runtime, input, { store: {} });
+    assert.throws(invoke, { code: 'LocalPluginInputLimit' });
+    await fs.unlink(runtime.executable);
+    assert.throws(invoke, { code: 'LocalPluginHostUnavailable', status: 503 });
+  }
+});
+
+// @test-kind contract+security: writing a fresh execution copy can fail before the host runs
+test('a denied fresh assembly copy reports the file without its path', async (t) => {
+  const runtime = await silentHostRuntime(t, { persistentHost: false }, null);
+  const { writeFileSync } = syncFs;
+  const notes = [];
+  t.mock.method(syncFs, 'writeFileSync', (file, ...args) => {
+    if (path.basename(file) === 'Original.dll') throw Object.assign(new Error(file), { code: 'EPERM' });
+    return writeFileSync(file, ...args);
+  });
+  assert.throws(() => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) }), {
+    status: 503,
+    code: 'LocalPluginHostUnavailable',
+    message: /^Cannot access CLR host file Original\.dll \(EPERM\)/,
+  });
+  assert.equal(notes[0].code, 'PLUGIN_CLR_HOST_REFUSED');
+  assert.deepEqual(await fs.readdir(path.dirname(runtime.directory)), ['runtime']);
+});
+
+// @test-kind contract+security: inaccessible CLR directories fail with a redacted 503 before any plug-in executes
+for (const [method, code] of [
+  ['lstatSync', 'EACCES'],
+  ['readdirSync', 'EPERM'],
+  ['mkdtempSync', 'EACCES'],
+])
+  test(`a denied CLR directory operation (${method}) keeps local paths out of the response`, async (t) => {
+    const runtime = await silentHostRuntime(t, { persistentHost: true }, null);
+    const root = path.dirname(runtime.directory);
+    const notes = [];
+    const original = syncFs[method];
+    t.mock.method(syncFs, method, (file, ...args) => {
+      if (file === runtime.directory || String(file).startsWith(path.join(root, 'clr-pool-')))
+        throw Object.assign(new Error(file), { code, path: file });
+      return original(file, ...args);
+    });
+    assert.throws(
+      () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) }),
+      (error) => {
+        assert.equal(error.status, 503);
+        assert.equal(error.code, 'LocalPluginHostUnavailable');
+        assert.match(error.message, /directory.*antivirus/);
+        assert.ok(error.message.includes(code));
+        assert.ok(!error.message.includes(root));
+        return true;
+      },
+    );
+    assert.deepEqual(
+      notes.map((note) => note.code),
+      ['PLUGIN_CLR_HOST_REFUSED'],
+    );
+    assert.ok(notes[0].message.includes(root));
+    assert.deepEqual(clrHostPoolStatus(), []);
+  });
+
+// @test-kind security: changes to the runtime directory identity and contents remain integrity failures
+test('a changed CLR directory still fails the integrity check', async (t) => {
+  const runtime = await silentHostRuntime(t, { persistentHost: true }, null);
+  const notes = [];
+  const invoke = () => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) });
+  await fs.writeFile(path.join(runtime.directory, 'Unexpected.dll'), 'invented file');
+  assert.throws(invoke, { status: 409, code: 'LocalPluginSourceChanged' });
+  await fs.unlink(path.join(runtime.directory, 'Unexpected.dll'));
+  const target = runtime.directory + '-original';
+  await fs.rename(runtime.directory, target);
+  await fs.symlink(target, runtime.directory, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(invoke, { status: 409, code: 'LocalPluginSourceChanged' });
+  assert.deepEqual(notes, []);
+});
+
+test('an inaccessible pooled host still reports the original refusal when cleanup also fails', async (t) => {
+  const runtime = await silentHostRuntime(t, { persistentHost: true }, null);
+  const { writeFileSync, unlinkSync } = syncFs;
+  const notes = [];
+  t.mock.method(syncFs, 'writeFileSync', (file, ...args) => {
+    if (path.basename(file) === 'Silent.exe') throw Object.assign(new Error(file), { code: 'EPERM' });
+    return writeFileSync(file, ...args);
+  });
+  t.mock.method(syncFs, 'unlinkSync', (file) => {
+    if (path.basename(file) === 'Silent.exe') throw Object.assign(new Error(file), { code: 'EACCES' });
+    return unlinkSync(file);
+  });
+  assert.throws(() => executeClrPlugin(runtime, {}, { store: {}, diagnostic: (note) => notes.push(note) }), {
+    status: 503,
+    code: 'LocalPluginHostUnavailable',
+    message: /Silent\.exe.*EPERM/,
+  });
+  assert.deepEqual(
+    notes.map((note) => note.code),
+    ['PLUGIN_CLR_HOST_REFUSED', 'PLUGIN_CLR_CLEANUP'],
+  );
+  assert.match(notes[1].message, /EACCES/);
+  assert.deepEqual(clrHostPoolStatus(), []);
+});
 
 // Windows reports a program that a policy blocks as EPERM or EACCES, or as UNKNOWN for an error Node has no name for. One
 // that an antivirus removed is missing. The host of modern .NET is started by the installed dotnet, often in a home folder.

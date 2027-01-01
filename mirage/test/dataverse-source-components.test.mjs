@@ -16,7 +16,7 @@ import { standardTableDef } from '../lib/dataverse-standard.mjs';
 import { modelDrivenFixture } from './model-driven-fixture.mjs';
 import { parseSchemaDocument, buildSolutionSchema } from '../lib/solution-schema.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 

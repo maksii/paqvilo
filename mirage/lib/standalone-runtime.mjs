@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { launchRuntimeCompanions } from './runtime-companions.mjs';
-import { startupStop } from './runtime-shutdown.mjs';
+import { closeOnce, startupStop } from './runtime-shutdown.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
 import { firstSignal, throwIfAborted } from './start-signal.mjs';
 import { STATE_CLAIM } from './state-file-claim.mjs';
@@ -8,7 +8,7 @@ import { onProjectCodeFault } from './project-code-watch.mjs';
 import { createRecordCapabilitiesSummary } from './record-capabilities-summary.mjs';
 import { statusResponseChunks } from './status-response.mjs';
 // Solution-only composition. Power Pages imports, contact sessions and live bridges are absent.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -18,9 +18,12 @@ import { localStorageRoots } from './storage-settings.mjs';
 import { createSetupHandler } from '../../lense/setup/server.mjs';
 import { DataStore } from './data.mjs';
 import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
-import { simulationSettings, simulationReport } from './simulation-settings.mjs';
+import { persistentLevel, simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { createSimulationPersistence } from './simulation-persistence.mjs';
-import { discoverPacks, packModules } from './preset-registry.mjs';
+import { discoverPacks, packModules, registeredScenes } from './preset-registry.mjs';
+import { enterStartupPackRegistries, runWithPackRegistries } from './extensions.mjs';
+import { createScenes } from './scenes.mjs';
+import { createSceneActor } from './scene-actor.mjs';
 import { packChangeNotice, watchPackFiles } from './pack-change-notice.mjs';
 import { createSourceRetry, heldFileError, heldFiles } from '../../lense/source-retry.mjs';
 import { listRuntimePresets } from './presets.mjs';
@@ -36,10 +39,12 @@ import {
 import { solutionWatchFilter } from './solution-roots.mjs';
 import {
   dataverseHostStatus,
+  GUID_PATTERN,
   managedIdentityStatusReader,
   standaloneDataverseSettings,
 } from './dataverse-settings.mjs';
-import { createModelDrivenRecordService, createModelDrivenWebApi } from './dataverse-model-driven.mjs';
+import { createModelDrivenRecordService } from './dataverse-model-driven.mjs';
+import { createModelDrivenWebApi } from './dataverse-model-driven-webapi.mjs';
 import { createStaffSessions, createStaffSessionHandler } from './staff-session.mjs';
 import { createModelDrivenData, storeCatalogue } from './model-driven/data.mjs';
 import { createModelDrivenHandler, routes as MODEL_DRIVEN_ROUTES } from './model-driven/http.mjs';
@@ -50,9 +55,7 @@ import { createSolutionMetadataOverlay } from './dataverse-solution-metadata.mjs
 import { createSourceSolutionComponentStorage } from './dataverse-source-components.mjs';
 import { applySolutionData, environmentVariableLayers, solutionSeedRows } from './solution-data.mjs';
 import {
-  ADMIN_CSP,
-  adminAssetFile,
-  adminAssetType,
+  answerAdminAsset,
   createRuntimeAdminRouter,
   diagnosticsByCode as byCode,
   adminEndpointNotFound,
@@ -68,7 +71,7 @@ import {
 } from './operation-override-route.mjs';
 import { createDataverseAdmin } from './dataverse-admin.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { isInteractiveUser, uuidV5 } from './dataverse-security.mjs';
 import { runtimePort } from './runtime-port.mjs';
 import { OWN_ORIGIN } from './runtime-origin.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
@@ -77,11 +80,9 @@ import { ensureCertificate } from './dataverse-tls.mjs';
 import { platformSettingEntries } from './platform-settings.mjs';
 import {
   composeOrganizationHost,
-  providerDescriptors,
   inventorySummary,
   codeAppDataverse,
   codeAppConnectors,
-  persistentLevel,
   hostSurfaces,
   graphBindings,
   activeDeploymentProfile,
@@ -89,7 +90,9 @@ import {
   modelDrivenAppsOf,
   appTraceSurface,
   staffActor,
+  TOKEN_SIGNING_KEY,
 } from './organization-host.mjs';
+import { providerDescriptors } from './organization-providers.mjs';
 import { observedConfig } from './project-config.mjs';
 import { configEvidenceFindings } from './config-evidence.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
@@ -124,6 +127,7 @@ import {
   routes as ENVIRONMENT_ROUTES,
 } from './sim-environment-routes.mjs';
 import { createTimeRoutes, routes as TIME_ROUTES } from './sim-time-routes.mjs';
+import { createSceneRoutes, SCENE_ROUTES } from './sim-scene-routes.mjs';
 import { createPageClock } from './page-clock.mjs';
 import { createServerTime, hostClockOf, timeMethods } from './time-control.mjs';
 import { docsLinks } from './docs-links.mjs';
@@ -133,7 +137,7 @@ import { dateResponses } from './server-clock.mjs';
 import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
-import { handleMethods, traceMethods } from './simulator-handle.mjs';
+import { copyReportData, handleMethods, sourceSettlement, traceMethods } from './simulator-handle.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import {
   STANDALONE_ROUTES,
@@ -144,10 +148,29 @@ import {
   portalVerdict,
   sameToken,
 } from './admin-origin.mjs';
-import { changeWithBody, requestChunks } from './http-body.mjs';
+import { changeWithBody, guardStalledBodies, requestChunks } from './http-body.mjs';
 
 const fail = (message, status = 400, code = 'RuntimeRequestInvalid') =>
   Object.assign(new Error(message), { status, code });
+
+// Like Code Apps, a scene calls the local Web API with a delegated staff token. No actor inherits local administration.
+function staffSceneActor(dataverse, systemUserId, signal) {
+  if (!dataverse) throw fail('Staff scene actors require the Dataverse API.', 501, 'DataverseApiDisabled');
+  const {
+    origin,
+    organization: { principals },
+  } = dataverse;
+  const user = typeof systemUserId === 'string' && GUID_PATTERN.test(systemUserId) && principals.byId(systemUserId);
+  if (
+    !user ||
+    !isInteractiveUser(user) ||
+    principals.byObjectId(user.azureactivedirectoryobjectid)?.systemuserid !== user.systemuserid
+  )
+    throw fail('A scene actor must be an active staff user.', 401, 'StaffPrincipalUnavailable');
+  const token = dataverse.issueAccessToken({ origin, audience: origin, user });
+  return createSceneActor({ origin, prefix: '/api/data/v9.2/', headers: { authorization: `Bearer ${token}` }, signal });
+}
+
 const toolkitPackage = JSON.parse(await fs.readFile(new URL('../../package.json', import.meta.url), 'utf8'));
 const DOCS = docsLinks(toolkitPackage.version, toolkitPackage.repository?.url ?? toolkitPackage.repository);
 // A /_sim/api write traced as an administration action (D-R3-7): not a trace route (the store's own settings, clear and
@@ -232,22 +255,10 @@ function stopListener(listener) {
   return closed;
 }
 
-function isStandaloneAdminAssetRequest(req, url) {
-  return ['GET', 'HEAD'].includes(req.method) && /^\/(?:_sim|__sim)(?:\/|$)/.test(url.pathname);
-}
-
-function requireStandaloneAdminAsset(source) {
-  if (!source) throw fail('Resource not found.', 404);
-  return source;
-}
-
-function standaloneAdminAssetHeaders(res, file, index) {
-  res.writeHead(200, {
-    'content-type': adminAssetType(index ? 'index.html' : file),
-    'cache-control': 'no-store',
-    'x-content-type-options': 'nosniff',
-    ...(index ? { 'content-security-policy': ADMIN_CSP } : {}),
-  });
+async function standaloneAdminAsset(req, res, url) {
+  if (!['GET', 'HEAD'].includes(req.method)) return false;
+  const route = /^\/(?:_sim|__sim)(?:\/([^/]*))?$/.exec(url.pathname);
+  return route ? answerAdminAsset(req, res, route[1] ?? '') : false;
 }
 
 /** Where the profile a standalone runtime starts with is selected: the catalogue site, the project file or the API option. */
@@ -300,7 +311,7 @@ function profileDefaultLocation({ setup, project }) {
   // The configured canvas.sources folders are watched too: their edits reload the Canvas apps (organization-host.mjs loadCanvas).
   const canvasWatch = canvasSourceWatch(options.canvas?.sources, projectRoot);
   // A dry run starts in memory. A previous run's checkpoint cannot suppress its bootstrap preset.
-  const stateFile = simulation?.level === 'dry-run' ? null : options.stateFile,
+  const stateFile = persistentLevel(simulation?.level) ? options.stateFile : null,
     diagnostics = createDiagnosticLog({ limit: 500 }),
     // The apps token: the apps pages, Canvas and Code Apps send it. The admin token is the administration's own.
     csrf = randomBytes(32).toString('hex'),
@@ -326,8 +337,8 @@ function profileDefaultLocation({ setup, project }) {
   bootstrapTimings.configurationMs = Math.round(performance.now() - startedAt);
   let seedStarted = performance.now();
   startupPhase('solution-import');
-  // Durable local files (source cache, certificate, watcher cache) follow the one persistence rule (organization-host.mjs).
-  const durable = Boolean(stateFile) && persistentLevel(simulation?.level ?? null);
+  // Durable local files (source cache, certificate, watcher cache) follow the one persistence rule (simulation-settings.mjs).
+  const durable = Boolean(stateFile);
   const sourceCacheFile = durable ? path.join(path.dirname(stateFile), 'cache', 'solution-sources.json') : undefined;
   // Resource import diagnostics reach the runtime diagnostics once the sink exists (sourceDiagnostic below).
   const early = [];
@@ -354,6 +365,8 @@ function profileDefaultLocation({ setup, project }) {
   seedStarted = performance.now();
   const packsReadAt = Date.now();
   const packs = await discoverPacks({ project: options.project, explicit: options.dataPacks, packs: options.packs });
+  enterStartupPackRegistries(packs.registries);
+  const scenes = registeredScenes(packs);
   bootstrapTimings.packsMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
   startupPhase('preset-library');
@@ -453,14 +466,21 @@ function profileDefaultLocation({ setup, project }) {
     localOrigin,
     adminOrigin,
     closing,
+    organizationHost,
     watchedSourceSignature,
     codeAppRecords = [];
-  // The mounted /_sim/api routers' prefixes (status `routes`): the runtime admin router's own list, set where it is mounted.
-  let adminRoutes = [];
+  const sceneController = createScenes({
+    scenes,
+    actor: (id, signal) => staffSceneActor(dataverse, id, signal),
+    runInScope: (fn) => organizationHost.run(fn),
+  });
+  // The /_sim/api route prefixes are fixed when the routers are mounted. Status returns a fresh copy.
+  let adminRoutes;
   // PATCH and DELETE /_sim/api/operations/<key>, set where the admin router is mounted.
   let operationRoute = null;
   let dataverseCertificate = null;
-  const requests = new Set();
+  const { shutdownBodyIdleMs } = options;
+  const requests = new Map();
   let mutation = Promise.resolve();
   const change = (fn) => {
     const next = mutation.then(fn);
@@ -468,32 +488,29 @@ function profileDefaultLocation({ setup, project }) {
     return next;
   };
   // A finding raised while a span is current names it (D-M-4); load and source findings name none. The trace store exists
-  // once the organization host is composed (diagnosticTraces below); findings before that have no span to name.
-  let diagnosticTraces = null;
+  // once the organization host is composed; findings before that have no span to name.
+  let traces;
   const diagnosticCounts = () => {
     const entries = allDiagnostics();
     return { total: entries.length, byCode: byCode(entries) };
   };
   const diagnostic = (entry) => {
-    const span = entry.traceId || !diagnosticTraces?.enabled ? null : diagnosticTraces.current();
+    const span = entry.traceId || !traces?.enabled ? null : traces.current();
     const found = span?.traceId ? { ...entry, traceId: span.traceId, spanId: span.spanId } : entry;
     return diagnostics.record(boundedFinding(withSeverity(found)));
   };
   sourceDiagnostic = diagnostic;
-  // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
-  const releaseProjectCodeFaults = onProjectCodeFault(diagnostic);
-  // Packs load once, at startup: a pack file saved later is reported once, unless Mirage saved its state or DATA there.
-  const isStateOutput = stateOutputFilter({ stateFile });
-  const releasePackFiles = watchPackFiles(
-    (await packModules({ project: options.project, explicit: options.dataPacks })).map((entry) => entry.module),
-    (file) => diagnostic(packChangeNotice(file)),
-    {
-      since: packsReadAt,
-      isOwn: async (file) => isStateOutput(file) || Boolean(await storageAdapter?.holdsOwnData(file)),
-    },
-  );
+  let releaseProjectCodeFaults, releasePackFiles;
   // Files the watcher reported and no reload has read yet.
   const changedFiles = new Set();
+  // What simulator.sourcesSettled() waits for: no change that the watcher reported waits for its reload, no reload is
+  // under way, and none that failed is tried again.
+  let reloadDue = false,
+    reloadsUnderWay = 0;
+  const sourcesSettlement = sourceSettlement({
+    idle: () => !reloadDue && !reloadsUnderWay && !sourceRetry.pending,
+    ended: () => (closing ? fail('The local runtime is shutting down.', 503, 'HostEnded') : null),
+  });
   // The last failed reload with its finding, null once a reload succeeds.
   let failedReload = null;
   const reloadRecovered = () => {
@@ -543,7 +560,8 @@ function profileDefaultLocation({ setup, project }) {
   const surfaces = () =>
     hostSurfaces({ host: 'standalone', dataverseApi: caps.dataverseApi, modelDriven: modelDriven.enabled !== false });
   const operationModes = operationLayers({ packs, setting: options.operations });
-  const organizationHost = await composeOrganizationHost({
+  const codeApps = codeAppSettings(options.codeApps);
+  const hostOptions = {
     store,
     packs,
     runtime,
@@ -583,16 +601,13 @@ function profileDefaultLocation({ setup, project }) {
     ids: options.ids,
     scheduler: options.scheduler,
     trace: options.trace,
-  });
-  const { operations, traces } = organizationHost;
-  diagnosticTraces = traces;
+  };
   // Every JSON answer of 400 or more of this host's routers is its request root's error (recordHttpError, D-R3-4).
   const json = (res, status, value, ...rest) => {
     if (status >= 400)
       recordHttpError(traces.current(), status, { code: value?.error?.code, message: value?.error?.message });
     return writeJson(res, status, value, ...rest);
   };
-  const codeApps = codeAppSettings(options.codeApps);
   const links = () => ({
     administration: '/_sim/',
     setup: '/_setup/',
@@ -622,11 +637,11 @@ function profileDefaultLocation({ setup, project }) {
       certificate: dataverseCertificate,
       managedIdentity: managedIdentitySummary(),
     });
-  const config = () => ({
-    ...store.state.simulator,
+  const config = (simulator = store.state.simulator) => ({
+    ...simulator,
     pluginOutbound: organizationHost.pluginOutbound(),
-    runtime,
-    simulation,
+    runtime: { ...runtime },
+    simulation: simulation && { ...simulation },
     dataverse: dvSummary(),
     platformSettings: platformSettingEntries(store.state),
     permissionMode: store.state.settings.permissionMode,
@@ -683,20 +698,21 @@ function profileDefaultLocation({ setup, project }) {
   };
   const status = ({ reuseCapabilities = false } = {}) => ({
     csrf: adminToken,
-    runtime,
+    runtime: { ...runtime },
     instance: runtimeIdentity.instance(),
     ...organizationHost.capabilityStatus({ reuse: reuseCapabilities }),
     links: links(),
     adminUrl: `${adminOrigin}/_sim/`,
     simulation: policy(),
     sourceDir: null,
-    solutionRoots,
+    solutionRoots: [...solutionRoots],
     inventory: inventorySummary(sources.inventory),
     providers: providerDescriptors(organizationHost.providers),
     services: organizationHost.providers.serviceFixtures?.describe() ?? [],
     startupPreset: startupPresetStatus(),
     lastAppliedPreset: startupPreset.applied ? { id: startupPreset.name, via: 'startup' } : null,
     presets: listRuntimePresets({ state: store.state, library: boot.presetLibrary }),
+    sceneCount: scenes.size,
     manualPresetApplication: false,
     linkedPresetConfiguration: false,
     hasStateFile: Boolean(stateFile),
@@ -714,19 +730,7 @@ function profileDefaultLocation({ setup, project }) {
     docs: DOCS,
     // Imported model-driven apps and the /_sim/api route prefixes this host mounts (the admin app reads them instead of probing).
     modelDrivenApps: modelDrivenAppsOf(sources.metadata),
-    routes: simApiRoutes(
-      MESSAGING_ROUTES,
-      FLOW_ROUTES,
-      TRACE_ROUTES,
-      DASHBOARD_ROUTES,
-      PACK_ROUTES,
-      PACK_STATE_ROUTES,
-      PLUGIN_RULE_ROUTES,
-      ENVIRONMENT_ROUTES,
-      TIME_ROUTES,
-      HOST_API_ROUTES,
-      adminRoutes,
-    ),
+    routes: adminRoutes.slice(),
     // Admin-adjacent routes outside /_sim/api (model-driven/http.mjs routes): full paths, never probed by the admin app.
     // Listed only when the model-driven surface is mounted: a disabled surface answers 404 on them.
     adminAdjacentRoutes: caps.modelDriven ? MODEL_DRIVEN_ROUTES : [],
@@ -741,19 +745,19 @@ function profileDefaultLocation({ setup, project }) {
       ...mapping,
     }));
   // The state without its rows; `summary` leaves out the lists whose size follows the project, as on the Power Pages host.
-  const exposed = ({ summary: brief = false } = {}) => {
+  const exposed = ({ summary: brief = false } = {}, simulator = store.state.simulator) => {
     const { presets, ...summary } = status();
     return {
       csrf: adminToken,
-      config: config(),
+      config: config(simulator),
       status: {
         ...summary,
         availablePresets: presets,
-        tableCounts: Object.fromEntries(Object.entries(store.state.tables).map(([name, rows]) => [name, rows.length])),
+        tableCounts: store.tableCounts(),
       },
-      runtime,
-      capabilities: organizationHost.capabilityStatus().capabilities,
-      links: links(),
+      runtime: { ...runtime },
+      capabilities: { ...summary.capabilities },
+      links: { ...summary.links },
       simulation: policy(),
       dataverse: dvSummary(),
       recordCapabilities: recordCapabilities(),
@@ -762,7 +766,7 @@ function profileDefaultLocation({ setup, project }) {
         ? {
             listed: {
               mappings: { count: Object.keys(store.state.mappings).length, route: '/_sim/api/mappings' },
-              operations: { count: operations().length, route: '/_sim/api/operations' },
+              operations: { count: organizationHost.operations().length, route: '/_sim/api/operations' },
             },
           }
         : { mappings: listedMappings() }),
@@ -814,57 +818,73 @@ function profileDefaultLocation({ setup, project }) {
             : null,
         }),
     ],
-    ['/operations', () => ({ items: operations() })],
+    ['/operations', () => ({ items: organizationHost.operations() })],
     // Every staff session's mobile offline summary (model-driven/offline.mjs); empty until the model-driven handler exists.
     ['/model-driven/offline', () => ({ items: offlineSessions() })],
   ];
   let offlineSessions = () => [];
   let model;
-  const HOST_API_ROUTES = ['/openapi.json', ...HOST_API.map(([prefix]) => prefix)];
   const startup = startupStop();
-  const close = () =>
-    (closing ??= (async () => {
-      // Said at once: an advance under way starts nothing more, and its request ends.
-      const timeStopped = serverTime.close();
-      startup.stop();
-      releaseProjectCodeFaults();
-      releasePackFiles();
-      sourceRetry.close();
-      const errors = [];
-      const cleanup = async (fn) => {
-        try {
-          await fn();
-        } catch (error) {
-          errors.push(error);
-        }
-      };
-      // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
-      await cleanup(() => organization?.api?.flowRuns?.closeResponses());
-      await timeStopped;
-      await cleanup(() => watcher?.close());
-      // The admin listener stops first: its connections close before the main listener's.
-      const adminStopped = stopListener(adminServer);
-      const stopped = stopListener(server);
-      await Promise.allSettled(requests);
-      await cleanup(() => mutation);
-      await cleanup(() => sourceComponents?.close());
-      await cleanup(() => model?.close());
-      // One close order (organization-host.mjs): backend, organization, API, managed identity.
-      await startup.settled();
-      if (companions) {
-        await cleanup(() => organizationHost.settle());
-        await cleanup(() => companions.close());
+  const drain = async (cleanup) => {
+    // Said at once: an advance under way starts nothing more, and its request ends.
+    const timeStopped = serverTime.close();
+    const scenesStopped = sceneController.close();
+    startup.stop();
+    releaseProjectCodeFaults?.();
+    const packFilesStopped = cleanup(() => releasePackFiles?.());
+    sourcesSettlement.close();
+    sourceRetry.close();
+    guardStalledBodies(requests, shutdownBodyIdleMs);
+    // A caller that waits for a flow's Response is an active request itself: it is answered before the requests drain.
+    await cleanup(() => organization?.api?.flowRuns?.closeResponses());
+    await cleanup(() => scenesStopped);
+    await cleanup(() => timeStopped);
+    await packFilesStopped;
+    await cleanup(() => watcher?.close());
+    // The admin listener stops first: its connections close before the main listener's.
+    const adminStopped = stopListener(adminServer);
+    const stopped = stopListener(server);
+    await Promise.allSettled(requests.keys());
+    await cleanup(() => mutation);
+    await cleanup(() => sourceComponents?.close());
+    await cleanup(() => model?.close());
+    // One close order (organization-host.mjs): backend, organization, API, managed identity.
+    await startup.settled();
+    if (companions) {
+      await cleanup(() => organizationHost.settle());
+      await cleanup(() => companions.close());
+    }
+    await cleanup(() => organizationHost?.close());
+    await cleanup(() => store.stopCompaction());
+    await cleanup(() => store.closeHostStorage());
+    adminServer?.closeAllConnections();
+    await adminStopped;
+    server?.closeAllConnections();
+    await stopped;
+    await cleanup(() => options[STATE_CLAIM]?.release());
+  };
+  // A failed close keeps the host stopped. Concurrent callers share the attempt, and a later call retries only
+  // the steps that failed (the organization host itself remembers which providers still need closing).
+  let retryClose;
+  const close = closeOnce(() => runWithPackRegistries(packs.registries, shutdown));
+  async function shutdown() {
+    closing = true;
+    const errors = [],
+      failed = [];
+    const cleanup = async (step) => {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+        failed.push(step);
       }
-      await cleanup(() => organizationHost.close());
-      await cleanup(() => store.stopCompaction());
-      await cleanup(() => store.closeRecordStorage());
-      adminServer?.closeAllConnections();
-      await adminStopped;
-      server?.closeAllConnections();
-      await stopped;
-      await cleanup(() => options[STATE_CLAIM]?.release());
-      if (errors.length) throw new AggregateError(errors, 'Standalone runtime cleanup failed.');
-    })());
+    };
+    if (retryClose) {
+      for (const step of retryClose) await cleanup(step);
+    } else await drain(cleanup);
+    retryClose = failed;
+    if (errors.length) throw new AggregateError(errors, 'Standalone runtime cleanup failed.');
+  }
   const restoreAndCompose = async () => {
     let stageAt = performance.now();
     startupPhase('state-restore');
@@ -910,6 +930,21 @@ function profileDefaultLocation({ setup, project }) {
     bootstrapTimings.stateCompositionMs = Math.round(performance.now() - stageAt) - bootstrapTimings.presetMs;
   };
   try {
+    // An error project code throws outside a request (project-code-watch.mjs) is a finding of this runtime.
+    releaseProjectCodeFaults = onProjectCodeFault(diagnostic);
+    // Packs load once, at startup: a pack file saved later is reported once, unless Mirage saved its state or DATA there.
+    const isStateOutput = stateOutputFilter({ stateFile });
+    releasePackFiles = watchPackFiles(
+      (await packModules({ project: options.project, explicit: options.dataPacks })).map((entry) => entry.module),
+      (file) => diagnostic(packChangeNotice(file)),
+      {
+        since: packsReadAt,
+        isOwn: async (file) => isStateOutput(file) || Boolean(await storageAdapter?.holdsOwnData(file)),
+      },
+    );
+    organizationHost = await composeOrganizationHost(hostOptions);
+    const { operations } = organizationHost;
+    traces = organizationHost.traces;
     // A new local state file is itself the bootstrap marker. Publish the first checkpoint only
     // after a successful preset load, so a missing or failed pack can be fixed and retried.
     if (stateFile && !stateExisted && !storageAdapter && startupPreset.applied)
@@ -1076,7 +1111,7 @@ function profileDefaultLocation({ setup, project }) {
       jsonObjectBody: readAdminBody,
       change,
     });
-    // GET /_sim/api/preflight and /_sim/api/operations: one [prefix, handler] table; HOST_API_ROUTES is read from it.
+    // GET /_sim/api/preflight and /_sim/api/operations: one [prefix, handler] table, also used for status `routes`.
     const hostApi = async (req, res, url) => {
       const route = /^\/(?:_sim|__sim)\/api(\/[a-z-]+(?:\/[a-z-]+)?)$/.exec(url.pathname)?.[1];
       const handle = req.method === 'GET' && HOST_API.find(([prefix]) => prefix === route)?.[1];
@@ -1130,7 +1165,10 @@ function profileDefaultLocation({ setup, project }) {
       state: exposed,
       configuration: config,
       simulation: policy,
-      diagnostics: () => ({ diagnostics: allDiagnostics(), byCode: byCode(allDiagnostics()) }),
+      diagnostics: () => {
+        const entries = allDiagnostics();
+        return { diagnostics: entries, byCode: byCode(entries) };
+      },
       activityExport: (query, res) =>
         writeActivityBundle(res, query, {
           traces,
@@ -1179,7 +1217,20 @@ function profileDefaultLocation({ setup, project }) {
         return close();
       },
     });
-    adminRoutes = admin.routes;
+    adminRoutes = simApiRoutes(
+      MESSAGING_ROUTES,
+      FLOW_ROUTES,
+      TRACE_ROUTES,
+      DASHBOARD_ROUTES,
+      PACK_ROUTES,
+      PACK_STATE_ROUTES,
+      PLUGIN_RULE_ROUTES,
+      ENVIRONMENT_ROUTES,
+      TIME_ROUTES,
+      SCENE_ROUTES,
+      ['/openapi.json', ...HOST_API.map(([prefix]) => prefix)],
+      admin.routes,
+    );
     // /_sim/api/messages and /_sim/api/outbox (sim-messaging-routes.mjs) answer before the generic admin router.
     const messagingRoutes = createMessagingRoutes({ api: organization.api, csrf: () => adminToken });
     const flowRoutes = createFlowRoutes({
@@ -1322,6 +1373,12 @@ function profileDefaultLocation({ setup, project }) {
       json,
       jsonObjectBody: readAdminBody,
     });
+    const sceneRoutes = createSceneRoutes({
+      controller: sceneController,
+      adminToken,
+      json,
+      jsonObjectBody: readAdminBody,
+    });
     const setup = await createSetupHandler({
       directory: projectRoot,
       ...(options.setup ?? (options.project?.configFile ? { project: options.project.configFile } : {})),
@@ -1351,17 +1408,6 @@ function profileDefaultLocation({ setup, project }) {
       if (!verdict) return false;
       answerVerdict(res, adminVerdict(verdict, req));
       return true;
-    };
-    // Answers a standalone administration page asset; the page itself is /_sim and /_sim/ (see the asset pattern).
-    const answerAdminAsset = async (req, res, url) => {
-      // The page answers /_sim and /_sim/ only (as on Power Pages); /_sim/index.html falls under the asset pattern and 404s.
-      const file = url.pathname.replace(/^\/(?:_sim|__sim)\/?/, ''),
-        index = file === '';
-      const source = requireStandaloneAdminAsset(
-        index ? new URL('../admin/index.html', import.meta.url) : await adminAssetFile(file),
-      );
-      standaloneAdminAssetHeaders(res, file, index);
-      res.end(req.method === 'HEAD' ? undefined : await fs.readFile(source));
     };
     const identityDocument = (listener) =>
       runtimeIdentity.document({
@@ -1424,7 +1470,12 @@ function profileDefaultLocation({ setup, project }) {
           (await pluginRuleRoutes(req, res, url))
         )
           return;
-        if ((await environmentRoutes(req, res, url)) || (await timeRoutes(req, res, url))) return;
+        if (
+          (await environmentRoutes(req, res, url)) ||
+          (await timeRoutes(req, res, url)) ||
+          (await sceneRoutes(req, res, url))
+        )
+          return;
         if ((await admin(req, res, url)) || (await hostApi(req, res, url)) || (await operationRoute?.(req, res, url)))
           return;
         // Any other path under /_sim/api answers as on the Power Pages host.
@@ -1433,10 +1484,7 @@ function profileDefaultLocation({ setup, project }) {
         if (canvas(req, res, url)) return;
         if (await code(req, res, url)) return;
         if (caps.modelDriven && (await model(req, res, url))) return;
-        if (isStandaloneAdminAssetRequest(req, url)) {
-          await answerAdminAsset(req, res, url);
-          return;
-        }
+        if (await standaloneAdminAsset(req, res, url)) return;
         if (standaloneRootRedirect(req, res, url, caps, adminOrigin)) return;
         throw fail('Resource not found.', 404);
       };
@@ -1513,7 +1561,7 @@ function profileDefaultLocation({ setup, project }) {
             );
           else res.destroy();
         });
-      requests.add(task);
+      requests.set(task, req);
       task.finally(() => requests.delete(task)).catch(() => {});
     };
     server = dateResponses(keepIdleConnections(http.createServer(onRequest)), store.clock);
@@ -1556,6 +1604,7 @@ function profileDefaultLocation({ setup, project }) {
         managedIdentities: managedIdentityList,
         managedIdentityMode: settings.managedIdentity?.mode ?? 'appservice',
         secretDirectory: path.join(projectRoot, '.paqvilo', 'mirage'),
+        signingKey: options[TOKEN_SIGNING_KEY] ?? null,
       });
       managedIdentity = organizationHost.managedIdentity;
     }
@@ -1565,40 +1614,63 @@ function profileDefaultLocation({ setup, project }) {
     // A job that reloads (an uninstall) is itself part of what settles: it reloads without that wait.
     const reload = async ({ settle = true } = {}) => {
       if (closing) return undefined;
-      if (settle) await backend?.settle();
-      return change(async () => {
-        if (closing) return;
-        sourceRetry.started();
-        const taken = [...changedFiles];
-        changedFiles.clear();
-        heldNow = [];
-        try {
-          heldNow = await heldFiles(taken);
-          if (heldNow.length && sourceRetry.waits) throw heldFileError(heldNow);
-          await reloadSources();
-        } catch (error) {
-          for (const file of taken) changedFiles.add(file);
-          throw error;
-        }
-        reloadRecovered();
-        for (const { file } of heldNow) changedFiles.add(file);
-        if (heldNow.length) void sourceRetry.failed(heldNow);
-        else sourceRetry.succeeded();
-      });
+      reloadsUnderWay++;
+      // The files the watcher had reported for this pass; a pass that ends before it reads them had none.
+      let taken = [],
+        failure = null;
+      try {
+        if (settle) await backend?.settle();
+        return await change(async () => {
+          if (closing) return;
+          sourceRetry.started();
+          taken = [...changedFiles];
+          changedFiles.clear();
+          heldNow = [];
+          try {
+            heldNow = await heldFiles(taken);
+            if (heldNow.length && sourceRetry.waits) throw heldFileError(heldNow);
+            await reloadSources();
+          } catch (error) {
+            for (const file of taken) changedFiles.add(file);
+            throw error;
+          }
+          reloadRecovered();
+          for (const { file } of heldNow) changedFiles.add(file);
+          if (heldNow.length) void sourceRetry.failed(heldNow);
+          else sourceRetry.succeeded();
+        });
+      } catch (error) {
+        failure = error;
+        throw error;
+      } finally {
+        reloadsUnderWay--;
+        sourcesSettlement.passEnded(
+          taken.toSorted((a, b) => Number(a > b) - Number(a < b)),
+          failure,
+        );
+        sourcesSettlement.check();
+      }
     };
     // Letting go of a locked file raises no file event, so what the watcher reported is asked for again.
     reloadWatched = () => {
-      void reload().catch((error) => {
-        // The same failure of a further attempt is one finding.
-        if (failedReload?.finding.message !== error.message) {
-          reloadRecovered();
-          failedReload = {
-            finding: diagnostic({ code: 'RELOAD_FAILED', message: error.message }),
-            at: new Date().toISOString(),
-          };
-        }
-        if (!closing) void sourceRetry.failed(heldNow);
-      });
+      // Counted until its next attempt is asked for: what waits for the sources waits for that too.
+      reloadsUnderWay++;
+      void reload()
+        .catch(async (error) => {
+          // The same failure of a further attempt is one finding.
+          if (failedReload?.finding.message !== error.message) {
+            reloadRecovered();
+            failedReload = {
+              finding: diagnostic({ code: 'RELOAD_FAILED', message: error.message }),
+              at: new Date().toISOString(),
+            };
+          }
+          if (!closing) await sourceRetry.failed(heldNow);
+        })
+        .finally(() => {
+          reloadsUnderWay--;
+          sourcesSettlement.check();
+        });
     };
     async function reloadSources() {
       sourcesReadAt = Date.now();
@@ -1685,7 +1757,11 @@ function profileDefaultLocation({ setup, project }) {
         if (closing || isOutput.parentFolder(event, file ?? '')) return;
         if (file) changedFiles.add(file);
         clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(reloadWatched, 100);
+        reloadDue = true;
+        reloadTimer = setTimeout(() => {
+          reloadDue = false;
+          reloadWatched();
+        }, 100);
       });
       watched.on('error', (error) => diagnostic({ code: 'WATCH_ERROR', message: error.message }));
       const stop = watched.close.bind(watched);
@@ -1780,6 +1856,11 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('listener-ready');
     // As on a portal host: a start aborted this late is closed again, so its saved work stays as it was.
     if (!options.signal?.aborted) organizationHost.resume();
+    // HTTP serializes these fields. Only the in-process handle needs private copies.
+    const detachStatus = (payload) => {
+      for (const key of ['bootstrap', 'providers', 'docs', 'project']) payload[key] = copyReportData(payload[key]);
+      return payload;
+    };
     return {
       url: localOrigin,
       origin: localOrigin,
@@ -1801,20 +1882,32 @@ function profileDefaultLocation({ setup, project }) {
       get dataverse() {
         return dataverse;
       },
-      ...handleMethods({ state: exposed, preflight, reload }),
+      ...handleMethods({
+        state(options) {
+          const report = exposed(options, store.snapshot({ sections: ['simulator'] }).simulator);
+          detachStatus(report.status);
+          report.diagnostics = copyReportData(report.diagnostics);
+          return report;
+        },
+        preflight: (request) => organizationHost.run(() => preflight(request)),
+        reload,
+        sourcesSettled: sourcesSettlement.settled,
+      }),
       // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
       time: timeMethods(serverTime),
+      scenes: { list: sceneController.list, start: sceneController.start, stop: sceneController.stop },
       csrf: adminToken,
       appsToken: csrf,
       status(statusOptions) {
         assertKnownOptions('simulator.status(options)', statusOptions, ['reuseCapabilities']);
-        return status(statusOptions);
+        return detachStatus(status(statusOptions));
       },
       close,
-      settle: () => organizationHost.settle(),
+      settle: () => organizationHost.run(organizationHost.settle),
       // What close() still waits for, by kind.
       pendingWork: () => ({
         requests: requests.size,
+        ...(scenes.size && { scenes: sceneController.pending() }),
         companions: companions?.running() ?? 0,
         ...organizationHost.pendingWork(),
       }),

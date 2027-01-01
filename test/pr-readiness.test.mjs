@@ -11,9 +11,11 @@ const passed = (workflowName, name) => ({
   status: 'COMPLETED',
   conclusion: 'SUCCESS',
 });
-const codeql = ['actions', 'csharp', 'javascript-typescript'].map((language) =>
-  passed('Security', `CodeQL (${language})`),
-);
+// The analysis of each language, then the two jobs that run the JavaScript queries.
+const codeql = [
+  ...['actions', 'csharp', 'javascript-typescript'].map((language) => passed('Security', `CodeQL (${language})`)),
+  ...['listed', 'remaining'].map((queries) => passed('Security', `CodeQL JavaScript (${queries} queries)`)),
+];
 const gates = [passed('CI', 'CI gate'), passed('Security', 'Security gate')];
 const ready = {
   headRefOid: head,
@@ -23,9 +25,19 @@ const ready = {
   statusCheckRollup: [...gates, ...codeql],
 };
 
-test('every PR requires both workflow gates and each Security CodeQL language', () => {
+test('every PR requires both workflow gates, each Security CodeQL language and both JavaScript query jobs', () => {
   const check = (statusCheckRollup) => qualifyPullRequest({ ...ready, statusCheckRollup }, head);
   assert.equal(check([...gates, passed('', 'CodeQL')]).ok, false, 'the aggregate cannot replace the three languages');
+  assert.deepEqual(
+    codeql.map((run) => run.name),
+    [
+      'CodeQL (actions)',
+      'CodeQL (csharp)',
+      'CodeQL (javascript-typescript)',
+      'CodeQL JavaScript (listed queries)',
+      'CodeQL JavaScript (remaining queries)',
+    ],
+  );
   for (const required of ready.statusCheckRollup) {
     const others = ready.statusCheckRollup.filter((run) => run !== required);
     for (const replacement of [
@@ -417,4 +429,41 @@ test('a completed run with a timestamp before 2000 counts as newest and its fail
   const result = qualifyPullRequest(implausibleTime, head);
   assert.equal(result.ok, false);
   assert.ok(result.reasons.some((reason) => reason.includes('Build')));
+});
+
+test('a later run that skips a job cannot hide the failure of an earlier run that did the job', () => {
+  const sonar = (name, conclusion, startedAt) => timedRun(name, conclusion, startedAt, 'SonarQube');
+  const analysis = 'SonarQube analysis and quality gate';
+  const check = (...runs) =>
+    qualifyPullRequest({ ...ready, statusCheckRollup: [...ready.statusCheckRollup, ...runs] }, head);
+  // The pull request run of the head fails its analysis; a push run of the same commit that analyses nothing comes
+  // later, with the scan skipped and a gate that passed.
+  const failedAnalysis = [
+    sonar(analysis, 'FAILURE', '2026-11-01T10:40:00Z'),
+    sonar('Sonar gate', 'FAILURE', '2026-11-01T10:41:00Z'),
+  ];
+  const skippingRun = [
+    sonar(analysis, 'SKIPPED', '2026-11-01T11:00:00Z'),
+    sonar('Sonar gate', 'SUCCESS', '2026-11-01T11:01:00Z'),
+  ];
+  const hidden = check(...failedAnalysis, ...skippingRun);
+  assert.equal(hidden.ok, false);
+  assert.deepEqual(hidden.reasons, [`1 checks are unsuccessful: ${analysis}.`]);
+  for (const conclusion of ['TIMED_OUT', 'STARTUP_FAILURE', 'ACTION_REQUIRED'])
+    assert.equal(check(sonar(analysis, conclusion, '2026-11-01T10:40:00Z'), ...skippingRun).ok, false, conclusion);
+  // The order of the entries does not matter, and an older failure than the newest verdict stays superseded.
+  assert.equal(check(...skippingRun, ...failedAnalysis).ok, false);
+  const rerun = [
+    sonar(analysis, 'SUCCESS', '2026-11-01T10:50:00Z'),
+    sonar('Sonar gate', 'SUCCESS', '2026-11-01T10:51:00Z'),
+  ];
+  assert.equal(check(...failedAnalysis, ...rerun, ...skippingRun).ok, true);
+  assert.equal(check(...failedAnalysis, ...skippingRun, sonar(analysis, 'SUCCESS', '2026-11-01T11:30:00Z')).ok, true);
+  // A skip after a success, after a cancelled job or alone hides nothing.
+  assert.equal(check(...rerun, ...skippingRun).ok, true);
+  assert.equal(check(sonar(analysis, 'CANCELLED', '2026-11-01T10:40:00Z'), ...skippingRun).ok, true);
+  assert.equal(check(...skippingRun).ok, true);
+  // A job that is still running in a later run is the newest, as before.
+  const running = { ...sonar(analysis, null, '2026-11-01T11:30:00Z'), status: 'IN_PROGRESS' };
+  assert.deepEqual(check(...failedAnalysis, ...skippingRun, running).reasons, ['1 checks have not completed.']);
 });

@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { openBrowser, sessionFileFor } from '../lense/browser.mjs';
-import { writeOwnedDiscovery } from '../lense/agent-discovery.mjs';
+import { prepareOwnedDiscovery } from '../lense/agent-discovery.mjs';
 import { tempDirSync } from './fixture.mjs';
 
 const ORIGIN = 'https://portal.example.test';
@@ -127,11 +127,12 @@ test(
   },
 );
 
-test('only the current user can read the agent discovery file', onWindows, (t) => {
+test('only the current user can read the agent discovery file', onWindows, async (t) => {
   const { dir } = profileFixture(t);
   const file = path.join(dir, 'agents', 'fixture.json');
-  const release = writeOwnedDiscovery(file, { token: 'invented' });
+  const { write, release } = prepareOwnedDiscovery(file);
   t.after(release);
+  await write({ token: 'invented' });
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { token: 'invented' });
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['fixture.json']);
   const icacls = path.join(process.env.SystemRoot, 'System32', 'icacls.exe');
@@ -139,5 +140,5 @@ test('only the current user can read the agent discovery file', onWindows, (t) =
     .replace(file, '')
     .split(/\r?\n\s*\r?\n/)[0];
   assert.match(entries.trim(), /^[^\r\n]+\\[^\\:\r\n]+:\(F\)$/, 'one entry, not inherited');
-  assert.throws(() => writeOwnedDiscovery(file, {}), { code: 'EEXIST' });
+  await assert.rejects(prepareOwnedDiscovery(file).write({}), { code: 'EEXIST' });
 });

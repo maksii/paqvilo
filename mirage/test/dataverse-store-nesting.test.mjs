@@ -208,10 +208,11 @@ test('a continuation from a finished isolated transaction reads the committed st
   const reads = [];
   let release;
   const gate = new Promise((resolve) => (release = resolve));
+  let continuation;
   await store.transact(
     () => {
       store.state.tables.note.push({ noteid: 'A', text: 'a' });
-      (async () => {
+      continuation = (async () => {
         await gate;
         reads.push(ids(store));
       })();
@@ -235,6 +236,7 @@ test('a continuation from a finished isolated transaction reads the committed st
   await new Promise((resolve) => setImmediate(resolve));
   finish();
   await third;
+  await continuation;
   assert.deepEqual(reads, [['a', 'A', 'B']]);
 });
 

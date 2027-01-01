@@ -1,14 +1,8 @@
 import { DataError } from './data-error.mjs';
 import { foldText, padless, fieldKind, parseDateValue, guidKey } from './dataverse-values.mjs';
+import { scalar, field } from './record-values.mjs';
 import { decimalParts } from './exact-numeric.mjs';
 import { pagedRecordsOf, readRecordValues } from './record-tables.mjs';
-
-const scalar = (value) => (value && typeof value === 'object' ? (value.id ?? value.value ?? value) : value);
-const field = (row, name) => {
-  if (Object.hasOwn(row, name)) return row[name];
-  if (name.startsWith('_') && name.endsWith('_value')) return scalar(row[name.slice(1, -6)]);
-  return name.split('/').reduce((value, key) => value?.[key], row);
-};
 
 // Normalize known source types like key lookup; unknown columns keep the store's
 // legacy scalar coercions. Exact integer/decimal digits never pass Number.

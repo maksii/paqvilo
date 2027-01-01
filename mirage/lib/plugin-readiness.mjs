@@ -48,14 +48,18 @@ function toolchainRequirement(operations, toolchain) {
   const steps = operations.filter(runsInClr);
   if (!steps.length) return null;
   const current = toolchain();
-  // On Windows the compiler path is a convention; elsewhere a returned SDK was found on disk.
+  // The Framework compiler path is a convention. A returned SDK was found on disk.
   if (current && (current.launcher || fs.existsSync(current.compiler))) return null;
+  const need =
+    current?.kind === 'netfx'
+      ? 'the .NET Framework compiler on Windows.'
+      : `the .NET ${DOTNET_MIN_MAJOR} SDK or later (https://dot.net). Check DOTNET_ROOT or PATH.`;
   return {
     id: 'toolchain:dotnet-sdk',
     kind: 'toolchain',
     status: 'missing',
     reason: 'CLR_TOOLCHAIN_MISSING',
-    message: `${steps.length} plug-in ${steps.length === 1 ? 'operation runs' : 'operations run'} in the local CLR host, which needs the .NET Framework on Windows, or the .NET ${DOTNET_MIN_MAJOR} SDK or later on macOS and Linux. Install it (https://dot.net), or set uploadedAssemblies: placeholder to start without running them.`,
+    message: `${steps.length} plug-in ${steps.length === 1 ? 'operation runs' : 'operations run'} in the local CLR host, which needs ${need} Set uploadedAssemblies: placeholder to start without running them.`,
     requiredBy: steps.map((item) => item.key),
   };
 }

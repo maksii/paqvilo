@@ -91,7 +91,8 @@ async function holdingEndpoint(browserSocketUrl, released, fates) {
       if (method === 'Fetch.failRequest' && !sessionId)
         fates.get(pausedPaths.get(`browser:${params.requestId}`))?.resolve('blocked by the net');
       const held = method === 'Fetch.enable' && popupSessions.has(sessionId) ? released : null;
-      Promise.all([opened, held]).then(() => {
+      // A message handler cannot wait: the message is passed on once the socket is open and the hold is released.
+      void Promise.all([opened, held]).then(() => {
         if (up.readyState === WebSocket.OPEN) up.send(text);
       });
     });
@@ -121,7 +122,8 @@ test('a live acceptance flow stops the writes of popups another debugging client
   const live = https.createServer({ key, cert }, (req, res) => {
     const { pathname } = new URL(req.url, 'https://fixture');
     if (pathname === '/gate') {
-      Promise.all(POPUP_WRITES.map((write) => fates.get(write).promise)).then(() => res.end('ok'));
+      // A request handler cannot wait: the answer is sent once every popup write has its fate.
+      void Promise.all(POPUP_WRITES.map((write) => fates.get(write).promise)).then(() => res.end('ok'));
       return;
     }
     if (req.method !== 'GET') {

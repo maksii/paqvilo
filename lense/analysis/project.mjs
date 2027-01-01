@@ -1,7 +1,7 @@
 // Select declared local sources without loading a project module, provider or data pack.
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../yaml-lazy.mjs';
 import { nameChoices } from '../../mirage/lib/close-matches.mjs';
 import { loadCatalogue } from '../config.mjs';
 import { readLocalFileSync, stripByteOrderMark } from '../local-file.mjs';

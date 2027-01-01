@@ -11,7 +11,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from '../lib/request-context.mjs';
 import { ownsChange, runOwned } from '../lib/dataverse-transaction-context.mjs';
@@ -161,7 +161,7 @@ test('x-ms-correlation-request-id reaches the committed event and the asynchrono
     },
     { admin: true },
   );
-  const webhooks = webhookDelivery(store),
+  const webhooks = serviceEndpointDelivery(store),
     diagnostics = [];
   const runner = wireRegisteredSteps(store, webhooks, (entry) => diagnostics.push(entry));
   ownedFixture(t).add(async () => {

@@ -110,7 +110,9 @@ test('project confinement seeds new states and a saved runtime setting wins on r
   const app = await createSimulator(settings);
   ownedFixture(t).add(() => app.close());
   assert.equal(app.state().config.confinePortalPages, true);
-  assert.match((await fetch(app.url + '/')).headers.get('content-security-policy'), /connect-src 'self'/);
+  const policy = (await fetch(app.url + '/')).headers.get('content-security-policy');
+  assert.match(policy, /connect-src 'self'/);
+  assert.match(policy, /form-action 'self';/, 'a site without an external provider permits only its own forms');
   app.store.state.simulator.confinePortalPages = false;
   await app.store.compact();
   await app.close();

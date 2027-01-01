@@ -227,12 +227,23 @@ const COMPARED = [
   'provenance',
 ];
 
+export async function readPackState(stateFile, extraSections = []) {
+  if (!stateFile) return null;
+  try {
+    return await readStateFile(stateFile, { sections: [...COMPARED, ...extraSections] });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+}
+
 /**
  * The findings a start with this saved state would report, without starting or changing anything (preflight). A state
  * that would be refused gives one error. Without a file (or a `stateFile`) only the preset's own rules are checked.
  */
 export async function savedStateFindings({
   stateFile,
+  saved,
   preset,
   presetMode = 'always',
   library,
@@ -244,12 +255,6 @@ export async function savedStateFindings({
     const { pack, rules } = preset ? presetRules(state, [library, builtinPresets], preset) : {};
     return rules && unknownRuleKeys(rules, () => pack);
   };
-  let saved;
-  try {
-    saved = stateFile ? await readStateFile(stateFile, { sections: COMPARED }) : null;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-  }
   if (!saved) return installed({}) ?? [];
   const findings = [];
   const applying = Boolean(preset && presetMode === 'always');

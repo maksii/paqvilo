@@ -1,5 +1,6 @@
 // What the local Functions host needs to know about a built isolated-worker project: how its worker starts, its settings,
 // its host.json, and the startup hook compiled against its own assemblies.
+import { hash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,8 +99,7 @@ function sharedFramework(dotnetRoot, { name, version }) {
   return path.join(folder, newest);
 }
 // Native libraries sit beside the managed assemblies; the compiler takes only files with a CLR header.
-function managedAssembly(file) {
-  const bytes = fs.readFileSync(file);
+function managedAssembly(bytes) {
   if (bytes.length < 256 || bytes.readUInt16LE(0) !== 0x5a4d) return false;
   const header = bytes.readUInt32LE(0x3c);
   const optional = header + 24;
@@ -133,25 +133,33 @@ function hookReferences(app, frameworks) {
       // The project's own copy of an assembly wins over the framework's, as it does at run time when it is newer.
       if (/\.dll$/i.test(file)) byName.set(file.toLowerCase(), path.join(folder, file));
   byName.delete(path.basename(app.worker).toLowerCase());
-  return [...byName.values()].filter(managedAssembly);
+  const references = [],
+    digests = [];
+  for (const file of byName.values()) {
+    const bytes = fs.readFileSync(file);
+    if (!managedAssembly(bytes)) continue;
+    references.push(file);
+    digests.push(`${path.basename(file)}:${hash('sha256', bytes)}`);
+  }
+  return { references, digests };
 }
 
 /**
  * Compiles the startup hook for this project, or takes it from the compile cache, into `into`. Returns its `file`, the
  * `dotnet` that runs the worker and, when the project's .NET version is not installed, the `later` one that takes its place.
  */
-export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run = runSync } = {}) {
+export function buildStartupHook(app, into, { toolchain = dotnetToolchain(), run = runSync, cacheRoot } = {}) {
   if (!toolchain)
     throw new Error('The local Functions host needs a .NET SDK, version 10 or later, to prepare the worker.');
   const frameworks = frameworksOf(app, toolchain.root);
-  const references = hookReferences(app, frameworks.found);
+  const { references, digests } = hookReferences(app, frameworks.found);
   const has = (name) => references.some((file) => path.basename(file).toLowerCase() === name);
   const defines = [
     ...(has('azure.messaging.servicebus.dll') ? ['SERVICE_BUS'] : []),
     ...(has('microsoft.extensions.azure.dll') ? ['AZURE_CLIENTS'] : []),
   ];
-  const digests = references.map((file) => `${path.basename(file)}:${fileDigest(file)}`);
   compileCached({
+    root: cacheRoot,
     key: compileCacheKey(['functions-hook/1', toolchain.sdkVersion, fileDigest(HOOK_SOURCE), ...defines, ...digests]),
     files: [HOOK],
     into,

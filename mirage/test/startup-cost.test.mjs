@@ -149,9 +149,12 @@ test('bound contexts share immutable schema parses and invalidate changed Soluti
     return original.call(this, file, parser, ...args);
   };
   try {
-    sim = await context.createSimulator({ stateFile: null, watch: false });
+    const entity = path.join(fixture.solutionDir, 'Entities/x_item/Entity.xml');
+    const cacheFile = path.join(fixture.root, 'cache', 'solution-sources.json');
+    sim = await context.createSimulator({ stateFile: fixture.stateFile, watch: false });
     assert.match(await (await fetch(sim.url)).text(), /Bound profile one/);
     assert.equal(schemaParses, 0, 'A validated bound scan is not parsed again.');
+    assert.ok((await SolutionFileCache.open(cacheFile)).entries.has(entity), 'The runtime adopts the bound scan.');
     await sim.close();
     sim = null;
     await writeProfile('Bound profile two');
@@ -168,7 +171,6 @@ test('bound contexts share immutable schema parses and invalidate changed Soluti
     assert.equal(schemaParses, 0);
     await sim.close();
     sim = null;
-    const entity = path.join(fixture.solutionDir, 'Entities/x_item/Entity.xml');
     await fs.writeFile(
       entity,
       (await fs.readFile(entity, 'utf8')).replace(
@@ -178,11 +180,13 @@ test('bound contexts share immutable schema parses and invalidate changed Soluti
     );
     const copy = path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html');
     await fs.writeFile(copy, '<main>Changed bound portal source</main>');
-    sim = await context.createSimulator({ stateFile: null, watch: false });
+    sim = await context.createSimulator({ stateFile: fixture.stateFile, watch: false });
     assert.ok(schemaParses > 0);
     const metadata = await (await fetch(sim.url + '/_apps/api/metadata/x_item')).json();
     assert.ok(metadata.fields.x_added);
     assert.match(await (await fetch(sim.url)).text(), /Changed bound portal source/);
+    const warm = await scanSolutionSources([fixture.solutionDir], { cacheFile });
+    assert.equal(warm.cache.stats.misses, 0, 'The saved cache keeps the changed sources instead of the original scan.');
   } finally {
     SolutionFileCache.prototype.parse = original;
     await sim?.close();

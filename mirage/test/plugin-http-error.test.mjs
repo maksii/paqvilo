@@ -8,12 +8,9 @@ import { pluginFixture, pluginId } from './plugin-fixture.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { createSimulator } from '../server.mjs';
 import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
-import {
-  pluginCatalogue,
-  runPluginPhase,
-  importSolutionPlugins,
-  parsePluginDocument,
-} from '../lib/exported-plugins.mjs';
+import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 
 test(
   'Original default plugin abort has the Dataverse platform code in actual Power Pages HTTP errors',

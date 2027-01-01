@@ -4,6 +4,8 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { QUEUE_MESSAGE_MAPPING } from '../lib/organization-tables.mjs';
+import { QUEUE_MESSAGE_TABLE } from '../lib/service-state.mjs';
 import { ensureSecurityModel, createPrincipals, grantTablePrivileges } from '../lib/dataverse-security.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
 import { install as installDuplicates } from '../lib/dataverse-duplicates.mjs';
@@ -19,7 +21,6 @@ import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { recordToSdkEntity } from '../lib/plugin-clr.mjs';
-import { QUEUE_MESSAGE_MAPPING, QUEUE_MESSAGE_TABLE } from '../lib/message-bus.mjs';
 import { parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import { isExactNumeric, parseExactJson, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { install as installCustomApi } from '../lib/dataverse-customapi.mjs';
@@ -381,7 +382,7 @@ test('a SOAP Delete of a custom API with a step is a fault that deletes nothing;
     });
   });
   await installCustomApi(t.api).ready;
-  installRegistration(t.api);
+  await installRegistration(t.api);
   await t.store.transact(() => resyncMessageFilters(t.api));
   // The table's privileges, granted as a table's creation grants them, so the administrator may delete its rows.
   await t.store.transact(() => grantTablePrivileges(t.store, ORG, 'customapi'));
@@ -2269,7 +2270,8 @@ test('SOAP Money and decimal values keep their digits, as the Web API write of t
     fee: '2.5',
     ratio: '1.5',
     count: '7',
-    amount: '12345678901234.56789',
+    // Within the range of a decimal column (100,000,000,000 at most), with more digits than a double keeps.
+    amount: '12345678901.56789',
     price: '922337203685477.5807',
   };
   const created = await t.send(

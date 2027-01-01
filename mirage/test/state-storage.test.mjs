@@ -50,6 +50,18 @@ async function workspace(t, state = seed(), persistence = { journalThresholdByte
   return { file, store: await new DataStore({ file, state, persistence }).init() };
 }
 
+test('journal replay keeps repeated and nearly identical long text distinct across edits', async (t) => {
+  const state = seed();
+  const text = '界'.repeat(1023);
+  const values = [text, text, text + 'a', text + 'b', text + 'b', text.repeat(5), text];
+  state.tables.item = values.map((name, index) => ({ itemid: String(index), name }));
+  const { store, file } = await workspace(t, state);
+  const read = async () => (await readStateFile(file)).tables.item.map((row) => row.name);
+  assert.deepEqual(await read(), values);
+  await store.update('items', '1', { name: text + 'c' });
+  assert.deepEqual(await read(), values.with(1, text + 'c'));
+});
+
 test('large appended transactions replay with a bounded operation buffer and retain torn-tail atomicity', async (t) => {
   const { store, file } = await workspace(t);
   const prefix = (await fs.stat(file)).size;

@@ -20,6 +20,9 @@ import {
 
 const cloneSection = (value) => cloneStateData(value, { forkTables: true });
 const sectionEqual = (left, right) => privateRecordEqual(left, right, { symbolFreeRight: true });
+// As it was, to the order of its members: one that a call removed and added again stands at the end, which reads as
+// another text and gives the mappings another version.
+const sectionAsItWas = (now, saved) => privateRecordEqual(now, saved, { symbolFreeRight: true, ordered: true });
 
 export function validateRowIndex(rows, index, insertion = false) {
   if (
@@ -54,8 +57,7 @@ function restoreTransactionSections(transaction, target, restoreSection) {
   if (part) restoreMappings(transaction, part, target, restoreSection);
   for (const [key, value] of Object.entries(transaction.metadata)) {
     if (restoreSection && Object.hasOwn(target, key)) {
-      if (!privateRecordEqual(target[key], value, { symbolFreeRight: true }))
-        target[key] = restoreSection(target[key], value);
+      if (!sectionAsItWas(target[key], value)) target[key] = restoreSection(target[key], value);
       continue;
     }
     // Another state object gets its own copy: this transaction can be undone on it again.
@@ -92,7 +94,14 @@ const ROWS_ADDED = { insert: 1, delete: -1 };
  * this relies on sections changing only inside store transactions.
  *
  * While the store tracks its state for the running transaction (state-tracking.mjs), `mappings`, nearly all of
- * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out. */
+ * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out.
+ *
+ * What a rollback takes back: the row operations of the store (DataStore#insertRow, insertRowAt, mutateRow, writeRow,
+ * removeRow), every section but `tables`, and a table that was added. No table is copied, so a table that is removed
+ * from `state.tables` or replaced there, and a row that is changed, added or removed without a row operation, stay
+ * as that code left them. Code that may write any state therefore never runs on a journal: the store makes a whole
+ * rollback point of it first (DataStore#promoteRowTransaction), before a handler, a mutation observer or a CLR step
+ * runs and when an SDK call begins inside it. */
 export class RowTransaction {
   constructor(store, { reuse = false, state = store.state } = {}) {
     this.store = store;
@@ -276,6 +285,16 @@ export class RowTransaction {
   sectionBefore(key) {
     return key === 'mappings' && this.mappingsPart ? partContainer(this.mappingsPart, null) : this.metadata[key];
   }
+  /**
+   * Whether the mappings differ from those the transaction began on: what the comparison of the commit found, or, when
+   * the commit made none (a store without a journal), the mappings the transaction took compared with their copies.
+   */
+  mappingsChanged() {
+    if (this.compared) return this.changedSections.has('mappings');
+    const mappings = this.state.mappings;
+    if (this.mappingsPart) return !partEquals(this.mappingsPart, mappings, sectionEqual);
+    return !sectionEqual(mappings, this.metadata.mappings);
+  }
   /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
   close() {
     this.mappingsPart?.tracked.parts.delete(this.mappingsPart);
@@ -302,7 +321,8 @@ export class RowTransaction {
   }
   /**
    * Undo every row operation and restore the sections. `restoreSection(current, saved)` (a savepoint
-   * inside a running pipeline) restores only changed sections, in place, so held references stay valid.
+   * inside a running pipeline) restores only changed sections, in place, so held references stay valid. A section
+   * whose members only changed their order is a changed one.
    */
   rollback(target = this.state, restoreSection = null) {
     for (let i = this.undo.length - 1; i >= 0; i--) this.undo[i](target);

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { observeContext, runAcceptance } from '../acceptance-api.mjs';
+import { __testing as observerTesting } from '../lib/page-observer.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import {
   ACCEPTANCE_HANG_GUARD_MS,
@@ -16,6 +17,10 @@ import {
 const shared = sharedBrowser({ headless: true });
 const evidence = 'The reference site logs it too.';
 const settling = { timeout: ACCEPTANCE_HANG_GUARD_MS };
+// The time one answer of a page may take (5 s, where no test changes it), for a page that never answers: longer than
+// any test runs, and short where the answer is only waited for.
+const NEVER_MS = 2 ** 31 - 1;
+const STOPPED_PAGE_ANSWER_MS = 100;
 const PAGES = {
   '/clean': '<p>Orders</p>',
   '/page-error': "<script>throw new Error('Sample failure')</script>",
@@ -220,11 +225,18 @@ test('a page whose script never ends does not settle, and close() ends with an e
       for (;;);
     })
     .catch(() => {});
+  // settle() ends at its own timeout: the answer about the page's open read, which this page never gives, is not
+  // waited for any longer. Here that answer may take longer than the test, so a settle() that waited for it would not
+  // return.
+  t.after(() => (observerTesting.answerMs = undefined));
+  observerTesting.answerMs = NEVER_MS;
   const settled = await observation.settle({ timeout: 500 });
   assert.equal(settled.settled, false);
   const [unanswered] = settled.busy;
   assert.deepEqual([unanswered.page, unanswered.error], [origin + '/held-read', 'The page did not answer.']);
 
+  // The reports below ask the page again, which a page that may still answer is given 5 s for. This one never does.
+  observerTesting.answerMs = STOPPED_PAGE_ANSWER_MS;
   await observation.close();
   const result = await observation.result();
   assert.equal(result.passed, false);
@@ -237,6 +249,37 @@ test('a page whose script never ends does not settle, and close() ends with an e
   assert.equal((await other.settle({ timeout: 500 })).settled, false);
   await other.close();
   assert.deepEqual((await other.result()).observationErrors, left);
+});
+
+test('a report asks every page with an open request at the same time', async (t) => {
+  // The read that explains an open request is answered only while two of them are open: asked one page after the
+  // other, neither would be.
+  const open = new Set();
+  let together = 0;
+  const { origin } = await loopbackServer(t, (req, res) => {
+    const { pathname } = new URL(req.url, 'http://portal-fixture.invalid');
+    if (pathname === '/__sim/api/audit/export') {
+      open.add(res);
+      res.on('close', () => open.delete(res));
+      if (open.size < 2) return;
+      together = Math.max(together, open.size);
+      for (const held of open) held.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      return;
+    }
+    if (answerAcceptanceStateStub(pathname, res)) return;
+    // Never answered: each page keeps one request open.
+    if (pathname === '/rows') return;
+    if (pathname === '/favicon.ico') return res.writeHead(204).end();
+    res.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><title>Sample</title>' + PAGES[pathname]);
+  });
+  const { context, observation } = await observed(t, origin);
+  for (const _page of [1, 2]) await openPage(context, observation, origin + '/held-read');
+  const result = await observation.result();
+  assert.equal(together, 2);
+  assert.deepEqual(
+    result.pages.map((entry) => entry.failures),
+    [['pendingRequests'], ['pendingRequests']],
+  );
 });
 
 // Windows reads the time in ticks of up to 16 ms, so a timer can end before the clock shows it. This slow clock always

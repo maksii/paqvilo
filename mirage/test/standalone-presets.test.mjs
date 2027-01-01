@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../api.mjs';
+import { createSimulator, readStateFile } from '../api.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { ITEM_ENTITY } from './support/simulation-pack-fixture.mjs';
 
@@ -118,6 +118,8 @@ test('a failing pack loader at first launch leaves bootstrap available for the n
 test('Dataverse bootstrap after a pack is removed reports unavailable choices and retains the saved rows', async (t) => {
   const { start, file } = await fixture(t);
   const first = await start({ preset: 'first', presetMode: 'bootstrap' });
+  const version = first.store.tableRows('x_item')[0].versionnumber;
+  assert.ok(version > 0);
   await first.close();
   const checkpoint = await fs.readFile(file, 'utf8');
   await assert.rejects(start({ preset: 'first', presetMode: 'always', packs: [] }), /Unknown preset first/);
@@ -125,6 +127,7 @@ test('Dataverse bootstrap after a pack is removed reports unavailable choices an
   const sim = await start({ preset: 'first', presetMode: 'bootstrap', packs: [] });
   const status = await read(sim, 'status');
   assert.equal(status.hasStateFile, true);
+  assert.equal(sim.store.tableRows('x_item')[0].versionnumber, version);
   assert.deepEqual(status.startupPreset, { name: 'first', mode: 'bootstrap', applied: false });
   assert.equal(status.lastAppliedPreset, null);
   const missing = status.presets.find((item) => item.id === 'first');
@@ -197,6 +200,168 @@ test('standalone startup keeps DATA-owned rows while reporting the applied prese
   const status = await read(sim, 'status');
   assert.equal(status.simulation.recordPersistence, 'pack-data-files');
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'From file');
+  const version = sim.store.tableRows('x_item')[0].versionnumber;
+  assert.ok(version > 0);
+  await sim.close();
+  const restarted = await start({ ...options, preset: 'seed' });
+  assert.equal(restarted.store.tableRows('x_item')[0].versionnumber, version);
+  await restarted.close();
   assert.equal(await fs.readFile(data, 'utf8'), value);
   assert.deepEqual(status.lastAppliedPreset, { id: 'seed', via: 'startup' });
+  await fs.writeFile(data, value.replace('From file', 'Edited externally'));
+  const edited = await start({ ...options, preset: 'seed' });
+  assert.ok(edited.store.tableRows('x_item')[0].versionnumber > version);
+});
+
+async function ownedData(t, items) {
+  const { root, start } = await fixture(t);
+  const data = path.join(root, 'data.json');
+  const source = path.join(root, 'pack.mjs');
+  const entity = ITEM_ENTITY.replace(
+    '<attributes>',
+    '<OwnershipTypeMask>UserOwned</OwnershipTypeMask><attributes>' +
+      ['ownerid', 'owninguser', 'createdby', 'modifiedby']
+        .map(
+          (name) =>
+            `<attribute PhysicalName="${name}"><Name>${name}</Name><Type>${name === 'ownerid' ? 'owner' : 'lookup'}</Type></attribute>`,
+        )
+        .join(''),
+  );
+  await fs.writeFile(path.join(root, 'solution', 'Entities', 'x_item', 'Entity.xml'), entity);
+  await fs.writeFile(
+    source,
+    `export default {
+    id:'owned-items', name:'Fixture', description:'Invented', matches:()=>true, presets:()=>({}),
+    dataFiles:[{file:'data.json',tables:{x_item:{path:['items'],idColumn:'x_itemid'}}}],
+  };`,
+  );
+  const write = (value) => fs.writeFile(data, JSON.stringify({ items: value, sibling: 'unchanged' }));
+  await write(items);
+  return {
+    open: () => start({ simulation: { level: 'simulation' }, packs: [source] }),
+    readFile: () => fs.readFile(data, 'utf8'),
+    write,
+  };
+}
+
+test('DATA rows with null versions keep their ETags on restart and write back the new version after an edit', async (t) => {
+  const { open, readFile } = await ownedData(t, [{ ...row, versionnumber: null }]);
+  const original = await readFile();
+  const first = await open();
+  const item = (sim) => sim.store.tableRows('x_item')[0];
+  const version = item(first).versionnumber;
+  assert.ok(version > 0);
+  assert.ok(item(first).ownerid?.id);
+  await first.close();
+  const second = await open();
+  assert.equal(second.store.etag(item(second)), `W/"${version}"`);
+  assert.equal(await readFile(), original);
+  await second.store.update('x_item', row.x_itemid, { x_name: 'Edited' }, { admin: true });
+  const next = item(second).versionnumber;
+  assert.ok(next > version);
+  const written = JSON.parse(await readFile());
+  assert.equal(written.items[0].versionnumber, next);
+  assert.equal(written.sibling, 'unchanged');
+  await second.close();
+  const third = await open();
+  assert.equal(item(third).versionnumber, next);
+  assert.equal(item(third).x_name, 'Edited');
+});
+
+test('DATA versions distinguish clearing a supplied owner from repeated automatic ownership', async (t) => {
+  const explicit = { id: '77777777-7777-4777-8777-000000000022', logical_name: 'team' };
+  const { open, write } = await ownedData(t, [{ ...row, ownerid: explicit }]);
+  const item = (sim) => sim.store.tableRows('x_item')[0];
+  const first = await open();
+  assert.deepEqual(item(first).ownerid, explicit);
+  const before = item(first).versionnumber;
+  await first.close();
+  await write([row]);
+  const second = await open();
+  const after = item(second).versionnumber;
+  assert.equal(item(second).ownerid.logical_name, 'systemuser');
+  assert.ok(after > before);
+  await second.close();
+  await write([{ ...row, ownerid: null, createdby: null }]);
+  const third = await open();
+  assert.equal(item(third).versionnumber, after);
+});
+
+test('direct updates of DATA rows advance the shared counter across rows, rollback and restart', async (t) => {
+  const other = { ...row, x_itemid: '77777777-7777-4777-8777-000000000033' };
+  const { open } = await ownedData(t, [row, other]);
+  const { store, close } = await open();
+  const highest = store.state.rowVersion;
+  const update = (id) => store.update('x_item', id, { x_name: 'Updated' }, { admin: true });
+  await assert.rejects(
+    store.transact(
+      async () => {
+        await update(row.x_itemid);
+        throw new Error('Cancel update');
+      },
+      { isolated: true },
+    ),
+    /Cancel update/,
+  );
+  assert.equal(store.state.rowVersion, highest);
+  await update(row.x_itemid);
+  await update(other.x_itemid);
+  const versions = (opened) => opened.tableRows('x_item').map((item) => item.versionnumber);
+  const expected = [highest + 1, highest + 2];
+  assert.deepEqual(versions(store), expected);
+  assert.equal(store.state.rowVersion, expected[1]);
+  await close();
+  const restarted = await open();
+  assert.deepEqual(versions(restarted.store), expected);
+  assert.equal(restarted.store.state.rowVersion, expected[1]);
+});
+
+test('a legacy checkpoint keeps content ETags until each row is updated', async (t) => {
+  const { start, file } = await fixture(t);
+  const options = { preset: 'first', presetMode: 'bootstrap' };
+  const first = await start(options);
+  await first.close();
+  const saved = await readStateFile(file);
+  const other = { ...row, x_itemid: '77777777-7777-4777-8777-000000000033', versionnumber: null };
+  saved.tables.x_item = [row, other];
+  saved.rowVersion = 100;
+  await fs.writeFile(file, JSON.stringify(saved));
+  const { store, close } = await start(options);
+  const items = () => store.tableRows('x_item');
+  assert.equal(items()[0].versionnumber, undefined);
+  assert.equal(items()[1].versionnumber, null);
+  const before = store.etag(items()[0]);
+  const sibling = store.etag(items()[1]);
+  await store.update('x_item', row.x_itemid, { x_name: 'Edited' }, { admin: true }, { ifMatch: before });
+  assert.equal(store.etag(items()[0]), 'W/"101"');
+  assert.equal(store.etag(items()[1]), sibling);
+  await store.upsert('x_item', other.x_itemid, { x_name: 'Replaced' }, { admin: true }, { ifMatch: sibling });
+  assert.equal(store.etag(items()[1]), 'W/"102"');
+  await close();
+  const restarted = await start(options);
+  assert.deepEqual(
+    restarted.store.tableRows('x_item').map((item) => item.versionnumber),
+    [101, 102],
+  );
+});
+
+test('exhausting the version counter leaves DATA files unchanged', async (t) => {
+  const other = { ...row, x_itemid: '77777777-7777-4777-8777-000000000033' };
+  const { open, readFile, write } = await ownedData(t, [{ ...row, versionnumber: Number.MAX_SAFE_INTEGER }, other]);
+  const original = await readFile();
+  await assert.rejects(open(), { code: 'NumericVersionOverflow' });
+  assert.equal(await readFile(), original);
+  await write([{ ...row, versionnumber: Number.MAX_SAFE_INTEGER - 1 }, other]);
+  const { store } = await open();
+  const unchanged = await readFile();
+  const versions = () => store.tableRows('x_item').map((item) => item.versionnumber);
+  const expected = [Number.MAX_SAFE_INTEGER - 1, Number.MAX_SAFE_INTEGER];
+  assert.deepEqual(versions(), expected);
+  await assert.rejects(store.update('x_item', row.x_itemid, { x_name: 'Rejected' }, { admin: true }), {
+    code: 'NumericVersionOverflow',
+  });
+  await assert.rejects(store.remove('x_item', other.x_itemid, { admin: true }), { code: 'NumericVersionOverflow' });
+  assert.deepEqual(versions(), expected);
+  assert.equal(store.state.rowVersion, Number.MAX_SAFE_INTEGER);
+  assert.equal(await readFile(), unchanged);
 });

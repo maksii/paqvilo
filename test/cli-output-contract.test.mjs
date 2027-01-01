@@ -16,6 +16,9 @@ function documentOf(result, label, status = 0) {
   return document;
 }
 
+// Where a test reads what a command prints, the command runs in the CLI host of this file (`hosted`,
+// helpers/cli-host.mjs). The version, the readiness check and the two runs that must print the same report are
+// processes of their own, and test/cli-host.test.mjs holds the host to a process for every family of commands.
 const TARGET = ['--config', 'paqvilo.config.yml', '--site', 'contoso'];
 const BROKEN_SETTING = 'portal/broken.sitesetting.yml';
 
@@ -44,7 +47,7 @@ test('the envelope comes first and leaves the fields of the command where they a
 });
 
 test('every report command prints schemaVersion and ok with --json', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('catalogue.json', {
     schemaVersion: 1,
     datasetId: 'contoso',
@@ -78,11 +81,12 @@ test('every report command prints schemaVersion and ok with --json', async (t) =
 });
 
 test('a report that fails its command says ok false and keeps its fields', async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted, run, write } = smallPortal(t);
   write('scenario.json', { id: 'contoso', requires: ['x-unknown-capability'] });
   const [missing, preflight, setup] = await Promise.all([
-    run('mirage', 'render', ...TARGET, '--path', '/x-missing', '--output', 'missing.html'),
-    run('mirage', 'preflight', ...TARGET, '--scenario', 'scenario.json', '--json'),
+    hosted('mirage', 'render', ...TARGET, '--path', '/x-missing', '--output', 'missing.html'),
+    hosted('mirage', 'preflight', ...TARGET, '--scenario', 'scenario.json', '--json'),
+    // The readiness check is a process the command starts: it runs as on a user's terminal.
     run('doctor', '--setup', '--json'),
   ]);
   assert.equal(documentOf(missing, 'render of a missing page', 1).status, 404);
@@ -93,7 +97,7 @@ test('a report that fails its command says ok false and keeps its fields', async
 });
 
 test('failures of every family have schemaVersion, ok false and an error code', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const commands = [
     ['mirage', 'inspect', '--config', 'absent.yml', '--json'],
     ['mirage', 'webapi-inventory', '--portal', 'absent', '--json'],
@@ -114,7 +118,7 @@ test('failures of every family have schemaVersion, ok false and an error code', 
 });
 
 test('help beside --json is the same text in one JSON document, also for the root and the group overviews', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const commands = [[], ['lense'], ['mirage'], ['dataverse'], ['analyze'], ['init'], ['setup'], ['doctor']];
   const results = await Promise.all(
     commands.flatMap((words) => [run(...words, '--help'), run(...words, '--help', '--json')]),
@@ -141,7 +145,9 @@ test('lense, mirage and dataverse print the toolkit version', async (t) => {
 });
 
 test('two runs over the same sources print the same report; --timings adds when it ran and how long it took', async (t) => {
-  const { run } = smallPortal(t);
+  // Port 0 is always available: doctor then reports no probe of the default port, which another program of this
+  // machine (or the probe of a doctor run beside this one) may hold during one of the two runs.
+  const { run } = smallPortal(t, { catalogue: contosoCatalogue({ port: 0 }) });
   const report = ['mirage', 'bootstrap-report', ...TARGET];
   const doctor = ['lense', 'doctor', ...TARGET];
   for (const command of [report, doctor]) {
@@ -174,7 +180,7 @@ const listed = (help) => [...help.matchAll(/^ {2}--([a-z-]+)/gm)].map(([, name])
 
 test('both inspect commands list and accept the same options', async (t) => {
   assert.deepEqual([...MIRAGE_ACTION_OPTIONS.inspect].sort(), [...MIRAGE_COMMAND_OPTIONS.inspect].sort());
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const [direct, lense] = await Promise.all(INSPECT_FORMS.map((form) => run(...form, '--help')));
   const options = listed(direct.stdout).filter((name) => name !== 'help');
   assert.deepEqual(
@@ -193,7 +199,7 @@ test('both inspect commands list and accept the same options', async (t) => {
 });
 
 test('both inspect commands print one report and apply the options of the invocation', async (t) => {
-  const { run, write } = smallPortal(t, { catalogue: contosoCatalogue({ preset: 'open-sandbox' }) });
+  const { hosted: run, write } = smallPortal(t, { catalogue: contosoCatalogue({ preset: 'open-sandbox' }) });
   const both = (...args) => Promise.all(INSPECT_FORMS.map((form) => run(...form, ...TARGET, ...args, '--json')));
   const named = ['--preset', 'empty-local', '--preset-mode', 'always'];
   const [plain, preset, model] = await Promise.all([both(), both(...named), both('--data-model', 'enhanced')]);
@@ -228,7 +234,7 @@ test('both inspect commands print one report and apply the options of the invoca
 });
 
 test('both inspect commands refuse the same wrong input with the same exit code, error code and message', async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted: run, write } = smallPortal(t);
   const site = ['--site', 'contoso'];
   const project = ['--project', 'project.yml'];
   write('project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
@@ -288,7 +294,7 @@ test('both inspect commands refuse the same wrong input with the same exit code,
 
 // @test-kind contract: the Solution folders of a catalogue reach both forms the same way, also one that is missing
 test('both inspect commands report a missing Solution folder of the catalogue as a finding', async (t) => {
-  const { run } = smallPortal(t, { catalogue: contosoCatalogue({ solutionRoots: ['absent'] }) });
+  const { hosted: run } = smallPortal(t, { catalogue: contosoCatalogue({ solutionRoots: ['absent'] }) });
   const results = await Promise.all(INSPECT_FORMS.map((form) => run(...form, ...TARGET, '--json')));
   const [direct, lense] = results.map((result) => documentOf(result, 'missing Solution folder').diagnostics);
   assert.deepEqual(

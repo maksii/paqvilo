@@ -6,7 +6,7 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { createSolutionMetadataOverlay } from '../lib/dataverse-solution-metadata.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 
 test('a write scans component metadata independently of unrelated table count and sees later structured edits', async (t) => {
   const state = emptyState();

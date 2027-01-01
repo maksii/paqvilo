@@ -1,9 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { environmentOrigin, tokenProvider } from './connection.mjs';
+import { environmentOrigin, isLoopbackOrigin, tokenProvider } from './connection.mjs';
 import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { requiredArgument } from '../../mirage/lib/required-argument.mjs';
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const READ_RETRY_STATUSES = new Set([429, 503]);
 const MAX_READ_RETRIES = 3;
 const MAX_RETRY_WAIT_MS = 30_000;
@@ -36,12 +35,6 @@ function requestHeaders(token, body, solution, mergeLabels, prefer, ifMatch, ifN
     }
   }
   return headers;
-}
-
-// Shared with connection.mjs: only loopback origins may stand in for production hosts, and only when a caller allows it.
-export function isLoopbackOrigin(value) {
-  const url = value instanceof URL ? value : new URL(value);
-  return ['http:', 'https:'].includes(url.protocol) && LOOPBACK_HOSTS.has(url.hostname);
 }
 
 // The request timeout is combined with the caller's signal, so either one aborts the fetch.

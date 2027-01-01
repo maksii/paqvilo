@@ -7,7 +7,8 @@ import os from 'node:os';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { localOrganizationService } from '../lib/local-organization-service.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
-import { prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { closeClrHostPool, prepareClrRuntime } from '../lib/plugin-clr.mjs';
+import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 
 const user = '10000000-0000-0000-0000-000000000001';
@@ -18,7 +19,7 @@ test(
   { skip: CLR_SKIP },
   async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paq-target-removal-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const sdk = clrSdk(),
       source = path.join(root, 'Removal.cs'),
       assembly = path.join(root, 'Removal.dll');
@@ -35,6 +36,7 @@ test(
       sdkRoot: path.dirname(sdk),
       sdkAssembly: path.basename(sdk),
       cacheRoot: path.join(root, 'cache'),
+      persistentHost: true,
       serviceProfile: {
         userId: user,
         evidence: 'Invented target removal test',
@@ -42,6 +44,8 @@ test(
       },
       context: { executionUserId: user, initiatingUserId: user, organizationId: user, businessUnitId: user },
     });
+    // One host runs every step of the test; it ends before its folder goes.
+    ownedFixture(t).add(() => closeClrHostPool({ runtime }));
     const state = emptyState();
     state.mappings.widget = {
       entitySet: 'widgets',

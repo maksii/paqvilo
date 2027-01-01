@@ -1,4 +1,5 @@
-import { portalField as field, normalizePortalPath } from './importer.mjs';
+import { portalField as field } from './portal-field.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 import { localizedPortalPage } from './portal-languages.mjs';
 import { storedInstant } from './liquid-dotnet.mjs';
 import { portalPagesById, portalRecordsOfKind } from './portal-records.mjs';

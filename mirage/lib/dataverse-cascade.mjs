@@ -60,7 +60,7 @@ function report(
 }
 
 // The parents a row of `logical` references through relationships whose Reparent cascades: [{ parent, column }].
-// ponytail: scans every relationship per updated row; cache per mapping revision if updates get hot.
+// Reads the store's kept references (relationship-tables.mjs), not every relationship of every table.
 function reparentParents(api, logical) {
   const parents = [];
   for (const [parent, references] of api.store.referencesByTable({ admin: true }))

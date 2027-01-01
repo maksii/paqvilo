@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { classifySolutionPath } from '../lib/solution-documents.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
   tableFields,
-  fieldDefinition,
-  classifySolutionPath,
   parseSchemaDocument,
   SCHEMA_PARSER_ID,
 } from '../lib/solution-schema.mjs';
+import { fieldDefinition } from '../lib/solution-fields.mjs';
 import { importSolutionData, applySolutionData, solutionSeedRows, sourceRecordId } from '../lib/solution-data.mjs';
 import { pluralizeEntitySetName, standardTable } from '../lib/solution-standard.mjs';
 import { createMetadataService } from '../lib/dataverse-metadata.mjs';
@@ -20,6 +20,7 @@ import { discoverSolutionRoots, resolveSolutionRoots, solutionWatchFilter } from
 import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { schemaFieldIndex } from '../lib/schema-validation.mjs';
+import { repositoryFiles } from './support/repository-files.mjs';
 import { bootstrapReport, formatReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -867,7 +868,7 @@ test('unbalanced XML is recovered with a diagnostic instead of dropping the laye
 
 test('solution repositories are discovered next to the portal repository without name conventions', async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'zz-core/Core/Other/Solution.xml': solution('Core'),
     'zz-core/Core/Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
@@ -887,7 +888,7 @@ test('solution repositories are discovered next to the portal repository without
 });
 
 test('a neighbouring Solution folder that cannot be read is left out of the discovery with its finding', async (t) => {
-  const site = { 'portal-repo/.git/HEAD': 'ref: refs/heads/main', 'portal-repo/site/website.yml': 'adx_name: Site' };
+  const site = { ...repositoryFiles('portal-repo'), 'portal-repo/site/website.yml': 'adx_name: Site' };
   const broken = { 'aa-broken/Other/Solution.xml': 'not xml <<<' };
   const core = { 'zz-core/Other/Solution.xml': solution('Core') };
   for (const [files, expected] of [
@@ -955,7 +956,7 @@ test('the watch filter matches layers whose root was given in another spelling (
 
 test("the portal's own repository is not a sibling solution root when reached through another spelling", async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'portal-repo/Portal/Other/Solution.xml': solution('Portal'),
     'zz-core/Core/Other/Solution.xml': solution('Core'),
@@ -1167,7 +1168,7 @@ test('documented built-in relationships join partial exports with Microsoft Lear
 
 test('solution roots resolve alike for serve and bootstrap-report: CLI, catalogue, then discovery; derived unless explicit', async (t) => {
   const workspace = await tree(t, {
-    'portal-repo/.git/HEAD': 'ref: refs/heads/main',
+    ...repositoryFiles('portal-repo'),
     'portal-repo/site/website.yml': 'adx_name: Site',
     'zz-core/Core/Other/Solution.xml': solution('Core'),
     'zz-core/Core/Entities/sample_item/Entity.xml': entityXml('sample_item', { set: 'sample_items', full: true }),
@@ -1398,6 +1399,33 @@ test('document management infers both SharePoint relationships with the recorded
   }
   assert.equal(schema.documentLocationRelationships, 1);
   assert.equal(schema.documentRelationships, 1);
+});
+
+test('a shared form parse keeps its table context separate from standalone XML', async (t) => {
+  settleFileTimes(t);
+  const relative = 'Entities/sample_item/FormXml/main/item.xml';
+  const root = await tree(t, {
+    [relative]:
+      '<forms><systemform><formid>{a4200000-0000-4000-8000-000000000102}</formid><form /></systemform></forms>',
+  });
+  const file = path.join(root, relative);
+  const entities = async (source, cache) => {
+    const scan = await scanSolutionSources([source], { cache });
+    return scan.layers[0].documents[0].facts.appComponents.forms.map((form) => form.entity);
+  };
+  const first = new SolutionFileCache();
+  const second = new SolutionFileCache();
+  const share = shareSolutionParses();
+  try {
+    assert.deepEqual(await entities(root, first), ['sample_item']);
+    assert.deepEqual(await entities(file, second), []);
+    assert.deepEqual(await entities(file, first), []);
+    assert.deepEqual(await entities(root, second), ['sample_item']);
+    assert.equal(first.processHits, 1);
+    assert.equal(second.processHits, 1);
+  } finally {
+    share.close();
+  }
 });
 
 test('while a share is open several caches of one process parse a Solution root once', async (t) => {
@@ -1661,4 +1689,123 @@ test('option sets merge their options across layers by value: values union, the 
     tableFields((await importSolutionData([middle])).schema, 'sample_item').sample_role.options.map((o) => o.value),
     [1, 3],
   );
+});
+
+test('fixture indexes from Solutions and mappings check lookup targets and text length, including saved indexes', async (t) => {
+  const { fieldIndexFromMappings, schemaViolations, formatViolations, findDanglingLookups } =
+    await import('../fixtures.mjs');
+  const root = await tree(t, {
+    'Other/Solution.xml': solution('Fixtures'),
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      full: true,
+      attributes: attribute('sample_parent', 'lookup') + attribute('sample_party', 'lookup'),
+    }),
+    'Other/Relationships/sample_item.xml': `<EntityRelationships>${oneToMany('sample_parent_item', 'sample_item', 'sample_parent', 'sample_parent')}${oneToMany('sample_party_contact', 'sample_item', 'contact', 'sample_party')}${oneToMany('sample_party_account', 'sample_item', 'account', 'sample_party')}</EntityRelationships>`,
+  });
+  const { schema } = await importSolutionData([root]);
+  const mappings = { sample_item: { schemaComplete: true, fieldMetadata: tableFields(schema, 'sample_item') } };
+  const lookup = (logical_name) => ({ id: 'one', logical_name });
+  const rows = {
+    contact: [{ contactid: 'one' }],
+    account: [{ accountid: 'one' }],
+    sample_item: [
+      {
+        sample_itemid: 'a',
+        sample_name: 'a'.repeat(101),
+        sample_parent: lookup('contact'),
+        sample_party: lookup('account'),
+      },
+      { sample_itemid: 'b', sample_name: 'b'.repeat(100), sample_parent: null, sample_party: lookup('contact') },
+    ],
+  };
+  assert.deepEqual(findDanglingLookups({ tables: rows }), []);
+  for (const index of [schemaFieldIndex(schema, ['sample_item']), fieldIndexFromMappings(mappings)]) {
+    const saved = JSON.parse(JSON.stringify(index));
+    const violations = schemaViolations(rows, saved);
+    assert.deepEqual(violations, [
+      {
+        table: 'sample_item',
+        column: 'sample_name',
+        kind: 'max-length',
+        value: 101,
+        expected: 100,
+        rows: 1,
+        sample: 'a',
+      },
+      {
+        table: 'sample_item',
+        column: 'sample_parent',
+        kind: 'lookup-target',
+        value: 'contact',
+        expected: ['sample_parent'],
+        rows: 1,
+        sample: 'a',
+      },
+    ]);
+    const lines = formatViolations(violations);
+    assert.match(lines[0], /sample_item.sample_name.*101.*100.*e.g. a/);
+    assert.match(lines[1], /sample_item.sample_parent.*contact.*sample_parent.*e.g. a/);
+    delete saved.tables.sample_item.constraints;
+    assert.deepEqual(schemaViolations(rows, saved), []);
+    assert.equal(schemaViolations({ sample_item: [{ sample_unknown: 2 }] }, saved)[0].kind, 'unknown-column');
+  }
+});
+
+test('partial exports check known text and lookup constraints without rejecting unexported columns', async (t) => {
+  const { fieldIndexFromMappings, schemaViolations } = await import('../fixtures.mjs');
+  const root = await tree(t, {
+    'Other/Solution.xml': solution('Partial'),
+    'Entities/sample_item/Entity.xml': entityXml('sample_item', {
+      attributes:
+        attribute('sample_itemid', 'primarykey') +
+        attribute('sample_name', 'nvarchar', '<MaxLength>100</MaxLength>') +
+        attribute('sample_parent', 'lookup'),
+    }),
+    'Other/Relationships/sample_item.xml': `<EntityRelationships>${oneToMany('sample_parent_item', 'sample_item', 'sample_parent', 'sample_parent')}</EntityRelationships>`,
+  });
+  const { schema } = await importSolutionData([root]);
+  assert.equal(schema.tables.sample_item.schemaComplete, false);
+  const mappings = { sample_item: { schemaComplete: false, fieldMetadata: tableFields(schema, 'sample_item') } };
+  const rows = {
+    sample_item: [
+      {
+        sample_itemid: 'one',
+        sample_name: 'a'.repeat(101),
+        sample_parent: { id: 'two', logical_name: 'contact' },
+        sample_unexported: 'kept',
+      },
+    ],
+  };
+  for (const index of [schemaFieldIndex(schema, ['sample_item']), fieldIndexFromMappings(mappings)]) {
+    const issues = schemaViolations(rows, JSON.parse(JSON.stringify(index)));
+    assert.deepEqual(
+      issues.map(({ column, kind, value, expected, sample }) => [column, kind, value, expected, sample]),
+      [
+        ['sample_name', 'max-length', 101, 100, 'one'],
+        ['sample_parent', 'lookup-target', 'contact', ['sample_parent'], 'one'],
+      ],
+    );
+  }
+});
+
+test('fixture indexes include pack fields, preserve declared key columns and use runtime field precedence', async () => {
+  const { fieldIndexFromMappings, schemaViolations } = await import('../fixtures.mjs');
+  const fields = { reference: { targets: ['sample_parent'] }, title: { maxLength: 3 } };
+  const defaults = fieldIndexFromMappings({ sample: { fields, schemaComplete: true } });
+  assert.deepEqual(schemaViolations({ sample: [{ sampleid: 'id', title: 'ok' }] }, defaults), []);
+  const rows = { sample: [{ key: 'id', name: 'ok', reference: { logical_name: 'contact' }, title: 'long', extra: 1 }] };
+  for (const schemaComplete of [false, true]) {
+    const mapping = { schemaComplete, idColumn: 'key', nameColumn: 'name', fields };
+    for (const fieldMetadata of [undefined, { title: { maxLength: 5 } }]) {
+      const index = fieldIndexFromMappings({ sample: { ...mapping, fieldMetadata } });
+      assert.deepEqual(
+        schemaViolations(rows, index).map(({ column, kind }) => [column, kind]),
+        [
+          ...(schemaComplete ? [['extra', 'unknown-column']] : []),
+          ['reference', 'lookup-target'],
+          ['title', 'max-length'],
+        ],
+      );
+    }
+  }
 });

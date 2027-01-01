@@ -114,6 +114,10 @@ test('applying a base preset brings the slice of the running profile back as it 
   const store = app.store;
   const before = store.tableRows('item').map((row) => row.itemid);
   assert.equal(before.length, 2);
+  const versions = () => store.tableRows('item').map((row) => row.versionnumber);
+  const started = versions();
+  assert.ok(started.every((version) => Number.isSafeInteger(version) && version > 0));
+  assert.equal(new Set(started).size, 2);
   await store.create('item', { itemid: 'created' }, { admin: true });
   assert.equal(store.tableRows('item').at(-1).activeTeam, 'first');
   assert.equal((await call('/_sim/api/plugins', 'POST', rule('local'))).status, 201);
@@ -121,6 +125,8 @@ test('applying a base preset brings the slice of the running profile back as it 
   assert.equal(batch.status, 200);
   assert.equal(store.state.pluginBatchUndo.id, batch.json.batchId);
   await app.applyPreset('core');
+  assert.ok(versions().every((version) => version > Math.max(...started)));
+  assert.equal(new Set(versions()).size, 2);
   assert.deepEqual(
     store.tableRows('item').map((row) => row.itemid),
     before,
@@ -224,6 +230,40 @@ test('the picker shows escaped group and subgroup metadata while local persona f
   assert.match(html, />Review &lt;all&gt;</);
   assert.match(html, />Members of Review &lt;all&gt;</);
   assert.doesNotMatch(html, /<all>/);
+});
+
+test('a startup batch reads unrelated versions once and still advances past later imports', async () => {
+  const state = initial();
+  let reads = 0;
+  let version = 20;
+  state.tables.other = [
+    {
+      otherid: 'existing',
+      get versionnumber() {
+        reads++;
+        return version;
+      },
+    },
+  ];
+  const datasets = {
+    empty: {},
+    first: { tables: { item: [{ key: 'a' }] } },
+    second: { tables: { item: [{ key: 'b' }, { key: 'imported', versionnumber: 50 }] } },
+    third: { tables: { item: [{ key: 'c' }] } },
+    later: { tables: { item: [{ key: 'd' }] } },
+  };
+  const sources = { packs: [{ id: packId, datasets }], records: {} };
+  const slice = (id) => ({ id, profile: id, pack: packId });
+  await applyStartupDatasets(state, ['empty', 'first', 'second', 'third'].map(slice), sources);
+  assert.deepEqual(
+    state.tables.item.slice(1).map((row) => row.versionnumber),
+    [21, 51, 50, 52],
+  );
+  assert.equal(reads, 1);
+  version = 70;
+  await applyStartupDatasets(state, [slice('third'), slice('later')], sources);
+  assert.equal(state.tables.item.at(-1).versionnumber, 71);
+  assert.equal(reads, 2);
 });
 
 test('startup generates each unrecorded slice once and keeps patches on paged rows', async (t) => {

@@ -7,16 +7,19 @@ import { isAlive } from '../../../lense/process-identity.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 import { compileClr } from '../fixtures/clr-sdk.mjs';
 
-// A holder ends with the process of the test, whose ID it is given, at the latest.
-const HOLDER =
-  'setInterval(() => { try { process.kill(Number(process.argv[1]), 0); } catch { process.exit(); } }, 500);';
+// A holder is given the ID of the process of the test and the file holder.json of its test. It ends with that process at
+// the latest, and by itself once the file is gone: a program that still runs when its test ends (after a failed
+// assertion) leaves its holder after the cleanup, which can no longer end it, and the process of the test would wait for
+// the output that this holder has, as the holder waits for the process. No double quote: a command line carries it.
+export const HOLDER =
+  "const [owner, test] = process.argv.slice(1); setInterval(() => { try { if (!require('node:fs').existsSync(test)) process.exit(); process.kill(Number(owner), 0); } catch { process.exit(); } }, 500);";
 /** A module beside the holders: requiring it starts a holder, which gets a file `holder-<pid>` there. */
 const START_HOLDER = 'start-holder.cjs';
 const startHolder = (folder) =>
   fs.writeFile(
     path.join(folder, START_HOLDER),
     `const { code, owner } = require('./holder.json');
-const holder = require('node:child_process').spawn(process.execPath, ['-e', code, owner],
+const holder = require('node:child_process').spawn(process.execPath, ['-e', code, owner, require.resolve('./holder.json')],
   { stdio: ['ignore', 'inherit', 'inherit'], cwd: __dirname, detached: true, windowsHide: true });
 holder.unref();
 require('node:fs').writeFileSync(require('node:path').join(__dirname, 'holder-' + holder.pid), '');
@@ -34,7 +37,7 @@ public static class StandIn {
     var end = line[0] == '"' ? line.IndexOf('"', 1) + 1 : line.IndexOf(' ');
     var program = Start(${JSON.stringify(program)}, end > 0 ? line.Substring(end) : "");
     program.WaitForExit();
-    var holder = Start(${JSON.stringify(process.execPath)}, ${JSON.stringify(`-e "${HOLDER}" ${process.pid}`)});
+    var holder = Start(${JSON.stringify(process.execPath)}, ${JSON.stringify(`-e "${HOLDER}" ${process.pid} "${path.join(folder, 'holder.json')}"`)});
     File.WriteAllText(Path.Combine(${JSON.stringify(folder)}, "holder-" + holder.Id), "");
     return program.ExitCode;
   }
@@ -64,9 +67,11 @@ export async function heldOutput(t) {
       .filter((name) => name.startsWith('holder-'))
       .map((name) => Number(name.slice(7)))
       .filter(isAlive);
-  // First, so that a runtime whose close still waits for the holders can close.
+  // First, so that a runtime whose close still waits for the holders can close. Without holder.json no further holder
+  // starts or stays (HOLDER).
   ownedFixture(t).add(async () => {
     process.env.PATH = PATH;
+    await fs.rm(path.join(dir, 'holder.json'), { force: true });
     for (const pid of await holders()) process.kill(pid);
   });
   ownedFixture(t).remove(() => removeFixtureDirectory(dir));

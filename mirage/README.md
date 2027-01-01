@@ -41,6 +41,7 @@ never reads it.
 | `serve`          | Runs one foreground runtime without the development browser; stop with Ctrl+C                  |
 | `inspect`        | Prints what the importer read from the sources (`--json`)                                      |
 | `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
+| `scene`          | Runs and monitors [scripted activity](docs/scenes.md) in the current workspace                 |
 | `preflight`      | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
 | `trace`          | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
 | `operations`     | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |
@@ -65,8 +66,8 @@ with its own state and session cookie.
 
 `start` prints a stop command. It is the shortest one that selects only what was started: the project or catalogue,
 the site or portal, the actual `--port`, and `--state`, `--runtime`, `--source` or `--repo` only where `stop` would
-select something else without them. Copy it exactly: an encoded `node -e` form preserves characters the shell would
-otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
+select something else without them. Copy it exactly. An encoded `node -e` form preserves the working directory when
+needed and protects characters the shell would otherwise interpret. A long command refers to a payload file in the runtime's ownership state directory under ignored
 `.paqvilo/`; replay checks its size and digest and fails if the file is missing or changed. Keep that directory under
 your own control. A printed command keeps working when you edit the catalogue or the project file after the start, for
 example the site's runtime kind, source or project: `--port` with the site or project selects the recorded runtime. This
@@ -95,10 +96,14 @@ decides whether record edits stay in memory (`dry-run`) or are written to declar
 
 Mirage appends debugger metadata to exported scripts, stylesheets, inline scripts and model-driven client resources. Set
 `mirage.sourceMaps: false` on a catalogue site, or `sourceMaps: false` in a Mirage project, to serve the original bytes
-(applies on restart). The catalogue's top-level `sourceMaps` controls Lense overlays separately. Each listener accepts
-only its own `Host` and the registered identity-provider reply origin, so a proxy in front of Mirage is not supported.
+(applies on restart). The catalogue's top-level `sourceMaps` controls Lense overlays separately. Source maps stay on
+loopback even when a gateway serves the site.
 
 ## Boundaries
+
+To serve a site through a private gateway, [list its HTTPS origins](docs/runtime-identity.md#public-names-of-a-site)
+and preserve the original `Host` header. Verify that `/_sim/` returns 403 through the gateway. The local identity
+provider requires a browser on the machine running Mirage.
 
 Local data and configuration changes in `/_sim/` stay in Mirage. On a Power Pages runtime, **Live connection** can
 route page and data requests through a connected browser to a real portal. Use it only with permission for that

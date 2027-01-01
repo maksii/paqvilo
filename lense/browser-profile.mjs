@@ -204,3 +204,14 @@ export async function openAttachedProfilePage(browser, context, wanted, guardMs 
     await bounded(session.detach(), guardMs).catch(() => {});
   }
 }
+
+export function logBrowserProfile(attached, cfg, profile) {
+  const profileName = profile.name ? ` profile ${profile.name}` : '';
+  const profileDirectory =
+    profile.profileDirectory && profile.kind === 'external' ? ` (${profile.profileDirectory})` : '';
+  // Without a selected profile directory an attached browser opens the tab in the profile whose window was active last.
+  const unselected = attached && !profile.profileDirectory ? ' (last active profile)' : '';
+  console.log(
+    `browser     ${attached ? 'attached browser' : cfg.browser.channel}; ${profile.kind === 'legacy' || profile.kind === 'named' ? 'toolkit' : profile.kind}${profileName}${profileDirectory}${unselected}`,
+  );
+}

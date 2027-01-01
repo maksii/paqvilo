@@ -7,10 +7,10 @@ import path from 'node:path';
 import { EventEmitter, once } from 'node:events';
 import chokidar from 'chokidar';
 import { watchFiles } from '../lense/watch-files.mjs';
-import { watchSources } from '../lense/commands/dev.mjs';
+import { watchSources } from '../lense/dev-source-watch.mjs';
 import { createFixture } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { passFileTimes } from '../mirage/test/support/file-times.mjs';
+import { passFileClock, passFileTimes } from '../mirage/test/support/file-times.mjs';
 
 /** A folder with `files`; its path is the real one, as a watcher reports it. */
 function folder(t, files) {
@@ -49,6 +49,8 @@ test('a withheld change, addition, removal and replacement are each announced on
   inner.emit('ready');
   await watcher.check();
   taken();
+  // A new file dated up to a millisecond after the start of the watcher counts as one from before it.
+  passFileClock(Date.now() + 1);
   fs.writeFileSync(path.join(dir, 'sub/b.yml'), 'changed');
   fs.writeFileSync(path.join(dir, 'new.yml'), 'new');
   fs.rmSync(path.join(dir, 'c.yml'));
@@ -451,6 +453,24 @@ test(
     assert.deepEqual(taken().sort(), ['add a.yml', 'add link/linked.yml']);
   },
 );
+
+test('Lense stops testing roots at the first visible path and keeps explicit routes under ignored folders', (t) => {
+  const dir = folder(t, { 'site.js': '', '.paqvilo/selected/asset.js': '' });
+  const routes = [{ dir: '.paqvilo/selected' }, { file: '.git/explicit.js' }];
+  const watch = t.mock.method(chokidar, 'watch', silentWatcher);
+  const watcher = watchSources({ cfg: { sourceDir: dir, site: { routes } } }, {}, { gitWatch: false });
+  ownedFixture(t).add(() => watcher.close());
+  const { ignored } = watch.mock.calls[0].arguments[1];
+  const relative = t.mock.method(path, 'relative');
+  assert.equal(ignored(path.join(dir, 'site.js')), false);
+  assert.equal(relative.mock.callCount(), 1);
+  relative.mock.restore();
+  assert.equal(ignored(path.join(dir, '.paqvilo/selected/asset.js')), false);
+  assert.equal(ignored(path.join(dir, '.git/explicit.js')), false);
+  assert.equal(ignored(path.join(dir, '.git/config')), true);
+  assert.equal(ignored(path.join(dir, '.paqvilo/selected/node_modules/x.js')), true);
+  assert.equal(ignored(path.join(dir, '../other/.portalconfig/x.js')), false);
+});
 
 test('Lense refreshes for a saved source whose event was lost', async (t) => {
   const fixture = createFixture();

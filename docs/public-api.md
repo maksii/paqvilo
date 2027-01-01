@@ -56,11 +56,11 @@ the options of the record methods of a `DataStore` and of its `transact`, which 
 `browserLaunchOptions` and `windowsLaunchOptions` take everything that
 Playwright launches with, including a device descriptor such as `...devices['Desktop Edge']`.
 
-Every entry point ships TypeScript declarations, so an import needs no `@types` package. A misspelt option is an error
-in the editor too. Documents whose fields depend on your sources, such as the state or a report, have open types. The
-declarations need neither `@types/node` nor `skipLibCheck`; only the Code Apps entry points need `vite` and
-`@microsoft/power-apps` in your project for theirs. If your `lib` leaves out `DOM`, add `@types/node`: it then declares
-`fetch`, `URL` and `AbortSignal`.
+Every entry point ships TypeScript declarations. A misspelt option is an error in the editor too. Documents whose
+fields depend on your sources, such as the state or a report, have open types. With `DOM` in `lib`, the declarations
+outside Code Apps need neither `@types/node` nor `skipLibCheck`. If your `lib` leaves out `DOM`, add `@types/node`
+and include `"node"` in `compilerOptions.types` for `fetch`, `URL` and `AbortSignal`. The Code Apps entry points
+also use types from `vite` and `@microsoft/power-apps`.
 
 The acceptance and testing functions take the pages, contexts and browsers of your project's own `playwright-core` or
 `playwright`, also of another version than the one Paqvilo installs, and what they return has your types. The parameter
@@ -229,10 +229,12 @@ const project = await createSimulator({ projectFile: './mirage.project.yml', por
 - `startupTimeout`, `preStart` and `nodeHeapMb` belong to the commands that start a runtime. They have no effect here.
 - Any other `createSimulator` option can be added and wins over the configuration. `dataPacks` are added to the configured
   packs. An option whose value is `undefined` counts as not passed. Beside `profile`, `dataverse` and `environmentVariables` change only the fields you pass, so
-  `dataverse: { port: 0 }` keeps the site's applications.
-- The runtime listens on a free port and keeps its state in memory, also when the configuration sets a port or a state
-  file. Pass `port` and `stateFile` to change that. The state
-  of a runtime started by a command is never used.
+  `dataverse: { port: 0 }` keeps the site's applications. Without `profile`, passing `dataverse` replaces the whole
+  setting, including the list of applications.
+- The runtime uses free ports and keeps its state in memory, even when the configuration or startup profile sets
+  fixed ports or a state file. This covers the main listener, Dataverse (HTTP, TLS and TDS) and the
+  [Azure endpoints](../mirage/docs/azure-sdk-endpoints.md). To pin ports in your test, set them in the call
+  under `port`, `dataverse` or `providers.azureEndpoints`. Pass `stateFile` to keep the state.
 - `companionServices` of a standalone runtime, and `companionServices` in the body of a `startupProfile` for a portal,
   take the [shape of the configuration files](../mirage/docs/data-packs.md#companion-services). An invalid entry is
   refused by name before anything starts. Operation groups belong to a configuration: list `operations` instead.
@@ -298,6 +300,7 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 | `store`                                        | both        | The `DataStore` with the rows. `store.update(table, id, data, { admin: true })` changes one without a permission check.                                                                      |
 | `state({ summary })`                           | both        | A copy of the state with the runtime's status. `summary: true` leaves the rows out.                                                                                                          |
 | `status()`                                     | standalone  | The status without the state.                                                                                                                                                                |
+| `scenes`                                       | both        | [Run local scenes](../mirage/docs/scenes.md) with `list()`, `start(id)` and `stop(id, runId)`. The testing client's `scenes` methods return promises.                                        |
 | `portal`                                       | Power Pages | The imported portal. A reload replaces it, so do not keep a reference.                                                                                                                       |
 | `runtime`, `organization`                      | standalone  | The resolved runtime settings, and the organization behind the APIs.                                                                                                                         |
 | `dataverse`                                    | both        | The local Dataverse API: `origin`, `tlsOrigin`, `authority`, `publicOrigins`, `tenantId`, `organizationId`, `tdsPort` and `requests()`. `null` when it is off.                               |
@@ -310,6 +313,7 @@ await starting; // rejects: name 'AbortError', code 'ABORT_ERR', cause: the reas
 | `applyPreset(name)`                            | Power Pages | Applies a preset and waits for it.                                                                                                                                                           |
 | `preflight({ scenario, strict })`              | both        | The [preflight report](#preflight) of the running simulator.                                                                                                                                 |
 | `reload({ settle })`                           | both        | Reads the sources again.                                                                                                                                                                     |
+| `sourcesSettled({ after })`                    | both        | Resolves when the source watcher has nothing left to apply; with `after`, rejects when the reload failed. See [wait for a source edit](#wait-for-a-source-edit).                             |
 | `settle()`                                     | both        | Resolves when the queued work has run: asynchronous plug-in steps, web hooks, flows and due jobs.                                                                                            |
 | `pendingWork()`                                | both        | Counts what `close()` still waits for.                                                                                                                                                       |
 | `close()`                                      | both        | Stops listeners, companion services and queued work, and releases the state file. Always call it.                                                                                            |
@@ -330,6 +334,37 @@ API writes it in a URL, such as `x_code='K1'`:
 - Where the primary key column is a `uniqueidentifier`, a new row needs a GUID. Braces are removed. `upsert` answers
   400 `InvalidQuery` for another key, and `create` answers 400 `InvalidValue` for another value in the data. Rows that
   presets, datasets and state files load are not checked.
+
+### Wait for a source edit
+
+With `watch` on, Mirage reloads a changed source a moment after the save: the watcher first waits until the file stops
+changing. `simulator.sourcesSettled()` tells when that reload is in force, without a pause in the test:
+
+```js
+const { reloads } = await simulator.sourcesSettled();
+await fs.writeFile(pageFile, edited);
+const { changed } = await simulator.sourcesSettled({ after: reloads });
+```
+
+- Without options the promise resolves when no change that the watcher reported waits for its reload, no reload runs
+  and none that failed is tried again, as `reloading`, `pendingReload` and `failedReload.retrying` of
+  `GET /_sim/api/status` show it on a portal. That is at once when nothing waits.
+- The answer is `{ reloads, changed }`: `reloads` counts the reload passes that have ended since the start, and
+  `changed` lists the files the watcher had reported for the last of them. A pass that `reload()` asked for counts too.
+- The watcher reports a save only after the file has stopped changing, so a call directly after a save can find nothing
+  waiting. Pass the `reloads` you read before the edit as `after`: the promise then also waits until a later pass has
+  ended.
+- With `after` the promise tells how that reload ended. It resolves when the last pass published. When the last pass
+  failed, it waits while the watcher tries the reload again (`failedReload.retrying` in the status), and rejects with
+  the error of the reload, the one `reload()` throws, once no further attempt is to come: the sources from before the
+  edit are then still in force. A later wait with a count from before that failure rejects in the same way until a
+  pass publishes.
+- Without `after` the call asks about no edit and does not reject for a failed pass: it answers the count once no
+  further attempt is to come. The `RELOAD_FAILED` diagnostic and `failedReload` in the status tell about the failure.
+- A source file that another program holds, or that its permissions refuse, is looked at again every 30 seconds for as
+  long as it stays so, after the first attempts, and `failedReload.retrying` stays `true` meanwhile. With and without
+  `after` the promise waits through that: it does not settle while such a file stays held.
+- The promise has no time limit. It rejects with the code `HostEnded` when the runtime closes.
 
 ## Bind project packs once
 
@@ -461,8 +496,10 @@ Evidence reads return sanitized data without headers or row bodies:
   off. `subscribe` returns `unsubscribe()` with a `closed` promise. Errors: `status: 400` with `code`
   `InvalidTraceFilter` (with the refused `parameter`, such as `limit` or `traceId`) or `InvalidTraceSettings`;
   `RuntimeUnreachable`, `RuntimeTimeout` and `RuntimeConnectionLost` keep the fetch error as `cause`. The in-process `simulator.trace`
-  has the same reads synchronously, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`;
-  instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
+  has synchronous reads, `flush()` as a promise and `subscribe(listener, { payloads, events, traceId })`.
+  Its `export()` returns all matching trace trees by default and accepts an explicit `limit` of 1–2000.
+  The HTTP client defaults to 200 traces and also supports choosing an export format.
+  Instrumentation (`start`, `run`, `wrap`, `link`, …) stays on the organization store
   ([store contract](design/tracing.md#store-contract)). See [request tracing](../mirage/docs/tracing.md#api).
 
 ## Administration addresses and tokens
@@ -594,6 +631,15 @@ unique strings of 1–160 characters; `statusOnly` and `unordered` must be boole
 - A link that the browser saves as a file is no failed request, in the page or in a new window: the page lists it in
   `downloads`. `observeContext` does the same. The list of downloads that Microsoft Edge then opens by itself is
   not reported.
+- `runAcceptance({ browser })` runs the local flows in a Chromium browser of Playwright that you launched
+  (`chromium.launch()`, any channel) instead of launching one for the run, so several runs can share one browser.
+  You close the browser. Each run opens a context of its own in it and closes that context at the end, also when
+  the run fails: cookies, storage, cache, permissions, HTTP credentials and downloads are those of that context
+  and end with it, service workers are blocked in it, and its requests to other hosts than loopback go to the
+  run's refusing proxy exactly as in a launched browser. `channel` selects the browser of a launch and is refused
+  together with `browser`. The browser itself is yours: its build, its switches and its own requests (the run's
+  launch passes `--disable-background-networking`, `--disable-component-update` and `--disable-sync` and sends
+  the whole browser through the refusing proxy), its other contexts, and its process, which a run does not end.
 - `runAcceptance({ timeout })` (default 15000 ms) is each step's action deadline; a step's own positive
   `timeout`, larger than `navigationCommitReserveMs`, replaces it for that step.
 - `runAcceptance({ expectedConsole })` lists console messages the reference site also logs, each

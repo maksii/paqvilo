@@ -41,7 +41,7 @@ export async function startMonitorRuntime(closers, { prefix, files, state, ...op
   for (const [name, content] of Object.entries(files)) await fs.writeFile(path.join(root, name), content);
   const sim = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
+    projectRoot: root,
     port: 0,
     watch: false,
     initial: state,

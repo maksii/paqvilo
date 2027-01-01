@@ -6,7 +6,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { runAcceptance } from '../acceptance.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { ACCEPTANCE_HANG_GUARD_MS, answerAcceptanceStateStub, loopbackServer } from './shared-browser.mjs';
+import {
+  ACCEPTANCE_HANG_GUARD_MS,
+  answerAcceptanceStateStub,
+  loopbackServer,
+  sharedBrowser,
+} from './shared-browser.mjs';
+
+// The runs share the file's browser, each in a context of its own that runAcceptance opens and closes; a run that
+// passes `browser: null` keeps the browser runAcceptance launches itself.
+const shared = sharedBrowser({ headless: true });
 
 const link = (href, attributes = 'target="_blank"') => `<a id="open" href="${href}" ${attributes}>Open</a>`;
 const PAGES = {
@@ -55,6 +64,7 @@ async function portal(t) {
   t.after(() => fs.rm(outputDir, { recursive: true, force: true }));
   const run = (paths, options, flow) =>
     runAcceptance({
+      browser: shared.browser,
       localUrl: origin,
       outputDir,
       timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -152,7 +162,8 @@ test('a window opened on purpose passes, also one on another host, and closes wi
 
 test('a file saved from a new window or the page itself is no failure, nor is a window without a document', async (t) => {
   const { origin, run } = await portal(t);
-  const { flows, passed } = await run(['/download', '/download-here', '/no-content']);
+  // In the browser runAcceptance launches itself, which takes the saved files with it when it closes.
+  const { flows, passed } = await run(['/download', '/download-here', '/no-content'], { browser: null });
   assert.equal(passed, true, JSON.stringify(flows));
   const [opened, own] = flows;
   const file = `${origin}/files/orders.csv`;

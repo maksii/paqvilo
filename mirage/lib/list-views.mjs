@@ -4,7 +4,7 @@
 // /EntityList/Calendar/{website}/{list}/{view}, loads Areas/EntityList calendar scripts and
 // styles plus /EntityList/Calendar/{website}/language.js, and reads
 // `{"success":1,"result":[...]}` from the calendar URL with from/to (UTC ISO) parameters.
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 
 const canonical = (value) =>
   String(value ?? '')

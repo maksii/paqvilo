@@ -7,7 +7,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
-import { annotationMatcher, parsePrefer, parseWebApiRoute, webApiErrorResponse } from '../lib/webapi-handler.mjs';
+import { annotationMatcher } from '../lib/dataverse-odata.mjs';
+import { parsePrefer, parseWebApiRoute, webApiErrorResponse } from '../lib/webapi-handler.mjs';
 import { DataError } from '../lib/data-error.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 

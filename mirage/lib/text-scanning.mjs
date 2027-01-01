@@ -1,3 +1,7 @@
+// Playwright errors carry ANSI colour codes; every report and console line that can receive one strips them.
+const ANSI_ESCAPE = new RegExp(String.fromCodePoint(27) + String.raw`\[[0-9;?]*[ -/]*[@-~]`, 'g');
+export const stripAnsi = (value) => String(value ?? '').replace(ANSI_ESCAPE, '');
+
 /**
  * Remove a trailing run of one UTF-16 code unit from a primitive string.
  * Callers pass primitive strings and a one-code-unit character; this does not
@@ -250,4 +254,15 @@ export function liquidCodeEnd(text, from, isTag) {
   const end = isTag ? /%\}/g : /[%}]\}/g;
   end.lastIndex = from;
   return end.test(text) ? end.lastIndex : -1;
+}
+
+/**
+ * Whether JSON.parse can accept the UTF-8 text of `bytes` at all: behind JSON white space (space, tab, line feed,
+ * carriage return) it starts a value. A byte order mark starts none (JSON.parse refuses it), nor does the comment, name,
+ * parenthesis or single quote that a script starts with.
+ */
+export function mayBeJsonText(bytes) {
+  let start = 0;
+  while (start < bytes.length && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[start])) start++;
+  return /^(?:[-{["0-9]|true|false|null)/.test(bytes.toString('latin1', start, start + 5));
 }

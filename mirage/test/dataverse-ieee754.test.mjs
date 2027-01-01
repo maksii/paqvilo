@@ -167,7 +167,8 @@ test('Dataverse Decimal/Money request representations follow Content-Type indepe
     });
     assert.equal(r.status, 204);
   }
-  const exact = '123456789012345.1234567890',
+  // More digits than a double keeps, within the range of a decimal column (100,000,000,000 at most).
+  const exact = '12345678901.1234567890',
     r = await req(path, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json;IEEE754Compatible=true' },
@@ -176,7 +177,7 @@ test('Dataverse Decimal/Money request representations follow Content-Type indepe
   assert.equal(r.status, 204);
   const row = store.state.tables.sample.find((r) => r.sampleid === ID);
   assert.ok(isExactNumeric(row.amount));
-  assert.equal(row.amount.value, '123456789012345.123456789');
+  assert.equal(row.amount.value, '12345678901.123456789');
   assert.ok(isExactNumeric(row.big));
   assert.equal(row.big.value, '9223372036854775807');
   for (const ct of ['application/json', 'application/json;IEEE754Compatible=true']) {

@@ -156,8 +156,17 @@ const hex = (value, length) =>
   length === 32 && UUID.test(value)
     ? value.replaceAll('-', '').toLowerCase()
     : createHash('sha256').update(String(value)).digest('hex').slice(0, length);
-// SERVER, CLIENT, PRODUCER (a web hook or Service Bus delivery), CONSUMER; others INTERNAL (1)
-const SPAN_KIND = { http: 2, 'http-out': 3, connector: 3, webhook: 4, job: 5 };
+// SERVER, CLIENT, PRODUCER (messaging sends and legacy webhook spans), CONSUMER; others INTERNAL (1)
+const SPAN_KIND = {
+  http: 2,
+  'http-out': 3,
+  connector: 3,
+  servicebus: 4,
+  eventhub: 4,
+  eventgrid: 4,
+  webhook: 4,
+  job: 5,
+};
 function anyValue(value) {
   if (typeof value === 'boolean') return { boolValue: value };
   if (typeof value === 'number') return Number.isInteger(value) ? { intValue: String(value) } : { doubleValue: value };
@@ -233,6 +242,8 @@ export function exportedTraceIds(t, filters) {
   if (limitText && !(/^\d+$/.test(limitText) && Number(limitText) >= 1 && Number(limitText) <= EXPORT_MAX))
     throw failure(400, 'InvalidTraceFilter', `limit must be an integer from 1 to ${EXPORT_MAX}.`, 'limit');
   const limit = limitText ? Number(limitText) : EXPORT_LIMIT;
+  if (typeof t.exportIds === 'function') return t.exportIds(filters, limit);
+  // Trace adapters and earlier stores expose the paged query only.
   checkTraceFilters(filters); // also a page or pageSize the list would refuse, though an export has no pages
   const query = new URLSearchParams(filters);
   for (const key of ['format', 'traces', 'limit', 'page', 'pageSize']) query.delete(key);

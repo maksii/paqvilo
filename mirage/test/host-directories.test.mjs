@@ -1,7 +1,6 @@
 // @test-kind observation: hosted Power Pages capture (2026-12-05, one site, anonymous curl and a signed-in browser): the host's own folders (/scripts, /css, /js, /Areas, /content, /xrm-adx, case-insensitive) answer before any portal page, even a published page at /scripts/; Mirage answers them so only with observed.hostDirectories host-answers
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
@@ -63,7 +62,6 @@ async function simulator(t, observed = null) {
   await writeFixtureFiles(dir, portalFiles);
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial,

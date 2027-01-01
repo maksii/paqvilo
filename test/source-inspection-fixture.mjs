@@ -1,11 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { tempDirSync } from './fixture.mjs';
+import { emptyRepository, tempDirSync } from './fixture.mjs';
 
-export function inspectionFixture() {
+/**
+ * A portal, Solution metadata and a project that selects both, in a folder of their own.
+ *
+ * `ownRepository` makes the portal a repository of its own, as an export in its own checkout is. An inspection that is
+ * given no Solutions takes the unpacked ones next to the nearest repository at or above the portal. Without a
+ * repository of its own that is whichever repository holds the temporary folder, and what lies next to that one would
+ * decide what a test of the portal alone reads. The search ends where Git's own does, so a ceiling on it
+ * (GIT_CEILING_DIRECTORIES) ends it too (solution-discovery-ceiling.test.mjs): a repository of its own serves a test
+ * that sets none.
+ */
+export function inspectionFixture({ ownRepository = false } = {}) {
   const work = tempDirSync('paqvilo-inspect-');
   const portal = path.join(work, 'portal'),
     solution = path.join(work, 'solution');
+  if (ownRepository) emptyRepository(portal);
   const write = (root, files) => {
     for (const [name, body] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });

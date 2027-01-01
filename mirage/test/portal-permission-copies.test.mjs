@@ -144,6 +144,30 @@ async function decide({ admin }) {
   await admin('fabrikam', 'DELETE', route('x_b1'));
 }
 
+// @test-kind contract: editing a simulator state report cannot change either portal's compiled configuration.
+test('operation lists and permission details in a state report belong to the caller', async (t) => {
+  const { start } = await fixture(t);
+  const { apps, open } = await start('contoso', 'fabrikam');
+  for (const app of Object.values(apps)) {
+    const full = app.state();
+    const original = structuredClone(full.config.operations);
+    full.config.operations.push({ key: 'invented-operation', kind: 'cloud-flow' });
+    assert.deepEqual(app.state().config.operations, original);
+    for (const summary of [true, false]) {
+      const { config, status } = app.state({ summary });
+      const rules = structuredClone(config.permissions);
+      const tree = structuredClone(status.permissionModel.tree);
+      config.permissions[0].name = 'local edit';
+      status.permissionModel.tree[0].roles.length = 0;
+      status.permissionModel.tree.pop();
+      const next = app.state({ summary: !summary });
+      assert.deepEqual(next.config.permissions, rules);
+      assert.deepEqual(next.status.permissionModel.tree, tree);
+    }
+  }
+  assert.deepEqual(await open(), ALL);
+});
+
 test('each site has its copies, whichever site starts first', async (t) => {
   const { start } = await fixture(t);
   let runtime = await start('contoso', 'fabrikam');

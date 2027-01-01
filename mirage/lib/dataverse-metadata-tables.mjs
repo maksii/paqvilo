@@ -26,14 +26,21 @@ import { addStateColumns } from './column-options.mjs';
 import { isSecuredField } from './dataverse-fls.mjs';
 import { createMetadataService } from './dataverse-metadata.mjs';
 import {
+  SCHEMA_NAME,
+  attributeExists,
+  customBucket,
+  dropColumn,
+  leaveSolutions,
+  logMetadataChange,
+  schemaNameError,
+} from './dataverse-metadata-writes.mjs';
+import {
   addActivityRelationships,
   deleteRelationship,
   removeRelationshipsOf,
   optionFrom,
   optionsFrom,
   requireMetadataPrivilege,
-  logMetadataChange,
-  leaveSolutions,
   withSolutionMembership,
   solutionHeadersOf,
   solutionVersionOf,
@@ -51,6 +58,8 @@ import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import { pluralizeEntitySetName } from './solution-standard.mjs';
 import { descendants, parseSolutionXml } from './solution-xml.mjs';
 import { publishChanges } from './dataverse-unpublished.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
+import { untrackedValues } from './state-tracking.mjs';
 import { lastSystemColumnNumber } from './dataverse-metadata-defaults.mjs';
 import { alternateKeyOf, alternateKeyValues, alternateKeyKinds } from './alternate-key-values.mjs';
 import {
@@ -63,8 +72,6 @@ import {
   tableTypeOf,
 } from './dataverse-elastic.mjs';
 
-// Assumed: a customization prefix of 2 to 8 letters, then an underscore and a name (the quote and space forms are refused).
-export const SCHEMA_NAME = /^[A-Za-z][A-Za-z0-9]{1,7}_\w+$/;
 const GUID = /^\{?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\}?$/i;
 const LOGICAL_KEY = /^LogicalName='([^']+)'$/i;
 // GlobalOptionSetDefinitions(Name='x') or GlobalOptionSetDefinitions(<MetadataId>), the two forms the bind documents.
@@ -162,21 +169,6 @@ const unparsedGuid = () =>
   );
 const fail = (message, status = 400, code = 'InvalidRequest', innerCode) =>
   new DataError(message, status, code, innerCode ? { innerCode } : undefined);
-export const schemaNameError = (name, type) =>
-  fail(
-    `The schema name ${name} for type ${type} is invalid or missing.Custom attribute, entity, entitykey, option set and relationship names must start with a valid customization prefix.The prefix for a solution component should match the prefix that is specified for the publisher of the solution.`,
-    400,
-    'InvalidRequest',
-    '0x80044366',
-  );
-// Live cov-operations-defs def-post-column-duplicate.
-export const attributeExists = (name, table) =>
-  fail(
-    `An attribute with the specified name ${name} already exists for entity ${table}.`,
-    400,
-    'InvalidRequest',
-    '0x80047013',
-  );
 
 const requireText = (value, name) => {
   if (typeof value !== 'string' || !value.trim()) throw fail(`${name} is required.`);
@@ -220,7 +212,7 @@ function requireLabel(label, name) {
 }
 
 function nextObjectTypeCode(mappings) {
-  const codes = Object.values(mappings)
+  const codes = untrackedValues(mappings)
     .map((m) => m.dataverseMetadata?.ObjectTypeCode)
     .filter(Number.isInteger);
   return Math.max(9999, ...codes) + 1;
@@ -446,8 +438,6 @@ function columnField(api, attr, dataverseType, schemaName, primary) {
   return { ...field, columnMetadata: facts };
 }
 
-// API-created columns: state.dataverse.customColumns[table][column] is the source of truth, mapping.fields is its copy.
-const customBucket = (state, logical) => (((state.dataverse ??= {}).customColumns ??= {})[logical] ??= {}); // NOSONAR: preserve proxy access and assignment order
 function remember(state, logical, mapping, name, field) {
   mapping.fields[name] = field;
   customBucket(state, logical)[name] = structuredClone(field);
@@ -497,6 +487,8 @@ function createdLookupOf(api, logical, mapping, name) {
 // transaction: a reloaded mapping has its Solution fields only, and the custom columns come back from customColumns.
 export function reapplyCustomColumns(store) {
   applyCustomColumns(store.state);
+  // The columns, labels and key facts are written onto the mappings where they are, and nothing is logged.
+  mappingsChangedInPlace(store);
 }
 
 // A body without a type is read as AttributeMetadata, a typed one as its type: its first property that type lacks is refused
@@ -1309,29 +1301,6 @@ function deleteColumn(c, key, attributeId) {
   return { status: 204 };
 }
 
-// Removes a column (and a file column's _name companion), its bucket entries and row values, with no guard. An alternate key
-// that names the column goes with it. The caller has checked the column may go.
-export function dropColumn(api, logical, name) {
-  const mapping = api.store.state.mappings[logical];
-  const facts = mapping.fields?.[name]?.columnMetadata ?? {};
-  const bucket = customBucket(api.store.state, logical);
-  const removed = [name, ...(facts.type === 'file' ? [`${name}_name`] : [])];
-  if (mapping.alternateKeys) mapping.alternateKeys = mapping.alternateKeys.filter((k) => !k.attributes.includes(name));
-  if (mapping.recordDefaults && Object.hasOwn(mapping.recordDefaults, name)) {
-    mapping.recordDefaults = { ...mapping.recordDefaults };
-    delete mapping.recordDefaults[name];
-  }
-  for (const column of removed) {
-    delete mapping.fields[column];
-    delete bucket[column];
-    for (const row of api.store.state.tables?.[logical] ?? []) delete row[column];
-  }
-  delete mapping.dataverseMetadata?.attributes?.[name];
-  delete api.store.state.dataverse?.tableFacts?.[logical]?.columnNumbers?.[name];
-  keepColumnFacts(api.store.state, logical);
-  logMetadataChange(api, 'delete', 'attribute', logical, name);
-}
-
 export function createKey(c, key, body) {
   const { api } = c;
   const { logical, mapping } = userTable(api, key);
@@ -1468,7 +1437,17 @@ const tableDisplayName = (api, logical) =>
  */
 export async function activateKey(api, logical, keyName, callerId = null) {
   const keyOf = () => (api.store.state.mappings[logical]?.alternateKeys ?? []).find((k) => k.name === keyName);
-  const write = (fn) => api.change(() => api.store.transact(fn));
+  // Each write changes the key where it is and logs no metadata write: the metadata version is told so.
+  const write = (fn) =>
+    api.change(() =>
+      api.store.transact(
+        () => {
+          fn();
+          mappingsChangedInPlace(api.store);
+        },
+        { tracked: true },
+      ),
+    );
   const key = keyOf();
   if (!key) return null;
   await write(() => {
@@ -1680,7 +1659,8 @@ function dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey,
 /** Dispatches one metadata write. The privilege is checked first; each change then runs in one store transaction. */
 export async function handleMetadataWrite(c) {
   const { api, method, route } = c;
-  if (route.kind === 'function') return api.change(() => api.store.transact(() => handleMetadataPublish(c)));
+  if (route.kind === 'function')
+    return api.change(() => api.store.transact(() => handleMetadataPublish(c), { tracked: true }));
   if (route.set !== 'EntityDefinitions') throw fail(`${route.set} is not a metadata resource.`, 404, 'NotFound');
   if (c.body !== undefined && (typeof c.body !== 'object' || c.body === null || Array.isArray(c.body)))
     throw fail('The request body must be a JSON object.');
@@ -1691,10 +1671,13 @@ export async function handleMetadataWrite(c) {
   // Every write first re-applies the custom columns, so a mapping reset by a Solution reload gets them back.
   const write = (fn) =>
     api.change(() =>
-      api.store.transact(() => {
-        reapplyCustomColumns(api.store);
-        return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
-      }),
+      api.store.transact(
+        () => {
+          reapplyCustomColumns(api.store);
+          return withSolutionMembership(api, solutionHeadersOf(c), fn, { updates: method === 'PUT' });
+        },
+        { tracked: true },
+      ),
     );
   const dispatched = dispatchSimpleMetadataWrite(c, api, method, segment, key, { segmentKey, body, write });
   if (dispatched.matched) return echoedDefinition(c, await dispatched.result);

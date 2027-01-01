@@ -43,6 +43,7 @@ test('reference-parity prints a passed and a failed comparison with the envelope
   const run = toolRunner(portal);
   const app = await createSimulator({
     sourceDir: portal.file('portal'),
+    projectRoot: portal.directory,
     port: 0,
     stateFile: portal.file('state.json'),
     // A reload during the comparison is a changed state.

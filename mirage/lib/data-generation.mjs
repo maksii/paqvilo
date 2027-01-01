@@ -8,6 +8,7 @@ import { assertPathOptions, dataAction } from '../tool-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { DataStore, validatePlugin } from './data.mjs';
 import { mergeDatasetPermissions } from './dataset-permissions.mjs';
 import { restoreConfiguredRules } from './permission-source.mjs';
@@ -27,9 +28,16 @@ import { membershipsForRoles, portalWebRoles } from './permissions.mjs';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { grantContactRoles, membershipMapping } from './site-tables.mjs';
 import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
+import { nextRowVersion, stampSeededVersions } from './dataverse-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
-import { appendStoredRecord, batchRecordEdits, pagedRecordsOf, readRecordValues } from './record-tables.mjs';
+import {
+  appendStoredRecord,
+  batchRecordEdits,
+  pagedRecordsOf,
+  readRecordValues,
+  rowVersionFloor,
+} from './record-tables.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
 import { takeSeeds } from './record-date-log.mjs';
 import { stateSeedTime } from './record-date-seeds.mjs';
@@ -61,12 +69,17 @@ function validateDatasetMappings(mappings, label) {
   }
 }
 
-function validateDatasetTables(tables, label) {
+function validateDatasetTables(tables, label, validatedTables) {
   for (const [table, rows] of Object.entries(tables ?? {})) {
     if (!validName(table) || !Array.isArray(rows))
       throw new Error(`${label}.tables must contain valid table names and row arrays`);
-    for (const row of readRecordValues(rows))
+    // A paged table advances its revision on every edit. Within one startup batch, don't decode
+    // the same records for each slice. Ordinary arrays can change in place without a revision.
+    const paged = pagedRecordsOf(rows);
+    if (paged && validatedTables?.get(paged) === paged.revision) continue;
+    for (const row of paged ? readRecordValues(rows) : rows)
       if (!object(row)) throw new Error(`${label}.tables.${table} rows must be objects`);
+    if (paged) validatedTables?.set(paged, paged.revision);
   }
 }
 
@@ -79,13 +92,13 @@ function validateDatasetPermissions(permissions, label) {
   if (label !== 'State') assertPermissionList(permissions, label);
 }
 
-function validateDatasetBody(value, label) {
+function validateDatasetBody(value, label, validatedTables) {
   if (!object(value)) throw new Error(`${label} must be a dataset object`);
   for (const section of ['mappings', 'tables'])
     if (value[section] !== undefined && !object(value[section]))
       throw new Error(`${label}.${section} must be an object`);
   validateDatasetMappings(value.mappings, label);
-  validateDatasetTables(value.tables, label);
+  validateDatasetTables(value.tables, label, validatedTables);
   validateDatasetPermissions(value.permissions, label);
 }
 
@@ -167,9 +180,29 @@ function rowAdder(target, idColumn, append) {
   };
 }
 
+// Compare the first stored version with the final patch. Seeding handles appended rows and explicit versions.
+// Keep just the immutable payload id for a paged row.
+function rememberPatchedVersion(tracked, paged, position, current, row) {
+  if (!tracked) return;
+  const { originals } = tracked;
+  // The final scan cannot see a version overwritten by this patch. Only an explicit field
+  // can replace or clear an earlier imported version; omission keeps it.
+  if (Object.hasOwn(row, 'versionnumber')) {
+    tracked.floor = Math.max(tracked.floor, rowVersionFloor(current.versionnumber));
+    if (originals.get(position) === null) originals.delete(position);
+  }
+  if (position >= tracked.length) return;
+  if (row.versionnumber != null) originals.set(position, null);
+  else if (!originals.has(position) && current.versionnumber != null)
+    originals.set(position, paged ? paged.id(position) : current);
+}
+
 // Index positions only for opt-in patches. Never keep a mutable facade for every row of a paged table.
-function rowPatcher(target, idColumn, append) {
+function rowPatcher(target, idColumn, append, patches) {
   let positions;
+  const paged = patches && pagedRecordsOf(target);
+  const tracked = patches && (patches.get(target) ?? { length: target.length, originals: new Map(), floor: 0 });
+  if (tracked) patches.set(target, tracked);
   // Rows this merge wrote: the key index follows at its end.
   const written = new Map();
   return (id, row, index) => {
@@ -188,9 +221,14 @@ function rowPatcher(target, idColumn, append) {
       append(index);
       return 'added';
     }
+    const current = paged ? paged.raw(position) : target[position];
+    const supplied = clone(row);
+    rememberPatchedVersion(tracked, paged, position, current, supplied);
     written.set(key, position);
-    const current = target[position];
-    target[position] = { ...current, ...clone(row), [idColumn]: current[idColumn] };
+    const patched = { ...current, ...supplied, [idColumn]: current[idColumn] };
+    // A replacement nested value may have a different serialized key order even when deeply equal.
+    if (!paged?.canKeepPayload(position) || Object.keys(supplied).some((key) => !Object.is(current[key], patched[key])))
+      target[position] = patched;
     return 'patched';
   };
 }
@@ -206,12 +244,12 @@ function targetRows(state, table, rows, idColumn) {
 }
 
 /** Existing rows win unless a fragment explicitly patches the supplied fields. */
-function mergeRows(state, tables = {}, report, { patchRows = false, recorder } = {}) {
+function mergeRows(state, tables = {}, report, { patchRows = false, recorder, patches } = {}) {
   for (const [table, rows] of Object.entries(tables)) {
     const idColumn = idColumnOf(state, table);
     const target = targetRows(state, table, rows, idColumn);
     const append = (index) => appendStoredRecord(target, rows, index);
-    const write = (patchRows ? rowPatcher : rowAdder)(target, idColumn, append);
+    const write = patchRows ? rowPatcher(target, idColumn, append, patches) : rowAdder(target, idColumn, append);
     const entry = own(report, table) ?? (report[table] = { added: 0, alreadyPresent: 0 });
     if (patchRows) entry.patched = 0;
     batchRecordEdits(target, () => {
@@ -353,6 +391,7 @@ function validateMerge(
     basePreset,
     portal,
     sliceId,
+    validatedTables,
     materializePersonaMemberships = false,
     patchRows = fragment?.patchRows,
     groupMetadata = fragment?.groupMetadata,
@@ -364,10 +403,10 @@ function validateMerge(
     throw new Error(
       'state must contain mappings and an explicit permissions array (start the Mirage once to bootstrap it)',
     );
-  validateDatasetBody(state, 'State');
-  validateDatasetBody(fragment, 'Dataset');
+  validateDatasetBody(state, 'State', validatedTables);
+  validateDatasetBody(fragment, 'Dataset', validatedTables);
   validateDatasetPlugins(fragment.plugins);
-  if (basePreset !== undefined && basePreset !== null) validateDatasetBody(basePreset, 'Base preset');
+  if (basePreset !== undefined && basePreset !== null) validateDatasetBody(basePreset, 'Base preset', validatedTables);
   if (portal?.records) {
     // An unknown ID can name a web role of another website that uses the state.
     const webRoles = portalWebRoles(portal);
@@ -492,7 +531,7 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
   // A fragment's named base seeds the same way as the profile's startup preset.
   const seeds = captureSeeds?.(result, selected);
   mergeMappings(result.mappings, fragment.mappings);
-  mergeRows(result, fragment.tables, report.generated, { patchRows, recorder });
+  mergeRows(result, fragment.tables, report.generated, { patchRows, recorder, patches: options.patches });
   if (recorder) {
     const added = (table) => recorder.keys(table);
     takeSeeds(result, basePreset, { added });
@@ -520,9 +559,11 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
 // The caller owns a private startup snapshot (paged tables fork their immutable pages).
 // All slices publish with that snapshot, so a failed later generator leaves no earlier receipt.
 export async function applyStartupDatasets(state, datasets, sources) {
+  const batch = { versionsInitialized: false, validatedTables: new WeakMap() };
   for (const item of datasets) {
     if (datasetApplied(state, item, sources.portal)) continue;
-    applyDataset(state, item, await loadDataset(state, item, sources), sources.portal);
+    const loaded = await loadDataset(state, item, sources, batch.validatedTables);
+    applyDataset(state, item, loaded, sources.portal, batch);
   }
 }
 
@@ -530,14 +571,19 @@ export async function applyStartupDatasets(state, datasets, sources) {
 const withDates = (fragment, context, options) =>
   withDatasetCode(() => context?.time?.prepare(fragment, options) ?? fragment);
 
-async function loadDataset(state, item, { packs, library, records, portal, metadata, refuseContradictingRoles }) {
+async function loadDataset(
+  state,
+  item,
+  { packs, library, records, portal, metadata, refuseContradictingRoles },
+  validatedTables,
+) {
   const {
     packId,
     fragment: supplied,
     version,
   } = await startupDataset(packs, item, { portal, metadata, records: records?.records });
   const finished = finishRecordSources(supplied);
-  withDatasetCode(() => validateDatasetBody(finished, 'Dataset ' + item.id));
+  withDatasetCode(() => validateDatasetBody(finished, 'Dataset ' + item.id, validatedTables));
   const fragment = withDates(finished, records, { pack: packId, mappings: state.mappings });
   const basePreset = fragment.base ? resolvePreset(state, fragment.base, library, records) : null;
   if (fragment.base && !basePreset)
@@ -547,11 +593,48 @@ async function loadDataset(state, item, { packs, library, records, portal, metad
     );
   for (const { permissions } of [fragment, basePreset ?? {}])
     refuseContradictingRoles?.(permissions, 'Dataset ' + item.id);
-  return { packId, fragment, version, basePreset };
+  return { packId, fragment, version, basePreset, runtime: Boolean(records) };
 }
 
-function applyDataset(state, item, { packId, fragment, version, basePreset }, portal) {
+// Allocate after seeding so patches and additions share a counter above all imported versions.
+function stampPatchedVersions(state, patches) {
+  const store = { state };
+  for (const [rows, { originals }] of patches) {
+    if (!originals.size) continue;
+    const paged = pagedRecordsOf(rows);
+    batchRecordEdits(rows, () => {
+      for (const [index, original] of originals) {
+        if (original === null || (paged && paged.id(index) === original)) continue;
+        const before = paged ? paged.session.readRow(original) : original;
+        const row = paged ? paged.raw(index) : rows[index];
+        if (!isDeepStrictEqual(before, row)) rows[index] = { ...row, versionnumber: nextRowVersion(store) };
+      }
+    });
+  }
+}
+
+// Two logical names may share one physical array. Stamp its complete appended range once.
+function stampDatasetAdditions(state, report, batch) {
+  const tables = [];
+  const added = new Map();
+  for (const part of [report.base, report.generated]) {
+    for (const [name, counts] of Object.entries(part)) {
+      const rows = state.tables[name];
+      if (!added.has(rows)) tables.push(name);
+      added.set(rows, (added.get(rows) ?? 0) + counts.added);
+    }
+  }
+  // After the first scan only this slice's tables can introduce higher versions on the private snapshot.
+  stampSeededVersions(state, tables, {
+    added: (_name, rows) => added.get(rows),
+    scanSuppliedOnly: batch?.versionsInitialized,
+  });
+  if (batch && tables.length) batch.versionsInitialized = true;
+}
+
+function applyDataset(state, item, { packId, fragment, version, basePreset, runtime }, portal, batch) {
   const { id, patchRows, groupMetadata, additivePermissions } = item;
+  const patches = runtime ? new Map() : undefined;
   const { report } = mergeDatasetState(
     state,
     fragment,
@@ -561,6 +644,8 @@ function applyDataset(state, item, { packId, fragment, version, basePreset }, po
       portal,
       sliceId: id,
       patchRows,
+      patches,
+      validatedTables: batch?.validatedTables,
       groupMetadata,
       additivePermissions,
       materializePersonaMemberships: fragment.personaRoles !== undefined,
@@ -569,6 +654,11 @@ function applyDataset(state, item, { packId, fragment, version, basePreset }, po
     (value) => value,
     snapshotSolutionKeys,
   );
+  if (runtime) {
+    for (const { floor } of patches.values()) if (floor) state.rowVersion = Math.max(state.rowVersion ?? 0, floor);
+    stampDatasetAdditions(state, report, batch);
+    stampPatchedVersions(state, patches);
+  }
   return report;
 }
 
@@ -762,8 +852,8 @@ export function validateDataCommand(subcommands, args) {
   return action;
 }
 
-/** CLI adapter: `paqvilo mirage data generate --pack ID ...` (parsed args). */
-export async function runDataCommand(subcommands, args) {
+/** Use the same project that selected the source, or load it here for callers supplying only parsed arguments. */
+export async function runDataCommand(subcommands, args, project = undefined) {
   const action = validateDataCommand(subcommands, args);
   if (action === 'scaffold')
     return scaffoldDataCommand({
@@ -780,8 +870,7 @@ export async function runDataCommand(subcommands, args) {
   // A bare file name is a path here too, so a missing one is refused with the option that named it.
   const packModules = (args['pack-module'] ?? []).map((module) => path.resolve(module));
   assertPathOptions({ 'pack-module': packModules }, { 'pack-module': 'module' });
-  let project;
-  if (args.project) {
+  if (args.project && !project) {
     const { loadProjectConfig } = await import('./project-config.mjs');
     project = await loadProjectConfig(args.project);
   }

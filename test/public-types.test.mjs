@@ -2,14 +2,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ITEM_ENTITY } from '../mirage/test/support/simulation-pack-fixture.mjs';
 import { optionLists } from './option-lists.mjs';
 import { CALLS, emptyFolder, HANDLES } from './public-calls.mjs';
 import { withoutToolkitEnvironment } from './fixture.mjs';
-import { tsc } from './tsc.mjs';
+import { tsc, tscByFile } from './tsc.mjs';
 import { describeType, FITS } from './type-descriptions.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -19,15 +20,72 @@ const entries = Object.keys(pkg.exports)
   .filter((subpath) => subpath !== './package.json' && !subpath.includes('*'))
   .map((subpath) => pkg.name + subpath.slice(1));
 
-/** Type-checks a module that imports the package as an installed consumer does. Returns what tsc printed. */
-async function check(t, source) {
-  const dir = await emptyFolder(t);
-  fs.mkdirSync(path.join(dir, 'node_modules'));
-  fs.symlinkSync(root, path.join(dir, 'node_modules', pkg.name), 'junction');
-  fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
-  fs.writeFileSync(path.join(dir, 'consumer.mts'), source);
-  return tsc([...FLAGS, '--skipLibCheck', 'consumer.mts'], { cwd: dir });
+/**
+ * Modules that import the package as an installed consumer does, type-checked as one TypeScript program. The returned
+ * `add(produce)` adds the module whose source `produce(scope)` returns, and gives the function that a test calls for
+ * the `{ status, output }` of that module alone. The first such call writes every added module into one folder and
+ * compiles them together. Starting the compiler once per module took most of the time of this file; it names the file
+ * of each diagnostic (tscByFile), so a module passes or fails by itself as it did when it was compiled alone.
+ *
+ * `scope` owns what `produce` starts, as a test context does, and is released as soon as the source is there. What
+ * `produce` or that release throws is thrown by the function of its module, in the test that asks.
+ */
+function consumerProgram() {
+  const modules = [];
+  let compiled;
+  async function produced({ produce }) {
+    const hooks = [];
+    const outcome = {};
+    try {
+      outcome.source = await produce({ after: (hook) => hooks.push(hook) });
+    } catch (error) {
+      outcome.failure = { error };
+    }
+    for (const hook of hooks) {
+      try {
+        await hook();
+      } catch (error) {
+        outcome.failure ??= { error };
+      }
+    }
+    return outcome;
+  }
+  async function compile() {
+    const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-public-types-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'node_modules'));
+      fs.symlinkSync(root, path.join(dir, 'node_modules', pkg.name), 'junction');
+      fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
+      for (const module of modules) {
+        Object.assign(module, await produced(module));
+        if (!module.failure) fs.writeFileSync(path.join(dir, module.file), module.source);
+      }
+      const checked = modules.filter((module) => !module.failure);
+      if (!checked.length) return;
+      const resultOf = tscByFile(
+        [...FLAGS, '--skipLibCheck'],
+        checked.map((module) => module.file),
+        { cwd: dir },
+      );
+      for (const module of checked) module.result = resultOf(module.file);
+    } finally {
+      await fs.promises.rm(dir, { recursive: true, force: true });
+    }
+  }
+  return (produce) => {
+    assert.equal(compiled, undefined, 'every module is added before the program is compiled');
+    const module = { produce, file: `consumer-${modules.length + 1}.mts` };
+    modules.push(module);
+    return async () => {
+      await (compiled ??= compile());
+      if (module.failure) throw module.failure.error;
+      return module.result;
+    };
+  };
 }
+// The modules that are written from the sources alone, and those that describe running simulators.
+const consumer = consumerProgram();
+const runtimeConsumer = consumerProgram();
 
 // A failed comparison prints the names of one side that the other one does not have.
 const COMPARE = `
@@ -54,31 +112,40 @@ export const untyped${index}: [Untyped<typeof m${index}>] extends [never] ? true
     )
     .join('\n');
 
-test('every export of every entry point has a type declaration, and every declared value is exported', async (t) => {
-  const { status, output } = await check(t, COMPARE + exportChecks(await exportNames()));
+const declaredExports = consumer(async () => COMPARE + exportChecks(await exportNames()));
+test('every export of every entry point has a type declaration, and every declared value is exported', async () => {
+  const { status, output } = await declaredExports();
   assert.equal(status, 0, output);
 });
 
-test('an export without a declaration fails the check and is named', async (t) => {
+const undeclaredExport = consumer(async () => {
   const names = await exportNames();
   names['paqvilo/mirage'] = [...names['paqvilo/mirage'].filter((name) => name !== 'preflight'), 'inventedExport'];
-  const { status, output } = await check(t, COMPARE + exportChecks(names));
+  return COMPARE + exportChecks(names);
+});
+test('an export without a declaration fails the check and is named', async () => {
+  const { status, output } = await undeclaredExport();
   assert.notEqual(status, 0);
   assert.match(output, /withoutDeclaration: "inventedExport"/);
   assert.match(output, /onlyDeclared: "preflight"/);
 });
 
-test('a pages module of a deployment profile has a type, with its web file content', async (t) => {
-  const module = (content) => `import type { PagesModule } from 'paqvilo/mirage';
+const pagesModule = (content) =>
+  consumer(
+    () => `import type { PagesModule } from 'paqvilo/mirage';
 export default (({ portal, profile }) => ({
   adx_contentsnippet: [{ adx_contentsnippetid: 'greeting', adx_value: profile + portal.sourceDir }],
   adx_webfile: [{ adx_webfileid: 'app', filecontent: ${content} }],
-})) satisfies PagesModule;`;
-  for (const content of ["'app.js'", "{ text: 'one' }", "{ base64: 'b25l' }"]) {
-    const { status, output } = await check(t, module(content));
+})) satisfies PagesModule;`,
+  );
+const typedPages = ["'app.js'", "{ text: 'one' }", "{ base64: 'b25l' }"].map(pagesModule);
+const mistypedPages = pagesModule("{ bytes: 'one' }");
+test('a pages module of a deployment profile has a type, with its web file content', async () => {
+  for (const checked of typedPages) {
+    const { status, output } = await checked();
     assert.equal(status, 0, output);
   }
-  assert.notEqual((await check(t, module("{ bytes: 'one' }"))).status, 0);
+  assert.notEqual((await mistypedPages()).status, 0);
 });
 
 /** The declared type of the options argument of a call, written as in the refusal of an unknown option. */
@@ -90,8 +157,8 @@ function optionsType(module, call) {
   return `Keys<NonNullable<${parameters}<typeof ${module}.${name}>[${index ?? names.length - 1}]>>`;
 }
 
-for (const [entry, calls] of Object.entries(CALLS))
-  test(`the declared options of ${entry} are the accepted ones`, async (t) => {
+for (const [entry, calls] of Object.entries(CALLS)) {
+  const declaredOptions = consumer(async () => {
     const lists = await optionLists();
     const lines = [`import * as api from '${entry}';`];
     for (const call of Object.keys(calls)) {
@@ -103,11 +170,15 @@ for (const [entry, calls] of Object.entries(CALLS))
         `export const invented${lines.length}: { '${call}': Invented<${accepted}, ${declared}> } = { '${call}': true };`,
       );
     }
-    const { status, output } = await check(t, [COMPARE, ...lines].join('\n'));
+    return [COMPARE, ...lines].join('\n');
+  });
+  test(`the declared options of ${entry} are the accepted ones`, async () => {
+    const { status, output } = await declaredOptions();
     assert.equal(status, 0, output);
   });
+}
 
-test('the declared options of the methods of returned objects are the accepted ones', async (t) => {
+const declaredMethodOptions = consumer(async () => {
   const lists = await optionLists();
   const lines = [
     "import type * as Mirage from 'paqvilo/mirage';",
@@ -130,7 +201,10 @@ test('the declared options of the methods of returned objects are the accepted o
         `export const invented${lines.length}: { '${at}': Invented<${accepted}, Names<${declared}>> } = { '${at}': true };`,
       );
     }
-  const { status, output } = await check(t, [COMPARE, ...lines].join('\n'));
+  return [COMPARE, ...lines].join('\n');
+});
+test('the declared options of the methods of returned objects are the accepted ones', async () => {
+  const { status, output } = await declaredMethodOptions();
   assert.equal(status, 0, output);
 });
 
@@ -149,8 +223,9 @@ async function runtimes(t) {
     'adx_name: Home\nadx_partialurl: /\nadx_webpageid: 11111111-2222-4222-8222-222222222222\n',
   );
   write('solution/Entities/x_item/Entity.xml', ITEM_ENTITY);
+  // Their project folder is the empty one: the folder a test runs from is a checkout, with the developer's own .env.
   const start = async (options) => {
-    const sim = await createSimulator({ watch: false, ...options });
+    const sim = await createSimulator({ watch: false, projectRoot: dir, ...options });
     ownedFixture(t).add(() => sim.close());
     return sim;
   };
@@ -163,12 +238,12 @@ async function runtimes(t) {
   };
 }
 
-test('the declared members of the runtimes, sessions and clients are the real ones', async (t) => {
-  const { portal, standalone, context } = await runtimes(t);
+const declaredMembers = runtimeConsumer(async (scope) => {
+  const { portal, standalone, context } = await runtimes(scope);
   const { connectRuntime, createPortalSession } = await import('paqvilo/mirage/testing');
   const runtime = await connectRuntime({ origin: portal.url });
   const session = await createPortalSession({ origin: portal.url });
-  ownedFixture(t).add(() => session.close());
+  ownedFixture(scope).add(() => session.close());
   const objects = [
     ['Mirage.PowerPagesSimulator', portal],
     ['Mirage.StandaloneSimulator', standalone],
@@ -188,15 +263,15 @@ test('the declared members of the runtimes, sessions and clients are the real on
       `export const invented${index}: { '${type}': Invented<${real}, ${keys} & Required<${type}>> } = { '${type}': true };`,
     ];
   });
-  const { status, output } = await check(
-    t,
-    [
-      "import type * as Mirage from 'paqvilo/mirage';",
-      "import type * as Testing from 'paqvilo/mirage/testing';",
-      COMPARE,
-      ...lines,
-    ].join('\n'),
-  );
+  return [
+    "import type * as Mirage from 'paqvilo/mirage';",
+    "import type * as Testing from 'paqvilo/mirage/testing';",
+    COMPARE,
+    ...lines,
+  ].join('\n');
+});
+test('the declared members of the runtimes, sessions and clients are the real ones', async () => {
+  const { status, output } = await declaredMembers();
   assert.equal(status, 0, output);
 });
 
@@ -213,22 +288,19 @@ const PACK = `export default { id: 'invented', name: 'Invented', description: 'I
 const PLUGIN_XML = `<PluginAssembly FullName="Invented.Rules, Version=1.0.0.0, Culture=neutral, PublicKeyToken=0123456789abcdef" PluginAssemblyId="33333333-3333-4333-8333-333333333333">
 <FileName>/PluginAssemblies/Rules/Invented.Rules.dll</FileName><PluginTypes><PluginType AssemblyQualifiedName="Invented.Rules.Check, Invented.Rules" PluginTypeId="44444444-4444-4444-8444-444444444444" Name="Invented.Rules.Check"/></PluginTypes></PluginAssembly>`;
 
-/** Type-checks each `[declared type, real value]`. */
-const checkValues = (t, values) =>
-  check(
-    t,
-    [
-      ...Object.entries(NAMESPACES).map(([name, entry]) => `import type * as ${name} from '${entry}';`),
-      FITS,
-      ...values.map(
-        ([declared, value], index) =>
-          `export const value${index}: { ${JSON.stringify(declared)}: Fits<${describeType(value)}, ${declared}> } = { ${JSON.stringify(declared)}: true };`,
-      ),
-    ].join('\n'),
-  );
+/** The module that type-checks each `[declared type, real value]`. */
+const valuesModule = (values) =>
+  [
+    ...Object.entries(NAMESPACES).map(([name, entry]) => `import type * as ${name} from '${entry}';`),
+    FITS,
+    ...values.map(
+      ([declared, value], index) =>
+        `export const value${index}: { ${JSON.stringify(declared)}: Fits<${describeType(value)}, ${declared}> } = { ${JSON.stringify(declared)}: true };`,
+    ),
+  ].join('\n');
 
-test('what the entry points return has the declared types', async (t) => {
-  const { dir, write, portal, standalone, context } = await runtimes(t);
+const returnedValues = runtimeConsumer(async (scope) => {
+  const { dir, write, portal, standalone, context } = await runtimes(scope);
   const at = (name) => path.join(dir, name);
   write('pack.mjs', PACK);
   write('solution/PluginAssemblies/Rules/Invented.Rules.dll.data.xml', PLUGIN_XML);
@@ -275,7 +347,7 @@ test('what the entry points return has the declared types', async (t) => {
   await call('Mirage.preflight', { sourceDir: at('portal'), solutionRoots: [at('solution')] });
   const store = new api.Mirage.DataStore({ file: at('state.json'), state });
   await store.init();
-  ownedFixture(t).add(() => store.close());
+  ownedFixture(scope).add(() => store.close());
   await call('Mirage.readStateFile', at('state.json'));
   await call('Mirage.stateFileHolder', at('state.json'));
 
@@ -338,7 +410,7 @@ test('what the entry points return has the declared types', async (t) => {
     await member('Testing.RuntimeClient', runtime, name);
   await member('Testing.RuntimeClient', runtime, 'witness', { tables: ['contact'] });
   const session = await call('Testing.createPortalSession', { origin: portal.url });
-  ownedFixture(t).add(() => session.close());
+  ownedFixture(scope).add(() => session.close());
   await member('Testing.PortalSession', session, 'session');
   await member('Testing.PortalSession', session, 'json', '/.well-known/paqvilo');
   await call('Testing.runSessionMatrix', { sessions: [session], cases: [{ id: 'one', run: () => 'done' }] });
@@ -373,18 +445,24 @@ test('what the entry points return has the declared types', async (t) => {
   add('typeof Lense.analysisRules', api.Lense.analysisRules);
   add('typeof Lense.analysisCapabilities', api.Lense.analysisCapabilities);
 
-  const { status, output } = await checkValues(t, values);
+  return valuesModule(values);
+});
+test('what the entry points return has the declared types', async () => {
+  const { status, output } = await returnedValues();
   assert.equal(status, 0, output);
 });
 
-test('a returned value of another type than the declared one fails the check and is located', async (t) => {
-  const { status, output } = await checkValues(t, [
+const mistypedValues = consumer(() =>
+  valuesModule([
     ['Mirage.JsonObject & { roots: Mirage.JsonObject[] }', { roots: ['./solution'] }],
     ['Mirage.JsonObject & { references: Mirage.JsonObject }', { references: [{ id: 'schema' }] }],
     ['{ token: string }', { token: null }],
     ['{ absent: number }', {}],
     ['{ order: Mirage.SolutionOrder; port?: number }', { order: 'explicit' }],
-  ]);
+  ]),
+);
+test('a returned value of another type than the declared one fails the check and is located', async () => {
+  const { status, output } = await mistypedValues();
   assert.notEqual(status, 0);
   const errors = output.split(/\r?\n/).filter((line) => line.includes('error TS'));
   assert.equal(errors.length, 4, output);
@@ -397,11 +475,11 @@ test('a returned value of another type than the declared one fails the check and
     assert.ok(errors[index].includes(place), errors[index]);
 });
 
-test('the declared members of the public classes exist', async (t) => {
+const declaredClassMembers = consumer(async (scope) => {
   const { DataStore } = await import('paqvilo/mirage');
   const { AssetCache } = await import('paqvilo/mirage/acceptance');
   const { DataverseClient } = await import('paqvilo/dataverse');
-  const dir = await emptyFolder(t);
+  const dir = await emptyFolder(scope);
   const instances = {
     DataStore: new DataStore(),
     AssetCache: new AssetCache({ directory: path.join(dir, 'assets') }),
@@ -411,16 +489,16 @@ test('the declared members of the public classes exist', async (t) => {
     const real = union([...Object.keys(value), ...Object.getOwnPropertyNames(Object.getPrototypeOf(value))]);
     return `export const invented${type}: { ${type}: Invented<${real}, Required<${type}>> } = { ${type}: true };`;
   });
-  const { status, output } = await check(
-    t,
-    [
-      "import type { DataStore } from 'paqvilo/mirage';",
-      "import type { AssetCache } from 'paqvilo/mirage/acceptance';",
-      "import type { DataverseClient } from 'paqvilo/dataverse';",
-      COMPARE,
-      ...lines,
-    ].join('\n'),
-  );
+  return [
+    "import type { DataStore } from 'paqvilo/mirage';",
+    "import type { AssetCache } from 'paqvilo/mirage/acceptance';",
+    "import type { DataverseClient } from 'paqvilo/dataverse';",
+    COMPARE,
+    ...lines,
+  ].join('\n');
+});
+test('the declared members of the public classes exist', async () => {
+  const { status, output } = await declaredClassMembers();
   assert.equal(status, 0, output);
 });
 
@@ -433,10 +511,11 @@ test('a strict consumer compiles without implicit any, and a misspelt option doe
 
 const PLAYWRIGHT = path.join(root, 'node_modules/playwright-core');
 /**
- * Compiles the Playwright consumer in a folder with the package, and with `playwright-core` as `types(text)` makes it of
- * the pinned declarations. A member that has another name makes a class of its own, as another version does.
+ * Compiles Playwright consumers in a folder with the package, and with `playwright-core` as `types(text)` makes it of
+ * the pinned declarations. A member that has another name makes a class of its own, as another version does. The
+ * consumers are one program; the result of each is its own (tscByFile).
  */
-async function checkPlaywrightConsumer(t, types, source) {
+async function checkPlaywrightConsumers(t, types, sources) {
   const dir = await emptyFolder(t);
   const copy = path.join(dir, 'node_modules/playwright-core');
   fs.mkdirSync(path.join(copy, 'types'), { recursive: true });
@@ -449,8 +528,11 @@ async function checkPlaywrightConsumer(t, types, source) {
   fs.writeFileSync(path.join(copy, 'types/types.d.ts'), types(text));
   fs.symlinkSync(root, path.join(dir, 'node_modules', pkg.name), 'junction');
   fs.writeFileSync(path.join(dir, 'package.json'), '{ "type": "module" }');
-  fs.writeFileSync(path.join(dir, 'consumer.mts'), source);
-  return tsc([...FLAGS, '--skipLibCheck', 'consumer.mts'], { cwd: dir });
+  const files = sources.map((source, index) => {
+    fs.writeFileSync(path.join(dir, `consumer-${index + 1}.mts`), source);
+    return `consumer-${index + 1}.mts`;
+  });
+  return files.map(tscByFile([...FLAGS, '--skipLibCheck'], files, { cwd: dir }));
 }
 const CLASSES = ['Browser', 'BrowserContext', 'Frame', 'Locator', 'Page', 'APIRequestContext', 'CDPSession'];
 /** Another member in every class, and one of the pinned version less. */
@@ -467,16 +549,13 @@ const otherVersion = (text) =>
 
 test('a project with another Playwright version passes its own objects to every function that takes them', async (t) => {
   const source = fs.readFileSync(path.join(root, 'test/fixtures/playwright-consumer.mts'), 'utf8');
-  const pinned = await checkPlaywrightConsumer(t, (text) => text, source);
+  const [pinned] = await checkPlaywrightConsumers(t, (text) => text, [source]);
   assert.equal(pinned.status, 0, pinned.output);
-  const other = await checkPlaywrightConsumer(t, otherVersion, source);
-  assert.equal(other.status, 0, other.output);
   // The invented version is another one: neither side of the pinned classes takes its objects.
   const pinnedTypes = JSON.stringify(path.join(PLAYWRIGHT, 'types/types.js').replaceAll(path.sep, '/'));
   const names = ['BrowserContext', 'Frame', 'Locator', 'Page'];
-  const { status, output } = await checkPlaywrightConsumer(
-    t,
-    otherVersion,
+  const [other, { status, output }] = await checkPlaywrightConsumers(t, otherVersion, [
+    source,
     [
       "import type * as Own from 'playwright-core';",
       `import type * as Pinned from ${pinnedTypes};`,
@@ -485,7 +564,8 @@ test('a project with another Playwright version passes its own objects to every 
         `export const to${name}: Pinned.${name} extends Own.${name} ? true : false = false;`,
       ]),
     ].join('\n'),
-  );
+  ]);
+  assert.equal(other.status, 0, other.output);
   assert.equal(status, 0, output);
 });
 

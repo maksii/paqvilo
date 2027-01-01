@@ -127,13 +127,14 @@ const stopMirror = ({ server, sockets }) =>
 
 /**
  * Judges new listeners: adds the inodes that no process of this container owns to `foreign`, logging each once, and the
- * others to `own`. Owners that cannot be read (no /proc) make every listener this container's.
+ * others to `own`. If the owner table is unavailable, the next scan tries again before publishing anything new.
  */
 async function judgeOwners(listeners, { owners, own, foreign, log }) {
   if (!listeners.length) return;
   const owner = await owners();
+  if (!owner) return;
   for (const { port, inode } of listeners) {
-    if (!owner || !inode || owner.has(inode)) {
+    if (inode && owner.has(inode)) {
       own.add(inode);
       continue;
     }
@@ -153,7 +154,7 @@ export function startLoopbackRelay({
   bindPort = (port) => port,
   target = '127.0.0.1',
   accept = () => true,
-  // Which processes own the listeners (socketOwners); null when that cannot be read, and then every listener counts.
+  // Which processes own the listeners (socketOwners), or null when the table cannot be read.
   owners = () => socketOwners().catch(() => null),
   intervalMs = 250,
   log = () => {},

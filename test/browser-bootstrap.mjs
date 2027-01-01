@@ -11,7 +11,8 @@ if (!(process.env.NODE_OPTIONS || '').split(/\s+/).includes(preload))
   process.env.NODE_OPTIONS = [process.env.NODE_OPTIONS, preload].filter(Boolean).join(' ');
 
 // The hook is registered in every process that loads this bootstrap (the browser lanes and their child processes), on
-// every platform: it removes Playwright's default timeouts (the runner's --test-timeout is the hang guard).
+// every platform: it removes Playwright's default timeouts (the runner's --test-timeout is the hang guard). On Windows
+// a test file's own process also ends the children that a browser it closed left behind (installExitSweep).
 // Browser launch defaults, including the Windows TCP fix, come from the pinned upstream release.
 registerHooks({
   load(url, context, nextLoad) {
@@ -22,7 +23,7 @@ registerHooks({
       ...loaded,
       source:
         (typeof loaded.source === 'string' ? loaded.source : Buffer.from(loaded.source).toString('utf8')) +
-        `\nconst paqviloTestBrowser = require(${JSON.stringify(helper)});\npaqviloTestBrowser.installTestTimeouts(module.exports, ${JSON.stringify(directory)});\n`,
+        `\nconst paqviloTestBrowser = require(${JSON.stringify(helper)});\npaqviloTestBrowser.installTestTimeouts(module.exports, ${JSON.stringify(directory)});\npaqviloTestBrowser.installExitSweep(module.exports, ${JSON.stringify(directory)});\n`,
     };
   },
 });

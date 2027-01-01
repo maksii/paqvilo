@@ -10,7 +10,7 @@
 // record says so).
 // ponytail: YAML numbers become JavaScript numbers before the exact-numeric JSON parse; integers above 2^53 in YAML lose digits.
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
 import { savedText } from '../../lense/local-file.mjs';
 

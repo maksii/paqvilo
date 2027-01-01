@@ -16,9 +16,9 @@ import {
   solutionPluginRows,
 } from '../lib/dataverse-plugin-registration.mjs';
 import { createAsyncPluginRunner } from '../lib/plugin-async.mjs';
+import { importSolutionPlugins } from '../lib/solution-plugin-metadata.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 import {
-  importSolutionPlugins,
-  parsePluginDocument,
   pluginCatalogue,
   pluginHandlers,
   pluginPhaseRequiresCheckpoint,
@@ -37,7 +37,7 @@ import { createHash } from 'node:crypto';
 import { assemblyBase64, fakePublicKey, certificateInspectionFixture } from './clr-assembly-fixture.mjs';
 import { createSelfSignedCertificate } from '../lib/dataverse-tls.mjs';
 import { X509Certificate } from 'node:crypto';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 
 const ORIGIN = 'http://127.0.0.1:5555';
 
@@ -2136,7 +2136,7 @@ describe('custom API messages and the steps registered on them', () => {
   it('removes a kept message and its filters after the last step on it is deleted', async () => {
     const created = await json(await call('POST', 'customapis', apiBody('new_e')), 201);
     const messageIdOfApi = messageNamed('new_e').sdkmessageid;
-    store.transact(() => {
+    await store.transact(() => {
       (store.state.tables.sdkmessageprocessingstep ??= []).push({
         sdkmessageprocessingstepid: '99999999-0000-4000-8000-000000000002',
         name: 'Invented step on the deleted API message',

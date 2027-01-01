@@ -370,14 +370,14 @@ test('module views render their data on first entry, act through the real app an
   );
   assert.ok(calls.includes('POST /__sim/api/flow-waits/fx-approval'));
 
-  // Run rows name the flow, show local times (date and UTC on hover) and link the run's step in Activity.
+  // Run rows name the flow, show local dates and times (UTC on hover) and link the run's step in Activity.
   const first = page.locator('table[data-table="flow-runs"] tbody tr').first();
   assert.equal(
     await first.getByRole('link', { name: 'Activity of run run-1' }).getAttribute('href'),
     '#activity/fx-trace-1/fx-span-1',
   );
   const started = first.locator('time');
-  assert.match(await started.first().innerText(), /^\d{2}:\d{2}:\d{2}\.\d{3}$/);
+  assert.match(await started.first().textContent(), /^2026-10-2[12] \d{2}:\d{2}:\d{2}\.\d{3}$/);
   assert.match(
     await started.first().getAttribute('title'),
     /^2026-10-2[12] \d{2}:\d{2}:00\.000 UTC[+−]\d{2}:\d{2} · 2026-10-22T09:00:00\.000Z$/,
@@ -683,13 +683,65 @@ const MONITOR_STATE = {
   diagnostics: [{ code: 'FX_FINDING', message: 'Invented finding.' }],
 };
 
+// @test-kind contract: Activity groups queue sends by transport and old webhook bookmarks can still open them
+test('Activity reports Service Bus under messaging and keeps old delivery links working', async (t) => {
+  const traces = createTraceStore({ settings: { level: 'summary' } });
+  recordTraffic(traces);
+  const api = traces.start({ kind: 'http', name: 'POST /invented/orders', module: 'portal' });
+  const send = traces.run(api, () =>
+    traces.start({ kind: 'servicebus', name: 'Send local/invented-orders', module: 'messaging' }),
+  );
+  send.end();
+  api.end();
+  const { origin } = await host(t, {
+    state: structuredClone(MONITOR_STATE),
+    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace'], eventChannels: ['logs', 'trace'] },
+    traces,
+  });
+  const { page, errors } = await open(t, origin, '#activity?tab=stats&module=messaging');
+  const breakdown = page.locator('table[data-table="activity-breakdown"]');
+  await breakdown.waitFor();
+  assert.deepEqual(await breakdown.locator('tbody tr td:first-child code').allTextContents(), ['servicebus']);
+  await page.evaluate(() => {
+    location.hash = '#activity?kind=webhook&module=webhooks';
+  });
+  const order = page.locator(`#activity-open-${api.traceId}`);
+  await order.waitFor();
+  assert.equal(await page.locator('[id^="activity-open-"]').count(), 1);
+  await order.click();
+  await page.locator(`#activity-span-${send.spanId}`).click();
+  assert.match(await page.locator('#activity-span-drawer').innerText(), /servicebus · messaging/);
+  assert.deepEqual(errors, []);
+});
+
+test('Activity uses routes published only by /status to open available tabs and skip absent ones', async (t) => {
+  for (const powerPages of [false, true]) {
+    const routes = powerPages ? ['/trace', '/session'] : ['/_sim/api/trace', '/__sim/api/diagnostics'];
+    const { origin, calls } = await host(t, {
+      state: { capabilities: { powerPages }, data: {} },
+      status: { docs, routes, eventChannels: ['trace'] },
+      traces: createTraceStore({ settings: { level: 'summary' } }),
+      answers: { '/diagnostics': { diagnostics: [] } },
+    });
+    const { page, errors } = await open(t, origin, '#activity?tab=findings');
+    await workspaceSettled(page);
+    assert.equal(await page.locator('#activity-tabs-tab-findings').count(), powerPages ? 0 : 1);
+    const selected = powerPages ? 'activities' : 'findings';
+    assert.equal(await page.locator(`#activity-tabs-tab-${selected}`).getAttribute('aria-selected'), 'true');
+    assert.equal(await page.locator('#activity-tabs-tab-pages').count(), 0);
+    assert.equal(calls.includes('GET /__sim/api/diagnostics'), !powerPages);
+    assert.equal(calls.filter((call) => call === 'GET /__sim/api/status').length, 1);
+    assert.deepEqual(errors, []);
+  }
+});
+
 test('old addresses land on the view that replaced them, with filters in the Activity vocabulary (Lense deep links)', async (t) => {
   const traces = createTraceStore({ settings: { level: 'summary' } });
   const api = recordTraffic(traces),
     root = traces.tree(api.traceId).root;
   const { origin } = await host(t, {
     state: structuredClone(MONITOR_STATE),
-    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace'], eventChannels: ['logs', 'trace'] },
+    status: { docs, routes: [...POWER_PAGES_ROUTES, '/trace', '/render-sources'], eventChannels: ['logs', 'trace'] },
     traces,
   });
   const { page, errors } = await open(t, origin, '#home');
@@ -885,6 +937,8 @@ test('Home guides the first run, Health counters and the places that change thin
     .getByRole('link', { name: 'Activity of record fx-item-1' })
     .and(page.locator('[href="#activity?table=x_item&recordId=fx-item-1"]'))
     .waitFor();
+  assert.equal(await page.locator('#entity-select-filter').getAttribute('autocomplete'), 'off');
+  assert.equal(await page.locator('#record-search').getAttribute('autocomplete'), 'off');
   assert.deepEqual(await clippedControls(page), []);
   assert.deepEqual(errors, []);
 });

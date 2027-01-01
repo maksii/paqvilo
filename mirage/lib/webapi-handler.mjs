@@ -18,9 +18,10 @@ import { DataError } from './data-error.mjs';
 import { PLATFORM_OPERATIONS } from './dataverse-operation-contracts.mjs';
 import { EXPAND_PAGING_MESSAGE, serializeExpand } from './dataverse-expand.mjs';
 import { ROUTE_KEY } from './dataverse-url.mjs';
-import { parsePrefer as parseDataversePrefer, preferMalformedResponse } from './dataverse-odata.mjs';
-import { parseEntityReference, parseFetchXml, parseKeySegment } from './data.mjs';
+import { annotationMatcher, parsePrefer as parseDataversePrefer, preferMalformedResponse } from './dataverse-odata.mjs';
+import { parseEntityReference, parseKeySegment } from './entity-reference.mjs';
 import {
+  parseFetchXml,
   parseXmlDocument,
   planFetch,
   structuralIntersects,
@@ -44,14 +45,16 @@ import {
   checkOperandTypes,
   expressionPaths,
   parseApply,
-  parseExpand,
+  createExpandParser,
+  parseExpand as parseODataExpand,
   parseODataExpression,
   parseOrderBy,
   parseSelect,
 } from './odata-query.mjs';
 import { createWebApiFormatter } from './webapi-format.mjs';
 import { baseCurrency } from './record-currency.mjs';
-import { POWER_PAGES_TABLES, WEBAPI_UNSUPPORTED_TABLES, webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
+import { POWER_PAGES_TABLES, WEBAPI_UNSUPPORTED_TABLES } from './platform-tables.mjs';
+import { webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
 import { entitySetOwner, fieldKind, GUID_PATTERN, isLookupProperty, own } from './dataverse-values.mjs';
 import {
   contentDisposition,
@@ -321,22 +324,6 @@ export function parsePrefer(header) {
     annotations: annotations ? (annotations[1] ?? annotations[2] ?? '') : null,
     representation: /(?:^|[,;\s])return\s*=\s*representation(?:$|[,;\s])/i.test(text),
   };
-}
-
-/** OData include-annotations matcher: names, namespace.* patterns, * and -exclusions. */
-export function annotationMatcher(value) {
-  const patterns = String(value ?? '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  const matches = (pattern, term) => {
-    const p = pattern.toLowerCase(),
-      t = term.toLowerCase();
-    return p === '*' || p === t || (p.endsWith('.*') && t.startsWith(p.slice(0, -1)));
-  };
-  return (term) =>
-    patterns.some((pattern) => !pattern.startsWith('-') && matches(pattern, term)) &&
-    !patterns.some((pattern) => pattern.startsWith('-') && matches(pattern.slice(1), term));
 }
 
 const stripAnnotations = (value, include) => {
@@ -1241,7 +1228,7 @@ function preparePortalRead(t, execute) {
         id: key != null && !String(key).includes('=') ? locate(t, t.mapping, key).id : null,
         expand: params.get('$expand'),
         navigation: t.mapping.relationships?.[t.target.segment] ? t.target.segment : null,
-        queryPaths: local ? portalQueryPaths(t.store, query.mapping, query.params) : null,
+        queryPaths: local ? portalQueryPaths(t, query.mapping, query.params) : null,
         params: kind === 'collection' ? params : null,
         onProviderRows: (logical, rows) => reportExposedProviderColumns(t, logical, rows),
       },
@@ -1328,7 +1315,7 @@ function assertPortalReadQuery(t) {
   const read = pick(params, ['$select', '$expand']);
   policy.assertQuery(read);
   if (!read.has('$select') && !policy.fields.includes('*')) policy.assertSelectLess();
-  assertExpandReadable(t, t.mapping, null, [{ navigation: segment, expand: parseExpand(read.get('$expand')) }]);
+  assertExpandReadable(t, t.mapping, null, [{ navigation: segment, expand: t.parseExpand(read.get('$expand')) }]);
   return { mapping, params: read };
 }
 
@@ -1494,7 +1481,7 @@ function assertMemberRead(t) {
  * navigation segments only. A collection-valued hop counts only as the collection of a lambda: the query engine refuses
  * it anywhere else, and a refused query reads no provider.
  */
-function portalQueryPaths(store, mapping, params, onLambda) {
+function portalQueryPaths({ store, parseExpand }, mapping, params, onLambda) {
   const aliases = Object.fromEntries([...params].filter(([key]) => key.startsWith('@')));
   const parse = (expression) => parseODataExpression(expression, { dialect: 'dataverse', aliases });
   const paths = [];
@@ -1919,6 +1906,7 @@ function requestContext(req, res, url, deps, target, method) {
     req,
     res,
     url: read,
+    parseExpand: createExpandParser(),
     contextSelect: authoredSelect(url, read, method),
     deps: { ...deps, json: responseWriter(req, target, deps, mapping) },
     store,
@@ -2071,6 +2059,7 @@ function expansionContextColumns(t, spec, rel, target) {
 }
 /** OData context URL: $metadata#set(select,nav(select)) as the platform publishes it. */
 export function contextUrl(t, mapping, params, { entity = false } = {}) {
+  const { parseExpand = parseODataExpand } = t;
   const describe = (select, expand, owner) => {
     const parts = [...(select ?? [])];
     for (const spec of expand ?? []) {
@@ -2190,8 +2179,7 @@ function reportUnaskedExpand(t, mapping, path) {
   });
 }
 
-function shapeEntity(t, policy, mapping, projected, { fill = false, expand = null, listed = false, lead = null } = {}) {
-  const specs = Array.isArray(expand) ? expand : parseExpand(expand);
+function shapeEntity(t, policy, mapping, projected, { fill = false, expand: specs, listed = false, lead = null }) {
   const formatted = t.formatter.formatEntity(projected, mapping, {
     etag: true,
     expand: specs,
@@ -2315,7 +2303,7 @@ function assertSelectLessRead(policy) {
  * whose export sets Webapi/SkipRelatedTablePermissions. Rows of a readable related
  * table that the caller's scopes exclude are still left out of the expansion.
  */
-function assertExpandReadable(t, mapping, expand, specs = parseExpand(expand)) {
+function assertExpandReadable(t, mapping, expand, specs = t.parseExpand(expand)) {
   const { store, deps } = t;
   if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return;
   const visit = (owner, specs) => {
@@ -2333,7 +2321,7 @@ function assertExpandReadable(t, mapping, expand, specs = parseExpand(expand)) {
 // Only keyed portal reads refuse a third-level collection. List reads restrict paging instead.
 // Run after all expanded tables pass admission, including siblings of an invalid expansion.
 function assertReadExpansion(t, mapping, expand, single) {
-  const specs = parseExpand(expand);
+  const specs = t.parseExpand(expand);
   assertExpandReadable(t, mapping, null, specs);
   // The refusals below are recorded on /_api, not on the summarization API.
   if (t.summary || !jsonNetGateway(t.deps.portal?.observed)) return;
@@ -2407,11 +2395,12 @@ function pathTables(store, mapping, path) {
 // A visitor needs a permission to read every table that $filter or $orderby reaches, and an any without a condition reads
 // its table as All Columns (recorded 2026-12-23, two runs).
 function assertNavigationTables(t, mapping, params) {
+  if (!params.get('$filter') && !params.get('$orderby')) return;
   const { store, deps } = t;
   if (deps.identity?.admin || store.state.settings?.permissionMode === 'permissive') return;
   const conditionless = [];
   const filter = new URLSearchParams([...params].filter(([key]) => key === '$filter' || key.startsWith('@')));
-  const paths = portalQueryPaths(store, mapping, filter, (node, target) => {
+  const paths = portalQueryPaths(t, mapping, filter, (node, target) => {
     if (!node.body) conditionless.push(target.logicalName);
   });
   const orders = parseOrderBy(params.get('$orderby'), { relatedOrder: true }).map(({ path }) => path.slice(0, -1));
@@ -2649,7 +2638,7 @@ function uncountedReporter(t) {
 function assertListLimit(t, mapping, { apply, ids, expand }) {
   if (apply || ids) return;
   const { store, deps } = t;
-  const expands = listJoins(expandTree(store, mapping, parseExpand(expand)));
+  const expands = listJoins(expandTree(store, mapping, t.parseExpand(expand)));
   store.assertListQuery(mapping.logicalName, deps.identity, expands, uncountedReporter(t));
 }
 // The rows of a collection in $expand: a list reads them with a query of their own, which joins the listed rows; for one row
@@ -2714,7 +2703,7 @@ async function collectionPayload(t, { mapping = t.mapping, policy = t.policy, id
     paging,
     queryOptions(t, ids ? { ids } : {}),
   );
-  const specs = apply ? [] : parseExpand(url.searchParams.get('$expand'));
+  const specs = apply ? [] : t.parseExpand(url.searchParams.get('$expand'));
   assertChildrenLimit(t, mapping, specs, ids ? [] : result.value);
   const nested = nestedCollections(t, mapping, specs);
   const value = await shapeCollectionRows(t, mapping, result.value, { apply, policy, specs, nested });
@@ -3001,21 +2990,16 @@ function assertPortalFetchPaging(xml, counted, preferPaged) {
       500,
       'WebApiFetchXmlUnreadable',
     );
+  return fetch.attrs;
 }
 
 // A FetchXML read without its own page size is paged by Prefer odata.maxpagesize as by a count attribute: the first page
 // with the paging cookie and morerecords, and no @odata.nextLink (dec17-portal r14-spare-nextlink-prefer-a-1797728866012
 // and -b-1797729001291 fetchxml-prefer: <fetch> with odata.maxpagesize=2 answered two of five rows so, whatever Prefer
 // the same URL was read with later).
-function preferPagedFetchXml(xml, prefer) {
+function preferPagedFetchXml(xml, prefer, attrs) {
   const size = Number(/(?:^|,)\s*odata\.maxpagesize\s*=\s*(\d+)\s*(?:,|$)/i.exec(String(prefer ?? ''))?.[1] ?? 0);
-  if (!size) return xml;
-  let attrs;
-  try {
-    attrs = parseFetchXml(xml).attrs ?? {};
-  } catch {
-    return xml;
-  }
+  if (!size || !attrs) return xml;
   if (attrs.count != null || attrs.top != null || /^(?:true|1)$/i.test(String(attrs.aggregate ?? ''))) return xml;
   return String(xml).replace(/<fetch\b/, `<fetch count="${Math.min(size, 5000)}"`);
 }
@@ -3043,12 +3027,11 @@ function reportIgnoredFirstRow(t, authoredXml, xml) {
 
 async function getFetch(t) {
   const { url, store, deps, mapping } = t;
-  assertPortalFetchPaging(
-    url.searchParams.get('fetchXml'),
-    url.searchParams.get('$count') === 'true',
-    preferredPageSize(t.req.headers.prefer),
-  );
-  const authoredXml = preferPagedFetchXml(url.searchParams.get('fetchXml'), t.req.headers.prefer);
+  const rawXml = url.searchParams.get('fetchXml');
+  const counted = url.searchParams.get('$count') === 'true';
+  const prefer = t.req.headers.prefer;
+  const attrs = assertPortalFetchPaging(rawXml, counted, preferredPageSize(prefer));
+  const authoredXml = preferPagedFetchXml(rawXml, prefer, attrs);
   assertPortalFetchConvertible(store, authoredXml, deps.metadata);
   const nativePolicy = !deps.identity?.admin && store.observed?.tablePermissionQueryPipeline === 'native-classic';
   let xml = authoredXml;
@@ -3082,7 +3065,6 @@ async function getFetch(t) {
   const queryFault = portalFetchQueryFault(store, xml, deps.metadata);
   if (queryFault) throw queryFault;
   reportIgnoredFirstRow(t, authoredXml, xml);
-  const counted = url.searchParams.get('$count') === 'true';
   const execute = () =>
     store.fetchXml(authoredXml, deps.identity, {
       awaitIo: true,
@@ -3108,7 +3090,7 @@ export function fetchBody(t, fetched, { xml, authoredXml = xml, nativePolicy, co
   const body = { '@odata.context': fetchContext(t, mapping, info, fetched.entities) };
   if (
     counted ||
-    (fetchTotalRequested(authoredXml) && fetched.total_record_count >= 0) ||
+    (fetched.total_record_count >= 0 && fetchTotalRequested(authoredXml)) ||
     (nativePolicy && fetched.total_record_count >= 0 && !fetched.providerAnswered)
   )
     body['@odata.count'] = Math.max(fetched.total_record_count, 0);
@@ -3291,7 +3273,7 @@ async function entityResponse(
   params,
   { portalPrimaryKeyProjection = false, context = params } = {},
 ) {
-  const expand = parseExpand(params.get('$expand'));
+  const expand = t.parseExpand(params.get('$expand'));
   const linksChildren =
     jsonNetGateway(t.deps.portal?.observed) &&
     t.method === 'GET' &&
@@ -3483,7 +3465,7 @@ async function getNavigation(t) {
   if (!params.has('$select') && !targetPolicy.fields.includes('*')) targetPolicy.assertSelectLess();
   // The related table needs read permission, as for $expand and collection navigations.
   assertExpandReadable(t, t.mapping, null, [
-    { navigation: t.target.segment, expand: parseExpand(params.get('$expand')) },
+    { navigation: t.target.segment, expand: t.parseExpand(params.get('$expand')) },
   ]);
   if (!related.length) return sendNoContent(t);
   return send(t, 200, await entityResponse(t, targetMapping, targetPolicy, related[0], params));

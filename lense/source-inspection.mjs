@@ -4,16 +4,18 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFile } from './local-file.mjs';
-import { importPortal, portalField, normalizePortalPath, pageTemplateKind } from '../mirage/lib/importer.mjs';
+import { importPortal, portalField, normalizePortalPath } from '../mirage/lib/importer.mjs';
+import { pageTemplateKind } from '../mirage/lib/portal-records.mjs';
 import { pageSnippetRecords } from '../mirage/lib/page-snippets.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from '../mirage/lib/solution-metadata.mjs';
-import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
+import { loadProjectConfig } from '../mirage/lib/project-settings.mjs';
 import { inspectPage } from '../mirage/lib/page-resources.mjs';
 import { stripLiquidLiteralBlocks } from '../mirage/lib/liquid-source.mjs';
 import { buildPermissionModel } from '../mirage/lib/permissions.mjs';
 import { codeComponentGuid, importCodeComponents } from '../mirage/lib/code-components.mjs';
 import { pcfBuildLayers, pcfImportOptions } from '../mirage/lib/pcf-sources.mjs';
 import { elementSourceHints, scriptSourceHints } from './element-provenance.mjs';
+import { codeComponentReferences } from './pcf-references.mjs';
 import { PCF_RESOURCE_PATH, PCF_REFUSALS } from './pcf-resources.mjs';
 
 // Web API roots that route to a server logic or a cloud flow instead of a table's entity set.
@@ -22,12 +24,12 @@ const isEntitySetSegment = (value) => /^[a-z]\w*$/i.test(value) && !NON_TABLE_AP
 import { assetKind } from '../mirage/lib/asset-type.mjs';
 import { webFileSourceName } from '../mirage/lib/web-file-source.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from '../mirage/lib/solution-cache.mjs';
-import { resolvePluginSourcePath } from '../mirage/lib/exported-plugins.mjs';
+import { resolvePluginSourcePath } from '../mirage/lib/solution-plugin-metadata.mjs';
 import { buildPortalSourceIndex, sourceEditorTarget } from '../mirage/lib/portal-source-index.mjs';
 import { loadDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
 import { definitionQuery } from './definition-query.mjs';
 import { moduleImportMatches } from '../mirage/lib/text-scanning.mjs';
-import { contentStylesheetFiles } from '../mirage/lib/liquid.mjs';
+import { contentStylesheetFiles } from '../mirage/lib/page-stylesheets.mjs';
 import { discoverSolutionRoots } from '../mirage/lib/solution-roots.mjs';
 import { isSolutionRoot } from '../mirage/solution-root-path.mjs';
 
@@ -1545,48 +1547,6 @@ const LIQUID_OBJECT_ROOTS = [
   'website',
 ];
 
-/**
- * The control name of one codecomponent tag, read as the Power Pages Liquid host reads it (as in Mirage
- * liquid.mjs codeComponentName): the raw text of the exact `name` argument. An unquoted
- * token is the literal name (a schema name or a customcontrolid GUID), never a variable; a quoted name renders nothing
- * on Power Pages (`quoted`), and neither does a braced one (`braced`, Mirage PCF_LIQUID_NAME_BRACED): both end the rest
- * of the template there.
- */
-// An unquoted GUID in braces ({<customcontrolid>}; any other braced name is an ordinary name), as Mirage liquid.mjs codeComponentName halts on it: upper-case and
-// hyphenless GUIDs render, a braced one ends the page there (pcf-parity summary-F section 3).
-const BRACED_NAME = /^\{[^{}]*\}$/;
-function codeComponentNameOf(markup) {
-  // The tag key is case-insensitive.
-  const parameter = /(?:^|\s)name\s*:\s*/i.exec(markup);
-  const text = parameter ? markup.slice(parameter.index + parameter[0].length) : '';
-  const value = /^(?:'([^']*)'|"([^"]*)"|([^\s,%]+))/.exec(text);
-  if (!value) return { name: '', dynamic: false, missing: true };
-  if (value[3] !== undefined)
-    // A name without a namespace is read as literal too; no capture has observed that form (Mirage marks it the same).
-    return {
-      name: value[3],
-      dynamic: false,
-      ...(BRACED_NAME.test(value[3]) && codeComponentGuid(value[3].slice(1, -1)) ? { braced: true } : {}),
-      ...(!value[3].includes('.') && !codeComponentGuid(value[3]) ? { unobserved: 'undotted-name' } : {}),
-    };
-  return { name: value[1] ?? value[2], dynamic: false, quoted: true };
-}
-
-/** The codecomponent tags of one Liquid body as `{ name, dynamic, quoted?, braced?, duplicate?, expression }`. */
-export function codeComponentReferences(source) {
-  // A tag inside {% raw %} or {% comment %} renders nothing (the inspection reads stripped bodies too).
-  const body = stripLiquidLiteralBlocks(String(source));
-  const seen = new Set();
-  return liquidTags(body, 'codecomponent').map((match) => {
-    const reference = { ...codeComponentNameOf(match[1]), expression: match[0], match };
-    const key = (codeComponentGuid(reference.name) ?? reference.name).toLowerCase();
-    // two-instances: a second tag of the same control renders neither.
-    if (!reference.quoted && !reference.braced && key && seen.has(key)) reference.duplicate = true;
-    seen.add(key);
-    return reference;
-  });
-}
-
 function componentLiteral(text, variables = new Set(LIQUID_OBJECT_ROOTS)) {
   const value = /^\s*(?:'([^']+)'|"([^"]+)"|([^\s,]+))/.exec(text);
   const name = value?.[1] ?? value?.[2] ?? value?.[3] ?? '';
@@ -1878,23 +1838,6 @@ function inspectNativeCodeBinding(binding, context) {
     inspectNativeBindingParameter(name, parameter, binding, row, report, metadata);
 }
 
-/**
- * Liquid tags of one name, each up to its first `%}`: the engine ends a tag there, also inside quotes, so an open quote
- * hides none of the tags after it. Returns regex-like matches: [0] the tag, [1] its arguments.
- */
-function liquidTags(text, name, limit = 500) {
-  const rows = [];
-  const opener = new RegExp(String.raw`\{%-?\s*${name}\b`, 'gi');
-  for (let match = opener.exec(text); match && rows.length < limit; match = opener.exec(text)) {
-    const start = opener.lastIndex;
-    const close = text.indexOf('%}', start);
-    if (close < 0) break;
-    rows.push(Object.assign([text.slice(match.index, close + 2), text.slice(start, close)], { index: match.index }));
-    opener.lastIndex = close + 2;
-  }
-  return rows;
-}
-
 function inspectCodeComponents(report, body, metadata, observed, catalogue) {
   const context = { report, metadata, observed, catalogue };
   report.codeComponents = unique(
@@ -1987,7 +1930,7 @@ const stepRecordsOf = (portal, formId) =>
   );
 
 /**
- * The stylesheets the platform layout links for the page (mirage/lib/liquid.mjs contentStylesheetFiles, the rule the
+ * The stylesheets the platform layout links for the page (mirage/lib/page-stylesheets.mjs contentStylesheetFiles, the rule the
  * runtime renders with). Only pages whose template renders the site layout link them.
  */
 function platformLinkedStylesheets(report, portal, page) {

@@ -5,7 +5,7 @@ import { organizationRecord } from './organization-context.mjs';
 // business process flow messages. install(api) registers them with the operation registry. Conversions are pure; reads go
 // through api.principals.authorize and store.rows. Most of these have no documented error codes, so their 400s use
 // 0x80040203 and their texts are guesses.
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { idOf, registerAddon, STAMPED_COLUMNS } from './dataverse-addon-common.mjs';
 import { contextUrl, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
@@ -29,6 +29,7 @@ import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 import { dataverseAttributeErrorContext } from './dataverse-attribute-context.mjs';
 import { lexicalNumeric } from './exact-numeric.mjs';
 import { queryExpressionFetchXml, queryHints } from './dataverse-query-expression.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 const invalid = (message, innerCode = '0x80040203') => new DataError(message, 400, 'InvalidRequest', { innerCode });
 const contextFor = (ctx, suffix) => contextUrl(ctx.origin, ctx.version, suffix);
@@ -884,12 +885,12 @@ function refOf(api, value) {
 // stamped columns, so the caller that creates it owns and stamps it.
 const COPY_STAMPED_COLUMNS = [...STAMPED_COLUMNS].filter((column) => column !== 'organizationid');
 // A knowledge article copy, as a draft that is not a root article: the source minus its id, state and stamped columns.
-const draftOf = (source, fields) => {
+const draftOf = (api, source, fields) => {
   const { knowledgearticleid, statecode, statuscode, ...rest } = source;
   for (const column of COPY_STAMPED_COLUMNS) delete rest[column];
   return {
     ...rest,
-    knowledgearticleid: randomUUID(),
+    knowledgearticleid: idsOf(api).uuid(),
     statecode: 0,
     statuscode: 2,
     isrootarticle: false,
@@ -984,7 +985,7 @@ async function createVersion(api, c) {
     fresh = await api.records.createInternal(
       c,
       'knowledgearticle',
-      draftOf(source, {
+      draftOf(api, source, {
         majorversionnumber: major ? majorNumber + 1 : majorNumber,
         minorversionnumber: major ? 0 : minorNumber + 1,
         rootarticleid: root,
@@ -1031,7 +1032,7 @@ async function createTranslation(api, c) {
     fresh = await api.records.createInternal(
       c,
       'knowledgearticle',
-      draftOf(source, {
+      draftOf(api, source, {
         languagelocaleid: languageId,
         isprimary: false,
         parentarticlecontentid: source.knowledgearticleid,

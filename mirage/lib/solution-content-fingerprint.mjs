@@ -7,12 +7,14 @@ import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-sol
 
 /**
  * Top-level Solution folders that runtime importers read outside the schema scan: workflow XAML and cloud-flow JSON,
- * web resources, custom APIs, duplicate rules, PCF controls, portal components and plug-in assemblies.
+ * web resources, custom APIs, action catalogs, duplicate rules, PCF controls, portal components and plug-in assemblies.
  */
 export const SOLUTION_SIDE_FOLDER_NAMES = Object.freeze([
   'workflows',
   'webresources',
   'customapis',
+  'catalogs',
+  'assets',
   'fxexpressions',
   'duplicaterules',
   'controls',
@@ -20,6 +22,10 @@ export const SOLUTION_SIDE_FOLDER_NAMES = Object.freeze([
   'pluginassemblies',
 ]);
 const SOLUTION_SIDE_FOLDERS = new RegExp(`^(?:${SOLUTION_SIDE_FOLDER_NAMES.join('|')})$`, 'i');
+// Only these two paths feed action triggers. Other Assets files can belong to a portal export.
+export const isCatalogFile = (name) => /^(?:catalogs\/[^/]+\/catalog|assets\/catalogassignments)\.xml$/i.test(name);
+const selectedSideFile = (name, folders) =>
+  folders !== SOLUTION_SIDE_FOLDERS || !/^(?:catalogs|assets)\//i.test(name) || isCatalogFile(name);
 const byName = (left, right) => {
   if (left.name < right.name) return -1;
   if (left.name > right.name) return 1;
@@ -46,7 +52,7 @@ function directoryFiles(dir, folders) {
         file = path.join(current, entry.name);
       if (entry.isDirectory()) {
         if (prefix || folders.test(entry.name)) visit(file, name);
-      } else if (prefix && entry.isFile()) files.push({ name, file });
+      } else if (prefix && entry.isFile() && selectedSideFile(name, folders)) files.push({ name, file });
     }
   };
   visit(dir, '');
@@ -57,14 +63,15 @@ function directoryFiles(dir, folders) {
 const zipListings = new Map();
 function zipLayerFiles(layer, folders) {
   const stamp = stampOf(layer.dir),
-    key = `${folders.source}/${folders.flags}`;
+    key = folders === SOLUTION_SIDE_FOLDERS ? 'side' : `${folders.source}/${folders.flags}`;
   let cached = zipListings.get(layer.dir);
   zipListings.delete(layer.dir);
   if (cached?.stamp !== stamp) cached = { stamp, listings: new Map() };
   zipListings.set(layer.dir, cached);
   if (zipListings.size > 16) zipListings.delete(zipListings.keys().next().value);
   if (!cached.listings.has(key)) {
-    const selected = (name) => name.includes('/') && folders.test(name.split('/')[0]);
+    const selected = (name) =>
+      name.includes('/') && folders.test(name.split('/')[0]) && selectedSideFile(name, folders);
     cached.listings.set(
       key,
       readSolutionAssetEntries(readLocalFileSync(layer.dir, { maxBytes: SOLUTION_ASSET_LIMITS.archiveBytes }), {
@@ -107,24 +114,28 @@ const cachedHash = (key, stamp, compute) => {
   return value;
 };
 // The side-file listing of one Solution ZIP, stored with the archive's solution cache entry.
-const SIDE_LISTING = 'side-files@1';
+const SIDE_LISTING = 'side-files@2';
 
 /** [relative name, byte hash] of the side files of one scanned layer; unchanged files reuse their hash by stat
- * stamp, across restarts through the scan's solution cache (a SolutionFileCache) when there is one. */
+ * stamp, across restarts through the scan's solution cache (a SolutionFileCache) when there is one. What that cache
+ * does not know, a new one of a further runtime, comes from the hashes of this process under the same stamp rule. */
 function sideFileHashes(layer, cache) {
   if (!layer.type || !layer.dir) return [];
   try {
     if (layer.type === 'zip') {
       const listing = () => solutionLayerFiles(layer).map((file) => [file.name, sha256(file.read())]),
         stamp = stampOf(layer.dir);
-      return cache ? cache.knownResult(layer.dir, stamp, SIDE_LISTING, listing) : cachedHash(layer.dir, stamp, listing);
+      // Not the key of a file hash: an archive can lie in a side folder of another layer.
+      const hashed = () => cachedHash(`${SIDE_LISTING}\0${layer.dir}`, stamp, listing);
+      return cache ? cache.knownResult(layer.dir, stamp, SIDE_LISTING, hashed) : hashed();
     }
     return directoryFiles(layer.dir, SOLUTION_SIDE_FOLDERS).map(({ name, file }) => {
       try {
         const bytes = () =>
             sha256(readLocalFileSync(file, { root: layer.dir, maxBytes: SOLUTION_ASSET_LIMITS.entryBytes })),
           stamp = stampOf(file);
-        return [name, cache ? cache.knownHash(file, stamp, bytes) : cachedHash(file, stamp, bytes)];
+        const hashed = () => cachedHash(file, stamp, bytes);
+        return [name, cache ? cache.knownHash(file, stamp, hashed) : hashed()];
       } catch {
         return [name, 'unreadable'];
       }
@@ -151,6 +162,16 @@ export function solutionContentPath(layer, file) {
   return path.posix.relative(directory, normalized);
 }
 
+function layerDocumentHashes(layer, files) {
+  const documents = new Map((layer.documents ?? []).map((document) => [document.file, document.hash ?? '']));
+  if (files.length === 0) return documents;
+  const members = new Set((layer.files ?? []).map((file) => file.path));
+  for (const file of files) {
+    if (members.has(file.path)) documents.set(file.path, file.hash ?? documents.get(file.path) ?? '');
+  }
+  return documents;
+}
+
 /**
  * Ordered layer identities, relative file names and byte hashes of the scanned documents and of the side files the
  * runtime imports (SOLUTION_SIDE_FOLDERS). Retain physical cache keys separately. `cache`: the scan's
@@ -162,11 +183,8 @@ export function solutionContentFingerprint(layers, { lcid = 1033, files = [], ca
   digest.update(JSON.stringify(['solution-content-v2', lcid]));
   for (const [index, layer] of layers.entries()) {
     digest.update(JSON.stringify([index, layer.solution?.uniqueName ?? null, layer.solution?.version ?? null]));
-    const documents = new Map((layer.documents ?? []).map((document) => [document.file, document.hash ?? '']));
-    const members = new Set((layer.files ?? []).map((file) => file.path));
-    for (const file of files) {
-      if (members.has(file.path)) documents.set(file.path, file.hash ?? documents.get(file.path) ?? '');
-    }
+    if (layer.yamlManifestHash) digest.update(layer.yamlManifestHash);
+    const documents = layerDocumentHashes(layer, files);
     const entries = new Map([...documents].map(([file, hash]) => [solutionContentPath(layer, file), hash]));
     const side = sideHashes ? (sideHashes.get(layer.dir) ?? []) : sideFileHashes(layer, cache);
     for (const [name, hash] of side) if (!entries.has(name)) entries.set(name, hash);

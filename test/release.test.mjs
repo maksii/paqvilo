@@ -18,6 +18,14 @@ import { npmCliPath } from '../scripts/npm-cli.mjs';
 import { packedPackage } from '../scripts/npm-pack.mjs';
 import { packageDependencyEvidence } from '../scripts/package-dependency-evidence.mjs';
 
+test('the linked example lock tracks both runtime and development dependencies of the root package', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const lock = new URL('../examples/company-operations/package-lock.json', import.meta.url);
+  const linked = JSON.parse(fs.readFileSync(lock, 'utf8')).packages['../..'];
+  assert.deepEqual(linked.dependencies, pkg.dependencies);
+  assert.deepEqual(linked.devDependencies, pkg.devDependencies);
+});
+
 test('release requires the lightweight Lense command-help dependency', () => {
   const required = REQUIRED_RELEASE_FILES.map((path) => ({ path }));
   assert.ok(REQUIRED_RELEASE_FILES.includes('lense/cli-help.mjs'));
@@ -59,6 +67,10 @@ test('distribution evidence preserves transitive version, integrity and layout d
     Object.keys(source.packages).slice(1),
   );
   assert.equal(report.consumerPackages.length, 4);
+});
+
+test('each required release path is listed once', () => {
+  assert.equal(new Set(REQUIRED_RELEASE_FILES).size, REQUIRED_RELEASE_FILES.length);
 });
 
 test('release counts distinct archive entries whose GUID paths npm masks identically', () => {
@@ -275,6 +287,7 @@ test('release allowlist includes Mirage runtime and excludes tests, state, profi
   assert.throws(() => validateReleaseFiles(required.slice(1)), /Required release file/);
   for (const requiredPath of [
     'lense/setup/favicon.svg',
+    'mirage/admin/shell-menu.js',
     'mirage/lib/model-driven/icons.mjs',
     'mirage/lib/model-driven/control-descriptors.mjs',
     'mirage/lib/model-driven/providers.mjs',

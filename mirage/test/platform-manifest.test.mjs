@@ -322,7 +322,6 @@ async function startShell({ shellProfile, settings = [], observed = null } = {})
   try {
     app = await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       initial,
       watch: false,
       ...(observed ? { observed } : {}),
@@ -499,7 +498,6 @@ test('an exported web file at a native platform path wins over the local equival
   await fs.writeFile(path.join(dir, 'web-files', 'jquery.blockUI.js'), 'window.exportedBlockUI = true;');
   const app = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     initial: {
       version: 1,
       simulator: { mode: 'local', pageMode: 'local', identity: { roles: [] }, live: { origin: null }, endpoints: [] },
@@ -573,7 +571,7 @@ test("legacy ASPX page templates render their WebForms layout with the page's at
       },
     },
   };
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   const session = signInHeaders(app, CONTACT, { roles: ['Member'] });
   const body = async (pathname) => bodyOf(await (await fetch(app.url + pathname, { headers: session })).text());
@@ -1235,7 +1233,6 @@ test('an HTML web resource is served as a page; other web resources keep their p
   await fs.writeFile(path.join(solution, 'WebResources', 'icon.svg'), '<svg/>');
   const app = await createSimulator({
     sourceDir: portal,
-    stateFile: path.join(dir, 'state.json'),
     watch: false,
     solutionRoots: [solution],
   });

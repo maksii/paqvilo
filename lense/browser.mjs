@@ -14,7 +14,7 @@ import { createInspectionProvenanceTransport } from './inspection-provenance-tra
 import { refreshUrl } from './navigation.mjs';
 import { printable } from './printable.mjs';
 import { isAlive } from './process-identity.mjs';
-import { pageKey } from './html-rewriter.mjs';
+import { pageKey } from './portal-model.mjs';
 import {
   browserProfileInfo,
   openAttachedProfilePage,

@@ -12,7 +12,7 @@ import {
   safeReturnUrl,
   signInContent,
 } from '../lib/auth-session.mjs';
-import { signInHeaders } from '../testing/session.mjs';
+import { signInContext, signInHeaders } from '../testing/session.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { makeFixtureDirectory, startLocalSimulator, writeFixtureFiles } from './support/origin-requests.mjs';
 
@@ -793,6 +793,28 @@ test('simulator.identityScope configured (alias all-requests) gives cookie-less 
   }
 });
 
+test('contact sign-ins share one persona snapshot and follow changes to active contacts', async (t) => {
+  const { app } = await simulator(t);
+  const snapshot = t.mock.method(app.store, 'snapshot');
+  for (const id of ['alex', 'blair']) {
+    assert.equal(app.signIn(id).identity.contactId, id);
+    assert.equal(app.signIn(` {${id.toUpperCase()}} `).identity.contactId, id);
+  }
+  assert.throws(() => app.signIn('carol'), { code: 'PERSONA_CONTACT_UNAVAILABLE' });
+  const reports = snapshot.mock.calls.filter(({ arguments: [projection] }) =>
+    projection?.sections?.some((section) => section === 'personaCatalog' || section === 'presets'),
+  );
+  assert.equal(reports.length, 1);
+  snapshot.mock.restore();
+
+  const changed = app.store.snapshot();
+  changed.tables.contact.find((row) => row.contactid === 'alex').statecode = 1;
+  changed.tables.contact.find((row) => row.contactid === 'carol').statecode = 0;
+  await app.store.replaceState(changed);
+  assert.throws(() => app.signIn('alex'), { code: 'PERSONA_CONTACT_UNAVAILABLE' });
+  assert.equal(app.signIn('carol').identity.contactId, 'carol');
+});
+
 test('simulator.signIn and the shared helper give tools a session; admin operations keep the configured persona', async (t) => {
   const { app } = await simulator(t);
   const signed = app.signIn('alex');
@@ -812,6 +834,38 @@ test('simulator.signIn and the shared helper give tools a session; admin operati
     'Alex Local',
   );
   assert.deepEqual(signInHeaders(app, 'alex'), { cookie: app.signIn('alex').cookieHeader });
+  // signInContext sends the administration token of the handle: the one a state report names, read without the copy
+  // of the whole state that such a report is.
+  assert.equal(app.csrf, app.state().csrf);
+  const copies = t.mock.method(app.store, 'snapshot');
+  const sent = [];
+  const context = {
+    request: {
+      post: async (url, { headers, data }) => {
+        sent.push(headers);
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify(data),
+        });
+        const text = await response.text();
+        return {
+          ok: () => response.ok,
+          status: () => response.status,
+          text: async () => text,
+          json: () => JSON.parse(text),
+        };
+      },
+    },
+  };
+  const session = await signInContext(context, app, 'alex');
+  assert.deepEqual([session.signedIn, session.contactId], [true, 'alex']);
+  assert.deepEqual(sent, [{ 'x-sim-csrf': app.csrf }]);
+  assert.equal(copies.mock.calls.filter(({ arguments: [projection] }) => projection === undefined).length, 0);
+  copies.mock.restore();
+  // A handle that names no token of its own is asked for its state, as before.
+  const reported = { url: app.url, state: () => ({ csrf: app.csrf }) };
+  assert.equal((await signInContext(context, reported, 'alex')).contactId, 'alex');
   assert.throws(
     () => app.signIn('nobody'),
     (error) => error.status === 404 && error.code === 'PERSONA_CONTACT_UNAVAILABLE',

@@ -36,6 +36,7 @@ test(
       sdkRoot: path.dirname(sdk),
       sdkAssembly: path.basename(sdk),
       cacheRoot: path.join(root, 'cache'),
+      persistentHost: true,
       serviceProfile: { userId: user, evidence: 'Invented post input observers', grants: [] },
       context: { executionUserId: user, initiatingUserId: user, organizationId: user, businessUnitId: user },
     });

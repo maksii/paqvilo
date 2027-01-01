@@ -16,7 +16,7 @@ import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { releaseStaleUploadedRuntimes, releaseUploadedRuntime, resolveXrmSdk } from '../lib/plugin-uploaded.mjs';
 import { settleClrReleases } from '../lib/plugin-clr.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { install as installCustomApis } from '../lib/dataverse-customapi.mjs';
 import { CLR_SKIP, clrSdk, compileClr, strongNameKey } from './fixtures/clr-sdk.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
@@ -523,7 +523,7 @@ describe('uploaded runtime release', () => {
     const step = '30000000-0000-4000-8000-0000000000c9',
       runtimes = new Map([[step, { uploaded: true, directory, descriptor: { cacheRoot: root } }]]),
       notes = [];
-    releaseUploadedRuntime(runtimes, step, (note) => notes.push(note), {
+    await releaseUploadedRuntime(runtimes, step, (note) => notes.push(note), {
       closeHostPool: () => ({ closed: 1, allAbsenceVerified: false }),
     });
     assert.equal(runtimes.has(step), false, 'the step no longer maps the runtime');

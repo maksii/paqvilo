@@ -22,7 +22,7 @@ import { npmCliPath } from '../scripts/npm-cli.mjs';
 import { writeGeneratedSolution } from '../mirage/test/support/generated-solution.mjs';
 
 test('inspect refuses an unknown startup preset and lists the available ones', async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted: run, write } = smallPortal(t);
   write('project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }] });
   write('profile.yml', contosoCatalogue({ preset: 'empty-locl' }));
   const [site, project, configured, valid] = await Promise.all([
@@ -43,7 +43,7 @@ test('inspect refuses an unknown startup preset and lists the available ones', a
 });
 
 test('inspect refuses observed settings that preflight refuses, with the same message', async (t) => {
-  const { run, write } = smallPortal(t);
+  const { hosted: run, write } = smallPortal(t);
   const observed = { loginPath: '/SignIn', webApiInnerError: 'some' };
   write('observed.yml', contosoCatalogue({ observed }));
   const target = ['--config', 'observed.yml', '--site', 'contoso'];
@@ -57,7 +57,7 @@ test('inspect refuses observed settings that preflight refuses, with the same me
 });
 
 test('an empty bootstrap-report source and an empty or repeated demo folder are refused', async (t) => {
-  const { run, file } = smallPortal(t);
+  const { hosted: run, file } = smallPortal(t);
   const [report, empty, repeated] = await Promise.all([
     run('mirage', 'bootstrap-report', '--source', ''),
     run('mirage', 'demo', '--scaffold', '--dir', '', '--dir', './dup'),
@@ -139,7 +139,7 @@ test('a one-portal project keeps --state as given for serve and start; several p
 });
 
 test('inspect of a portal site reads the Solutions of --solution-root', async (t) => {
-  const { run, file } = smallPortal(t);
+  const { hosted: run, file } = smallPortal(t);
   await writeGeneratedSolution(file('solution'), { tables: 2, forms: 1, views: 1, workflows: 0 });
   fs.writeFileSync(file('solution/Entities/x_item1/Entity.xml'), '<Entity><Name>x_item1');
   const [selected, none] = await Promise.all([

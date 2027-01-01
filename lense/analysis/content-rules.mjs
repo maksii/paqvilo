@@ -1,4 +1,4 @@
-import { parse } from 'parse5';
+import { parse } from '../../mirage/lib/parse5.mjs';
 import { stripLiquidLiteralBlocks } from '../../mirage/lib/liquid-source.mjs';
 
 const performanceReference =

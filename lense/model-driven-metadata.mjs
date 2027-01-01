@@ -456,15 +456,16 @@ export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1',
   // One synchronous projection may name a form file hundreds of times (its
   // controls, tabs and sections). Admit that file once for this projection,
   // retaining the bounded byte cache. The next query, and especially Open
-  // source, must perform the filesystem checks again.
+  // source, must perform the filesystem checks again. A projection that runs inside another one (the keys a render asks
+  // for one by one) is part of it; the admission ends when the outermost `fn` returns, so `fn` must not await.
   let sourceReads;
   const withSourceReads = (fn) => {
-    const parent = sourceReads;
+    if (sourceReads) return fn();
     sourceReads = new Map();
     try {
       return fn();
     } finally {
-      sourceReads = parent;
+      sourceReads = undefined;
     }
   };
   const sourceFile = (file) => {
@@ -1108,6 +1109,8 @@ export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1',
     resolveOpen,
     sourceRefsFor: (keys, options) => withSourceReads(() => sourceRefsFor(keys, options)),
     sourceRefsForForm: (key, options) => withSourceReads(() => sourceRefsForForm(key, options)),
+    // Runs the synchronous `fn` as one projection: the queries it makes check each source file once between them.
+    withSourceReads: (fn) => withSourceReads(fn),
     formControls,
     controlKeysForForm: (key) => formControls(key).map((control) => control.key),
     // The compiled form's tabs and sections ({ key, kind, name, tab, region }) in FormXml order.

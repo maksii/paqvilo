@@ -95,6 +95,7 @@ Unknown keys are refused.
 | `maxUploadSessions`, `maxUploadBytes`                            | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Idle sessions do not expire. At capacity, Mirage can evict the least recently used range or download session. Open block uploads keep their slots. A request that still exceeds a limit gets 400 naming the setting. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                   |
 | `currencyCode`, `currencySymbol`                                 | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `localeId`                                                       | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `languagePacks`                                                  | LCIDs of the language packs installed beside the base language (`localeId`), for example `[1036]`. `ProvisionLanguage` accepts an installed language only, and `RetrieveInstalledLanguagePacks` and `RetrieveAvailableLanguages` list them after the base language. Default: none.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `gitRemoteDirectory`                                             | Local Git working directory standing in for the source-control remote. No organization URL or remote credential belongs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `applications`                                                   | Application registrations `{ appId, displayName, ... }`. `roles` creates an application user with those roles (none by default).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `applications[].secretEnvironmentVariable`                       | Name of the environment variable holding the client secret. A `secret` or `clientSecret` key is refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -385,6 +386,7 @@ On start the simulator seeds the security tables:
 | `organization`, `businessunit`            | One organization row and its root business unit.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `systemuser`                              | `SYSTEM` (non-interactive) and each configured user.                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `role`                                    | `System Administrator`, `System Customizer`, `Basic User`, and every security role of the Solution sources with its Solution id.                                                                                                                                                                                                                                                                                                                        |
+| `roletemplate`                            | One read-only template per built-in role. From `roles`, use `$expand=roletemplateid`. From `roletemplates`, use `$expand=role_template_roles`.                                                                                                                                                                                                                                                                                                          |
 | `privilege`, `roleprivileges`             | System Administrator: Global on every table and every miscellaneous privilege. System Customizer: the same, but Basic on `account`, `contact` and the activity tables, and without `prvBypassCustomPlugins`, `prvBypassCustomBusinessLogic`, `prvBulkDelete` and the step secure configuration and service endpoint tables. Basic User: Basic on user-owned tables and Global Read on organization-owned tables; nothing on tables created at run time. |
 | `fieldsecurityprofile`, `fieldpermission` | The System Administrator profile and every Solution field security profile with its permissions.                                                                                                                                                                                                                                                                                                                                                        |
 | `transactioncurrency`                     | The base currency from `currencyCode` and `currencySymbol`.                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -644,18 +646,22 @@ For an application that can only call `graph.microsoft.com`, list `https://graph
 `PATCH /_sim/api/dataverse/environment` sets `requestsPer300s`, `executionMsPer300s` and `concurrentRequests`; `null`
 turns one off. So do the fields of Environment settings in the administration. A change applies to the next request; a
 value set this way is kept with the state and replaces the one of the settings. Requests already made within the window
-count. The windows follow the simulated clock. The same route sets [`faults`](#failures-on-request).
+count. The 300-second windows use real elapsed time, even when simulated time is frozen or shifted. When you
+lower a limit, `Retry-After` allows enough earlier requests to expire for both the request count and execution
+time budgets. The same route sets [`faults`](#failures-on-request).
 
 ## Failures on request
 
 `dataverse.faults` makes the Web API listener slow or failing, so that an app's loading states, timeouts, retries and
-circuit breaker can be tested. It is a list of at most 50 rules, off unless set. This is a local test tool: apart from
-the 503 status and the error shape, nothing here copies recorded behaviour of the hosted service.
+circuit breaker can be tested. It is a list of at most 50 rules, off unless set. The rules simulate failures locally.
+For example, the first rule below throttles the first two reads of accounts. The third read and reads of contacts
+are unaffected.
 
 ```yaml
 dataverse:
   faults:
-    - { table: account, operation: read, delayMs: [500, 1500] }
+    - { table: account, operation: read, answer: 429, retryAfter: 5, times: 2 }
+    - { table: task, operation: read, delayMs: [500, 1500] }
     - { operation: createMultiple, answer: 503, retryAfter: 5, times: 2 }
     - { operation: batch, share: 0.2, seed: 7, answer: drop }
 ```
@@ -672,8 +678,8 @@ A rule needs `delayMs`, `answer` or both. The other keys narrow it; a key that i
 | `seed`       | Whole number that picks which requests `share` and a delay range take. Default 0.                                                                |
 | `times`      | How often the rule acts. After that it matches nothing.                                                                                          |
 | `delayMs`    | Milliseconds to wait, up to 300000, or `[lowest, highest]`. Real time: a fixed or stepped simulated clock does not change it.                    |
-| `answer`     | `503`, `500`, `timeout` or `drop`.                                                                                                               |
-| `retryAfter` | Seconds sent in `Retry-After` with a 503.                                                                                                        |
+| `answer`     | `503`, `500`, `429`, `timeout` or `drop`.                                                                                                        |
+| `retryAfter` | Seconds in `Retry-After` (0 to 86400). A 429 defaults to 1 second. A 503 omits this header unless set.                                           |
 
 - Every request has one operation: `create` does not include `createMultiple`, and `action` does not include the bulk
   messages. A `PATCH` that upserts is `update`. A `$ref` write or a `DELETE` of one column is `update`.
@@ -692,7 +698,8 @@ A rule needs `delayMs`, `answer` or both. The other keys narrow it; a key that i
 - `timeout` keeps the connection open until the client gives up, at most 300 seconds, then closes it. `drop` closes it at
   once. A stopping runtime closes both. Some clients repeat a request by themselves after a closed connection; Mirage
   counts that as another request.
-- `503` and `500` answer the Web API error shape, `{ "error": { "code", "message" } }`, and name the rule in the message.
+- `503`, `500` and `429` use the Web API error shape, `{ "error": { "code", "message" } }`, and name the rule in the
+  message. A `429` uses the request count code `0x80072322` independently of `serviceProtection`.
   Microsoft Learn lists
   [503 as "the web API service isn't available"](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/webapi/compose-http-requests-handle-errors#identify-status-codes)
   and documents `Retry-After` for
@@ -725,6 +732,10 @@ settings.
   (96-bit coefficient, at most 28 fractional digits) before column precision and range checks. Responses always write
   Decimal, Money and Int64 as JSON numbers, exactly: `12345678.1234567891`, `922337203685477.5807` and
   `9223372036854775807` round-trip, also in `$batch`.
+- Column range: a number outside the column's `MinValue` and `MaxValue` answers 400 `0x80044330` (`0x8004432f` for a
+  whole number), also for a column made or changed through the metadata API, whose `MaxLength` and `Precision` apply
+  the same way. A bound the definition leaves out is that of the type: -100000000000 to 100000000000 for a float and a
+  decimal, and the whole units -922337203685477 to 922337203685477 for a currency.
 - An unknown payload property, or an undeclared navigation binding, answers 400 `0x80048d19` ("Invalid property"). The
   binding rules are in [navigation binding](dataverse-parity.md#navigation-binding).
 - An unknown property in `$select`, `$filter`, `$orderby` or `$expand` answers 400 `0x80060888` ("Could not find a
@@ -1898,8 +1909,9 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   - Keyed `InArgument` and `OutArgument` elements bind activity properties to workflow variables. Inputs also
     accept literal text. The worker supplies `IWorkflowContext`, `IOrganizationServiceFactory` and `ITracingService`.
     The interpreter never loads workflow XAML into the CLR. It executes each registered activity individually.
-  - The first activity uses NuGet package `Microsoft.CrmSdk.Workflow` 9.0.2.60. Windows supplies System.Activities
-    through .NET Framework. macOS and Linux use `UiPath.Workflow.Runtime` 6.0.3. Mirage restores missing packages
+  - The first activity uses NuGet package `Microsoft.CrmSdk.Workflow` 9.0.2.60. The default Windows host gets
+    `System.Activities` from .NET Framework. The [modern host](dataverse-plugins.md#choosing-the-plug-in-host) uses
+    `UiPath.Workflow.Runtime` 6.0.3 on Windows, macOS and Linux. Mirage restores missing packages
     with a .NET 10+ SDK. For offline use, restore these versions in the NuGet global packages folder in advance.
   - These activity bindings and the local mail and assignment steps are local models.
 - Hosted behaviour (observed on a hosted environment; replayed by
@@ -2004,6 +2016,19 @@ into personal queries owned by the bound user. Reports expose their definition a
 implemented.
 
 ### Elastic tables and search
+
+Mirage returns at most 500 rows per elastic Web API page. Follow `@odata.nextLink` for the rest.
+For ordinary collections, grouped results and saved views, Mirage keeps the initial page size in the link.
+Web API `sql` queries keep their initial page size on both standard and elastic tables.
+This local safeguard prevents gaps or duplicates if a client later changes or omits `odata.maxpagesize`.
+When a client sends a page size, `Preference-Applied` reports the size Mirage used. For hosted
+[Dataverse paging](https://learn.microsoft.com/power-apps/developer/data-platform/webapi/query/page-results),
+send the same preference on every request.
+
+Use one non-lookup column to sort. [Elastic tables lack composite indexes and lookup ordering](https://learn.microsoft.com/power-apps/maker/data-platform/create-edit-elastic-tables#elastic-tables-feature-support).
+A composite `$orderby` returns HTTP 400 `0x80048d0b`, as observed on `flowruns`. Mirage models the same error for lookup
+orders and for FetchXML orders that need a composite index. Collection `$expand` and FetchXML `link-entity` return
+the same code with the message "Link entities are not supported".
 
 Elastic records have partition-aware identity and expiry (`ttlinseconds`); the same primary id can exist in distinct
 partitions, and bulk operations keep each target's partition. `ExecuteCosmosSqlQuery` evaluates a Cosmos SQL subset
@@ -2387,8 +2412,9 @@ labels, ownership and relationships; no descriptions; CC BY 4.0, see [NOTICE](..
 The [site map table](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/reference/entities/sitemap)
 is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator does not write that file.
 
-- They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution table with the same name replaces
-  the stand-in; nothing writes into a Solution mapping.
+- They are seeded when the API starts, as empty `dataverseOnly` stand-ins. A Solution or preset mapping replaces the
+  stand-in. For elastic tables the runtime fills in a missing table type and partition key. An explicit `tableType`
+  takes precedence. Dataverse reads include missing standard navigations without adding them to portal mappings.
 - The portal sees a standard table only through `Webapi/<table>/enabled` and table permissions (until enabled,
   `/_api/accounts` answers 404 `9004010C`).
 - A contact or lead write composes `fullname` from `firstname`, `middlename` and `lastname` in the organization's

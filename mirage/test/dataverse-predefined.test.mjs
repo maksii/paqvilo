@@ -9,6 +9,7 @@ import { createRecordHandlers } from '../lib/dataverse-records.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
+import { contractModuleFixture } from './contract-module-fixture.mjs';
 
 const ORG = '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f';
 const ADMIN_OID = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -74,7 +75,7 @@ async function setup({ schema = null, rows = {}, mappings = {} } = {}) {
     schema: () => schema,
     principals: null,
   };
-  install(api);
+  await install(api);
   for (const [logical, list] of Object.entries(rows)) store.state.tables[logical] = list;
   await ensureSecurityModel(store, SETTINGS);
   api.principals = createPrincipals(store, SETTINGS);
@@ -142,6 +143,52 @@ test("savedQuery answers with the savedquery row's FetchXML", async () => {
   });
   const result = await t.query(t.admin, 'widgets', { savedQuery: SAVED });
   assert.deepEqual(result, { fetchXml: SAVED_FETCH, columnOrder: 'attribute' });
+});
+
+test('standard views resume by row or page even when the page preference is omitted or changed', async (t) => {
+  const definition = {
+    returnedtypecode: 'widget',
+    fetchxml: '<fetch><entity name="widget"><attribute name="name"/><order attribute="name"/></entity></fetch>',
+  };
+  const { request, json } = await contractModuleFixture(t, {
+    extension: { name: 'view-pages', install() {} },
+    mappings: { widget: fixtureState().mappings.widget },
+    tables: {
+      widget: Array.from({ length: 5 }, (_, i) => ({ widgetid: WIDGET.slice(0, -1) + i, name: 'w' + i })),
+      savedquery: [{ savedqueryid: SAVED, ...definition }],
+      // DISTINCT has no row key in the cookie. Keep the original page size to preserve the offset.
+      userquery: [
+        {
+          userqueryid: USER_QUERY,
+          ...definition,
+          fetchxml: definition.fetchxml.replace('<fetch>', '<fetch distinct="true">'),
+        },
+      ],
+    },
+  });
+  const read = async (query, headers) => json(await request('GET', '/widgets' + query, null, headers), 200);
+  const first = { Prefer: 'odata.maxpagesize=2,odata.include-annotations="OData.Community.Display.V1.FormattedValue"' };
+  for (const query of [`?savedQuery=${SAVED}`, `?userQuery=${USER_QUERY}`]) {
+    const page = await read(query, first);
+    assert.deepEqual(
+      page.value.map((row) => row.name),
+      ['w0', 'w1'],
+    );
+    assert.equal(page['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'], undefined);
+    assert.ok(page['@odata.nextLink']);
+    for (const headers of [{}, { Prefer: 'odata.maxpagesize=1' }]) {
+      const tail = [];
+      let next = page['@odata.nextLink'];
+      while (next && tail.length < 3) {
+        const more = await read(new URL(next).search, headers);
+        assert.ok(more.value.length);
+        tail.push(...more.value.map((row) => row.name));
+        next = more['@odata.nextLink'];
+      }
+      assert.deepEqual(tail, ['w2', 'w3', 'w4'], query);
+      assert.equal(next, undefined);
+    }
+  }
 });
 
 test('savedQuery falls back to a Solution view from the schema, read-only', async () => {

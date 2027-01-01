@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 import { siteSetting } from './redirects.mjs';

@@ -17,7 +17,7 @@ import {
   withStepVerdicts,
 } from './plugin-step-report.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { StateStorage } from './state-storage.mjs';
 import { tableSizes } from './table-sizes.mjs';
 import { withSeverity } from './runtime-diagnostics.mjs';

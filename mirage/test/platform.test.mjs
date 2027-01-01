@@ -5,14 +5,9 @@ import vm from 'node:vm';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  schemaFromFormXml,
-  renderComponent,
-  clientRuntime,
-  contextualViewFetchXml,
-  injectRuntime,
-  readLookupView,
-} from '../lib/platform.mjs';
+import { renderComponent, clientRuntime, injectRuntime } from '../lib/platform.mjs';
+import { schemaFromFormXml } from '../lib/native-form-fields.mjs';
+import { contextualViewFetchXml, readLookupView } from '../lib/native-view.mjs';
 import { createWebFormSessions } from '../lib/form-service.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { boundedMarkup } from './support/bounded-markup.mjs';
@@ -1368,7 +1363,6 @@ test('FormXml section labels become fieldset aria-labels; legends follow showlab
   const app = await createSimulator({
     sourceDir: portal,
     solutionRoots: [solution],
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     initial: {
       mappings: { contact: { entitySet: 'contacts', idColumn: 'contactid' } },

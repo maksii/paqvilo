@@ -6,11 +6,13 @@ on:
       # Release line: analysed so pull requests into it have a base to compare with.
       - 0.9.9
       - 1.0.0
+      - 1.0.1
   pull_request:
     branches:
       - main
       - 0.9.9
       - 1.0.0
+      - 1.0.1
     types:
       - opened
       - synchronize
@@ -19,30 +21,53 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Serialize analyses of the same source branch, including multiple PRs.
-  # A release-line push and its PR analysis must both finish so PRs do not cancel push check contexts.
-  group: sonarqube-${{ github.head_ref || github.ref_name }}
+  # One run at a time for each source branch and kind of event, and a newer run replaces only a pending run of its own
+  # group. The push run of a branch and the pull request runs from it are in different groups: neither replaces the
+  # other, and the push run can wait for the pull request run of its commit. Pull requests from a fork are apart from
+  # those of a branch of this repository with the same name.
+  group: ${{ github.event_name == 'pull_request' && format('sonarqube-pull-request-{0}', github.event.pull_request.head.label) || format('sonarqube-branch-{0}', github.ref_name) }}
   cancel-in-progress: false
 jobs:
   changes:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     name: Sonar analysis scope
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
+    # A push run can wait here for the pull request run that analyses its commit.
+    timeout-minutes: ${{ github.event_name == 'push' && 350 || 5 }}
+    permissions:
+      contents: read
+      # The scope step of a push run reads the open pull requests of the pushed branch and the runs of this workflow.
+      pull-requests: read
+      actions: read
     outputs:
       sonar: ${{ steps.scope.outputs.sonar }}
+      # Whether this run saves the caches it restores. A cache saved by a pull request run serves that pull request
+      # alone, so a pull request run only restores. The pull request of a release line (a branch of this repository
+      # among the pull request branches above) saves as well: its keys are not on `main` before it merges, a pull
+      # request run cannot read what the push runs of its branch saved, and it is one ref for each open release line.
+      cache_saves: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && contains(fromJSON('["0.9.9", "1.0.0", "1.0.1"]'), github.head_ref)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The scope is decided from commits and file names: every commit and tree of the history, and no file
+          # content beyond the checked-out commit. Git fetches the few files it reads of another commit on demand.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      # A pull request run analyses the head of its source branch completely. A push run of that branch at the same
+      # commit would repeat it: its scope step waits for that run and answers `sonar=false` when the analysis passed
+      # there, so the gate of the push run reports that analysis. The step fails when that analysis failed, and keeps
+      # the analysis of this run when no pull request run analysed the commit (none started, it was cancelled or it had
+      # nothing to analyse). The default branch is always analysed.
       - name: Classify changes
         id: scope
+        env:
+          OPEN_PULL_REQUESTS_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
         run: node .github/scripts/change-scope.mjs
   coverage:
     needs: changes
@@ -53,13 +78,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The `coverage` lanes of .github/scripts/change-scope.mjs.
         include:
           - { suite: lense, lane: unit, shard: '1/2', artifact: lense-unit-1-of-2 }
           - { suite: lense, lane: unit, shard: '2/2', artifact: lense-unit-2-of-2 }
           - { suite: lense, lane: browser, shard: '', artifact: lense-browser }
-          - { suite: mirage, lane: unit, shard: '1/3', artifact: mirage-unit-1-of-3 }
-          - { suite: mirage, lane: unit, shard: '2/3', artifact: mirage-unit-2-of-3 }
-          - { suite: mirage, lane: unit, shard: '3/3', artifact: mirage-unit-3-of-3 }
+          - { suite: mirage, lane: unit, shard: '1/6', artifact: mirage-unit-1-of-6 }
+          - { suite: mirage, lane: unit, shard: '2/6', artifact: mirage-unit-2-of-6 }
+          - { suite: mirage, lane: unit, shard: '3/6', artifact: mirage-unit-3-of-6 }
+          - { suite: mirage, lane: unit, shard: '4/6', artifact: mirage-unit-4-of-6 }
+          - { suite: mirage, lane: unit, shard: '5/6', artifact: mirage-unit-5-of-6 }
+          - { suite: mirage, lane: unit, shard: '6/6', artifact: mirage-unit-6-of-6 }
           - { suite: mirage, lane: browser, shard: '1/2', artifact: mirage-browser-1-of-2 }
           - { suite: mirage, lane: browser, shard: '2/2', artifact: mirage-browser-2-of-2 }
           - { suite: examples, lane: unit, shard: '', artifact: examples-unit }
@@ -104,19 +133,49 @@ jobs:
           key: ecosystem-fixtures-${{ runner.os }}-${{ steps.fixtures.outputs.ecosystem_key }}
       - name: Prepare the existing test lane
         run: npm run ci:prepare -- --suite ${{ matrix.suite }} --${{ matrix.lane }} ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
-      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run.
+      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run, by
+      # the runs that save caches (the scope job's `cache_saves`).
       - name: Save the pinned ecosystem fixture archives
-        if: steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/ci/ecosystem/*.tar.gz
           key: ecosystem-fixtures-${{ runner.os }}-${{ steps.fixtures.outputs.ecosystem_key }}
+      # The checkout's plug-in compile cache holds each compiler output under the hash of its compiler, sources and
+      # references, so an entry of another run serves only the same build. A unit lane restores the newest cache of its
+      # own files, else of another lane of this system.
+      - name: Restore the plug-in compile cache
+        id: compile-cache
+        if: matrix.suite != 'lense' && matrix.lane == 'unit'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-coverage-${{ matrix.artifact }}-
+          restore-keys: |
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-coverage-${{ matrix.artifact }}-
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-
       - name: Run the existing test lane with Node coverage
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/paqvilo-v8-coverage
         run: |-
           mkdir -p "$NODE_V8_COVERAGE"
           npm run ci:verify -- --suite ${{ matrix.suite }} --${{ matrix.lane }} --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+      # A run that saves caches saves this one also after a failed test: an entry is published whole or not at all. A
+      # restored cache holds the entries of earlier sources too, so those built more than thirty days ago are dropped
+      # first; a lane that still needs one builds it again.
+      - name: Drop old entries of the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' && matrix.lane == 'unit' }}
+        run: |-
+          if [ -d .paqvilo/cache/compile ]; then
+            /usr/bin/find .paqvilo/cache/compile -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + || echo "Old entries stay."
+          fi
+      # The key ends with the hash of the entries, so a cache is saved only when they differ from the restored ones.
+      - name: Save the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' && matrix.lane == 'unit' && hashFiles('.paqvilo/cache/compile/*/compile-cache.json') != '' && !endsWith(steps.compile-cache.outputs.cache-matched-key, hashFiles('.paqvilo/cache/compile/*/compile-cache.json')) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-coverage-${{ matrix.artifact }}-${{ hashFiles('.paqvilo/cache/compile/*/compile-cache.json') }}
       - name: Convert the collected process coverage to LCOV
         # The unit reports exceed Node's default heap when parsed together. Keep c8's single merge for
         # stable branch counts, give only the reporter extra headroom, and split a lane that needs more.
@@ -127,14 +186,22 @@ jobs:
           path: coverage/lcov.info
           if-no-files-found: error
           retention-days: 1
-  analysis:
+  # A pull request gets two analyses of the same checked-out head and coverage, in two jobs: all sources of its
+  # source branch here, and its new code in the analysis job. The branch name is the actual source branch, so
+  # reviewed Sonar issue dispositions remain attached.
+  full-source:
     # Fork and Dependabot pull requests receive no repository secrets.
-    if: needs.changes.outputs.sonar == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    if: needs.changes.outputs.sonar == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     needs: [changes, coverage]
-    name: SonarQube analysis and quality gate
+    name: SonarQube full-source branch analysis
     runs-on: ubuntu-26.04
-    # Two sequential analyses use the same checked-out head and coverage.
-    timeout-minutes: 60
+    timeout-minutes: 45
+    # One analysis of a Sonar branch at a time: the push run of a branch and the pull request runs from it write the
+    # same Sonar branch, and the findings step reads what the last analysis left there. At most one run of each kind
+    # is in progress for a branch, so no more than two jobs ask for this group and the waiting one is never replaced.
+    concurrency:
+      group: sonarqube-branch-analysis-${{ github.head_ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -150,7 +217,8 @@ jobs:
         run: |-
           for report in \
             lense-unit-1-of-2 lense-unit-2-of-2 lense-browser \
-            mirage-unit-1-of-3 mirage-unit-2-of-3 mirage-unit-3-of-3 \
+            mirage-unit-1-of-6 mirage-unit-2-of-6 mirage-unit-3-of-6 mirage-unit-4-of-6 \
+            mirage-unit-5-of-6 mirage-unit-6-of-6 \
             mirage-browser-1-of-2 mirage-browser-2-of-2 \
             examples-unit examples-browser; do
             test -s "coverage/sonar-coverage-$report/lcov.info"
@@ -171,6 +239,122 @@ jobs:
           cache-dependency-path: paqvilo-lock.json
       - name: Install the locked analyzer type dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
+      # The scanner keeps what it downloads from the server (its engine, runtime and the plug-ins) in ~/.sonar/cache,
+      # one folder per download named by its digest. The newest cache of this scanner version is restored; the scanner
+      # downloads whatever the server has changed since.
+      - name: Restore the SonarQube scanner cache
+        id: scanner-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.sonar/cache
+          key: sonar-scanner-${{ runner.os }}-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-
+          restore-keys: sonar-scanner-${{ runner.os }}-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-
+      - name: Verify the full-source candidate checkout
+        env:
+          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: |-
+          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Analyze full source branch
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        with:
+          args: >-
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=600
+            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-4-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-5-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-6-of-6/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
+            -Dsonar.typescript.tsconfigPaths=.github/tsconfig.sonar.json
+            -Dsonar.branch.name=${{ github.head_ref }}
+            -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
+      - name: Require zero unresolved full-source findings
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_FULL_BRANCH: ${{ github.head_ref }}
+          SONAR_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/verify-sonar-branch.mjs
+      - name: Name the scanner cache by the downloads it holds
+        id: scanner-downloads
+        if: ${{ !cancelled() }}
+        run: |-
+          if [ -d "$HOME/.sonar/cache" ]; then
+            downloads="$(find "$HOME/.sonar/cache" -mindepth 1 -maxdepth 1 ! -name _tmp -printf '%f\n' | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"
+            echo "key=sonar-scanner-$RUNNER_OS-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-$downloads" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the SonarQube scanner cache
+        if: ${{ !cancelled() && steps.scanner-downloads.outputs.key != '' && steps.scanner-downloads.outputs.key != steps.scanner-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.sonar/cache
+          key: ${{ steps.scanner-downloads.outputs.key }}
+      - name: Report why the quality gate failed
+        if: failure()
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+          SONAR_BRANCH: ${{ github.head_ref }}
+        run: node scripts/sonar-gate-report.mjs
+  analysis:
+    # Fork and Dependabot pull requests receive no repository secrets.
+    if: needs.changes.outputs.sonar == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+    needs: [changes, coverage]
+    name: SonarQube analysis and quality gate
+    runs-on: ubuntu-26.04
+    # A push analyses every source of its branch; a pull request its new code.
+    timeout-minutes: 45
+    # The branch analysis of a push takes its turn with the full-source analyses of that branch.
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('sonarqube-pull-request-analysis-{0}', github.event.pull_request.number) || format('sonarqube-branch-analysis-{0}', github.ref_name) }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # Full history: blame decides which lines are new code.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: sonar-coverage-*
+          path: coverage
+      - name: Verify every coverage shard produced a report
+        run: |-
+          for report in \
+            lense-unit-1-of-2 lense-unit-2-of-2 lense-browser \
+            mirage-unit-1-of-6 mirage-unit-2-of-6 mirage-unit-3-of-6 mirage-unit-4-of-6 \
+            mirage-unit-5-of-6 mirage-unit-6-of-6 \
+            mirage-browser-1-of-2 mirage-browser-2-of-2 \
+            examples-unit examples-browser; do
+            test -s "coverage/sonar-coverage-$report/lcov.info"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned npm version
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
+      - name: Restore npm cache with the pinned npm version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          cache: npm
+          cache-dependency-path: paqvilo-lock.json
+      - name: Install the locked analyzer type dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      # The scanner keeps what it downloads from the server (its engine, runtime and the plug-ins) in ~/.sonar/cache,
+      # one folder per download named by its digest. The newest cache of this scanner version is restored; the scanner
+      # downloads whatever the server has changed since.
+      - name: Restore the SonarQube scanner cache
+        id: scanner-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.sonar/cache
+          key: sonar-scanner-${{ runner.os }}-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-
+          restore-keys: sonar-scanner-${{ runner.os }}-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-
       # The community branch plugin needs explicit branch or pull request parameters.
       - name: Select the analysed branch or pull request
         id: target
@@ -188,38 +372,6 @@ jobs:
             args="-Dsonar.branch.name=$BRANCH"
           fi
           echo "args=$args" >> "$GITHUB_OUTPUT"
-      # Full-source branch analysis runs on the same checked-out PR head and coverage
-      # before the existing pull-request new-code analysis. The branch name is the
-      # actual source branch so reviewed Sonar issue dispositions remain attached.
-      - name: Verify the full-source candidate checkout
-        if: github.event_name == 'pull_request'
-        env:
-          EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
-        run: |-
-          test "$(git rev-parse HEAD)" = "$EXPECTED_REVISION"
-          test -z "$(git status --porcelain --untracked-files=all)"
-      - name: Analyze full source branch
-        if: github.event_name == 'pull_request'
-        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-        with:
-          args: >-
-            -Dsonar.qualitygate.wait=true
-            -Dsonar.qualitygate.timeout=600
-            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
-            -Dsonar.typescript.tsconfigPaths=.github/tsconfig.sonar.json
-            -Dsonar.branch.name=${{ github.head_ref }}
-            -Dsonar.scm.revision=${{ github.event.pull_request.head.sha }}
-      - name: Require zero unresolved full-source findings
-        if: github.event_name == 'pull_request'
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-          SONAR_FULL_BRANCH: ${{ github.head_ref }}
-          SONAR_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/verify-sonar-branch.mjs
       - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -228,19 +380,34 @@ jobs:
           args: >-
             -Dsonar.qualitygate.wait=true
             -Dsonar.qualitygate.timeout=600
-            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-3/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-3/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
+            -Dsonar.javascript.lcov.reportPaths=coverage/sonar-coverage-lense-unit-1-of-2/lcov.info,coverage/sonar-coverage-lense-unit-2-of-2/lcov.info,coverage/sonar-coverage-lense-browser/lcov.info,coverage/sonar-coverage-mirage-unit-1-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-2-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-3-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-4-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-5-of-6/lcov.info,coverage/sonar-coverage-mirage-unit-6-of-6/lcov.info,coverage/sonar-coverage-mirage-browser-1-of-2/lcov.info,coverage/sonar-coverage-mirage-browser-2-of-2/lcov.info,coverage/sonar-coverage-examples-unit/lcov.info,coverage/sonar-coverage-examples-browser/lcov.info
             -Dsonar.typescript.tsconfigPaths=.github/tsconfig.sonar.json
             ${{ steps.target.outputs.args }}
+      - name: Name the scanner cache by the downloads it holds
+        id: scanner-downloads
+        if: ${{ !cancelled() }}
+        run: |-
+          if [ -d "$HOME/.sonar/cache" ]; then
+            downloads="$(find "$HOME/.sonar/cache" -mindepth 1 -maxdepth 1 ! -name _tmp -printf '%f\n' | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"
+            echo "key=sonar-scanner-$RUNNER_OS-df8fcbf68e4d0aa897a60b23717c13dec6bfe079-$downloads" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the SonarQube scanner cache
+        if: ${{ !cancelled() && steps.scanner-downloads.outputs.key != '' && steps.scanner-downloads.outputs.key != steps.scanner-cache.outputs.cache-matched-key }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.sonar/cache
+          key: ${{ steps.scanner-downloads.outputs.key }}
       - name: Report why the quality gate failed
         if: failure()
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
-          SONAR_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          SONAR_BRANCH: ${{ github.event_name != 'pull_request' && github.ref_name || '' }}
+          SONAR_PULL_REQUEST: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
         run: node scripts/sonar-gate-report.mjs
   gate:
     if: always() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
-    needs: [changes, coverage, analysis]
+    needs: [changes, coverage, full-source, analysis]
     name: Sonar gate
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -250,8 +417,11 @@ jobs:
           SCOPE_RESULT: ${{ needs.changes.result }}
           SONAR: ${{ needs.changes.outputs.sonar }}
           COVERAGE: ${{ needs.coverage.result }}
+          FULL_SOURCE: ${{ needs.full-source.result }}
           ANALYSIS: ${{ needs.analysis.result }}
+          PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
         run: >-
           node -e "const e = process.env; const expected = { true: 'success', false: 'skipped' }[e.SONAR];
-          if (e.SCOPE_RESULT !== 'success' || !expected || e.COVERAGE !== expected || e.ANALYSIS !== expected) {
+          const fullSource = e.PULL_REQUEST === 'true' ? expected : 'skipped';
+          if (e.SCOPE_RESULT !== 'success' || !expected || e.COVERAGE !== expected || e.FULL_SOURCE !== fullSource || e.ANALYSIS !== expected) {
           console.error('Sonar scope, coverage, or analysis did not produce the required result.'); process.exitCode = 1; }"

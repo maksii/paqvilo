@@ -82,6 +82,7 @@ export function createSourceRetry({ run, files, delays = RETRY_DELAYS_MS, heldDe
   let attempts = 0,
     timer = null,
     turn = 0,
+    looking = null,
     lastFailure = null,
     closed = false;
   const stop = () => {
@@ -96,17 +97,20 @@ export function createSourceRetry({ run, files, delays = RETRY_DELAYS_MS, heldDe
     }, delay);
     timer.unref?.();
   };
-  const checkLater = () =>
-    after(heldDelay, async () => {
-      const held = await isHeld();
-      if (held) checkLater();
-      else if (held === false) run();
-    });
-  /** Null when a reload began meanwhile: it decides what comes next. */
-  const isHeld = async () => {
+  const checkLater = () => after(heldDelay, () => look((held) => (held ? checkLater() : run())));
+  /**
+   * Looks at the files and does `next(held)`. Until then the look is what is still to come. A reload that began
+   * meanwhile decides what comes next instead.
+   */
+  const look = async (next) => {
     const mine = turn;
-    const held = await heldFiles(files());
-    return closed || mine !== turn ? null : held.length > 0;
+    looking = mine;
+    try {
+      const held = await heldFiles(files());
+      if (!closed && mine === turn) next(held.length > 0);
+    } finally {
+      if (looking === mine) looking = null;
+    }
   };
   return {
     /** A held file still delays the reload. Later the others are read without it, so it cannot block them for good. */
@@ -115,7 +119,7 @@ export function createSourceRetry({ run, files, delays = RETRY_DELAYS_MS, heldDe
     },
     /** Another reload will come by itself. */
     get pending() {
-      return timer !== null;
+      return timer !== null || looking === turn;
     },
     /** A reload begins: it is the one that was still to come. */
     started: stop,
@@ -124,7 +128,8 @@ export function createSourceRetry({ run, files, delays = RETRY_DELAYS_MS, heldDe
       stop();
       if (closed) return;
       if (attempts < delays.length) after(delays[attempts++], run);
-      else if (held.length || (await isHeld())) checkLater();
+      else if (held.length) checkLater();
+      else await look((isHeld) => isHeld && checkLater());
     },
     /** With `held` files left out, those are still to be read: the attempts go on. */
     succeeded(held = []) {

@@ -1,3 +1,4 @@
+// @test-kind contract: pack discovery, lazy loading and seeding preserve each preset's ownership rules
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -16,7 +17,7 @@ import {
 import { bootstrapPresetLibrary, compactBuiltinPresets, listPresets, resolvePreset } from '../lib/presets.mjs';
 import { expressionOperator, footerLogoClasses, packEndpoints, registerShellConventions } from '../lib/extensions.mjs';
 import { DataStore } from '../lib/data.mjs';
-import { seedPresetBody } from '../lib/solution-schema.mjs';
+import { seedPresetBody } from '../lib/preset-defaults.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const otherPortal = { records: [], templates: {}, forms: [], lists: [], website: { id: 'other', name: 'Other' } };

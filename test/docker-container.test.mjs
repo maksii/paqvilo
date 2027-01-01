@@ -103,12 +103,28 @@ const closed = (socket) =>
     socket.on('close', resolve);
   });
 
-async function until(condition, what) {
-  for (const deadline = Date.now() + 5000; Date.now() < deadline;) {
-    if (condition()) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert.fail(`timed out waiting for ${what}`);
+/**
+ * Follows the scans of a relay through the table a test gives it. The relay scans one at a time and reads the table
+ * once, at the start of each scan: a read tells that every scan before it is complete. Nothing here measures time; a
+ * relay that never reaches the awaited state is ended by the limit of the test run.
+ */
+function scanned(readTable) {
+  let reads = 0;
+  const waiting = [];
+  const next = () => new Promise((resolve) => waiting.push(resolve));
+  return {
+    readTable: async () => {
+      reads++;
+      for (const resolve of waiting.splice(0)) resolve();
+      return readTable();
+    },
+    /** How many scans the relay has started. */
+    reads: () => reads,
+    /** Settles once `condition()` holds; it is looked at now and whenever the relay starts a scan. */
+    async until(condition) {
+      while (!condition()) await next();
+    },
+  };
 }
 
 test('the relay mirrors a listener while it is listed, keeps the Host header and closes with open connections', async (t) => {
@@ -121,11 +137,14 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
   t.after(() => target.close());
   const port = target.address().port;
   let listed = true;
+  const table = scanned(async () =>
+    procTable(...(listed ? [[`0100007F:${port.toString(16).toUpperCase()}`, '0A']] : [])),
+  );
   const relay = startLoopbackRelay({
-    readTable: async () => procTable(...(listed ? [[`0100007F:${port.toString(16).toUpperCase()}`, '0A']] : [])),
+    readTable: table.readTable,
     // The mirror takes another port of the same loopback here; in a container it is the same port on eth0.
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -144,7 +163,7 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
   await once(idle, 'connect');
   const idleClosed = closed(idle);
   listed = false;
-  await until(() => relay.ports().size === 0, 'the mirror to stop');
+  await table.until(() => relay.ports().size === 0); // the mirror stops
   await idleClosed;
   // The freed mirror port may already belong to another listener of the machine: no answer there is the runtime's.
   await assertListenerClosed(`http://127.0.0.1:${mirror}`, async () => {
@@ -153,7 +172,7 @@ test('the relay mirrors a listener while it is listed, keeps the Host header and
   });
 
   listed = true;
-  await until(() => relay.ports().size === 1, 'the mirror to return');
+  await table.until(() => relay.ports().size === 1); // the mirror returns
   const kept = net.connect(relay.address(port).port, '127.0.0.1');
   await once(kept, 'connect');
   const keptClosed = closed(kept);
@@ -172,7 +191,7 @@ test('the relay delivers everything a listener sends before it closes the connec
   const relay = startLoopbackRelay({
     readTable: async () => procTable([`0100007F:${port.toString(16)}`, '0A']),
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => 0,
     intervalMs: 10,
   });
@@ -191,22 +210,19 @@ test('the relay skips a port its bind address cannot take and keeps scanning', a
   await once(busy, 'listening');
   t.after(() => busy.close());
   const messages = [];
-  let reads = 0;
   const port = busy.address().port;
+  const table = scanned(async () => procTable([`0100007F:${port.toString(16)}`, '0A']));
   const relay = startLoopbackRelay({
-    readTable: async () => {
-      reads++;
-      return procTable([`0100007F:${port.toString(16)}`, '0A']);
-    },
+    readTable: table.readTable,
     bindHosts: ['127.0.0.1'],
-    owners: async () => null,
+    owners: async () => new Map([['1000', '42']]),
     bindPort: () => port,
     intervalMs: 10,
     log: (message) => messages.push(message),
   });
   t.after(() => relay.close());
   await relay.started;
-  await until(() => reads > 3, 'more scans');
+  await table.until(() => table.reads() > 3); // more scans
   assert.equal(relay.ports().size, 0);
   assert.deepEqual(messages, [`not relaying 127.0.0.1:${port}: EADDRINUSE`]);
 });
@@ -223,9 +239,12 @@ test('the relay publishes only listeners of processes inside the container', asy
   const [own, host] = servers;
   const messages = [];
   let asked = 0;
+  // procTable numbers the inodes 1000, 1001, ... in row order.
+  const table = scanned(async () =>
+    procTable([`0100007F:${own.toString(16)}`, '0A'], [`0100007F:${host.toString(16)}`, '0A']),
+  );
   const relay = startLoopbackRelay({
-    // procTable numbers the inodes 1000, 1001, ... in row order.
-    readTable: async () => procTable([`0100007F:${own.toString(16)}`, '0A'], [`0100007F:${host.toString(16)}`, '0A']),
+    readTable: table.readTable,
     owners: async () => {
       asked++;
       return new Map([['1000', '42']]);
@@ -237,9 +256,11 @@ test('the relay publishes only listeners of processes inside the container', asy
   });
   t.after(() => relay.close());
   await relay.started;
-  await until(() => asked >= 1, 'the owners');
+  await table.until(() => asked >= 1); // the owners
   const scans = asked;
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  // Three further scans have started, so two further ones are complete.
+  const seen = table.reads();
+  await table.until(() => table.reads() >= seen + 3);
   assert.deepEqual([...relay.ports()], [own]);
   assert.deepEqual(messages, [
     `not relaying port ${host}: it belongs to a process outside this container`,
@@ -543,6 +564,23 @@ test('a probe tells an HTTP answer from a silent or another-protocol listener an
   assert.equal(await answers(silent.address().port, { timeout: 100 }), 'accepted');
   assert.equal(await answers(other.address().port), 'accepted');
   assert.equal(await answers(unused), 'refused');
+});
+
+// @test-kind security: the relay requires ownership evidence before publishing a container listener.
+test('the relay waits for ownership evidence before publishing a listener', async (t) => {
+  let owners = null;
+  const table = scanned(async () => procTable(['0100007F:2253', '0A']));
+  const relay = startLoopbackRelay({
+    readTable: table.readTable,
+    bindHosts: [],
+    owners: async () => owners,
+    intervalMs: 10,
+  });
+  t.after(() => relay.close());
+  await relay.started;
+  assert.equal(relay.listening().size, 0);
+  owners = new Map([['1000', '42']]);
+  await table.until(() => relay.listening().has(8787)); // the owner becomes known
 });
 
 test('socket owners come from the processes descriptor links', async (t) => {

@@ -281,33 +281,35 @@ if (['lense', 'mirage', 'dataverse'].includes(product) && args.length === 1 && [
     program = '../mirage/cli.mjs';
     forwarded = args.length ? args : ['--help'];
   }
-  if (program === LENSE_CLI || program === '../mirage/functions-host.mjs') {
-    // The lense command line (lense, analyze and the Mirage lifecycle) and the Functions host run in this process: a second
-    // Node process only to relay its arguments, output and exit code cost every command a process start.
+  // `serve` and `preflight` load the sources in a process of their own, whose heap limit has to be known when it starts.
+  // Their help loads nothing.
+  const loads =
+    program === '../mirage/cli.mjs' &&
+    (['serve', 'preflight'].includes(forwarded[0]) || forwarded[0].startsWith('-')) &&
+    !hasFlag(forwarded, '--help', '-h');
+  // A runtime, or the demo that starts one, ends with this process.
+  const owned = loads || program === '../lense/commands/demo.mjs';
+  if (!owned) {
+    // Every other command runs in this process: the lense command line (lense, analyze and the Mirage lifecycle), the
+    // Mirage commands and tools and the Dataverse commands. A second Node process only to relay its arguments, output
+    // and exit code cost every command a process start.
     process.argv.splice(1, Infinity, fileURLToPath(new URL(program, import.meta.url)), ...forwarded);
-    // A signal that ends the command when nothing handles it ends it with the exit code of that signal, as the
-    // relaying process reported it. Windows reports a console interrupt by its own exit code, in one process as in two.
-    exitOnUnhandledTermination();
+    // A signal that ends the lense command line or the Functions host when nothing handles it ends it with the exit
+    // code of that signal. Windows reports a console interrupt by its own exit code. The other programs keep the
+    // default action of Node.js, as in the process they had: a listener would run only when the program returns to its
+    // event loop, so Ctrl+C would not interrupt one that computes; the default ends it at once, and a shell reports
+    // the same 130 (143 for SIGTERM).
+    if (program === LENSE_CLI || program === '../mirage/functions-host.mjs') exitOnUnhandledTermination();
     // `mirage demo` owns the dev command it starts.
     (await import('../lense/launcher-link.mjs')).followLauncher();
     await import(program);
   } else {
-    // `serve` and `preflight` load the sources in the child, whose heap limit has to be known when it starts.
-    const loads =
-      program === '../mirage/cli.mjs' &&
-      (['serve', 'preflight'].includes(forwarded[0]) || forwarded[0].startsWith('-'));
-    const heap =
-      loads && !hasFlag(forwarded, '--help', '-h')
-        ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded)
-        : null;
+    const heap = loads ? await (await import('../mirage/lib/serve-heap.mjs')).serveHeap(forwarded) : null;
     const { programNodeOptions } = await import('../lense/program-node-options.mjs');
     const nodeOptions = [...programNodeOptions(), ...(heap ? [`--max-old-space-size=${heap}`] : [])];
     const entry = fileURLToPath(new URL(program, import.meta.url));
-    // A runtime, or the demo that starts one, ends with this process.
-    const owned = loads || (product === 'mirage' && args[0] === 'demo');
-    const connection = owned ? (await import('../lense/launcher-link.mjs')).ownedChildOptions() : { stdio: 'inherit' };
     const child = spawn(process.execPath, [...nodeOptions, entry, ...forwarded], {
-      ...connection,
+      ...(await import('../lense/launcher-link.mjs')).ownedChildOptions(),
       windowsHide: true,
     });
     child.on('error', (error) => {

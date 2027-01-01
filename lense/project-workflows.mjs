@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { selectsBrowserProfile } from './browser-settings.mjs';
 import { catalogueFolders, mirageOnlySite, resolveMirageConfig } from './config.mjs';
 

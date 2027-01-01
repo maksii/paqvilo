@@ -247,3 +247,45 @@ export function assertPluginExecutionActive(store) {
         },
       );
 }
+
+const executionDepths = new AsyncLocalStorage();
+const rootDepth = { value: 0 };
+const executionDepth = () => executionDepths.getStore() ?? rootDepth;
+// The nested plug-in Depth cap. Native depth39 and asyncLoop (two captures each): synchronous and asynchronous Create
+// chains run to Depth 12, and the operation that would start Depth 13 fails with 0x80044182 (the whole synchronous
+// chain rolls back).
+export const PLUGIN_MAX_DEPTH = 12;
+// Inside a background workflow job, its synchronous plug-ins and real-time children included, an operation at Depth 16
+// runs and one at Depth 17 is refused (hosted workflow depth, two captures).
+export const WORKFLOW_JOB_MAX_DEPTH = 16;
+const PLUGIN_DEPTH_MESSAGE =
+  'This workflow job was canceled because the workflow that started it included an infinite loop. Correct the workflow logic and try again. For information about workflow logic, see Help.';
+/** The platform's infinite-loop fault for an operation past the Depth limit (code LocalPluginDepth for local callers). */
+export const pluginDepthFault = () =>
+  new DataError(PLUGIN_DEPTH_MESSAGE, 400, 'LocalPluginDepth', { innerCode: '0x80044182' });
+// One Depth per synchronous execution chain, shared by CLR steps and JavaScript handlers (exported-plugins.mjs), so an
+// alternating JS/CLR chain is capped at PLUGIN_MAX_DEPTH in total and each side reports the same contiguous Depth. The CLR driver
+// carries the counter through awaited SDK calls without sharing it with unrelated requests.
+export const pluginExecutionDepth = () => executionDepth().value;
+export const enterPluginExecution = () => ++executionDepth().value;
+export const leavePluginExecution = () => {
+  executionDepth().value--;
+};
+/** The Depth of a record operation or message that starts here: 1 for a request, one more below a plug-in step or workflow run. */
+export const pluginOperationDepth = (store) =>
+  Math.max(
+    pluginExecutionDepth(),
+    pluginInvocationDepth(store),
+    Number((store.pluginParentContext ?? pluginInvocationSdkParent(store))?.values?.Depth ?? 0),
+  ) + 1;
+/** The highest Depth of an operation here. */
+export const pluginDepthLimit = () => executionDepth().limit ?? PLUGIN_MAX_DEPTH;
+/** pluginOperationDepth of an operation that starts here; one past the limit is refused, whether or not a step runs on it. */
+export function nextOperationDepth(store) {
+  const depth = pluginOperationDepth(store);
+  if (depth > pluginDepthLimit()) throw pluginDepthFault();
+  return depth;
+}
+/** Runs `fn`, whose operations start one below `depth` (a classic workflow run at that Depth), also after it awaits. */
+export const atPluginExecutionDepth = (depth, fn, limit = executionDepth().limit) =>
+  executionDepths.run({ value: depth, limit }, fn);

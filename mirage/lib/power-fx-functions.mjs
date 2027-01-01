@@ -1,3 +1,44 @@
+import { nameOwner, fieldName, member, evaluateRow } from './power-fx-scope.mjs';
+import {
+  ErrorKind,
+  FxError,
+  fxError,
+  CAUSE,
+  operandError,
+  located,
+  FxDate,
+  FxEnum,
+  FxChoice,
+  FxGuid,
+  FxUntyped,
+  FxRecordRef,
+  FxDataSource,
+  ALIASES,
+  isBlank,
+  isRecord,
+  toFx,
+  zoneOffset,
+  wallOf,
+  fromWall,
+  isoOf,
+  round15,
+  FxFloat,
+  isNumeric,
+  decimalArithmetic,
+  toDecimal,
+  toNumber,
+  numberSeparators,
+  invariantNumberText,
+  parseNumber,
+  toBoolean,
+  toText,
+  toDate,
+  isDateFormat,
+  formatDate,
+  equals,
+  compare,
+  readAll,
+} from './power-fx-values.mjs';
 import { createContext, Script } from 'node:vm';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // The Power Fx function table (power-fx.mjs evaluates; this file answers each function). One entry per function:
@@ -15,50 +56,6 @@ import {
   numericPair,
   roundNumeric,
 } from './exact-numeric.mjs';
-import {
-  ALIASES,
-  CAUSE,
-  FxFloat,
-  decimalArithmetic,
-  invariantNumberText,
-  parseNumber,
-  toDecimal,
-  ErrorKind,
-  FxDataSource,
-  FxEnum,
-  FxChoice,
-  FxDate,
-  FxError,
-  FxGuid,
-  FxRecordRef,
-  FxUntyped,
-  compare,
-  equals,
-  evaluateRow,
-  fieldName,
-  formatDate,
-  fromWall,
-  fxError,
-  isBlank,
-  isNumeric,
-  isRecord,
-  isDateFormat,
-  isoOf,
-  located,
-  member,
-  nameOwner,
-  operandError,
-  numberSeparators,
-  readAll,
-  round15,
-  toBoolean,
-  toDate,
-  toFx,
-  toNumber,
-  toText,
-  wallOf,
-  zoneOffset,
-} from './power-fx.mjs';
 
 const DAY = 86_400_000;
 const fail = (kind, message) => fxError(ErrorKind[kind], message);
@@ -467,7 +464,7 @@ function isDateLanguage(tag) {
   }
 }
 const LAST_DATE = 8.64e15 - 86400000;
-// Learn "Text": an unsupported language tag is BadLanguageCode for dates too; the empty tag keeps the en-US default.
+/** @returns {string | FxError} Formatted text, or a Power Fx error value for an invalid date or language. */
 function formatDateText(fx, date, pattern, language) {
   const lang = typeof language === 'string' ? language : fx.language;
   if (lang && !isDateLanguage(lang)) return fail('BadLanguageCode', `Language code '${lang}' not supported.`);

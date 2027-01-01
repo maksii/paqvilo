@@ -1,6 +1,8 @@
-import { DataError, parseFetchXml } from './data.mjs';
-import { portalField } from './importer.mjs';
-import { contextualViewFetchXml, schemaFromFormXml } from './platform.mjs';
+import { DataError } from './data-error.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
+import { portalField } from './portal-field.mjs';
+import { contextualViewFetchXml } from './native-view.mjs';
+import { schemaFromFormXml } from './native-form-fields.mjs';
 import { gridItemActions } from './grid-item-actions.mjs';
 
 const canonical = (value) =>

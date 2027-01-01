@@ -11,7 +11,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import { loadDevTargets } from '../lense/config.mjs';
+import { loadDevTargets } from '../lense/dev-targets.mjs';
 import { startDevSessions } from '../lense/dev-sessions.mjs';
 import { mirageTarget } from '../lense/commands/mirage.mjs';
 import { createFixture } from '../test/fixture.mjs';

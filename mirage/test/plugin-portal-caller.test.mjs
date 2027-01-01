@@ -7,7 +7,7 @@ import { DataStore } from '../lib/data.mjs';
 import { clrContext } from '../lib/plugin-clr.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { remoteExecutionContext } from '../lib/dataverse-webhooks.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 import { portalCallerUserId } from '../lib/plugin-portal-caller.mjs';
 
 const APP_USER = '10000000-0000-0000-0000-0000000000a1',

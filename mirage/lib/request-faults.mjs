@@ -1,4 +1,4 @@
-// Failures on request for an HTTP listener: a delay, a 503 or 500 answer, a request held without an answer and a dropped
+// Failures on request for an HTTP listener: a delay, an HTTP error, a request held without an answer and a dropped
 // connection, each for the requests its rules name. A listener connects it with an adapter that names its requests and
 // writes its error bodies (dataverse-faults.mjs). Delays and the hold take real time, never the simulated clock. A rule
 // is chosen before the listener does anything with the request, so a failed request changes nothing.
@@ -54,7 +54,7 @@ function describe({ method, operation, table, path, share, delayMs, answer, time
  * The failures of one listener. `rules` is the checked list (faultRules) or a function that reads it on every request;
  * its counters start again when the list changes or on reset(). `setting` names that list, `surface` the listener, `code`
  * the finding and `clear` how to turn the rules off. `answer({ status, retryAfter, reason, requestId })` is the
- * listener's error answer for a 503 or 500.
+ * listener's error answer for a numeric status.
  */
 export function createRequestFaults({
   rules,

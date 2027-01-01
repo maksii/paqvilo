@@ -48,7 +48,8 @@ test('a reused runtime that is killed is reported gone, with nothing polling for
   t.after(watched.stop);
   await once(accepted[0], 'connect');
   let gone = false;
-  watched.gone.then(() => (gone = true));
+  // Only notes that the runtime was reported gone; the test awaits `watched.gone` itself below.
+  void watched.gone.then(() => (gone = true));
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(gone, false, 'a running runtime is not reported gone');
   assert.deepEqual(timers, [], 'nothing polled the running runtime');
@@ -89,7 +90,8 @@ test('an idle connection the running runtime drops is opened again and is not an
     },
   );
   let gone = false;
-  watched.gone.then(() => (gone = true));
+  // Only notes that the runtime was reported gone: this test asserts that it is not, and stops the watch.
+  void watched.gone.then(() => (gone = true));
   await once(server, 'connection');
   const reopened = once(server, 'connection');
   connections[0].destroy();
@@ -131,7 +133,8 @@ test('a running runtime whose listener refuses connections is looked at again la
     { connect, clock, alive: () => running },
   );
   let gone = false;
-  watched.gone.then(() => (gone = true));
+  // Only notes that the runtime was reported gone; the test awaits `watched.gone` itself below.
+  void watched.gone.then(() => (gone = true));
   opened[0].emit('error', Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }));
   opened[0].emit('close');
   await new Promise((resolve) => setImmediate(resolve));

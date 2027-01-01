@@ -14,7 +14,7 @@
 // read changes; a behaviour formula may change anything, so it clears the memo when it completes.
 // Connector operations (`Source.Operation(...)`) are asynchronous: a formula suspends at a call that has no answer yet and
 // runs again once it has one (see the behaviour section).
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import {
   COMMON_DEFAULTS,
   CONTROL_CATALOGUE,
@@ -26,6 +26,7 @@ import {
 import { prepareCanvasSource } from './canvas-components.mjs';
 import { validCanvasPcfObject } from './model-driven/pcf-runtime.mjs';
 import { CANVAS_ASSETS, canvasAssetUrls } from './canvas-assets.mjs';
+import { evaluateFx, powerFxBuiltinEnums, parse as parsePowerFx, typedPowerFxFunction } from './power-fx.mjs';
 import {
   CAUSE,
   ErrorKind,
@@ -35,13 +36,9 @@ import {
   FxEnum,
   FxRecordRef,
   choiceDisplayValue,
-  evaluateFx,
   fromFx,
   isNumeric,
-  powerFxBuiltinEnums,
-  parse as parsePowerFx,
-  typedPowerFxFunction,
-} from './power-fx.mjs';
+} from './power-fx-values.mjs';
 import { dataverseHost } from './power-fx-dataverse.mjs';
 import { carryRow, linkRow, rowId, rowLink } from './power-fx-rows.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
@@ -1213,10 +1210,7 @@ export function createCanvasApp({
   };
   // A key per row: the identity of a collection row, a table record or a record the formula writes out, else a digest of
   // the row's content (a connector answer, parsed JSON). Rows with the same key are told apart by their order.
-  const contentKey = (row) =>
-    `value:${createHash('sha256')
-      .update(JSON.stringify(observable(row)) ?? '')
-      .digest('base64url')}`;
+  const contentKey = (row) => `value:${hash('sha256', JSON.stringify(observable(row)) ?? '', 'base64url')}`;
   const keysByRows = new WeakMap();
   const rowKeys = (rows) => {
     if (keysByRows.has(rows)) return keysByRows.get(rows);
@@ -1230,6 +1224,9 @@ export function createCanvasApp({
     keysByRows.set(rows, keys);
     return keys;
   };
+  // The player can identify a record after a redraw without exposing its internal key. A token belongs to one
+  // gallery and one app instance. Index-only clients continue to address the row currently at that position.
+  const galleryToken = (gallery, key) => hash('sha256', JSON.stringify([state.clockKey, gallery, key]), 'base64url');
   const rowScope = (gallery, index, rows = items(gallery)) => ({
     gallery,
     itemIndex: index,
@@ -2451,9 +2448,23 @@ export function createCanvasApp({
       );
     return controls.get(name);
   };
-  async function setInput(name, given, item, { change = true } = {}) {
-    const entry = hosted(name),
-      scope = itemScope(name, item);
+  function inputIndex(name, item, token) {
+    if (token === undefined) return item;
+    const gallery = galleryOf(name);
+    if (!gallery || !Number.isSafeInteger(item) || item < 0 || typeof token !== 'string' || !/^[\w-]{43}$/.test(token))
+      throw fail('itemToken needs a gallery row index and a token from the snapshot.', 'CanvasActionInvalid');
+    const keys = rowKeys(items(gallery));
+    const matches = (key) => galleryToken(gallery, key) === token;
+    if (item < keys.length && matches(keys[item])) return item;
+    const index = keys.findIndex(matches);
+    if (index < 0) throw fail(`The record is no longer in gallery ${gallery}.`, 'CanvasItemNotFound', 404);
+    return index;
+  }
+  async function setInput({ action, control: name, value: given, item, itemToken }) {
+    const entry = hosted(name);
+    if (action === 'text' && (entry.kind !== 'textinput' || typeof given !== 'string'))
+      throw fail('text needs a text input and a string value.', 'CanvasActionInvalid');
+    const scope = itemScope(name, inputIndex(name, item, itemToken));
     const key = `input:${name}${rowSuffix(scope)}`;
     let next;
     switch (entry.kind) {
@@ -2488,7 +2499,7 @@ export function createCanvasApp({
     state.inputs.set(key, next);
     changed(key);
     log({ event: 'input', control: name, ...(scope.itemIndex !== undefined ? { item: scope.itemIndex } : {}) });
-    if (!change) return undefined;
+    if (action === 'text') return undefined;
     return inputBehaviours(name, next, scope, checked);
   }
   async function inputBehaviours(name, next, scope, checked) {
@@ -2724,14 +2735,9 @@ export function createCanvasApp({
             await select(request.control, itemScope(request.control, request.item));
             break;
           case 'input':
-            await setInput(request.control, request.value, request.item);
+          case 'text':
+            await setInput(request);
             break;
-          case 'text': {
-            if (hosted(request.control).kind !== 'textinput' || typeof request.value !== 'string')
-              throw fail('text needs a text input and a string value.', 'CanvasActionInvalid');
-            await setInput(request.control, request.value, request.item, { change: false });
-            break;
-          }
           case 'add-media': {
             await addMediaAction(request);
             break;
@@ -2856,17 +2862,17 @@ export function createCanvasApp({
           out.total = rows.length;
           out.offset = offset;
           out.hasMore = offset + SNAPSHOT_ITEMS < rows.length;
+          const children = descendants(name).filter((child) => controls.get(child).supported);
           out.items = rows.slice(offset, offset + SNAPSHOT_ITEMS).map((_, rowIndex) => {
             const index = offset + rowIndex;
-            const children = descendants(name).filter((child) => controls.get(child).supported);
+            const row = rowScope(name, index, rows);
             return {
               index,
+              itemToken: galleryToken(name, row.rowKey),
               templateProperties: formulas.get(name)?.has('TemplateFill')
-                ? { TemplateFill: observable(read(name, 'TemplateFill', rowScope(name, index, rows))) }
+                ? { TemplateFill: observable(read(name, 'TemplateFill', row)) }
                 : {},
-              controls: Object.fromEntries(
-                children.map((child) => [child, describe(child, rowScope(name, index, rows)).properties]),
-              ),
+              controls: Object.fromEntries(children.map((child) => [child, describe(child, row).properties])),
               controlInfo: Object.fromEntries(
                 children.map((child) => {
                   const model = controls.get(child);

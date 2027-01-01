@@ -1,10 +1,11 @@
 import { nugetPackageFiles } from './clr-nuget.mjs';
+import { clrRuntime } from './clr-toolchain.mjs';
 
-// Windows already has Windows Workflow Foundation. CoreWF supplies its System.Activities implementation on .NET.
+// Only .NET Framework supplies Windows Workflow Foundation. Modern .NET uses CoreWF on every platform.
 export function workflowAssemblies() {
   const version = '9.0.2.60'; // NOSONAR: pinned Microsoft.CrmSdk.Workflow package version
   const sdk = nugetPackageFiles('Microsoft.CrmSdk.Workflow', version, ['lib/net462/Microsoft.Xrm.Sdk.Workflow.dll']);
-  return process.platform === 'win32'
+  return clrRuntime() === 'netfx'
     ? sdk
     : [
         ...sdk,

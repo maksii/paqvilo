@@ -52,7 +52,7 @@ test('a heartbeat pause ends when the watched request completes', async () => {
 test(
   'performance workload and per-phase budgets reach the measured report without changing default qualification',
   { timeout: SCENARIO_HANG_GUARD_MS },
-  async () => {
+  async (t) => {
     // Budgets sit far above any runner's timings: this checks that they reach the report, not this machine's speed.
     const options = performanceOptionsFromArgs([
       '--standalone',
@@ -75,7 +75,17 @@ test(
       '--data-budget',
       '61000',
     ]);
+    const timeouts = t.mock.method(AbortSignal, 'timeout');
+    const requests = t.mock.method(globalThis, 'fetch');
     const report = await runtimePerformance(options);
+    const limits = new Map(timeouts.mock.calls.map((call) => [call.result, call.arguments[0]]));
+    for (const {
+      arguments: [url, init],
+    } of requests.mock.calls) {
+      const route = new URL(url).pathname;
+      const expected = route === '/_sim/api/status' ? 60000 : route.startsWith('/_apps/api/tables/') ? 61000 : 330000;
+      assert.equal(limits.get(init.signal), expected, route);
+    }
     assert.equal(report.portal, false);
     assert.equal(report.records, 20);
     assert.equal(report.formsPerTable, 2);
@@ -97,6 +107,56 @@ test(
   },
 );
 
+test('strict mode stops after a missed startup budget before starting any reads', async (t) => {
+  const now = performance.now.bind(performance);
+  let offset = 0;
+  t.mock.method(performance, 'now', () => now() + offset);
+  const requests = t.mock.method(globalThis, 'fetch');
+  await assert.rejects(
+    runtimePerformance({
+      scales: [1],
+      records: 1,
+      portal: false,
+      phases: ['fresh'],
+      startupBudgets: { fresh: 30000 },
+      onProgress({ phase }) {
+        if (phase === 'listener-ready') offset += 30001;
+      },
+    }),
+    { code: 'BUDGET_EXCEEDED', message: 'startup exceeded declared 30000 ms budget' },
+  );
+  assert.equal(requests.mock.callCount(), 0);
+});
+
+test('recording mode reports each metadata transfer over its catalogue budget', async (t) => {
+  const now = performance.now.bind(performance);
+  const request = globalThis.fetch;
+  let offset = 0;
+  t.mock.method(performance, 'now', () => now() + offset);
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (['/_apps/api/index', '/_apps/api/metadata/x_scale0'].includes(new URL(url).pathname)) offset += 30001;
+    return request(url, init);
+  });
+  const report = await runtimePerformance({
+    scales: [1],
+    records: 1,
+    portal: false,
+    phases: ['fresh'],
+    strictBudgets: false,
+    catalogueBudgetMs: 30000,
+    heartbeatBudgetMs: 60000,
+  });
+  assert.deepEqual(
+    report.findings.map(({ stage, attempt, budgetMs }) => [stage, attempt, budgetMs]),
+    [
+      ['/_apps/api/index', 'first', 30000],
+      ['/_apps/api/metadata/x_scale0', 'first', 30000],
+      ['/_apps/api/index', 'repeat', 30000],
+      ['/_apps/api/metadata/x_scale0', 'repeat', 30000],
+    ],
+  );
+});
+
 test('performance CLI rejects unknown options and invalid budgets before creating fixtures', () => {
   for (const args of [
     ['--unknown'],
@@ -109,6 +169,18 @@ test('performance CLI rejects unknown options and invalid budgets before creatin
     ['--records', '1e4'],
   ])
     assert.throws(() => performanceOptionsFromArgs(args), undefined, JSON.stringify(args));
+});
+
+test('only strict request budgets must fit the timer used to abort a request', () => {
+  for (const flag of ['--catalogue-budget', '--heartbeat-budget', '--data-budget']) {
+    assert.doesNotThrow(() => performanceOptionsFromArgs([flag, '2147483647']));
+    assert.throws(() => performanceOptionsFromArgs([flag, '2147483648']), {
+      message: `${flag} must be at most 2147483647 ms.`,
+    });
+    assert.doesNotThrow(() => performanceOptionsFromArgs(['--large', flag, '4294967296']));
+  }
+  for (const flag of ['--startup-budget', '--restart-budget', '--journal-budget'])
+    assert.doesNotThrow(() => performanceOptionsFromArgs([flag, '4294967296']));
 });
 
 test('the --large workload is the one the runtime performance guide documents', () => {
@@ -146,6 +218,7 @@ test(
       [['--quick', '--large'], 'Choose --quick or --large, not both.'],
       [['--bogus'], "Unknown option '--bogus'. Run with --help to see supported options."],
       [['--records', '-1'], '--records must be a positive safe integer.'],
+      [['--heartbeat-budget', '2147483648'], '--heartbeat-budget must be at most 2147483647 ms.'],
       [['--records', '10', '--records', '20'], '--records may be given only once'],
       [['--records', '10'], '--records must be at least 64, the largest --tables value: one record per table.'],
       [

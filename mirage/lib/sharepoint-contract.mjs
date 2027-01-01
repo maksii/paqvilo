@@ -13,7 +13,7 @@
 // Guessed: PUT content to a path whose parent folder does not exist answers 404 itemNotFound (Graph may create it).
 // Guessed: POST children defaults to conflictBehavior fail; replace on an existing folder answers 200 with that folder.
 // ponytail: simple upload bodies are capped at 4 MiB in the fixture server (413); createUploadSession is not modelled.
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import { keepIdleConnections } from './idle-connections.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { recordHttpError } from './trace-store.mjs';

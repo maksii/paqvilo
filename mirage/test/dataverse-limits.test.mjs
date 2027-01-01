@@ -1,4 +1,4 @@
-// Service protection limits with an injected clock.
+// @test-kind contract: the local service protection windows, headers and backoff with an injected clock.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataError } from '../lib/data-error.mjs';
@@ -34,6 +34,49 @@ test('request limit rejects over the window and admits again once the oldest ent
   assert.equal(error.message, 'Number of requests exceeded the limit of 2 over time window of 300 seconds.');
   assert.equal(error.details.retryAfter, 298);
   t.advance(298000);
+  assert.equal(limits.admit('u1').ok, true);
+});
+
+test('a reduced request limit waits for enough earlier requests to leave the window', () => {
+  const t = fakeClock();
+  let requests = null;
+  const limits = createServiceProtection({ requestsPer300s: () => requests, clock: t.clock });
+  limits.admit('u1').release();
+  t.advance(20000);
+  limits.admit('u1').release();
+  t.advance(80000);
+  limits.admit('u1').release();
+  requests = 1;
+  assert.equal(rejectedWith(limits.admit('u1')).details.retryAfter, 300);
+  t.advance(299999);
+  assert.equal(rejectedWith(limits.admit('u1')).details.retryAfter, 1);
+  t.advance(1);
+  assert.equal(limits.admit('u1').ok, true);
+});
+
+test('one retry waits for both the request and execution budgets', () => {
+  const t = fakeClock();
+  const limits = createServiceProtection({ requestsPer300s: 2, executionMsPer300s: 1000, clock: t.clock });
+  limits.admit('u1').release(5);
+  t.advance(100000);
+  limits.admit('u1').release(1000);
+  const error = rejectedWith(limits.admit('u1'));
+  assert.equal(error.details.innerCode, '0x80072322');
+  assert.equal(error.details.retryAfter, 300);
+  t.advance(300000);
+  assert.equal(limits.admit('u1').ok, true);
+});
+
+test('retry follows expiry order after a clock correction', () => {
+  const t = fakeClock();
+  const limits = createServiceProtection({ requestsPer300s: 2, clock: t.clock });
+  t.advance(100000);
+  limits.admit('u1').release();
+  t.advance(-10000);
+  limits.admit('u1').release();
+  t.advance(50000);
+  assert.equal(rejectedWith(limits.admit('u1')).details.retryAfter, 250);
+  t.advance(250000);
   assert.equal(limits.admit('u1').ok, true);
 });
 

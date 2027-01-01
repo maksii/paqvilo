@@ -30,10 +30,13 @@ export async function signInContext(
   options = {},
 ) {
   assertKnownOptions('signInContext(context, simulator, contactId, options)', options, ['roles']);
+  // The administration token of the handle. A state report names the same one, and is a copy of the whole state: it is
+  // asked only of a handle that names no token of its own.
+  const csrf = simulator.csrf ?? simulator.state().csrf;
   let response;
   try {
     response = await context.request.post(`${simulator.url}/_sim/api/session/sign-in`, {
-      headers: { 'x-sim-csrf': simulator.state().csrf },
+      headers: { 'x-sim-csrf': csrf },
       data: { contactId, ...(options.roles ? { roles: options.roles } : {}) },
     });
   } catch (error) {

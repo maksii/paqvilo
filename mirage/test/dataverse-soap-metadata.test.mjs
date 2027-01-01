@@ -3,9 +3,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataError } from '../lib/data-error.mjs';
-import { METADATA_NS, metadataRequests } from '../lib/dataverse-soap-metadata.mjs';
+import { metadataRequests } from '../lib/dataverse-soap-metadata.mjs';
 import { NS, envelope, parseXml } from '../lib/dataverse-soap-xml.mjs';
 
+const METADATA_NS = 'http://schemas.microsoft.com/xrm/2011/Metadata';
 const ORG = 'aaaaaaaa-0000-4000-8000-0000000000aa';
 const text = (value) => ({ type: 'string', value });
 
@@ -276,6 +277,31 @@ test('RetrieveAllEntities returns an EntityMetadata array of both invented table
   assert.ok(value.children.every((item) => item.name === 'EntityMetadata' && item.ns === METADATA_NS));
 });
 
+test('RetrieveAllEntities reads relationships once and validates filters only for a nonempty catalogue', () => {
+  let reads = 0;
+  const schema = {
+    get relationships() {
+      reads++;
+      return {};
+    },
+  };
+  const all = metadataRequests({ ...api, schema }).get('RetrieveAllEntities');
+  const filters = new Map([['EntityFilters', text('Relationships')]]);
+  const [owner, widget] = valueOf(all(filters), 'EntityMetadata').children;
+  assert.equal(reads, 1);
+  assert.equal(textOfChild(child(owner, 'OneToManyRelationships').children[0], 'SchemaName'), 'invented_owner_widget');
+  assert.equal(textOfChild(child(widget, 'ManyToOneRelationships').children[0], 'SchemaName'), 'invented_owner_widget');
+  const invalid = new Map([['EntityFilters', text('UnknownFilter')]]);
+  assert.throws(() => all(invalid), {
+    status: 400,
+    code: 'UnsupportedQuery',
+    message: "Unknown EntityFilters value 'UnknownFilter'.",
+  });
+  const empty = metadataRequests({ ...api, store: { state: { mappings: {} } } }).get('RetrieveAllEntities');
+  assert.deepEqual(valueOf(empty(invalid), 'EntityMetadata').children, []);
+  assert.equal(reads, 1);
+});
+
 test('RetrieveRelationship returns the one-to-many relationship by SchemaName, typed', () => {
   const value = valueOf(run('RetrieveRelationship', [['Name', text('invented_owner_widget')]]), 'RelationshipMetadata');
   assert.equal(typeOfNode(value), 'm:OneToManyRelationshipMetadata');
@@ -358,6 +384,83 @@ const entityNamesOf = (result) =>
   valueOf(result, 'EntityMetadata')
     .children.map((e) => textOfChild(e, 'LogicalName'))
     .sort();
+
+// @test-kind compatibility: Plugin Registration reads attribute names through the SDK's non-nullable managed property enum.
+test('RetrieveMetadataChanges omits a missing ValueAttributeTypeCode on projected managed properties', () => {
+  const sample = { idColumn: 'sampleid', fields: { iscustomizable: { dataverseType: 'managedproperty' } } };
+  const read = metadataRequests({ ...api, store: { state: { mappings: { sample } } } }).get('RetrieveMetadataChanges');
+  const query = queryParameter(
+    '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+      '<c:string>LogicalName</c:string><c:string>Attributes</c:string></m:PropertyNames></m:Properties>' +
+      '<m:AttributeQuery><m:Properties><m:AllProperties>false</m:AllProperties>' +
+      '<m:PropertyNames><c:string>LogicalName</c:string></m:PropertyNames></m:Properties></m:AttributeQuery>',
+  );
+  const entity = valueOf(read(new Map([['Query', query]])), 'EntityMetadata').children[0];
+  const managed = child(entity, 'Attributes').children.find(
+    (item) => textOfChild(item, 'LogicalName') === 'iscustomizable',
+  );
+  assert.equal(typeOfNode(managed), 'm:ManagedPropertyAttributeMetadata');
+  assert.equal(child(managed, 'ValueAttributeTypeCode'), undefined);
+});
+
+// @test-kind compatibility: original SDK tools load columns lazily only when a projected table has no Attributes member.
+test('RetrieveMetadataChanges distinguishes unrequested collections from requested empty results', () => {
+  const project = (properties, children = '') => {
+    const query = queryParameter(
+      '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+        properties.map((name) => `<c:string>${name}</c:string>`).join('') +
+        '</m:PropertyNames></m:Properties>' +
+        children,
+    );
+    return valueOf(run('RetrieveMetadataChanges', [['Query', query]]), 'EntityMetadata').children.find(
+      (entity) => textOfChild(entity, 'LogicalName') === 'invented_widget',
+    );
+  };
+  const summary = project(['LogicalName']);
+  for (const name of ['Attributes', 'Keys', 'Privileges', 'ManyToOneRelationships'])
+    assert.equal(child(summary, name), undefined, name);
+  const selected = ['LogicalName', 'Attributes'];
+  assert.ok(
+    child(project(selected), 'Attributes').children.some(
+      (column) => textOfChild(column, 'LogicalName') === 'invented_name',
+    ),
+  );
+  const filtered = project(
+    selected,
+    '<m:AttributeQuery><m:Criteria><m:Conditions>' +
+      stringCondition('LogicalName', 'Equals', 'invented_missing') +
+      '</m:Conditions></m:Criteria></m:AttributeQuery>',
+  );
+  assert.deepEqual(child(filtered, 'Attributes').children, []);
+});
+
+// @test-kind compatibility: SQL 4 CDS completes a typed column using projected attributes and relationships from the SDK.
+test('RetrieveMetadataChanges omits unselected non-nullable relationship types while keeping the requested columns', () => {
+  const properties = (...selected) =>
+    '<m:Properties><m:AllProperties>false</m:AllProperties><m:PropertyNames>' +
+    selected.map((name) => `<c:string>${name}</c:string>`).join('') +
+    '</m:PropertyNames></m:Properties>';
+  const query = queryParameter(
+    properties('LogicalName', 'Attributes', 'ManyToOneRelationships') +
+      '<m:Criteria><m:Conditions>' +
+      stringCondition('LogicalName', 'Equals', 'invented_widget') +
+      '</m:Conditions></m:Criteria>' +
+      `<m:AttributeQuery>${properties('LogicalName', 'AttributeType', 'IsValidForRead')}</m:AttributeQuery>` +
+      `<m:RelationshipQuery>${properties('ReferencedEntity', 'ReferencingAttribute')}</m:RelationshipQuery>`,
+  );
+  const [widget] = valueOf(run('RetrieveMetadataChanges', [['Query', query]]), 'EntityMetadata').children;
+  const quantity = child(widget, 'Attributes').children.find(
+    (item) => textOfChild(item, 'LogicalName') === 'invented_qty',
+  );
+  assert.equal(typeOfNode(quantity), 'm:IntegerAttributeMetadata');
+  assert.equal(textOfChild(quantity, 'AttributeType'), 'Integer');
+  assert.equal(textOfChild(quantity, 'IsValidForRead'), 'true');
+  const owner = child(widget, 'ManyToOneRelationships').children.find(
+    (item) => textOfChild(item, 'ReferencingAttribute') === 'invented_ownerid',
+  );
+  assert.equal(textOfChild(owner, 'ReferencedEntity'), 'invented_owner');
+  assert.equal(child(owner, 'RelationshipType'), undefined);
+});
 
 test('RetrieveMetadataChanges without a Query, or with a nil one, is a full read of every table', () => {
   assert.deepEqual(entityNamesOf(run('RetrieveMetadataChanges', [])), ['invented_owner', 'invented_widget']);
@@ -615,6 +718,28 @@ test('EntityMetadata managed properties are BooleanManagedProperty elements, nev
     assert.equal(textOfChild(child(value, name), 'Value'), 'false');
   }
   assert.equal(textOfChild(child(value, 'CanCreateCharts'), 'ManagedPropertyLogicalName'), 'cancreatecharts');
+});
+
+// @test-kind compatibility: the original Metadata Browser Companion reads these SDK bounds as signed 64-bit values.
+test('SOAP writes the exact Int64 bounds for BigInt metadata, without changing smaller ranges', () => {
+  const state = { mappings: structuredClone(mappings) };
+  const fields = state.mappings.invented_widget.fields;
+  for (const [minimum, maximum] of [
+    ['-9223372036854775808', '9223372036854775807'],
+    ['-128', '127'],
+  ]) {
+    fields.invented_counter = { dataverseType: 'bigint', minValue: Number(minimum), maxValue: Number(maximum) };
+    const value = valueOf(
+      runOn(state, 'RetrieveAttribute', [
+        ['EntityLogicalName', text('invented_widget')],
+        ['LogicalName', text('invented_counter')],
+      ]),
+      'AttributeMetadata',
+    );
+    assert.equal(typeOfNode(value), 'm:BigIntAttributeMetadata');
+    assert.equal(textOfChild(value, 'MaxValue'), maximum);
+    assert.equal(textOfChild(value, 'MinValue'), minimum);
+  }
 });
 
 test('decimal ranges are written in full, since xs:decimal has no exponent form', () => {

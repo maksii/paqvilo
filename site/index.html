@@ -43,7 +43,7 @@
         "url": "https://paqvilo.dev/",
         "image": "https://paqvilo.dev/assets/social-preview.png",
         "applicationCategory": "DeveloperApplication",
-        "softwareVersion": "1.0.0",
+        "softwareVersion": "1.0.1",
         "operatingSystem": "Windows, macOS, Linux",
         "softwareRequirements": "Node.js 26.13.1 or later in the 26.x line; Microsoft Edge or Google Chrome",
         "license": "https://www.gnu.org/licenses/agpl-3.0.html",
@@ -71,7 +71,7 @@
     <main id="main" tabindex="-1">
       <section class="hero wrap">
         <div>
-          <p class="eyebrow">PAQVILO 1.0.0 · OPEN SOURCE</p>
+          <p class="eyebrow">PAQVILO 1.0.1 · OPEN SOURCE</p>
           <h1>Power Pages and Dataverse development, <em>on your machine.</em></h1>
           <p class="lead">
             Run an exported Power Pages site against local Dataverse data with Mirage. Use Lense to preview CSS and
@@ -157,9 +157,9 @@
           <li>
             <h3>Dataverse plug-ins</h3>
             <p>
-              Run the plug-in steps of your Solution in a local pipeline as mocks or JavaScript models, or, with the
-              Dataverse SDK assemblies installed, load your original .NET Framework assembly (Windows, or .NET 10+ on
-              macOS and Linux) and attach the VS Code debugger, without the Plug-in Profiler.
+              Run your Solution's plug-in steps locally as mocks or JavaScript models. With the Dataverse SDK assemblies
+              installed, load your original .NET Framework assembly and attach the VS Code debugger without the Plug-in
+              Profiler. Choose .NET Framework on Windows or .NET 10+ on Windows, macOS and Linux.
             </p>
             <a href="coverage.html#plugins">Local plug-in debugging →</a>
           </li>
@@ -328,8 +328,8 @@ npx --no-install paqvilo mirage demo</code></pre>
           <li>
             <strong>Some features are opt-in.</strong> Beside a portal you switch the Dataverse API endpoint on in
             configuration, model-driven scripts and PCF need trusted extensions, original .NET plug-in assemblies need
-            the .NET Framework on Windows or the .NET 10 SDK on macOS and Linux, and React (virtual) PCF controls need
-            React, ReactDOM and Fluent UI files you supply.
+            .NET Framework on Windows or the .NET 10 SDK or later on Windows, macOS and Linux, and React (virtual) PCF
+            controls need React, ReactDOM and Fluent UI files you supply.
           </li>
           <li>
             <strong>Deployment and licensing are unchanged.</strong> Lense and Mirage do not deploy or host production

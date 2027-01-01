@@ -1,4 +1,53 @@
 /* /_sim/-only rules; the shared shell and components live in shell.css. */
+.scene-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.scene-list .scene {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 90px;
+  align-items: center;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+.scene h2,
+.scene p {
+  margin: 0;
+}
+.scene p {
+  margin-top: 6px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.scene-status,
+.scene-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.scene-progress {
+  margin-top: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.scene-progress progress {
+  flex: 1;
+  min-width: 0;
+  height: 12px;
+  accent-color: var(--accent);
+}
+.scene button[aria-disabled='true'] {
+  opacity: 0.7;
+  cursor: wait;
+}
+@media (max-width: 850px) {
+  .scene-list .scene {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
 .table-tools {
   display: flex;
   align-items: center;

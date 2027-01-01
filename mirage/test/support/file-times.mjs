@@ -1,6 +1,7 @@
 // Stat-keyed caches never reuse a file changed within the racy window (lense/file-cache.mjs): a same-size rewrite in
 // one file-time tick keeps every stat field. These helpers control that window in tests.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 // Well past the 2 s racy window of lense/file-cache.mjs (kept private there), with room for slow test hosts.
@@ -17,8 +18,26 @@ export function settleFileTimes(t) {
 }
 
 /**
- * Waits until the process clock has passed the times of the files below `dir`. On Windows it can be up to one clock tick
- * behind the clock of the file system: a file written just before a watcher starts then counts as changed after it.
+ * Waits until the file system dates a write later than `time` (milliseconds). Linux dates a file with the last tick of
+ * its timer, 1 to 10 ms and more before the clock of the process: a file written right after a watcher started then
+ * counts as written before it. Pass the real time: a clock that settleFileTimes moved is a minute ahead of the files.
+ */
+export function passFileClock(time) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'file-clock-'));
+  const written = path.join(dir, 'written');
+  try {
+    do fs.writeFileSync(written, '');
+    while (fs.statSync(written).ctimeMs <= time);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Waits until both clocks have passed the times of the files below `dir`. On Windows the process clock can be up to one
+ * tick behind the clock of the file system: a file written just before a watcher starts then counts as changed after it.
+ * The file system's clock goes on in ticks: a rewrite with as many bytes in the tick of the write before it keeps every
+ * stat field, so no comparison finds it.
  */
 export function passFileTimes(dir) {
   const entries = fs.readdirSync(dir, { recursive: true, withFileTypes: true });
@@ -27,6 +46,7 @@ export function passFileTimes(dir) {
     .map((entry) => fs.statSync(path.join(entry.parentPath, entry.name)).ctimeMs);
   const newest = Math.max(0, ...times);
   while (Date.now() < newest);
+  passFileClock(newest);
 }
 
 /**

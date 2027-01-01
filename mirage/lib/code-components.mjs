@@ -8,8 +8,9 @@ import { parseSolutionXml, descendants, childText } from './solution-xml.mjs';
 import { portalLanguage } from './portal-languages.mjs';
 import { pcfAdmission } from './model-driven/pcf-runtime.mjs';
 import { readSolutionAssetEntries, SOLUTION_ASSET_LIMITS } from './dataverse-solution-assets.mjs';
-import { PCF_RESOURCE_LIMIT } from './pcf-sources.mjs';
+import { codeComponentGuid, PCF_RESOURCE_LIMIT } from './pcf-sources.mjs';
 import { webApiFetchPolicy, webApiPolicy } from './webapi-policy.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import {
   attributeMetadata,
   attributeTypeDisplayName,
@@ -19,7 +20,7 @@ import {
 import { nativeFieldAdmission, nativeFieldRefusal, nativeStaticValue } from './pcf-field-host.mjs';
 
 /** The one PCF admission rule of the Power Pages and model-driven hosts (control type, dataset, platform libraries). */
-export { pcfAdmission };
+export { pcfAdmission, codeComponentGuid };
 /** The local PCF host script each rendered code component loads before its host element. */
 export const PCF_HOST_SCRIPT = '/__sim-static/pcf-host.js';
 
@@ -35,17 +36,6 @@ const canonical = (value) =>
 // Liquid decimals (NetDecimal) carry BigInt parts, which JSON cannot write: they are written as text.
 const jsonItem = (key, item) => (typeof item === 'bigint' ? item.toString() : item);
 const json = (value) => JSON.stringify(value, jsonItem).replaceAll('<', String.raw`\u003c`);
-/**
- * The canonical form of a code component GUID reference (lower case, hyphenated, without braces), or null when the value
- * is no GUID. A tag may name the control's id in upper case or without hyphens (a braced id ends the page there:
- * liquid.mjs codeComponentName); observed mappings use this form as their key.
- */
-export function codeComponentGuid(value) {
-  const match = /^\{?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})\}?$/i.exec(
-    String(value ?? ''),
-  );
-  return match ? match.slice(1).join('-').toLowerCase() : null;
-}
 const contained = (root, file) => {
   const rel = path.relative(root, file);
   return Boolean(rel) && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
@@ -103,7 +93,7 @@ function pcfDataType(field) {
   return pcfTypes[type];
 }
 
-// Native form fields bind by the native control kind (platform.mjs nativeControlKind) refined by the exported column
+// Native form fields bind by the native control kind (native-form-fields.mjs nativeControlKind) refined by the exported column
 // format and date behaviour that nativeBinding.attributes carry, as manifest property types. These are not the dataset
 // column dataTypes of pcfTypes above (a dataset reports float as Decimal and money as Money; a field property is FP or
 // Currency).
@@ -2174,6 +2164,24 @@ function addColumnFacts(datasets, columnFacts) {
   for (const { columns = [], views = [] } of datasets)
     for (const column of [...columns, ...views.flatMap((view) => view.columns)])
       if (column.attributes) column.attributes = withColumnFacts(column.attributes, columnFacts);
+}
+
+/**
+ * The `mappings` of renderCodeComponent from the state's table mappings: for each table, a new object of the members a
+ * code component reads (the entity set, the id column and the name column), in the state's order. A render copies neither
+ * the columns nor the relationships of every table, and reads the state without handing a table out to a running
+ * transaction (state-tracking.mjs), as a snapshot does. Without mappings there are none.
+ */
+export function codeComponentMappings(mappings) {
+  if (mappings === null || typeof mappings !== 'object') return undefined;
+  return Object.fromEntries(
+    untrackedEntries(mappings).map(([name, mapping]) => [
+      name,
+      mapping !== null && typeof mapping === 'object'
+        ? { entitySet: mapping.entitySet, idColumn: mapping.idColumn, nameColumn: mapping.nameColumn }
+        : mapping,
+    ]),
+  );
 }
 
 export function renderCodeComponent({

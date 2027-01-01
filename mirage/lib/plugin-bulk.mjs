@@ -1,10 +1,10 @@
 import { DataError } from './data-error.mjs';
-import { sdkValueToRecord } from './local-organization-service.mjs';
+import { sdkGuidPattern as uuid, sdkValueToRecord } from './plugin-sdk-values.mjs';
 import { handoffPluginResponse } from './plugin-response.mjs';
-import { recordToSdkEntity } from './plugin-clr.mjs';
+import { recordToSdkEntity } from './plugin-sdk-entity.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
-import { messageNameOf, pluginStepMatchesEntity } from './exported-plugins.mjs';
-import { initializePluginOperation } from './plugin-operation-context.mjs';
+import { pluginStepMatchesEntity } from './plugin-message-admission.mjs';
+import { initializePluginOperation, messageNameOf } from './plugin-operation-context.mjs';
 import { pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import { fieldKind, statusReasonError } from './dataverse-values.mjs';
 import { organizationApiOf } from './plugin-sdk-messages.mjs';
@@ -15,7 +15,6 @@ const samePrimary = (target, primary) =>
   String(
     sdkValueToRecord({ ...target, attributes: { [primary]: target.attributes[primary] } })[primary] ?? '',
   ).toLowerCase() === String(target.id ?? '').toLowerCase();
-const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const fail = (message, code = 'LocalPluginBulkUnsupported', status = 501, details = undefined) => {
   throw new DataError(message, status, code, details);
 };

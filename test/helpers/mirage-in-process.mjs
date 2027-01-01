@@ -507,6 +507,9 @@ export async function workspace(t) {
   const host = runtimeHost(t);
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-lifecycle-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  // A hint is written for the project the command runs in, which is the nearest folder above it with a package.json:
+  // the workspace has its own, so no folder above the temporary one (a user profile) decides how a hint begins.
+  await fs.writeFile(path.join(directory, 'package.json'), '{}\n');
   const defaults = path.join(directory, 'default checkout');
   const alternate = path.join(directory, 'alternate checkout');
   await Promise.all([writePortal(path.join(defaults, 'portal')), writePortal(path.join(alternate, 'portal'))]);

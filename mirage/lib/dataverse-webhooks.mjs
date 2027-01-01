@@ -17,8 +17,7 @@ import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 // data.mjs createRecordAsync) the post is awaited in process (send). On the synchronous SDK drive (a plug-in's own SDK call) the
 // post runs on the synchronous I/O bridge (sync-io-bridge.mjs, a worker thread; sync). Asynchronous steps run after commit
 // (plugin-async.mjs afterCommit).
-import dns from 'node:dns';
-import http from 'node:http';
+import http, { dns } from './node-builtins.mjs';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Readable } from 'node:stream';
@@ -27,8 +26,9 @@ import { randomUUID } from 'node:crypto';
 import { syncIo } from './sync-io-bridge.mjs';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { messageNameOf } from './exported-plugins.mjs';
-import { clrContext, deleteExecutionUser, recordToSdkEntity } from './plugin-clr.mjs';
+import { messageNameOf } from './plugin-operation-context.mjs';
+import { clrContext, deleteExecutionUser } from './plugin-sdk-context.mjs';
+import { recordToSdkEntity } from './plugin-sdk-entity.mjs';
 import { imageAttributes } from './plugin-images.mjs';
 import { PLATFORM_TYPES } from './dataverse-operation-contracts.mjs';
 import { delegatedPluginParent } from './plugin-delegation.mjs';
@@ -109,7 +109,7 @@ async function allowedAddresses(text, lookup) {
  * `origins` (the setting webhookOrigins, for web hooks only) lists further origins exactly. Such a name is resolved once,
  * its addresses are checked (allowedAddresses), and the connection goes to those addresses.
  * `lookup` (default dns.promises.lookup) is injectable for tests. */
-export function loopbackFetch(url, { lookup = dns.promises.lookup, administration = false, origins, ...init } = {}) {
+export function loopbackFetch(url, { lookup = dns().promises.lookup, administration = false, origins, ...init } = {}) {
   const loopback = isLoopbackUrl(url);
   if (!loopback && !isListedOrigin(url, origins)) throw unavailable();
   const headers = new Headers(init.headers);
@@ -1196,9 +1196,9 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     if (!traces?.enabled) return send();
     const contract = Number(endpoint.contract);
     const span = traces.start({
-      kind: 'webhook',
+      kind: transport,
       name: `Send ${target.providerId}/${target.entity}`,
-      module: 'webhooks',
+      module: 'messaging',
       operation: 'send',
       entity: facts.entity ?? null,
       recordId: recordIdOf(facts),
@@ -1460,9 +1460,6 @@ export function serviceEndpointDelivery(store, { bus = null, messaging = bus } =
     },
   };
 }
-
-/** Alias of serviceEndpointDelivery: the name the organization backend calls (without options, contract 8 only). */
-export const webhookDelivery = (store, options) => serviceEndpointDelivery(store, options);
 
 /**
  * IServiceEndpointNotificationService.Execute from a plug-in (plugin-sdk-messages.mjs): posts the plug-in's RemoteExecutionContext

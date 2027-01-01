@@ -28,7 +28,7 @@ import {
   isRecord,
   isoOf,
   toText,
-} from './power-fx.mjs';
+} from './power-fx-values.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
 import { identifyRow } from './power-fx-rows.mjs';
 import { cloneStateData } from './state-clone.mjs';

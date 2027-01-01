@@ -2,7 +2,7 @@ import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { resetDatasetSlices } from './dataset-slices.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { seedPresetBody } from './solution-schema.mjs';
+import { seedPresetBody } from './preset-defaults.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { nameChoices } from './close-matches.mjs';

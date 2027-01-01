@@ -6,7 +6,7 @@ import { assertScaffoldPath } from './scaffold.mjs';
 import { readPackageManifest, stripByteOrderMark } from './local-file.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
 import { resolveCatalogue } from './resolved-catalogue.mjs';
-import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
+import { loadProjectConfig } from '../mirage/lib/project-settings.mjs';
 import {
   developmentScriptDrift,
   generatedDevelopmentScripts,

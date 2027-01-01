@@ -784,7 +784,8 @@ function readKnownGaps(dir, surface) {
   return file !== undefined && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
 }
 
-// One session per case file: the first case opens it, the rest share it, and a failed open fails every case.
+// One session per case file: the first case opens it, the rest share it, and a failed open fails every case. `close`
+// closes the session that is open then and may be called again: a second call finds nothing to close.
 function statefulRunner(open) {
   let opened = null;
   return {
@@ -793,14 +794,29 @@ function statefulRunner(open) {
       return opened.then((session) => session.run(input, context));
     },
     close: async () => {
-      if (opened === null) return;
-      const session = await opened.catch(() => undefined);
-      await session?.close?.();
+      const current = opened;
+      if (current === null) return;
+      const session = await current.catch(() => undefined);
+      // A failed open stays: a case that runs later fails with it and does not open again.
+      if (session === undefined) return;
+      if (opened === current) opened = null;
+      await session.close?.();
     },
   };
 }
 
 const surfaceOf = (file) => path.basename(path.dirname(file));
+
+// Any other answer than a boolean (a part number, a promise) is refused: read as "no" it would leave the file out
+// of the replay without a word.
+function isSelected(file, select) {
+  const caseFile = Object.freeze({ surface: surfaceOf(file), suite: path.basename(file, '.json') });
+  const answer = select(caseFile);
+  if (typeof answer === 'boolean') return answer;
+  throw new TypeError(
+    `replayParityDirectory({ select }) must answer true or false for ${caseFile.surface}/${caseFile.suite}`,
+  );
+}
 
 function adapterRunner(surface, adapter) {
   if (typeof adapter.open === 'function') return statefulRunner(adapter.open);
@@ -812,30 +828,44 @@ function adapterRunner(surface, adapter) {
  * Registers the recorded cases of every case file under `cases`. Each file's surface is its parent directory
  * name; its adapter is `<adapters>/<surface>.mjs`, imported once per surface. An adapter exports either a default
  * stateless `run(input, context)`, or `open(context)` resolving to `{ run(input, context), close() }`; `open` wins
- * when both are exported. A stateful session is closed by an `after` hook registered once per case file, after the tests
- * of that file ended, whenever the hook runs.
+ * when both are exported. A stateful session is closed as soon as the tests of its case file have ended, so a replay
+ * holds the sessions of the files it is running, not of every file it has run. The cases of the next file wait for that
+ * close. An `after` hook registered once per case file waits for it too and reports a close that failed.
  * @param {object} options
  * @param {URL|string} options.cases directory of case files (searched recursively)
  * @param {URL|string} options.adapters directory of adapter modules
  * @param {URL|string} [options.knownGaps] directory of `<surface>.json` known-gap files
+ * @param {(caseFile: { surface: string, suite: string }) => boolean} [options.select] called once per case file with
+ *   the names its path gives; only the files it answers `true` for are read and registered, and only their adapters
+ *   are imported. Default: every file
  * @param {Function} [options.test] test registrar, default node:test `test`; it answers a promise that ends with the test
  * @param {Function} [options.after] hook registrar, default node:test `after`
  * @returns {Promise<{ files: number, cases: number }>} case files and cases registered
  * @throws {Error} when an adapter cannot be imported or exports neither `run` nor `open`
+ * @throws {TypeError} when `select` is not a function or answers anything but `true` or `false`
  */
 export async function replayParityDirectory(options = {}) {
   // Before the required ones: a misspelt `cases` is reported as that, not as missing.
-  assertKnownOptions('replayParityDirectory(options)', options, ['cases', 'adapters', 'knownGaps', 'test', 'after']);
+  assertKnownOptions('replayParityDirectory(options)', options, [
+    'cases',
+    'adapters',
+    'knownGaps',
+    'select',
+    'test',
+    'after',
+  ]);
   const {
     cases = requiredArgument('replayParityDirectory({ cases, adapters })', 'a cases directory'),
     adapters = requiredArgument('replayParityDirectory({ cases, adapters })', 'an adapters directory'),
     knownGaps,
+    select = () => true,
     test = nodeTest,
     after = nodeAfter,
   } = options;
+  if (typeof select !== 'function') throw new TypeError('replayParityDirectory({ select }) must be a function');
   const adapterDir = toFilePath(adapters);
   const gapDir = knownGaps === undefined ? undefined : toFilePath(knownGaps);
-  const files = listCaseFiles(toFilePath(cases));
+  const files = listCaseFiles(toFilePath(cases)).filter((file) => isSelected(file, select));
   // Every adapter is imported before the first case is registered, and the cases and hooks are registered without a pause.
   // node:test runs the `after` hooks once every test registered so far has ended. Cases that a name filter skips end at
   // once, so a pause between two files would run the hooks before the last site is opened, and nothing would close it.
@@ -843,20 +873,44 @@ export async function replayParityDirectory(options = {}) {
   for (const surface of new Set(files.map(surfaceOf)))
     modules.set(surface, await import(pathToFileURL(path.join(adapterDir, `${surface}.mjs`)).href));
   let registered = 0;
+  // Settles, never rejects, once the sessions of the files registered so far are closed.
+  let closed = Promise.resolve();
   for (const file of files) {
     const surface = surfaceOf(file);
     const adapter = adapterRunner(surface, modules.get(surface));
     const ended = [];
-    const loaded = replayParityCases(file, adapter.run, {
-      test: (name, run) => {
-        ended.push(test(name, run));
+    // A case runs once the sessions of the files before its own are closed: a replay of many files holds one at a time.
+    const earlier = closed;
+    const run = adapter.close ? (input, context) => earlier.then(() => adapter.run(input, context)) : adapter.run;
+    const loaded = replayParityCases(file, run, {
+      test: (name, body) => {
+        ended.push(test(name, body));
       },
       knownGaps: readKnownGaps(gapDir, surface),
     });
-    // Node starts the hooks once every test registered so far has ended, and runs each only once. With a name filter that
-    // is while adapters are still imported: the skipped tests end at once. So the hook waits for the cases of its file, and
-    // the limit of one test (--test-timeout) is no limit for all of them.
-    if (adapter.close) after(() => Promise.allSettled(ended).then(adapter.close), { timeout: Infinity });
+    if (adapter.close) {
+      // The session is closed when the cases of its file have ended, not when a hook runs: Node starts the hooks only once
+      // every test registered so far has ended, which with many files is the end of the replay.
+      const closing = Promise.allSettled(ended)
+        .then(adapter.close)
+        .then(
+          () => ({ failed: false }),
+          (error) => ({ failed: true, reason: error }),
+        );
+      closed = Promise.all([earlier, closing]);
+      // The hook keeps the run until the session is closed and reports a close that failed. Node runs each hook only
+      // once, and with a name filter that is while adapters are still imported (the skipped tests end at once): so the hook
+      // waits for the cases of its file, and the limit of one test (--test-timeout) is no limit for all of them. It closes
+      // once more for a registrar that answers no promise: there the cases run after the close above found nothing open.
+      after(
+        async () => {
+          const outcome = await closing;
+          await adapter.close();
+          if (outcome.failed) throw outcome.reason;
+        },
+        { timeout: Infinity },
+      );
+    }
     registered += loaded.cases.length;
   }
   return { files: files.length, cases: registered };

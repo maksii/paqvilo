@@ -5,17 +5,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { DataStore } from '../lib/data.mjs';
-import { parseSchemaDocument, scanSolutionSources, classifySolutionPath } from '../lib/solution-schema.mjs';
+import { classifySolutionPath } from '../lib/solution-documents.mjs';
+import { parseSchemaDocument, scanSolutionSources } from '../lib/solution-schema.mjs';
 import { importSolutionMetadata } from '../lib/solution-metadata.mjs';
-import {
-  importSolutionPlugins,
-  pluginCatalogue,
-  pluginHandlers,
-  runPluginPhase,
-  parsePluginDocument,
-  resolvePluginSourceFiles,
-  pluginStepMatchesEntity,
-} from '../lib/exported-plugins.mjs';
+import { importSolutionPlugins, resolvePluginSourceFiles } from '../lib/solution-plugin-metadata.mjs';
+import { pluginCatalogue, pluginHandlers, runPluginPhase, pluginStepMatchesEntity } from '../lib/exported-plugins.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
 import { validateOperationOverrides } from '../lib/operation-catalogue.mjs';
 import { pluginFixture, pluginId, assemblyXml, pluginStepsXml } from './plugin-fixture.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
@@ -87,6 +82,21 @@ test('explicit C# sources stay confined to trusted roots and survive generated-p
   assert.equal(escaped.steps[0].codeSourceFile, null);
   assert.deepEqual(escaped.sourceRoots, []);
   assert.match(escaped.steps[0].codeSourceDiagnostic, /outside/);
+});
+
+test('solution scans preserve case-insensitive plug-in facts and reject recovered registrations', () => {
+  const step =
+    '<sDkMessageProcessingStep SdkMessageProcessingStepId="{TEST}"><Stage>20</Stage></sDkMessageProcessingStep>';
+  const xml = '<ImportExportXml>' + step + '</ImportExportXml>';
+  const { plugins } = parseSchemaDocument(xml);
+  assert.equal(plugins.steps[0].id, 'test');
+  assert.equal(plugins.steps[0].stage, 20);
+  assert.deepEqual(plugins, parsePluginDocument(xml));
+  assert.throws(
+    () => parseSchemaDocument(xml.replace('</sDkMessageProcessingStep>', '')),
+    /Malformed XML closing element/,
+  );
+  assert.throws(() => parseSchemaDocument(xml.replace('</ImportExportXml>', '')), /One complete XML root is required/);
 });
 
 test('PAC assembly attributes and GUID-only messages resolve only through exported facts or evidence-backed observations', () => {

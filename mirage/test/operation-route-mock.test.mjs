@@ -25,7 +25,6 @@ test('a server logic mock set through /_sim/api/operations/<key> is stored, and 
   }
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'state.json'),
     port: 0,
     watch: false,
   });

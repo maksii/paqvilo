@@ -73,9 +73,12 @@ test('a render checks the copy file of a page with a script only, and reads the 
   const { html } = await renderer.renderPage('/plain-1/');
   assert.match(html, /<main><p>Plain 1<\/p><\/main><i>Page home<\/i>/);
   assert.equal(html.match(/<b>/g).length, 41, 'every page is still a site map node');
-  assert.deepEqual([...new Set(checked.filter((name) => /\.copy\.html$/.test(name)))], ['scripted.webpage.copy.html']);
+  const copyFilesChecked = () => [...new Set(checked.filter((name) => /\.copy\.html$/.test(name)))];
+  // The copy file of a page is looked for when its copy is read: this page reads no other page's copy.
+  assert.deepEqual(copyFilesChecked(), []);
   assert.ok(scans < plain.length, `${scans} scans of ${pages.length} pages`);
-  // A page with a script keeps the name of its copy file for the debugger.
+  // A page with a script keeps the name of its copy file for the debugger, and only its file is looked for.
   const debugged = await renderer.renderPage('/scripted/');
   assert.match(debugged.html, /sourceURL=file:.*scripted\.webpage\.copy\.html/);
+  assert.deepEqual(copyFilesChecked(), ['scripted.webpage.copy.html']);
 });

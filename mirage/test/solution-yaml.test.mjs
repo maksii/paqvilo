@@ -9,11 +9,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadOrganizationSources } from '../lib/solution-runtime-source.mjs';
 import { buildSourceGraph } from '../lib/source-graph.mjs';
-import { preflight, preflightExitCode } from '../lib/capability-report.mjs';
+import { preflightExitCode } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { yamlNode, classifyYamlPath } from '../lib/solution-yaml.mjs';
-import { assertReloadableScan, scanSolutionSources } from '../lib/solution-schema.mjs';
+import {
+  assertReloadableScan,
+  buildSolutionSchema,
+  scanSolutionSources,
+  yamlMembership,
+} from '../lib/solution-schema.mjs';
+import { solutionContentFingerprint } from '../lib/solution-content-fingerprint.mjs';
 import { readSolutionSource } from '../lib/solution-source-archive.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { settleFileTimes } from './support/file-times.mjs';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/yaml-solution/', import.meta.url));
 
@@ -104,6 +112,67 @@ test('rootcomponents.yml and missingdependencies.yml feed the same graph rows as
   );
 });
 
+test('a reused YAML scan tracks the manifest and its optional files even when the component files are unchanged', async (t) => {
+  const root = await copy(t);
+  settleFileTimes(t);
+  const folder = path.join(root, 'solutions', 'FxCore');
+  const manifest = path.join(folder, 'solution.yml');
+  const publisher = path.join(root, 'publishers', 'fxpublisher', 'publisher.yml');
+  const first = await scanSolutionSources(root);
+  const load = (previous) => scanSolutionSources(root, { previous, cache: first.cache });
+  const fingerprint = (scan) => solutionContentFingerprint(scan.layers);
+  const facts = (scan) => scan.layers.find((layer) => layer.name === 'FxCore').solution;
+  const changed = async (before) => {
+    const next = await load(before);
+    assert.notEqual(fingerprint(next), fingerprint(before));
+    assert.notEqual(buildSolutionSchema(next).fingerprint, buildSolutionSchema(before).fingerprint);
+    assertReloadableScan(before, next);
+    return next;
+  };
+  const initialMisses = first.cache.stats.misses;
+  assert.equal(await load(first), first);
+  assert.equal(first.cache.stats.misses, initialMisses);
+  assert.equal(fingerprint(first), fingerprint(await scanSolutionSources(FIXTURE)));
+
+  // The extra newline also changes the size on a filesystem where the writes may share a timestamp.
+  await fs.writeFile(manifest, (await fs.readFile(manifest, 'utf8')).replace("Managed: '0'", "Managed: '1'") + '\n');
+  const managed = await changed(first);
+  assert.equal(first.cache.stats.misses, initialMisses + 1);
+  assert.equal(facts(first).managed, '0');
+  assert.equal(facts(managed).managed, '1');
+
+  const original = await fs.readFile(publisher);
+  await fs.rm(publisher);
+  const removed = await changed(managed);
+  assert.equal(facts(removed).publisherNames, undefined);
+  assert.equal(facts(removed).publisherUniqueName, 'fxpublisher');
+  await fs.writeFile(publisher, original);
+  const restored = await changed(removed);
+  assert.equal(facts(restored).publisherNames[1033], 'Fx Publisher');
+  assert.equal(fingerprint(restored), fingerprint(managed));
+
+  await fs.rm(path.join(folder, 'rootcomponents.yml'));
+  const noRoots = await changed(restored);
+  assert.deepEqual(facts(noRoots).rootComponents, []);
+  await fs.rm(path.join(folder, 'missingdependencies.yml'));
+  const noDependencies = await changed(noRoots);
+  assert.deepEqual(facts(noDependencies).missingDependencies, []);
+  assert.equal(await load(noDependencies), noDependencies);
+});
+
+test('a previously readable YAML manifest cannot hide a later parse error', async (t) => {
+  const root = await copy(t);
+  settleFileTimes(t);
+  const previous = await scanSolutionSources(root);
+  const file = path.join(root, 'solutions', 'FxCore', 'solution.yml');
+  await fs.writeFile(file, 'SolutionManifest: [unclosed\n');
+  const next = await scanSolutionSources(root, { previous });
+  const failure = next.diagnostics.find((item) => item.code === 'SOLUTION_YAML_INVALID');
+  assert.equal(failure?.source, file);
+  assert.doesNotMatch(failure.message, /unclosed/);
+  assert.throws(() => assertReloadableScan(previous, next), { code: 'SOURCE_RELOAD_REJECTED' });
+});
+
 test('a YAML component file the adapter cannot read is an unsupported row and strict preflight exits 1', async (t) => {
   const root = await copy(t, {
     'entities/x_item/attributes/x_unnamed.yml': 'attribute:\n  Type: nvarchar\n',
@@ -133,6 +202,48 @@ test('a YAML solution that loads nothing is SOLUTION_YAML_EMPTY and blocks stric
     report.requirements.some((row) => row.reason === 'SOLUTION_YAML_EMPTY' && row.status === 'missing' && row.blocking),
   );
   assert.equal(preflightExitCode(report), 1);
+});
+
+test('overlapping YAML layers read shared parts once and assemble independent tables', async (t) => {
+  const root = await copy(t, {
+    'solutions/FxExtension/solutioncomponents.yml': '- Path: entities/x_item\n- Path: entities/x_part\n',
+  });
+  const original = fs.readFile;
+  const reads = [];
+  t.mock.method(fs, 'readFile', (file, ...args) => {
+    if (String(file).includes(path.join('entities', 'x_item') + path.sep)) reads.push(file);
+    return original(file, ...args);
+  });
+  const { layers } = await scanSolutionSources(root);
+  const [first, second] = layers.map((layer) =>
+    layer.documents.flatMap((doc) => doc.facts.entities ?? []).find((entity) => entity.logicalName === 'x_item'),
+  );
+  assert.deepEqual(first, second);
+  assert.notEqual(first.attributes[0], second.attributes[0]);
+  assert.ok(reads.length);
+  assert.equal(reads.length, new Set(reads).size);
+});
+
+test('YAML membership matches complete folders and file stems without matching sibling prefixes', async (t) => {
+  const root = await copy(t, {
+    'solutions/FxCore/solutioncomponents.yml':
+      '- Path: /Entities/X_Item/\n- Path: optionsets/x.status\n- Path: controls/widget.mjs\n',
+  });
+  const member = await yamlMembership({ file: path.join(root, 'solutions', 'FxCore', 'solution.yml') });
+  for (const relative of [
+    'entities/x_item',
+    'entities/x_item/formxml/main/a.yml',
+    'optionsets/x.status.yml',
+    'controls/widget.mjs',
+  ])
+    assert.equal(member(relative), true, relative);
+  for (const relative of [
+    'entities/x_item2/entity.yml',
+    'optionsets/x.status.old.yml',
+    'controls/widget.js',
+    'other/entities/x_item',
+  ])
+    assert.equal(member(relative), false, relative);
 });
 
 for (const list of [

@@ -85,6 +85,44 @@ export interface Scheduler {
   };
 }
 
+export interface SceneActor {
+  fetch(path: string, options?: Pick<RequestInit, 'method' | 'headers' | 'body'>): Promise<Response>;
+  get(path: string): Promise<Response>;
+  post(path: string, data: JsonObject): Promise<Response>;
+  patch(path: string, data: JsonObject): Promise<Response>;
+  delete(path: string): Promise<Response>;
+}
+
+export interface SceneContext {
+  readonly signal: AbortSignal;
+  /** A local contact on Power Pages, or a local system user on a standalone host. */
+  actor(id: string): SceneActor;
+  wait(milliseconds: number): Promise<void>;
+  progress(completed: number, total: number, message?: string): void;
+}
+
+export interface Scene {
+  id: string;
+  name: string;
+  description: string;
+  packId: string;
+  run: null | {
+    runId: string;
+    status: 'running' | 'stopping' | 'completed' | 'stopped' | 'failed';
+    startedAt: string;
+    finishedAt: string | null;
+    completed: number;
+    total: number;
+    message: string;
+  };
+}
+
+export interface SceneMethods {
+  list(): { scenes: Scene[] };
+  start(id: string, expectedRunId?: string | null): { scene: Scene };
+  stop(id: string, runId: string): { scene: Scene };
+}
+
 /** A data pack module (mirage/docs/data-packs.md). */
 export interface DataPack extends JsonObject {
   id: string;
@@ -92,6 +130,7 @@ export interface DataPack extends JsonObject {
   description: string;
   /** Whether the pack serves this portal. It must return exactly true. */
   matches(context: { portal: Portal }): boolean;
+  scenes?: Record<string, { name?: string; description?: string; run(context: SceneContext): void | Promise<void> }>;
   /** The dates of the pack's rows (mirage/docs/data-packs.md, Dates that stay fresh). */
   time?: Pick<TimeSettings, 'asOf' | 'exclude' | 'situations'>;
 }
@@ -544,6 +583,14 @@ export interface PreflightReport extends JsonObject {
   diagnostics: Diagnostic[];
 }
 
+/** The answer of `sourcesSettled()`. */
+export interface SourcesSettled {
+  /** The reload passes that have ended since the start, published or failed. */
+  reloads: number;
+  /** The files the watcher had reported for the last of them, sorted. Empty before the first pass. */
+  changed: string[];
+}
+
 /** The members that every runtime has. */
 export interface RuntimeHandle {
   /** Origin of the runtime, without a trailing slash. */
@@ -571,6 +618,7 @@ export interface RuntimeHandle {
   readonly csrf: string;
   readonly trace: TraceMethods;
   readonly time: TimeMethods;
+  readonly scenes: SceneMethods;
   preflight(request?: PreflightRequest): Promise<PreflightReport>;
   /** Resolves when the queued asynchronous work of the runtime has run. */
   settle(): Promise<unknown>;
@@ -578,6 +626,18 @@ export interface RuntimeHandle {
   pendingWork(): Record<string, number>;
   /** Reads the sources again. `settle: false` does not wait for queued work first. */
   reload(options?: { settle?: boolean }): Promise<unknown>;
+  /**
+   * Resolves when the source watcher has nothing left to apply: no change that it reported waits for its reload, no
+   * reload runs and none that failed is tried again. That is at once when it is so already. With `after`, the `reloads` of an earlier answer, it also waits
+   * until a later reload pass has ended: read the answer, edit a source, then wait with `after`, and the edit is in
+   * force although the watcher had not reported it yet. With `after` a failed reload is not an answer: the promise
+   * waits while the watcher tries the reload again, and rejects with the error of the reload (as `reload()` throws it)
+   * once the last pass has failed and no further attempt is to come. Without `after` a failed pass counts as ended and
+   * the promise resolves. A source file that stays held by another program, or refused by its permissions, is looked
+   * at again every 30 seconds, and the promise waits for as long as it stays so. There is no time limit; the promise
+   * rejects with the code `HostEnded` when the runtime closes.
+   */
+  sourcesSettled(options?: { after?: number }): Promise<SourcesSettled>;
   /** Stops the listeners, the companion services and the queued work, and releases the state file. */
   close(): Promise<unknown>;
 }

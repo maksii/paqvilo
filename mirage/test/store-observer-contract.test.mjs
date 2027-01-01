@@ -48,10 +48,15 @@ test('managed identity write reads state once and preserves conditional setter a
         return state;
       },
       tableRows: () => [],
+      // The create is one transaction (the first). The application user's own write joins it (the second, answered
+      // here with the user's id): what follows it in the create is the identity write that is observed.
       transact(fn) {
-        if (++transactions === 1) return guid;
+        return ++transactions === 2 ? guid : fn();
+      },
+      async joinTransaction(fn) {
+        const joined = await fn();
         active = true;
-        return fn();
+        return joined;
       },
     };
     let response,

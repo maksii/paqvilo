@@ -1,4 +1,4 @@
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 
 const canonical = (value) =>
   String(value ?? '')

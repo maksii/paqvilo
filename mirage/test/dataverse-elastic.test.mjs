@@ -6,14 +6,14 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore, emptyState } from '../lib/data.mjs';
+import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { hashSecret } from '../lib/dataverse-auth.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { NS } from '../lib/dataverse-soap-xml.mjs';
-import { METADATA_NS } from '../lib/dataverse-soap-metadata.mjs';
-import { expiresAt, sweepExpired } from '../lib/dataverse-elastic.mjs';
+import { expiresAt, sweepExpired, install, close } from '../lib/dataverse-elastic.mjs';
 import { soapSession } from './support/soap-session.mjs';
 import { randomUUID } from 'node:crypto';
 import { DataError } from '../lib/data-error.mjs';
@@ -73,6 +73,53 @@ const readingLookup = (schemaName, lookupSchema, lookupLogical) => ({
     Archive: 'NoCascade',
     RollupView: 'NoCascade',
   },
+});
+
+it('a clock subscription failure leaves no expiry filter on the caller’s store', () => {
+  const fail = () => {
+    throw new Error('clock unavailable');
+  };
+  for (const onChange of [fail, () => fail]) {
+    const store = { clock: { onChange } };
+    const api = { store, registry: { register() {} } };
+    assert.throws(() => {
+      try {
+        install(api);
+      } finally {
+        close(api);
+      }
+    }, /clock unavailable/);
+    assert.equal(store.expiryFilter, undefined);
+    close(api);
+  }
+});
+
+it('overlapping organizations restore store callbacks in either close order', async (t) => {
+  for (const newestFirst of [true, false]) {
+    const store = new DataStore({ state: emptyState() });
+    const previous = () => 'original';
+    store.objectTypeCode = previous;
+    const settings = dataverseSettings({ enabled: false });
+    const open = async () => {
+      const runtime = await createOrganizationRuntime({ store, settings, resume: false });
+      t.after(() => runtime.close());
+      return { runtime, filter: store.expiryFilter, fields: store.platformFields };
+    };
+    const first = await open();
+    const second = await open();
+    const [leaving, remaining] = newestFirst ? [second, first] : [first, second];
+    await leaving.runtime.close();
+    assert.equal(store.expiryFilter, remaining.filter);
+    assert.equal(store.platformFields, remaining.fields);
+    const replacement = () => [];
+    store.platformOptions = replacement;
+    await remaining.runtime.close();
+    assert.equal(store.expiryFilter, undefined);
+    assert.equal(store.platformFields, undefined);
+    assert.equal(store.objectTypeCode, previous);
+    assert.equal(store.platformOptions, replacement);
+    await store.closeRecordStorage();
+  }
 });
 
 describe('elastic tables over HTTP and SOAP', () => {
@@ -349,7 +396,7 @@ describe('elastic tables over HTTP and SOAP', () => {
       `<b:value i:type="m:StringAttributeMetadata"><m:SchemaName>new_SoapName</m:SchemaName>${soapLabel('DisplayName', 'Soap Name')}` +
       `<m:IsPrimaryName>true</m:IsPrimaryName><m:MaxLength>100</m:MaxLength></b:value>`;
     const envelope =
-      `<s:Envelope xmlns:s="${NS.s}"><s:Body><Execute xmlns="${NS.svc}"><request i:type="a:CreateEntityRequest" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:a="${NS.a}" xmlns:b="http://schemas.datacontract.org/2004/07/System.Collections.Generic" xmlns:m="${METADATA_NS}"><a:Parameters>` +
+      `<s:Envelope xmlns:s="${NS.s}"><s:Body><Execute xmlns="${NS.svc}"><request i:type="a:CreateEntityRequest" xmlns:i="http://www.w3.org/2001/XMLSchema-instance" xmlns:a="${NS.a}" xmlns:b="http://schemas.datacontract.org/2004/07/System.Collections.Generic" xmlns:m="http://schemas.microsoft.com/xrm/2011/Metadata"><a:Parameters>` +
       `<a:KeyValuePairOfstringanyType><b:key>Entity</b:key>${entity}</a:KeyValuePairOfstringanyType>` +
       `<a:KeyValuePairOfstringanyType><b:key>PrimaryAttribute</b:key>${primary}</a:KeyValuePairOfstringanyType>` +
       `</a:Parameters><a:RequestName>CreateEntity</a:RequestName></request></Execute></s:Body></s:Envelope>`;

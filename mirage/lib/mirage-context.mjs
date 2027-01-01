@@ -4,7 +4,7 @@ import { initialState } from './bootstrap.mjs';
 import { applySolutionData, importSolutionData } from './solution-data.mjs';
 import { migrateScenarioState } from './state-migration.mjs';
 import { discoverPacks, presetLibrary, presetDescriptor, packModules } from './preset-registry.mjs';
-import { activatePackDeniedRoutes } from '../parity-suite.mjs';
+import { activatePackDeniedRoutes } from './parity-plan.mjs';
 import { importPortal } from './importer.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
 import { loadProjectConfig } from './project-config.mjs';

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { importPortal } from '../lib/importer.mjs';
 import { componentEnvelope, componentIdentity, PortalModel } from '../../lense/portal-model.mjs';
 import { enhancedPortalRecords, enhancedSiteLookup } from '../lib/portal-solution.mjs';
@@ -14,13 +13,17 @@ import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 // Optional public ecosystem checkouts. The synthetic code-site fixture always runs;
 // these additional checks run only when PAQ_TEST_ECOSYSTEM_FIXTURES is supplied (ci:prepare provides
 // pinned copies). PAQVILO_* names are reserved: the toolkit rejects unknown PAQVILO_ settings.
-const R2 = process.env.PAQ_TEST_ECOSYSTEM_FIXTURES
-  ? path.resolve(process.env.PAQ_TEST_ECOSYSTEM_FIXTURES)
-  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '.paqvilo', 'ecosystem');
+// The checks assert what the pinned commits hold (the number of code sites), so no other folder stands in for the
+// named one: a clone of a developer's own is at whatever commit it was made.
+const SUPPLIED = process.env.PAQ_TEST_ECOSYSTEM_FIXTURES;
+// Without the setting every check skips, and none of the paths below is read.
+const R2 = SUPPLIED ? path.resolve(SUPPLIED) : '';
 const SAMPLES = path.join(R2, 'microsoft__power-pages-samples');
 const CORE_PORTAL = path.join(R2, 'microsoft__gov-apptemplates', 'portals', 'core-portal');
-const missing = (dir) =>
-  fs.existsSync(dir) ? false : `${path.relative(path.resolve(R2, '..', '..', '..'), dir)} is not present`;
+const missing = (dir) => {
+  if (!SUPPLIED) return 'PAQ_TEST_ECOSYSTEM_FIXTURES is not set; npm run ci:verify sets it to the pinned copies';
+  return fs.existsSync(dir) ? false : `${path.relative(path.resolve(R2, '..', '..', '..'), dir)} is not present`;
+};
 
 const codeSites = (dir, out = []) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

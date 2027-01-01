@@ -1,7 +1,7 @@
 import { DataError } from './data-error.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 import { queryExpressionToFetch } from './plugin-sdk-query.mjs';
-import { fieldKind, GUID_PATTERN } from './dataverse-values.mjs';
+import { fieldKind, guidKey } from './dataverse-values.mjs';
 import { CRM_FUNCTIONS } from './dataverse-conditions.mjs';
 
 const fail = (message) => {
@@ -44,6 +44,8 @@ const FETCH_ATTRIBUTES = {
     'returntotalrecordcount',
     'aggregate',
     'no-lock',
+    // QueryExpressionToFetchXml writes this FetchXML-only ordering flag even for the default order.
+    'useraworderby',
     'options',
     'datasource',
   ],
@@ -81,7 +83,11 @@ function indexFetchAliases(node, aliases) {
     /^\d{4}-\d\d-\d\d$/.test(value)
   )
     return value + 'T00:00:00+00:00';
-  if (['guid', 'lookup'].includes(kind) && GUID_PATTERN.test(value)) return { $type: 'Guid', value };
+  if (kind === 'guid' || kind === 'lookup') {
+    // QueryExpressionToFetchXml encloses typed GUIDs in braces.
+    const id = guidKey(value);
+    if (id) return { $type: 'Guid', value: id };
+  }
   if (kind === 'boolean' && ['0', '1', 'false', 'true'].includes(value.toLowerCase()))
     return ['1', 'true'].includes(value.toLowerCase());
   if (['integer', 'choice', 'multichoice'].includes(kind) && /^-?\d+$/.test(value)) {
@@ -225,6 +231,8 @@ export function convertSdkQuery(store, message, parameters) {
     linkBudgetError: store.observed?.fetchLinkBudgetError,
   });
   if (boolean(fetch.attrs.aggregate)) fail('Aggregate FetchXML conversion requires aggregate QueryExpression support.');
+  if (fetch.attrs.useraworderby != null && !/^(?:false|0)$/i.test(fetch.attrs.useraworderby.trim()))
+    fail('QueryExpression conversion supports only useraworderby="false".');
   validateFetchNode(fetch);
   const aliases = new Map();
   indexFetchAliases(fetch, aliases);

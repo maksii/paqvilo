@@ -10,7 +10,6 @@
 //   local column: fields[attr].columnMetadata.optionSet = { options: [{ value, label, labels, descriptionLabels, color }] }
 //   global bind:  fields[attr].globalOptionSet = name and fields[attr].columnMetadata.optionSet = { isGlobal: true, name }
 //   status/state: fields[attr].statuses / fields[attr].states (unchanged)
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { contextUrl, entityUrl } from './dataverse-odata.mjs';
@@ -22,7 +21,14 @@ import { metadataComponentId } from './dataverse-metadata.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { OPTION_LIST, applyStateDefaults, copyOptions, withEditedOptions } from './column-options.mjs';
 import { pickLabel } from './solution-xml.mjs';
-import { SCHEMA_NAME, attributeExists, dropColumn, schemaNameError } from './dataverse-metadata-tables.mjs';
+import {
+  SCHEMA_NAME,
+  attributeExists,
+  componentObjectId,
+  dropColumn,
+  logMetadataChange,
+  schemaNameError,
+} from './dataverse-metadata-writes.mjs';
 import { metadataIdAsName, missingDefinition } from './dataverse-metadata-paths.mjs';
 import { resyncMessageFilters } from './dataverse-plugin-registration.mjs';
 import {
@@ -33,7 +39,9 @@ import {
   VIEW_TYPE,
 } from './solution-component-types.mjs';
 import { dropWholeTableParts, tableOfRow, wholeTableOf } from './solution-whole-tables.mjs';
+import { untrackedEntries } from './state-tracking.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 const ROUTE = /^\/api\/data\/v[\d.]+\/(RelationshipDefinitions|GlobalOptionSetDefinitions)(?:\(([^()]*)\))?\/?$/i;
 const FIRST_VALUE = 100000000; // option values start from a publisher prefix base; the base is not modelled
@@ -63,40 +71,6 @@ const globalSets = (api) => {
 function requiredText(value, name) {
   if (value == null || String(value).trim() === '') throw bad(`${name} is required.`);
   return String(value).trim();
-}
-
-// Appends one entry to state.dataverse.metadataLog, the change log the metadata reader consumes. Call it inside the
-// write's transaction, so a failed write logs nothing. logical is the table (or the option set name for a global set).
-export function logMetadataChange(api, op, kind, logical, name = null) {
-  const state = api.store.state;
-  let dataverse = state.dataverse;
-  if (dataverse == null) {
-    dataverse = {};
-    state.dataverse = dataverse;
-  }
-  let log = dataverse.metadataLog;
-  if (log == null) {
-    log = [];
-    dataverse.metadataLog = log;
-  }
-  const at = new Date(api.clock?.() ?? Date.now()).toISOString();
-  log.push({ seq: (log.at(-1)?.seq ?? 0) + 1, at, op, kind, logical, name });
-  if (op === 'delete') leaveSolutions(api, [{ kind, logical, name }]);
-}
-
-// Deleted components leave the solutions they were in.
-export function leaveSolutions(api, entries) {
-  const { tables, dataverse } = api.store.state;
-  const gone = new Set(entries.map((entry) => componentObjectId(entry, orgId(api), mappings(api))));
-  const members = dataverse?.solutionComponents ?? {};
-  for (const [solution, list] of Object.entries(members))
-    members[solution] = list.filter(
-      (item) =>
-        SOLUTION_COMPONENT_TYPE[item.kind] === undefined ||
-        !gone.has(componentObjectId(item, orgId(api), mappings(api))),
-    );
-  const rows = tables?.solutioncomponent ?? [];
-  for (let at = rows.length - 1; at >= 0; at -= 1) if (gone.has(lower(rows[at].objectid))) rows.splice(at, 1);
 }
 
 // Managed layer stacks. state.dataverse.managedLayers is keyed by the component's
@@ -291,21 +265,12 @@ export function withViewTables(api, entries) {
 // ponytail: the Default solution row is created on first use with no publisher; the bag above stays the export source.
 export const DEFAULT_SOLUTION = 'Default';
 const DEFAULT_SOLUTION_ID = 'fd140aaf-4df4-11dd-bd17-0019b9312238'; // the Default solution's fixed id
-/** The solution component id (MetadataId) of a metadata component entry { kind, logical, name } in an organization. */
-export const componentObjectId = (entry, organizationId, mappings = null) =>
-  metadataComponentId(
-    organizationId,
-    entry.kind,
-    lower(entry.logical),
-    entry.name == null ? null : lower(entry.name),
-    mappings,
-  );
 export function solutionRowOf(store, uniquename, { create = false } = {}) {
   const rows = (store.state.tables.solution ??= []);
   let row = rows.find((s) => lower(s.uniquename) === lower(uniquename));
   if (!row && create) {
     row = {
-      solutionid: uniquename === DEFAULT_SOLUTION ? DEFAULT_SOLUTION_ID : randomUUID(),
+      solutionid: uniquename === DEFAULT_SOLUTION ? DEFAULT_SOLUTION_ID : store.ids.uuid(),
       uniquename,
       isvisible: true,
       friendlyname: uniquename === DEFAULT_SOLUTION ? 'Default Solution' : uniquename,
@@ -360,7 +325,7 @@ function addSolutionComponentRow(api, rows, solution, entry) {
   if (known) known.rootcomponentbehavior = 0;
   else
     rows.push({
-      solutioncomponentid: randomUUID(),
+      solutioncomponentid: idsOf(api).uuid(),
       solutionid: solution.solutionid,
       objectid,
       componenttype,
@@ -526,10 +491,13 @@ const schemaOf = (logical, nav, rel) => rel.schemaName ?? (rel.intersect ? rel.i
 
 // Every relationship entry written under a SchemaName.
 function entriesOf(api, schemaName) {
-  const found = [];
-  for (const [logical, table] of Object.entries(mappings(api))) {
-    for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
-      if (lower(schemaOf(logical, nav, rel)) === lower(schemaName)) found.push({ logical, nav, rel });
+  const found = [],
+    all = mappings(api);
+  // Every mapping is read; a caller may change an entry it gets, so the mapping of each one found is taken from the state.
+  for (const [logical, table] of untrackedEntries(all)) {
+    for (const nav of Object.keys(table.relationships ?? {})) {
+      if (lower(schemaOf(logical, nav, table.relationships[nav])) !== lower(schemaName)) continue;
+      found.push({ logical, nav, rel: all[logical].relationships[nav] });
     }
   }
   return found;
@@ -936,7 +904,7 @@ export function createManyToMany(api, body) {
 function schemaByKey(api, key) {
   const named = /^SchemaName=['"]?([^'"]+)['"]?$/i.exec(metadataIdAsName(key, 'SchemaName'))?.[1];
   const wanted = lower(named ?? key);
-  for (const [logical, table] of Object.entries(mappings(api))) {
+  for (const [logical, table] of untrackedEntries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
       const schema = schemaOf(logical, nav, rel);
       if (lower(named ? schema : relationshipId(api, schema)) === wanted) return schema;
@@ -1025,7 +993,7 @@ function setTargets(api, logical, name, targets) {
 // column over the relationship kept it, 0x8004f01f).
 function formulaUsers(api, name) {
   const named = new RegExp(`(^|[^A-Za-z0-9_])${name.replace(/\W/g, '')}($|[^A-Za-z0-9_])`, 'i');
-  return Object.values(mappings(api)).flatMap((table) =>
+  return untrackedEntries(mappings(api)).flatMap(([, table]) =>
     Object.values(table.fields ?? {}).filter((field) =>
       named.test(String(field?.formulaDefinition ?? field?.columnMetadata?.formulaDefinition ?? '')),
     ),
@@ -1052,7 +1020,7 @@ export function deleteRelationship(api, key) {
 /** A table delete cascades: every relationship that names the table, on either side, goes with it (no writable check). */
 export function removeRelationshipsOf(api, logical) {
   const schemas = new Set();
-  for (const [owner, table] of Object.entries(mappings(api))) {
+  for (const [owner, table] of untrackedEntries(mappings(api))) {
     for (const [nav, rel] of Object.entries(table.relationships ?? {})) {
       if (owner === logical || rel.entity === logical || rel.intersect?.entity === logical)
         schemas.add(schemaOf(owner, nav, rel));
@@ -1528,7 +1496,9 @@ const privilegeOf = (method) =>
 
 function runMetadataWrite(api, c, privilege, fn) {
   requireMetadataPrivilege(api, c, privilege, 'attribute');
-  return api.change(() => api.store.transact(() => withSolutionMembership(api, solutionHeadersOf(c), () => fn(c))));
+  return api.change(() =>
+    api.store.transact(() => withSolutionMembership(api, solutionHeadersOf(c), () => fn(c)), { tracked: true }),
+  );
 }
 
 /** Routes for api.addRoute: RelationshipDefinitions and GlobalOptionSetDefinitions writes. */

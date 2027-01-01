@@ -1,8 +1,9 @@
+// @test-kind contract: fixture recipes are the testing library's own way to recreate a named state; no platform behaviour is asserted
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFixtureRecipes } from '../testing.mjs';
-import { DataStore } from '../api.mjs';
+import { DataStore } from '../lib/data.mjs';
 
 test('named recreation coordinates state, IDs, clock and scheduled outcomes without rewinding another runtime', async (t) => {
   const definitions = {

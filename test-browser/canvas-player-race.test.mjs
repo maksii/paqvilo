@@ -1,19 +1,19 @@
 // @test-kind contract: the Canvas player orders resolution, start and input races against the invented source's snapshots.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
 import { signInContext } from '../mirage/testing.mjs';
 import { canvasPlayerFixture } from '../mirage/test/canvas-player-fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 test('resolution changed while Start is pending is applied after startup', async (t) => {
   let release;
   ownedFixture(t).add(() => release?.());
   const sim = await canvasPlayerFixture(t, 'directory');
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, sim, 'alex');
   const page = await context.newPage();
   await page.goto(`${sim.url}/_apps/canvas/invented`);
@@ -52,9 +52,7 @@ test('resolution changed while Start is pending is applied after startup', async
 
 test('reopening a running app reflects its current resolution without changing it', async (t) => {
   const sim = await canvasPlayerFixture(t, 'directory');
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, sim, 'alex');
   const page = await context.newPage();
   await page.goto(`${sim.url}/_apps/canvas/invented`);
@@ -93,9 +91,7 @@ test('reopening a running app reflects its current resolution without changing i
 
 test('failed input without a snapshot restores the last observed control value', async (t) => {
   const sim = await canvasPlayerFixture(t, 'directory');
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, sim, 'alex');
   const page = await context.newPage();
   await page.goto(`${sim.url}/_apps/canvas/invented`);

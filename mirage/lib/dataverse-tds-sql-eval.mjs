@@ -45,9 +45,8 @@ import { equalityKey, foldText, likeTokens, likeTokensMatch } from './dataverse-
 import { matchIndex, matchKey, matchSet, sameKind } from './dataverse-tds-sql-match.mjs';
 import { parseBatch } from './dataverse-tds-sql-parser.mjs';
 import { checkBatch } from './dataverse-tds-sql-check.mjs';
-import { RUNTIME_ERRORS } from './dataverse-tds-refusals.mjs';
+import { fail, RUNTIME_ERRORS } from './dataverse-tds-refusals.mjs';
 import {
-  fail,
   outputName,
   pivotKept,
   queryNames,

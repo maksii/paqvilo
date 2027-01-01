@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../api.mjs';
 import { ownedFixture, makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 
 const APP = '22222222-2222-4222-8222-222222222229';
 const SECRET = 'PAQVILO_SOLUTION_PROJECT_SECRET';
@@ -30,22 +31,24 @@ export async function solutionProject(t, files) {
   await write(files);
   const stateFile = path.join(root, 'state', 'state.json');
   const start = async ({ standalone = false, ...options } = {}) => {
-    const sim = await createSimulator({
-      ...(standalone ? { runtime: { kind: 'dataverse-api' } } : { sourceDir: path.join(root, 'portal') }),
-      solutionRoots: [path.join(root, 'solution')],
-      projectRoot: root,
-      stateFile,
-      port: 0,
-      watch: false,
-      dataverse: {
-        enabled: true,
+    const sim = await createSimulator(
+      withTestSigningKey({
+        ...(standalone ? { runtime: { kind: 'dataverse-api' } } : { sourceDir: path.join(root, 'portal') }),
+        solutionRoots: [path.join(root, 'solution')],
+        projectRoot: root,
+        stateFile,
         port: 0,
-        applications: [
-          { appId: APP, displayName: 'A', secretEnvironmentVariable: SECRET, roles: ['System Administrator'] },
-        ],
-      },
-      ...options,
-    });
+        watch: false,
+        dataverse: {
+          enabled: true,
+          port: 0,
+          applications: [
+            { appId: APP, displayName: 'A', secretEnvironmentVariable: SECRET, roles: ['System Administrator'] },
+          ],
+        },
+        ...options,
+      }),
+    );
     owner.add(() => sim.close());
     return sim;
   };

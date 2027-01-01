@@ -465,7 +465,6 @@ test('a page and the portal Web API hide the rows of another account', async (t)
       watch: false,
       observed,
       initial: state([account]),
-      stateFile: path.join(root, `${pipeline}.json`),
     });
     try {
       const { cookieHeader: cookie } = simulator.signIn(me, { roles: ['Member'] });

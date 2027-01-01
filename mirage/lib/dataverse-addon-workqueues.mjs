@@ -3,12 +3,11 @@
 // Every operation is registered through registerAddon (dataverse-addon-common.mjs), so a trusted pack's
 // dataverseMessages handler replaces it. Each handler's comment names the details that are guesses.
 // ponytail: ClearWorkQueue is always synchronous (isDeletionGoingAsync false); no draft-3 schema validation of the input.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
 import { argsOf, callerColumns, recordNotFound, registerAddon } from './dataverse-addon-common.mjs';
 import { parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { idKey as key, tablePrivilegeCheck } from './dataverse-message-context.mjs';
-import { stampMs } from './runtime-clock.mjs';
+import { idsOf, stampMs } from './runtime-clock.mjs';
 import { parseXmlDocument, planFetch } from './fetchxml-engine.mjs';
 
 const STATE_QUEUED = 0;
@@ -165,7 +164,7 @@ function operations(api) {
             mapping: store.resolveMapping('workqueueitem'),
             create: true,
           }),
-          workqueueitemid: randomUUID(),
+          workqueueitemid: idsOf(api).uuid(),
           workqueueid: c.target.id,
           statecode: STATE_QUEUED,
           statuscode: 0,

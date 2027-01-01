@@ -3,9 +3,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../../api.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 import { tokenFor } from './dataverse-fixtures.mjs';
+
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator = async (options) => (await import('../../api.mjs')).createSimulator(options);
 
 const APP_ID = '60000000-0000-4000-8000-000000000001';
 const SECRET_VARIABLE = 'MIRAGE_SOLUTION_WEB_API_SECRET';

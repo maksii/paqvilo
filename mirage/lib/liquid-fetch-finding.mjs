@@ -10,7 +10,7 @@ export const renderedNode = (context) =>
   context.provenance?.source ? { source: context.provenance.source, node: context.provenance.node } : null;
 
 /** The template, the file and the line of a rendered node; empty for a text that comes from no exported source. */
-function sourcePlace(rendered) {
+export function sourcePlace(rendered) {
   if (!rendered) return {};
   const { source } = rendered;
   const start = renderCallSite(rendered)?.start;

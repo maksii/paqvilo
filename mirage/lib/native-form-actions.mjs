@@ -1,9 +1,9 @@
-import { portalField } from './importer.mjs';
-import { settingsJson } from './native-services.mjs';
-import { DataError, parseFetchXml } from './data.mjs';
-import { planFetch } from './fetchxml-engine.mjs';
+import { portalField } from './portal-field.mjs';
+import { settingsJson } from './native-component-settings.mjs';
+import { DataError } from './data-error.mjs';
+import { parseFetchXml, planFetch } from './fetchxml-engine.mjs';
 import { isAnonymous, serializePermissionFetchXml } from './permission-query.mjs';
-import { contextualViewFetchXml, readLookupView } from './platform.mjs';
+import { contextualViewFetchXml, readLookupView } from './native-view.mjs';
 import { escapeXmlAttribute } from './paging-validation.mjs';
 
 /** Actions are resolved again from the exported component, never from client configuration. */

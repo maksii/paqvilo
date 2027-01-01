@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { appendSolutionAssetLayer, readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { dropCoveredAssetLayers } from '../lib/solution-asset-coverage.mjs';
 import { IN_CONTOSO, SOLUTION, TABLE, id, organization, text, withSolution } from './support/solution-organization.mjs';
 
@@ -35,21 +35,21 @@ const scriptOf = async ({ call }, key = SCRIPT) =>
 const layersOf = ({ sim }) => sim.store.state.dataverse.solutionAssets.layers;
 
 test('an organization that a former version filled with 256 imports takes the next one', async (t) => {
-  const org = await organization(t);
+  const org = await organization(t, [], { stateFile: true });
   await importZip(org, filesOf(1));
   const [{ ownerSolutionId: owner }] = layersOf(org);
-  org.sim.store.transact(() => {
+  await org.sim.store.transact(() => {
     for (let version = 2; version <= 256; version++)
       appendSolutionAssetLayer(org.sim.store.state, owner, filesOf(version), { uniqueName: 'Tools' });
   });
   await org.sim.close();
-  const full = await organization(t, [], { dir: org.dir });
+  const full = await organization(t, [], { dir: org.dir, stateFile: true });
   assert.equal(layersOf(full).length, 256);
   await importZip(full, filesOf(257));
   assert.equal(layersOf(full).length, 1);
   assert.equal(await scriptOf(full), '// xx_main.js 257');
   await full.sim.close();
-  const restarted = await organization(t, [], { dir: org.dir });
+  const restarted = await organization(t, [], { dir: org.dir, stateFile: true });
   assert.equal(await scriptOf(restarted), '// xx_main.js 257');
 });
 

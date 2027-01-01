@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EXTENSION } from '../lib/dataverse-formula.mjs';
 import { checkFormulaColumn } from '../lib/power-fx-formula-columns.mjs';
-import { FxFloat, evaluateFx } from '../lib/power-fx.mjs';
+import { evaluateFx } from '../lib/power-fx.mjs';
+import { FxFloat } from '../lib/power-fx-values.mjs';
 import { contractModuleFixture } from './contract-module-fixture.mjs';
 
 /** Functions of "Formula reference - Dataverse formula columns", in the article's order. */

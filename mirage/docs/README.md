@@ -28,6 +28,7 @@ separate project, with evidence under ignored `.paqvilo/`.
 - [Bootstrap and sources](bootstrap-and-sources.md): portal and Solution imports, content fingerprints,
   [Solution inventory](bootstrap-and-sources.md#solution-inventory).
 - [Simulation levels](simulation-levels.md): `dry-run`, `simulation`, `deep` and pack DATA files.
+- [Scenes](scenes.md) run scripts with independent local users while you work.
 - [Data packs](data-packs.md): the pack contract, presets, endpoints, providers,
   [recognized exports](data-packs.md#recognized-exports),
   [schema-directed datasets](data-packs.md#schema-directed-pack-datasets).

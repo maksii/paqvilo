@@ -41,7 +41,7 @@
         "headline": "What can you test locally with Paqvilo?",
         "description": "Which Power Pages, Dataverse Web API, plug-in, model-driven, canvas, code app, PCF and cloud flow features Paqvilo runs locally, and where the limits are.",
         "url": "https://paqvilo.dev/coverage.html",
-        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.0" },
+        "about": { "@type": "SoftwareApplication", "name": "Paqvilo", "softwareVersion": "1.0.1" },
         "image": "https://paqvilo.dev/assets/social-preview.png"
       }
     </script>
@@ -61,7 +61,7 @@
       </nav>
     </header>
     <main id="main" tabindex="-1" class="wrap doc">
-      <p class="eyebrow">CAPABILITIES · PAQVILO 1.0.0</p>
+      <p class="eyebrow">CAPABILITIES · PAQVILO 1.0.1</p>
       <h1>What can you test locally with Paqvilo?</h1>
       <p class="lead">
         Choose a task in the <a href="#glance-title">scenario table</a> to check how Paqvilo handles it and where you
@@ -440,13 +440,14 @@
             <p class="sub">Boundaries</p>
             <ul>
               <li>
-                Original assemblies load with the Dataverse SDK assemblies: on Windows x64 with the .NET Framework
-                compiler, on macOS and Linux with the .NET 10 SDK or later. Without either, use handlers or mocks.
+                Original assemblies load with the Dataverse SDK assemblies. Windows x64 defaults to .NET Framework.
+                Modern .NET needs the .NET 10 SDK or later on Windows, macOS and Linux. On Windows, set
+                <code>PAQVILO_CLR_RUNTIME=dotnet</code> to select it. Without either host, use handlers or mocks.
               </li>
               <li>The plug-in host is not a sandbox: your assembly runs with your own user's rights.</li>
               <li>
-                On modern .NET (macOS, Linux) some .NET Framework features are missing, such as
-                <code>System.Drawing</code>, AppDomains and the registry, and <code>double</code> formats differently.
+                Modern .NET lacks some .NET Framework features, such as <code>System.Drawing</code> images and secondary
+                AppDomains. The registry is available only on Windows. <code>double</code> formats differently.
               </li>
               <li>
                 An SDK call the local pipeline does not model throws <code>LocalPluginSdkUnsupported</code>. Steps of
@@ -939,7 +940,8 @@
           <li>
             <strong>Windows, macOS, Linux or Docker.</strong> The toolkit needs Node.js 26.13.1 or later in the 26.x
             line (older versions stop with the required version) and Edge or Chrome, or the Docker image. Original .NET
-            Framework plug-in assemblies load on Windows x64, or on macOS and Linux with the .NET 10 SDK or later.
+            Framework plug-in assemblies run on .NET Framework (Windows x64 default) or with the .NET 10 SDK or later on
+            Windows, macOS and Linux.
           </li>
           <li>
             <strong>Deployment and licensing are unchanged.</strong> Mirage and Lense do not deploy or host production

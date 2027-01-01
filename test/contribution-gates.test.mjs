@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 import YAML from 'yaml';
 import { parse } from 'espree';
 import { parseSolutionXml, descendants } from '../mirage/lib/solution-xml.mjs';
@@ -13,6 +14,7 @@ import { validateCommitMessage } from '../scripts/conventional-commit.mjs';
 import {
   checkAbsoluteHooks,
   executableHookMode,
+  provenByFullPass,
   releasePrBase,
   runStagedQuality,
   runStagedScript,
@@ -175,7 +177,9 @@ test('description, title, base and source events validate the same complete PR d
   );
   for (const [key, value] of Object.entries(scope)) assert.equal(written[key], String(value), `GITHUB_OUTPUT ${key}`);
   assert.equal(written.suites, JSON.stringify(suitesForScope(scope)));
-  assert.equal(written.units, JSON.stringify(ciLanes('unit', suitesForScope(scope))));
+  assert.equal(written.units_linux, JSON.stringify(ciLanes('unit', suitesForScope(scope), 'ubuntu-26.04')));
+  assert.equal(written.units_windows, JSON.stringify(ciLanes('unit', suitesForScope(scope), 'windows-2025')));
+  assert.equal(written.units, undefined, 'each unit job reads the lanes of its own runner');
   assert.equal(written.browsers, JSON.stringify(browserLanes(suitesForScope(scope))));
   // The script's output is a pure function of its scope (the lines written above), so each edit is classified by the
   // function the script calls; the real run above checks that output once.
@@ -220,8 +224,12 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
     'lense-rendering',
     'windows',
     'sdk-linux',
+    'sdk-windows',
     'package',
   ]);
+  const gateEnv = ci.jobs.gate.steps.find((step) => step.name === 'Require every job to succeed').env;
+  assert.equal(gateEnv.SDK, '${{ needs.sdk-linux.result }}');
+  assert.equal(gateEnv.SDK_WINDOWS, '${{ needs.sdk-windows.result }}');
   const rendering = ci.jobs['lense-rendering'];
   assert.equal(rendering.if, "needs.changes.outputs.lense == 'true'");
   assert.deepEqual(rendering.strategy.matrix.engine, ['webkit', 'firefox']);
@@ -242,6 +250,7 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
     RENDERING: 'success',
     WINDOWS: 'success',
     SDK: 'success',
+    SDK_WINDOWS: 'success',
     SMOKE: 'success',
   };
   const node = (env) => {
@@ -276,7 +285,17 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
   assert.equal(node(required), 0);
   assert.equal(node({ ...required, CHECKS: 'failure' }), 1);
   assert.equal(run(required), 0);
-  for (const lane of ['SCOPE_RESULT', 'CHECKS', 'TESTS', 'BROWSER', 'RENDERING', 'WINDOWS', 'SDK', 'SMOKE'])
+  for (const lane of [
+    'SCOPE_RESULT',
+    'CHECKS',
+    'TESTS',
+    'BROWSER',
+    'RENDERING',
+    'WINDOWS',
+    'SDK',
+    'SDK_WINDOWS',
+    'SMOKE',
+  ])
     for (const result of ['failure', 'cancelled', 'skipped'])
       assert.equal(run({ ...required, [lane]: result }), 1, `${lane} cannot qualify with ${result}`);
   assert.equal(
@@ -294,11 +313,16 @@ test('the stable required CI gate rejects failed, cancelled or skipped applicabl
       RENDERING: 'skipped',
       WINDOWS: 'skipped',
       SDK: 'skipped',
+      SDK_WINDOWS: 'skipped',
       SMOKE: 'skipped',
     }),
     0,
     'only inapplicable lanes may be skipped',
   );
+  const withoutSdk = { ...required, SDK_REQUIRED: 'false', SDK: 'skipped', SDK_WINDOWS: 'skipped' };
+  assert.equal(run(withoutSdk), 0);
+  for (const lane of ['SDK', 'SDK_WINDOWS'])
+    assert.equal(run({ ...withoutSdk, [lane]: 'success' }), 1, `${lane} runs only when the SDK gate applies`);
   assert.equal(run({ ...required, LENSE_REQUIRED: 'false', RENDERING: 'skipped' }), 0);
 });
 
@@ -376,7 +400,9 @@ test('documentation CI retains required CodeQL configurations without scheduling
     ci.jobs.checks.steps.find((step) => step.name === 'Install locked dependencies').if,
     "needs.changes.outputs.quality == 'true' || needs.changes.outputs.dependencies == 'true'",
   );
-  assert.equal(security.jobs.codeql.if, "needs.changes.outputs.codeql == 'true'");
+  // The JavaScript query jobs, and after them the job that reports every language (also when a query job failed).
+  assert.equal(security.jobs['codeql-javascript'].if, "needs.changes.outputs.codeql == 'true'");
+  assert.equal(security.jobs.codeql.if, "${{ !cancelled() && needs.changes.outputs.codeql == 'true' }}");
   const documentation = classifyCheckout(['docs/faq.md']);
   assert.equal(documentation.runtime, false);
   assert.equal(documentation.quality, true);
@@ -466,6 +492,113 @@ test('PR scope excludes unrelated base-branch code but includes both sides of re
   );
   assert.equal(scopeOf({}, 'workflow_dispatch').runtime, true);
   assert.equal(scopeOf({ before: head }, 'pull_request', { VALIDATE_ALL: 'true' }).runtime, true);
+});
+
+test('a scope job that fetched every commit and tree, and no file content of other commits, decides the same scope', (t) => {
+  const { root, env, git, write } = fixture(t);
+  const metadata = (version) => {
+    write('package.json', JSON.stringify({ name: 'paqvilo', version }));
+    for (const lock of ['package-lock.json', 'paqvilo-lock.json'])
+      write(lock, JSON.stringify({ name: 'paqvilo', version, packages: { '': { version } } }));
+  };
+  const commit = (message) => {
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  metadata('1.0.0');
+  write('README.md', '# Guide\n');
+  write('runtime.mjs', 'export const value = 1;\n');
+  const initial = commit('initial');
+  git('checkout', '-qb', 'topic');
+  metadata('1.0.1');
+  const version = commit('version');
+  write('README.md', '# Updated guide\n');
+  const guide = commit('docs');
+  write('runtime.mjs', 'export const value = 3;\n');
+  const runtime = commit('runtime');
+  git('checkout', '-q', '--detach', initial);
+  write('runtime.mjs', 'export const value = 2;\n');
+  const base = commit('unrelated change of the base branch');
+  // What the hosted checkout does with `fetch-depth: 0`, alone and with `filter: blob:none`: a partial clone asks the
+  // repository it came from for a file of another commit when Git reads one.
+  fs.appendFileSync(
+    path.join(root, '.git', 'config'),
+    '[uploadpack]\n\tallowFilter = true\n\tallowAnySHA1InWant = true\n',
+  );
+  const clones = tempDirSync('paqvilo-gates-clones-');
+  t.after(() => fs.rmSync(clones, { recursive: true, force: true }));
+  const clone = (name, ...options) => {
+    const directory = path.join(clones, name);
+    const run = (cwd, ...args) => {
+      const result = spawnSync('git', args, { cwd, env, encoding: 'utf8', windowsHide: true });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout;
+    };
+    run(clones, 'clone', '-q', '--no-checkout', ...options, pathToFileURL(root).href, directory);
+    return { directory, git: (...args) => run(directory, ...args) };
+  };
+  const complete = clone('complete');
+  const partial = clone('partial', '--filter=blob:none');
+  const missing = (revision) =>
+    partial
+      .git('rev-list', '--objects', '--missing=print', revision)
+      .split('\n')
+      .filter((line) => line.startsWith('?')).length;
+  const pullRequest = (head) => [{ pull_request: { base: { sha: base }, head: { sha: head } } }, 'pull_request', {}];
+  const push = (before, head) => [{ before }, 'push', { GITHUB_SHA: head }];
+  const cases = {
+    'pull request, version only': [version, pullRequest(version), { versionOnly: true, runtime: false }],
+    'pull request, guide': [guide, pullRequest(guide), { versionOnly: false, runtime: false }],
+    'pull request, runtime': [runtime, pullRequest(runtime), { versionOnly: false, runtime: true }],
+    'push, version only': [version, push(initial, version), { versionOnly: true, runtime: false }],
+    'push, runtime': [runtime, push(guide, runtime), { versionOnly: false, runtime: true }],
+    'push of a new branch': [runtime, push('0'.repeat(40), runtime), { full: true }],
+    'merge group': [
+      runtime,
+      [{ merge_group: { base_sha: base, head_sha: runtime } }, 'merge_group', {}],
+      { full: true },
+    ],
+  };
+  for (const [label, [head, [event, eventName, variables], expected]] of Object.entries(cases)) {
+    for (const { git: inClone } of [complete, partial]) inClone('checkout', '-q', '--detach', head);
+    const scopeIn = ({ directory }) =>
+      githubScope(event, eventName, { VALIDATE_ALL: 'false', GITHUB_SHA: head, ...variables }, directory);
+    const scope = scopeIn(complete);
+    for (const [flag, value] of Object.entries(expected))
+      assert.equal(Boolean(scope[flag]), value, `${label}: ${flag}`);
+    if (label === 'pull request, version only')
+      assert.ok(missing(initial) > 0, 'the partial clone starts without the files of the base commit');
+    assert.deepEqual(scopeIn(partial), scope, label);
+  }
+  assert.ok(missing(base) > 0, 'the partial clone still holds no file it was not asked for');
+  // When the repository cannot be asked, the version files of the base commit stay unread: nothing is skipped.
+  const unreachable = clone('unreachable', '--filter=blob:none');
+  unreachable.git('checkout', '-q', '--detach', version);
+  unreachable.git('remote', 'set-url', 'origin', pathToFileURL(path.join(clones, 'absent')).href);
+  const [event, eventName] = pullRequest(version);
+  const cautious = githubScope(event, eventName, { VALIDATE_ALL: 'false', GITHUB_SHA: version }, unreachable.directory);
+  assert.equal(cautious.versionOnly, false);
+  for (const flag of ['runtime', 'dependencies', 'lense', 'mirage', 'examples'])
+    assert.equal(cautious[flag], true, `unreachable repository: ${flag}`);
+  // The jobs that only classify fetch that way. The CI scope job also compares each changed test file with its
+  // earlier content (check-test-tags --event), so it fetches the files of every commit.
+  const scopeJob = (name) =>
+    YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8')).jobs.changes;
+  for (const name of ['sonarqube', 'security', 'docker']) {
+    const { steps } = scopeJob(name);
+    assert.deepEqual(
+      steps.flatMap((step) => (step.run?.startsWith('node ') ? [step.run] : [])),
+      ['node .github/scripts/change-scope.mjs'],
+      `${name}: the scope job runs the classification alone`,
+    );
+    assert.equal(steps[0].with['fetch-depth'], 0, name);
+    assert.equal(steps[0].with.filter, 'blob:none', name);
+  }
+  const ciScope = scopeJob('ci').steps;
+  assert.ok(ciScope.some((step) => step.run === 'node scripts/check-test-tags.mjs --event'));
+  assert.equal(ciScope[0].with['fetch-depth'], 0);
+  assert.equal(ciScope[0].with.filter, undefined);
 });
 
 // The hook executes staged copies, including every local module imported by its selected entry points.
@@ -964,12 +1097,15 @@ test('unknown push ranges, explicit full, scheduled and manual runs select every
 
 test('workflow matrices use selected suites on the pinned runtime and shared local commands', () => {
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-  for (const [name, kind, lanes] of [
-    ['test', 'unit', 'units'],
-    ['windows', 'unit', 'units'],
-    ['browser', 'browser', 'browsers'],
+  for (const [name, kind, lanes, targets] of [
+    ['test', 'unit', 'units_linux', ['ubuntu-26.04']],
+    ['windows', 'unit', 'units_windows', ['windows-2025']],
+    ['browser', 'browser', 'browsers', ['ubuntu-26.04/chromium', 'windows-2025/chromium', 'windows-2025/msedge']],
   ]) {
     assert.equal(ci.jobs[name].strategy.matrix.include, `\${{ fromJSON(needs.changes.outputs.${lanes}) }}`);
+    assert.equal(ci.jobs.changes.outputs[lanes], `\${{ steps.scope.outputs.${lanes} }}`);
+    // A unit job runs the lanes counted for its own runner image; browser lanes name their image themselves.
+    assert.equal(ci.jobs[name]['runs-on'], kind === 'unit' ? targets[0] : '${{ matrix.os }}');
     for (const step of ['ci:prepare', 'ci:verify'])
       assert.match(
         ci.jobs[name].steps.find((entry) => entry.run?.includes(step)).run,
@@ -977,18 +1113,41 @@ test('workflow matrices use selected suites on the pinned runtime and shared loc
           `--${kind} .*\\$\\{\\{ matrix\\.shard && format\\('--shard \\{0\\}', matrix\\.shard\\) \\|\\| '' \\}\\}`,
         ),
       );
-    // Every selected suite keeps its lane, and a sharded suite keeps every shard exactly once.
-    for (const suite of ['lense', 'mirage', 'examples']) {
-      const shards = ciLanes(kind, [suite]).map((lane) => [lane.suite, lane.shard]);
-      const total = shards.length;
-      assert.deepEqual(
-        shards,
-        total === 1 ? [[suite, undefined]] : shards.map((_, index) => [suite, `${index + 1}/${total}`]),
-        `${kind} ${suite}`,
-      );
-    }
+    // Every selected suite keeps its lane on every runner, and a sharded suite keeps every shard exactly once.
+    for (const target of [...targets, 'coverage', 'local'])
+      for (const suite of ['lense', 'mirage', 'examples']) {
+        const shards = ciLanes(kind, [suite], target).map((lane) => [lane.suite, lane.shard]);
+        const total = shards.length;
+        assert.deepEqual(
+          shards,
+          total === 1 ? [[suite, undefined]] : shards.map((_, index) => [suite, `${index + 1}/${total}`]),
+          `${kind} ${suite} on ${target}`,
+        );
+      }
   }
-  assert.ok(ciLanes('unit', ['mirage']).length > 1, 'the longest suite is sharded');
+  assert.equal(ci.jobs.changes.outputs.units, undefined, 'no job reads one unit matrix for both runner images');
+  for (const target of ['ubuntu-26.04', 'windows-2025', 'coverage', 'local'])
+    assert.ok(ciLanes('unit', ['mirage'], target).length > 1, `the longest suite is sharded on ${target}`);
+  // Full local validation has its own count, so a hosted count never changes the local split.
+  assert.deepEqual(ciLanes('unit', ['mirage', 'lense']), ciLanes('unit', ['mirage', 'lense'], 'local'));
+  assert.deepEqual(
+    ciLanes('unit', ['mirage', 'lense'], 'local').map((lane) => [lane.suite, lane.shard]),
+    [
+      ...['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].map((shard) => ['mirage', shard]),
+      ...['1/3', '2/3', '3/3'].map((shard) => ['lense', shard]),
+    ],
+  );
+  assert.deepEqual(
+    ciLanes('browser', ['mirage', 'lense'], 'local').map((lane) => [lane.suite, lane.shard]),
+    [...['1/3', '2/3', '3/3'].map((shard) => ['mirage', shard]), ...['1/2', '2/2'].map((shard) => ['lense', shard])],
+  );
+  for (const [kind, target] of [
+    ['unit', 'macos-26'],
+    ['unit', 'windows-2025/msedge'],
+    ['browser', 'windows-2025'],
+    ['rendering', 'local'],
+  ])
+    assert.throws(() => ciLanes(kind, ['mirage'], target), { message: `No ${kind} lanes are defined for ${target}.` });
   for (const name of ['test', 'windows', 'browser']) {
     assert.equal(ci.jobs[name].strategy.matrix.node, undefined);
     assert.equal(
@@ -1107,12 +1266,13 @@ test('every PR retains all main CodeQL configurations regardless of changed lang
   assert.equal(analysis.with.category, '/language:${{ matrix.language }}');
 });
 
-test('CI, Security, Sonar, and Docker cover main and both release lines', () => {
+test('CI, Security, Sonar, and Docker cover main and all release lines', () => {
   for (const file of ['ci', 'security', 'sonarqube', 'docker']) {
     const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${file}.yml`, import.meta.url), 'utf8'));
-    for (const branch of ['main', '0.9.9', '1.0.0'])
+    for (const branch of ['main', '0.9.9', '1.0.0', '1.0.1'])
       assert.ok(workflow.on.pull_request.branches.includes(branch), `${file}: ${branch}`);
-    if (file === 'sonarqube') assert.ok(workflow.on.push.branches.includes('1.0.0'));
+    if (file === 'sonarqube')
+      for (const branch of ['1.0.0', '1.0.1']) assert.ok(workflow.on.push.branches.includes(branch));
   }
 });
 
@@ -1238,6 +1398,7 @@ test('the scoped planner pins the whole topic range independently of the unpushe
     git('add', '.');
     assert.throws(() => plan(push), /clean checkout/);
     assert.equal(plan({}, true).comparisonBase, undefined);
+    assert.equal(plan({}, true).stagedSonarBase, base);
     git('commit', '-qm', 'test: add non-policy change');
     const scope = plan(push);
     assert.equal(scope.comparisonBase, base);
@@ -1422,15 +1583,16 @@ test('no dotnet restore or build of the CI commands and SDK gates leaves a share
   const root = fileURLToPath(new URL('../', import.meta.url));
   const gates = fs
     .globSync('mirage/test-sdk/*/gate.test.mjs', { cwd: root })
-    .filter((file) => /'dotnet'/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+    .filter((file) => /'dotnet'|buildDotnetProject/.test(fs.readFileSync(path.join(root, file), 'utf8')));
   assert.ok(gates.length > 0);
-  for (const file of ['scripts/ci.mjs', 'scripts/sdk-preparation.mjs', ...gates]) {
+  for (const file of ['scripts/ci.mjs', 'scripts/sdk-preparation.mjs', 'mirage/test-sdk/dotnet-gate.mjs', ...gates]) {
     const source = fs.readFileSync(path.join(root, file), 'utf8');
     const calls = [...source.matchAll(/'dotnet',\s*\[(?!'--(?:version|list-runtimes)')[^\]]*\]/g)].map(
       ([call]) => call,
     );
     const builds = calls.filter((call) => !/'list'/.test(call));
-    assert.ok(builds.length > 0, file);
+    if (gates.includes(file)) assert.match(source, /\bbuildDotnetProject\(/, file);
+    else assert.ok(builds.length > 0, file);
     for (const call of builds) assert.match(call, /'--disable-build-servers'/, file);
   }
 });
@@ -1553,21 +1715,40 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   assert.equal(fullSdkGate(classifyCheckout(['lense/panel-ui.mjs']), 'win32'), false);
   assert.equal(fullSdkGate(classifyCheckout(['package.json']), 'win32'), true);
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
-  // Exactly one Mirage leg (the first shard, or the whole suite) prepares and runs the SDK clients.
-  const once = "matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/'))";
-  const step = ci.jobs.windows.steps.find((step) => step.run === 'node scripts/ci.mjs sdk');
-  assert.equal(step?.if, `${once} && needs.changes.outputs.sdk == 'true'`);
-  const prepare = ci.jobs.windows.steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate');
-  assert.equal(prepare?.if, `${step.if} && runner.environment == 'github-hosted'`);
+  // Exactly one job per platform prepares and runs the SDK clients, whenever the SDK gate applies.
+  const applies = "needs.changes.outputs.sdk == 'true'";
+  for (const job of ['sdk-linux', 'sdk-windows']) {
+    assert.equal(ci.jobs[job].if, applies, job);
+    assert.equal(ci.jobs[job].needs, 'changes', job);
+    assert.equal(ci.jobs[job].strategy, undefined, `${job} runs once`);
+  }
+  const windowsSdk = ci.jobs['sdk-windows'].steps;
+  assert.equal(ci.jobs['sdk-windows']['runs-on'], 'windows-2025');
+  const step = windowsSdk.find((step) => step.run === 'node scripts/ci.mjs sdk');
+  assert.equal(step?.name, 'Verify the full Windows SDK clients and storage volume');
+  assert.equal(step.if, undefined, 'the job condition alone decides the gate');
+  const prepare = windowsSdk.find((step) => step.name === 'Release port 80 for the ServiceClient gate');
+  assert.equal(prepare?.if, "runner.environment == 'github-hosted'");
   assert.equal(prepare.shell, 'pwsh');
-  assert.ok(ci.jobs.windows.steps.indexOf(prepare) < ci.jobs.windows.steps.indexOf(step));
+  assert.ok(windowsSdk.indexOf(prepare) < windowsSdk.indexOf(step));
   assert.match(prepare.run, /net stop http \/y/);
   assert.match(prepare.run, /Port 80 is still held/);
-  assert.ok(
-    ci.jobs.windows.steps.some((step) =>
-      step.run?.includes(`${once} && needs.changes.outputs.sdk == 'true' && '--sdk'`),
-    ),
-  );
+  // Both platforms prepare the gate alone, without the fixture archives of the Mirage unit lane.
+  const prepared = windowsSdk.findIndex((step) => step.run === 'npm run ci:sdk:prepare');
+  assert.ok(ci.jobs['sdk-linux'].steps.some((step) => step.run === 'npm run ci:sdk:prepare'));
+  assert.ok(prepared >= 0 && prepared < windowsSdk.indexOf(prepare), 'the SDK clients are prepared before the gate');
+  assert.equal(windowsSdk[prepared].if, undefined);
+  const python = windowsSdk.findIndex((step) => step.uses?.startsWith('actions/setup-python@'));
+  assert.ok(python >= 0 && python < prepared, 'the Python client has its interpreter before preparation');
+  assert.equal(windowsSdk[python].if, undefined);
+  assert.equal(windowsSdk[python].with['python-version'], '3.15');
+  // No unit, browser or other job carries the gate or its preparation beside its own work.
+  for (const [name, job] of Object.entries(ci.jobs)) {
+    if (name === 'sdk-linux' || name === 'sdk-windows') continue;
+    for (const entry of job.steps)
+      assert.doesNotMatch(entry.run ?? '', /ci\.mjs sdk\b|ci:sdk|--sdk\b/, `${name}: ${entry.name}`);
+    assert.ok(!job.steps.some((entry) => entry.uses?.startsWith('actions/setup-python@')), name);
+  }
   const { validationSteps } = await import('../scripts/ci.mjs');
   const sdkSteps = (scope, platform) =>
     validationSteps(scope, [], {}, platform).filter((step) => step.label === 'sdk gates');
@@ -1576,6 +1757,333 @@ test('full and applicable scoped PR runs require locked SDK clients on Windows a
   assert.deepEqual(sdkSteps(classifyCheckout(['lense/panel-ui.mjs']), 'win32'), []);
   const source = fs.readFileSync(new URL('../scripts/ci.mjs', import.meta.url), 'utf8');
   assert.match(source, /cert-auth\/Gate\/Gate\.csproj', '--locked-mode'/);
+});
+
+// @test-kind tooling: the order, the limit and the failure report of the SDK gate runner, with invented gates
+test('SDK gates run the port 80 gate alone, the others within the limit, and report every failure with its own output', async () => {
+  const { runSdkGates, sdkGateLimit } = await import('../scripts/ci.mjs');
+  // One gate per two CPUs of the step: two on a 4-vCPU hosted runner and for one validation slot of four CPUs.
+  assert.equal(sdkGateLimit({}, 4), 2);
+  assert.equal(sdkGateLimit({}, 2), 1);
+  assert.equal(sdkGateLimit({}, 1), 1);
+  assert.equal(sdkGateLimit({}, 20), 10);
+  assert.equal(sdkGateLimit({ PAQ_TEST_PROCESS_SLOTS: '1' }, 20), 2);
+  assert.equal(sdkGateLimit({ PAQ_TEST_PROCESS_SLOTS: '2' }, 20), 4);
+  assert.equal(sdkGateLimit({ PAQ_TEST_PROCESS_SLOTS: '9' }, 4), 2);
+  assert.equal(sdkGateLimit({ PAQ_TEST_PROCESS_SLOTS: '0' }, 4), 2);
+
+  // Each invented command waits for the test to end it, so the test decides what runs at the same time.
+  const running = new Map();
+  const events = [];
+  const waiters = [];
+  const started = (names) =>
+    new Promise((resolve) => {
+      const ready = () => names.every((name) => running.has(name)) && (resolve(), true);
+      if (!ready()) waiters.push(ready);
+    });
+  const start = ([name], output) =>
+    new Promise((resolve) => {
+      events.push(`start ${name}`);
+      output.push(Buffer.from(`${name} out\n`), `${name} err`);
+      running.set(name, (status) => {
+        running.delete(name);
+        events.push(`end ${name}`);
+        resolve(status);
+      });
+      for (const ready of waiters.splice(0)) if (!ready()) waiters.push(ready);
+    });
+  const end = (name, status = 0) => running.get(name)(status);
+  const written = [];
+  let audited = 0;
+  const audit = async () => {
+    assert.deepEqual([...running.keys()], [], 'nothing runs beside the gate that runs alone');
+    audited += 1;
+  };
+  const refuse = async () => {
+    throw new Error('advisory found');
+  };
+  const gates = [
+    { label: 'first', commands: [['first-a'], ['first-b']] },
+    { label: 'port', alone: true, commands: [['port-a'], audit, ['port-b']] },
+    { label: 'second', commands: [['second-a'], ['second-never']] },
+    { label: 'third', commands: [refuse, ['third-never']] },
+    { label: 'fourth', commands: [['fourth-a']] },
+  ];
+  const run = runSdkGates(gates, { limit: 2, start, write: (text) => written.push(text) });
+  const outcome = run.then(
+    () => null,
+    (error) => error,
+  );
+
+  await started(['port-a']);
+  assert.deepEqual([...running.keys()], ['port-a'], 'the gate that runs alone starts first, with nothing beside it');
+  end('port-a');
+  await started(['port-b']);
+  assert.equal(audited, 1);
+  assert.deepEqual([...running.keys()], ['port-b']);
+  end('port-b');
+  await started(['first-a', 'second-a']);
+  assert.deepEqual([...running.keys()], ['first-a', 'second-a'], 'two gates at once, in the order given');
+  // A failed command ends its gate; the freed place goes to the next gate, whose own failure does not stop the rest.
+  end('second-a', 3);
+  await started(['first-a', 'fourth-a']);
+  assert.deepEqual([...running.keys()], ['first-a', 'fourth-a']);
+  end('fourth-a');
+  end('first-a');
+  await started(['first-b']);
+  assert.deepEqual([...running.keys()], ['first-b']);
+  end('first-b');
+
+  const error = await outcome;
+  assert.equal(error?.message, 'SDK gates failed: second: second-a failed (3); third: refuse failed (advisory found).');
+  assert.ok(!events.some((event) => event.includes('never')), 'a gate stops at its first failed command');
+  // Each gate's output is one piece: nothing of another gate inside it, and its result on the last line.
+  const pieces = written.filter((text) => text.includes(': output\n'));
+  assert.deepEqual(
+    pieces.map((text) => text.split('\n')[0]),
+    ['port', 'second', 'third', 'fourth', 'first'].map((label) => `[ci] sdk gate ${label}: output`),
+  );
+  const piece = (label) => pieces.find((text) => text.startsWith(`[ci] sdk gate ${label}: output\n`));
+  assert.match(
+    piece('first'),
+    /^\[ci\] sdk gate first: output\nfirst-a out\nfirst-a err\[ci\] first-a \(\d+\.\d s\)\nfirst-b out\nfirst-b err\[ci\] first-b \(\d+\.\d s\)\n\[ci\] ✔ sdk gate first \(\d+\.\d s\)\n$/,
+  );
+  assert.equal(
+    piece('second'),
+    '[ci] sdk gate second: output\nsecond-a out\nsecond-a err\n[ci] ✖ sdk gate second: second-a failed (3)\n',
+  );
+  assert.equal(piece('third'), '[ci] sdk gate third: output\n[ci] ✖ sdk gate third: refuse failed (advisory found)\n');
+  assert.match(piece('port'), /port-a out\n[^]*\[ci\] audit \(\d+\.\d s\)\nport-b out\n[^]*\[ci\] ✔ sdk gate port \(/);
+
+  // A run without a failure resolves, and a limit of one runs the gates one after another.
+  const order = [];
+  await runSdkGates(
+    [
+      { label: 'a', commands: [['a']] },
+      { label: 'b', alone: true, commands: [['b']] },
+      { label: 'c', commands: [['c']] },
+    ],
+    {
+      limit: 1,
+      start: async ([name]) => {
+        order.push(name);
+        return 0;
+      },
+      write: () => {},
+    },
+  );
+  assert.deepEqual(order, ['b', 'a', 'c']);
+});
+
+// @test-kind tooling: what the SDK gate runner prints of a gate that has not ended, with invented gates
+test('an SDK gate that has not ended shows the output it has so far, after a while and when the run is interrupted', async () => {
+  const { runSdkGates, showRunningSdkGates } = await import('../scripts/ci.mjs');
+  const written = [];
+  const watchers = [];
+  const write = (text) => {
+    written.push(text);
+    for (const watch of watchers.splice(0)) if (!watch(text)) watchers.push(watch);
+  };
+  const wrote = (pattern) =>
+    new Promise((resolve) => watchers.push((text) => pattern.test(text) && (resolve(text), true)));
+  const ends = new Map();
+  const outputs = new Map();
+  const startedAll = new Promise((resolve) => {
+    outputs.resolve = resolve;
+  });
+  const start = ([name], output) =>
+    new Promise((resolve) => {
+      output.push(`${name} first\n`);
+      outputs.set(name, output);
+      ends.set(name, resolve);
+      if (outputs.has('slow') && outputs.has('quick')) outputs.resolve();
+    });
+  // The gate that never ends by itself is shown while it runs; the interval is not a limit, so the gate goes on.
+  const firstShown = wrote(/^\[ci\] sdk gate slow: output so far \(still running after /);
+  const run = runSdkGates(
+    [
+      { label: 'slow', commands: [['slow']] },
+      { label: 'quick', commands: [['quick']] },
+    ],
+    { limit: 2, start, write, interval: 20 },
+  );
+  await startedAll;
+  assert.match(
+    await firstShown,
+    /^\[ci\] sdk gate slow: output so far \(still running after \d+\.\d s\)\nslow first\n$/,
+  );
+  // A later piece holds only what was not shown before, and a piece without news is its heading alone.
+  outputs.get('slow').push(Buffer.from('slow second'));
+  assert.match(
+    await wrote(/^\[ci\] sdk gate slow: output so far [^\n]*\nslow second\n$/),
+    /^\[ci\] sdk gate slow: output so far \(still running after \d+\.\d s\)\nslow second\n$/,
+  );
+  await wrote(/^\[ci\] sdk gate slow: output so far \(still running after \d+\.\d s\)\n$/);
+
+  // An interrupted run shows every gate that is running, each under its own heading, and none that has ended.
+  ends.get('quick')(0);
+  await wrote(/sdk gate quick \(/);
+  outputs.get('slow').push('slow third\n');
+  written.length = 0;
+  showRunningSdkGates('interrupted');
+  assert.deepEqual(written, ['[ci] sdk gate slow: output so far (interrupted)\nslow third\n']);
+
+  outputs.get('slow').push('slow last\n');
+  ends.get('slow')(0);
+  await run;
+  const last = written.findLast((text) => text.startsWith('[ci] sdk gate slow: output'));
+  assert.match(
+    last,
+    /^\[ci\] sdk gate slow: output \(the rest\)\nslow last\n\[ci\] slow \(\d+\.\d s\)\n\[ci\] ✔ sdk gate slow \(\d+\.\d s\)\n$/,
+  );
+  const all = written.join('');
+  assert.equal(all.split('slow last\n').length, 2, 'no output is printed twice');
+  written.length = 0;
+  showRunningSdkGates('interrupted');
+  assert.deepEqual(written, [], 'a gate that ended is no longer shown');
+});
+
+// @test-kind tooling: the SDK gate runner with a real command that leaves a process holding its output, and under a real interruption
+test('an SDK gate ends with its command, not with a process the command left behind, and an interruption prints its output', async (t) => {
+  const { runSdkGates } = await import('../scripts/ci.mjs');
+  const directory = tempDirSync('paqvilo-gate-left-');
+  const record = path.join(directory, 'pid');
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  t.after(() => {
+    for (const name of ['pid', 'hung'])
+      try {
+        process.kill(Number(fs.readFileSync(path.join(directory, name), 'utf8')));
+      } catch {
+        // Not started, or already gone.
+      }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  // The command ends with status 0 and leaves a process that keeps its output open for ten minutes.
+  const leaves = `
+    const { spawn } = require('node:child_process');
+    const left = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 600000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+      windowsHide: true,
+    });
+    left.unref();
+    require('node:fs').writeFileSync(${JSON.stringify(record)}, String(left.pid));
+    console.log('gate done');
+  `;
+  const command = path.join(directory, 'leaves.cjs');
+  fs.writeFileSync(command, leaves);
+  const written = [];
+  await runSdkGates([{ label: 'left', commands: [[process.execPath, command]] }], {
+    limit: 1,
+    write: (text) => written.push(text),
+  });
+  assert.ok(alive(Number(fs.readFileSync(record, 'utf8'))), 'the gate did not wait for the process left behind');
+  const piece = written.find((text) => text.startsWith('[ci] sdk gate left: output\n'));
+  assert.match(
+    piece,
+    /^\[ci\] sdk gate left: output\ngate done\n\n\[ci\] [^\n]+ ended; a process it started still holds its output and is not waited for\n\[ci\] [^\n]+ \(\d+\.\d s\)\n\[ci\] ✔ sdk gate left \(\d+\.\d s\)\n$/,
+  );
+
+  // A run that is interrupted while a gate hangs: the runner exits, and what the gate printed is in its output.
+  const ci = new URL('../scripts/ci.mjs', import.meta.url).href;
+  const hung = path.join(directory, 'hung');
+  const hangs = `
+    const fs = require('node:fs');
+    const parent = process.ppid;
+    setInterval(() => {
+      try { process.kill(parent, 0); } catch { process.exit(0); }
+    }, 100);
+    setTimeout(() => process.exit(0), 600000);
+    console.log('hung gate says hello');
+    fs.writeFileSync(${JSON.stringify(hung)}, String(process.pid));
+  `;
+  const script = `
+    import fs from 'node:fs';
+    import { endOnShutdown, runSdkGates } from ${JSON.stringify(ci)};
+    endOnShutdown(async () => {});
+    // The interruption comes once the gate's line was read, which a piece of its output shows.
+    const write = (text) => {
+      fs.writeSync(1, text);
+      if (text.includes('hung gate says hello')) process.emit('SIGINT');
+    };
+    runSdkGates(
+      [{ label: 'hung', commands: [[process.execPath, '-e', ${JSON.stringify(hangs)}]] }],
+      { limit: 1, write, interval: 50 },
+    ).catch(() => {});
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: CLI_HANG_GUARD_MS,
+  });
+  assert.equal(result.status, 130, result.stderr);
+  assert.match(
+    result.stdout,
+    /^\[ci\] sdk gate hung: started\n(?:\[ci\] sdk gate hung: output so far \(still running after [^\n]+\)\n)*\[ci\] sdk gate hung: output so far \(still running after [^\n]+\)\nhung gate says hello\n\[ci\] sdk gate hung: output so far \(interrupted\)\n/,
+  );
+});
+
+// @test-kind tooling: where the dependency audits join the steps of a local run, with invented steps
+test('the dependency audits are a step beside the lanes, after a scan that must start the queue', async () => {
+  const { withOnlineChecks } = await import('../scripts/ci.mjs');
+  const audits = {
+    label: 'dependency audits',
+    commands: [
+      ['npm-cli.js', 'run', 'audit:dependencies'],
+      ['npm-cli.js', 'audit', 'signatures'],
+      ['npm-cli.js', 'audit', 'signatures', '--prefix', 'mirage'],
+      ['npm-cli.js', 'audit', 'signatures', '--prefix', 'examples/implicit-grant/functions'],
+    ],
+  };
+  const lane = { label: 'lense unit', commands: [['scripts/ci.mjs', 'verify']] };
+  const kinds = { label: 'test kinds', commands: [['scripts/check-test-tags.mjs']] };
+  const steps = [kinds, lane];
+  assert.deepEqual(withOnlineChecks(steps, 'npm-cli.js'), [audits, kinds, lane]);
+  assert.deepEqual(steps, [kinds, lane], 'the given steps are not changed');
+  // Every audit command of the step is fatal: the scheduler stops a step at its first failed command and fails the run.
+  const scan = { label: 'codeql', overlap: 2, commands: [['scripts/codeql.mjs']] };
+  assert.deepEqual(withOnlineChecks([scan, kinds, lane], 'npm-cli.js'), [scan, audits, kinds, lane]);
+  const alone = { label: 'codeql', exclusive: true, commands: [['scripts/codeql.mjs']] };
+  assert.deepEqual(withOnlineChecks([alone, lane], 'npm-cli.js'), [alone, audits, lane]);
+  assert.deepEqual(withOnlineChecks([alone], 'npm-cli.js'), [alone, audits]);
+  assert.deepEqual(withOnlineChecks([], 'npm-cli.js'), [audits]);
+  // A reused receipt runs no step, so its audits run before the receipt is accepted.
+  const source = fs.readFileSync(new URL('../scripts/ci.mjs', import.meta.url), 'utf8');
+  assert.match(
+    source,
+    /if \(canReuseVerification\([^)]*\)\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(scope\.dependencies\) \{\s*runOnlineChecks\(\);\s*securityChecked = true;\s*\}\s*await recheckReceipt\(/,
+  );
+  assert.match(
+    source,
+    /runSteps\(scope\.dependencies && !securityChecked \? withOnlineChecks\(steps\) : steps, jobs\)/,
+  );
+});
+
+// @test-kind tooling: which example lane prepares and requires the SDK projection driver
+test('only the unit lane of the examples builds and requires the SDK projection driver', () => {
+  const source = fs.readFileSync(new URL('../scripts/ci.mjs', import.meta.url), 'utf8');
+  assert.match(source, /if \(unit && process\.platform === 'win32' && \['examples', 'all'\]\.includes\(suite\)\) \{/);
+  assert.match(source, /if \(unit && unitPlatformNeedsSdk\(\)\) requireSdkProjectionDriver\(\);/);
+  // Each file is named whole: a folder named here would make every file below it an input of this suite.
+  const manifest = new URL('../examples/company-operations/package.json', import.meta.url);
+  const harness = new URL('../examples/company-operations/portal-harness/browser.test.mjs', import.meta.url);
+  const { scripts } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  assert.equal(scripts['test:browser'], 'node --test --test-timeout=300000 portal-harness/browser.test.mjs');
+  assert.doesNotMatch(fs.readFileSync(harness, 'utf8'), /SdkProbes/i);
+  for (const file of fs.readdirSync(new URL('../examples/project/test/', import.meta.url)))
+    if (file.includes('browser'))
+      assert.doesNotMatch(
+        fs.readFileSync(new URL(`../examples/project/test/${file}`, import.meta.url), 'utf8'),
+        /SdkProbes/i,
+        file,
+      );
 });
 
 test('example preparation removes stale local dependencies without following junctions and prepared imports match the lock', async (t) => {
@@ -1813,7 +2321,9 @@ test('an absent archive is requested from the API with the token and a 403 stops
 
 // A pinned cache is restored before the step that produces it and saved by the step right after it (only saves
 // between), on a miss of that restore and only when the files exist, with the same path and a key from step outputs.
+// Only a run that saves caches (the scope job's `cache_saves`) saves: other pull request runs restore.
 const CACHE_PIN = /^actions\/cache(?:\/(restore|save))?@([0-9a-f]{40})$/;
+const CACHE_SAVES = "needs.changes.outputs.cache_saves == 'true'";
 function cachePair(label, steps, path, producer, enabled) {
   const restores = steps.filter(
     (step) => CACHE_PIN.exec(step.uses ?? '')?.[1] === 'restore' && step.with?.path === path,
@@ -1833,8 +2343,8 @@ function cachePair(label, steps, path, producer, enabled) {
   assert.equal(restore.if, enabled, `${label}: restore condition`);
   assert.equal(
     save.if,
-    `${enabled} && steps.${restore.id}.outputs.cache-hit != 'true' && hashFiles('${path}') != ''`,
-    `${label}: saved only on a miss, when the files exist`,
+    `${CACHE_SAVES} && ${enabled} && steps.${restore.id}.outputs.cache-hit != 'true' && hashFiles('${path}') != ''`,
+    `${label}: saved only by a run that saves caches, on a miss, when the files exist`,
   );
   assert.deepEqual(save.with, restore.with, `${label}: the save uses the restore's path and key`);
   assert.deepEqual(Object.keys(restore.with).sort(), ['key', 'path'], `${label}: no restore-keys`);
@@ -1990,14 +2500,230 @@ test('every job that prepares fixtures restores the verified fixture archives be
   for (const caches of Object.values(found)) for (const cache of caches) assert.equal(cache.uses, pin);
 });
 
+const workflowJobs = (name) =>
+  YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8')).jobs;
+const conditions = (step) =>
+  String(step.if ?? '')
+    .replace(/^\$\{\{ (.*) \}\}$/, '$1')
+    .split(' && ');
+
+test('every cache is saved only by a run that saves caches, and no step restores and saves in one', () => {
+  const saved = [];
+  for (const name of ['ci', 'security', 'sonarqube', 'docker', 'pages', 'release'])
+    for (const [job, definition] of Object.entries(workflowJobs(name)))
+      for (const step of definition.steps ?? []) {
+        const kind = CACHE_PIN.exec(step.uses ?? '');
+        assert.equal(/^actions\/cache\b/.test(step.uses ?? ''), Boolean(kind), `${name}/${job}: a pinned cache step`);
+        if (!kind) continue;
+        assert.ok(kind[1], `${name}/${job} ${step.name}: restores or saves, never both`);
+        if (kind[1] !== 'save') continue;
+        saved.push(step.with.path);
+        // The scanner cache is saved only when the server changed what the scanner downloads (verify-sonar-sharding).
+        if (step.with.path === '~/.sonar/cache') continue;
+        assert.ok(conditions(step).includes(CACHE_SAVES), `${name}/${job} ${step.name}: no save in a pull request`);
+      }
+  assert.deepEqual([...new Set(saved)].sort(), [
+    "${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}",
+    '.paqvilo/cache/compile',
+    '.paqvilo/ci/ecosystem/*.tar.gz',
+    '.paqvilo/ci/sdk-reference/sdk.zip',
+    '.paqvilo/tools/*/*.tar.gz',
+    '~/.sonar/cache',
+  ]);
+  // CodeQL would save a cache of extracted files with every analysis of a branch.
+  const initialise = Object.values(workflowJobs('security')).flatMap((job) =>
+    job.steps.filter((step) => /^github\/codeql-action\/init@[0-9a-f]{40}$/.test(step.uses ?? '')),
+  );
+  assert.equal(initialise.length, 2, 'the JavaScript query jobs and the job of the other languages');
+  for (const step of initialise) assert.equal(step.with['trap-caching'], false);
+});
+
+test('a push, a manual run and the pull request of a release line of this repository save caches; other pull requests, forks and Dependabot restore only', () => {
+  const repository = 'invented/toolkit';
+  const pullRequest = (headRef, { from = repository, actor = 'maintainer' } = {}) => ({
+    event_name: 'pull_request',
+    repository,
+    actor,
+    head_ref: headRef,
+    event: { pull_request: { head: { repo: { full_name: from } } } },
+  });
+  const run = (eventName) => ({ event_name: eventName, repository, actor: 'maintainer', head_ref: '', event: {} });
+  const expressions = [];
+  for (const name of ['ci', 'sonarqube']) {
+    const workflow = YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+    const expression = /^\$\{\{ (.*) \}\}$/.exec(workflow.jobs.changes.outputs.cache_saves)?.[1];
+    assert.ok(expression, `${name}: the scope job answers once for the workflow`);
+    expressions.push(expression);
+    // The release lines are the branches the workflow already names for pull requests, without the default branch.
+    const lines = workflow.on.pull_request.branches.filter((branch) => branch !== 'main');
+    assert.ok(lines.includes('1.0.1') && lines.every((line) => /^\d+\.\d+\.\d+$/.test(line)), name);
+    assert.ok(
+      expression.includes(`contains(fromJSON('${JSON.stringify(lines).replaceAll(',', ', ')}'), github.head_ref)`),
+    );
+    // The expression uses only operators that JavaScript reads the same way for these values.
+    const saves = (github) =>
+      vm.runInNewContext(expression, { github, fromJSON: JSON.parse, contains: (list, item) => list.includes(item) });
+    const cases = {
+      'release-line pull request from this repository': [pullRequest('1.0.1'), true],
+      'feature-branch pull request': [pullRequest('feature/faster-lanes'), false],
+      'fork with a branch named like a release line': [pullRequest('1.0.1', { from: 'someone/toolkit' }), false],
+      'fork with a feature branch': [pullRequest('patch-1', { from: 'someone/toolkit' }), false],
+      Dependabot: [pullRequest('dependabot/npm_and_yarn/invented-1.2.3', { actor: 'dependabot[bot]' }), false],
+      'Dependabot run on a release line': [pullRequest('1.0.1', { actor: 'dependabot[bot]' }), false],
+      'push to main': [run('push'), true],
+      'push to a release line': [run('push'), true],
+      'manual run': [run('workflow_dispatch'), true],
+    };
+    for (const [label, [github, expected]] of Object.entries(cases))
+      assert.equal(saves(github), expected, `${name}: ${label}`);
+    // Every job that saves a cache reads that one answer.
+    for (const [job, definition] of Object.entries(workflow.jobs)) {
+      const saving = (definition.steps ?? []).filter((step) => conditions(step).includes(CACHE_SAVES));
+      if (saving.length) assert.ok([definition.needs].flat().includes('changes'), `${name}/${job} needs the scope job`);
+      else assert.equal(JSON.stringify(definition.steps ?? []).includes('cache_saves'), false, `${name}/${job}`);
+    }
+    assert.equal(
+      fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8').split('contains(fromJSON(')
+        .length,
+      2,
+      `${name}: defined once`,
+    );
+  }
+  assert.equal(expressions[0], expressions[1], 'CI and SonarQube decide alike');
+});
+
+test('browser lanes restore Chromium before preparation installs it and save it right after, on a miss', () => {
+  const { steps } = workflowJobs('ci').browser;
+  const prepare = steps.findIndex((step) => step.run?.startsWith('npm run ci:prepare -- '));
+  const restore = steps.findIndex((step) => step.id === 'chromium-cache');
+  const save = steps.findIndex((step) => step.name === 'Save matching Chromium');
+  const version = steps.findIndex((step) => step.id === 'playwright');
+  assert.ok(version >= 0 && version < restore && restore < prepare, 'the key is known before the restore');
+  assert.equal(save, prepare + 1, 'saved before the tests that may fail');
+  assert.equal(CACHE_PIN.exec(steps[restore].uses)?.[1], 'restore');
+  assert.equal(CACHE_PIN.exec(steps[save].uses)?.[1], 'save');
+  assert.equal(steps[restore].if, undefined, 'every browser lane restores');
+  assert.equal(steps[save].if, `${CACHE_SAVES} && steps.chromium-cache.outputs.cache-hit != 'true'`);
+  assert.deepEqual(steps[save].with, steps[restore].with);
+  assert.deepEqual(steps[restore].with, {
+    path: "${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}",
+    key: 'playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}',
+  });
+});
+
+test('unit lanes that compile plug-ins restore the compile cache of the checkout and save it when its entries changed', async (t) => {
+  const prefix = "plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-";
+  const entries = "hashFiles('.paqvilo/cache/compile/*/compile-cache.json')";
+  const lanes = {
+    'ci/test': ["matrix.suite != 'lense'", `${prefix}unit-\${{ matrix.suite }}-\${{ matrix.shard || 'all' }}-`],
+    'ci/windows': ["matrix.suite != 'lense'", `${prefix}unit-\${{ matrix.suite }}-\${{ matrix.shard || 'all' }}-`],
+    'sonarqube/coverage': [
+      "matrix.suite != 'lense' && matrix.lane == 'unit'",
+      `${prefix}coverage-\${{ matrix.artifact }}-`,
+    ],
+  };
+  for (const [lane, [selected, key]] of Object.entries(lanes)) {
+    const [name, job] = lane.split('/');
+    const { steps } = workflowJobs(name)[job];
+    const at = (predicate) => steps.findIndex(predicate);
+    const dotnet = at((step) => /^actions\/setup-dotnet@/.test(step.uses ?? ''));
+    const restore = at((step) => step.id === 'compile-cache');
+    const tests = at((step) => step.run?.includes('npm run ci:verify -- '));
+    const drop = at((step) => step.name === 'Drop old entries of the plug-in compile cache');
+    const save = at((step) => step.name === 'Save the plug-in compile cache');
+    assert.ok(dotnet >= 0 && dotnet < restore && restore < tests && tests < drop, `${lane}: restored before the tests`);
+    assert.equal(save, drop + 1, `${lane}: saved after the tests`);
+    assert.ok(selected.startsWith(steps[dotnet].if), `${lane}: the lanes that install the .NET SDK`);
+    assert.equal(steps[restore].if, selected, lane);
+    assert.equal(CACHE_PIN.exec(steps[restore].uses)?.[1], 'restore', lane);
+    // The newest cache of this lane, else of another lane of the same system and SDK pin: an entry is named by the
+    // hash of everything that decides it, so one from another lane or an earlier commit serves the same build only.
+    assert.deepEqual(
+      { ...steps[restore].with, 'restore-keys': steps[restore].with['restore-keys'].trim().split('\n') },
+      { path: '.paqvilo/cache/compile', key, 'restore-keys': [key, prefix] },
+      lane,
+    );
+    const saving = `!cancelled() && ${CACHE_SAVES} && ${selected}`;
+    assert.equal(steps[drop].if, `\${{ ${saving} }}`, lane);
+    const dropping =
+      '/usr/bin/find .paqvilo/cache/compile -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + || echo ';
+    assert.ok(steps[drop].run.includes(dropping), `${lane}: old entries are dropped, and a failure fails no lane`);
+    assert.equal(
+      steps[save].if,
+      `\${{ ${saving} && ${entries} != '' && !endsWith(steps.compile-cache.outputs.cache-matched-key, ${entries}) }}`,
+      lane,
+    );
+    assert.equal(CACHE_PIN.exec(steps[save].uses)?.[1], 'save', lane);
+    assert.deepEqual(steps[save].with, { path: '.paqvilo/cache/compile', key: `${key}\${{ ${entries} }}` }, lane);
+  }
+  // The cached folder is the one the toolkit compiles into, and every entry in it has the file the key hashes.
+  const source = fs.readFileSync(new URL('../mirage/lib/compile-cache.mjs', import.meta.url), 'utf8');
+  assert.ok(source.includes("new URL('../../.paqvilo/cache/compile', import.meta.url)"));
+  const { compileCached, compileCacheKey } = await import('../mirage/lib/compile-cache.mjs');
+  const directory = tempDirSync('paqvilo-compile-cache-');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const root = path.join(directory, 'cache');
+  const key = compileCacheKey(['invented compiler', 'invented source']);
+  const build = (folder) => fs.writeFileSync(path.join(folder, 'output.txt'), folder);
+  for (const [into, hit] of [
+    ['first', false],
+    ['second', true],
+  ]) {
+    fs.mkdirSync(path.join(directory, into));
+    const result = compileCached({ root, key, files: ['output.txt'], into: path.join(directory, into), build });
+    assert.equal(result.hit, hit);
+  }
+  assert.deepEqual(fs.readdirSync(root), [key], 'one published entry and no building folder');
+  assert.deepEqual(fs.readdirSync(path.join(root, key)).sort(), ['compile-cache.json', 'output.txt']);
+  // An entry is built in a folder of another name and then renamed: no output can depend on where it was built.
+  assert.notEqual(fs.readFileSync(path.join(root, key, 'output.txt'), 'utf8'), path.join(root, key));
+});
+
+test('a browser lane uploads evidence only when a test wrote some', async (t) => {
+  const { steps } = workflowJobs('ci').browser;
+  const collect = steps.findIndex((step) => step.run === 'node scripts/collect-evidence.mjs');
+  const upload = steps[collect + 1];
+  assert.equal(steps[collect].if, 'always()');
+  assert.match(upload.uses, /^actions\/upload-artifact@[0-9a-f]{40}$/);
+  assert.equal(upload.if, "always() && hashFiles('.paqvilo/ci-evidence-*/*/*') != ''");
+  assert.equal(upload.with.path, '.paqvilo/ci-evidence-*/');
+  // No job downloads the artifact: it is kept for a person who reads a failed lane.
+  for (const name of ['ci', 'security', 'sonarqube', 'docker', 'pages', 'release'])
+    assert.equal(JSON.stringify(workflowJobs(name)).split('browser-evidence').length, name === 'ci' ? 2 : 1, name);
+  // The collector writes its manifest directly into the folder and each evidence file one folder below: the condition
+  // is true exactly when a file was collected.
+  const { collectSyntheticEvidence } = await import('../scripts/collect-evidence.mjs');
+  const state = tempDirSync('paqvilo-evidence-');
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const none = collectSyntheticEvidence(state);
+  assert.deepEqual(none.files, []);
+  assert.deepEqual(fs.readdirSync(none.output, { recursive: true }), ['manifest.json']);
+  fs.mkdirSync(path.join(state, 'canvas-baseline'));
+  fs.writeFileSync(path.join(state, 'canvas-baseline', 'player-mobile.png'), 'invented');
+  const some = collectSyntheticEvidence(state);
+  assert.deepEqual(some.files, ['canvas-baseline/player-mobile.png']);
+  assert.equal(path.dirname(some.output), fs.realpathSync.native(state));
+  assert.match(path.basename(some.output), /^ci-evidence-[0-9a-f]{32}$/);
+  assert.ok(fs.existsSync(path.join(some.output, 'canvas-baseline', 'player-mobile.png')));
+});
+
 test('ci.mjs fixtures answers for every CI lane what prepare with the same arguments downloads', async () => {
   const { laneFixtures, needsEcosystem, requiresClrFixture } = await import('../scripts/ci.mjs');
-  const { ciLanes, browserLanes } = await import('../.github/scripts/change-scope.mjs');
+  const { ciLanes, browserLanes, coverageLanes } = await import('../.github/scripts/change-scope.mjs');
   const suites = ['lense', 'mirage', 'examples'];
   const lanes = [
-    ...ciLanes('unit', suites).flatMap((lane) =>
-      ['linux', 'win32'].map((platform) => ({ ...lane, kind: 'unit', platform })),
+    ...[
+      ['ubuntu-26.04', 'linux'],
+      ['windows-2025', 'win32'],
+    ].flatMap(([target, platform]) =>
+      ciLanes('unit', suites, target).map((lane) => ({ ...lane, kind: 'unit', platform })),
     ),
+    ...coverageLanes(suites).map(({ suite, lane, shard }) => ({
+      suite,
+      shard: shard || undefined,
+      kind: lane,
+      platform: 'linux',
+    })),
     ...browserLanes(suites).map((lane) => ({
       ...lane,
       kind: 'browser',
@@ -2015,10 +2741,19 @@ test('ci.mjs fixtures answers for every CI lane what prepare with the same argum
       `${args.join(' ')} on ${platform}`,
     );
   }
-  const shardsWithEcosystem = ciLanes('unit', ['mirage']).filter(
-    (lane) => laneFixtures(['--suite', 'mirage', '--unit', '--shard', lane.shard], 'linux').ecosystem,
-  );
-  assert.equal(shardsWithEcosystem.length, 1, 'exactly one Mirage unit shard runs the ecosystem import checks');
+  // Whatever the count of a target, exactly one of its Mirage unit shards restores and runs the ecosystem import checks.
+  for (const target of ['ubuntu-26.04', 'windows-2025', 'coverage', 'local']) {
+    const shardsWithEcosystem = ciLanes('unit', ['mirage'], target).filter(
+      (lane) => laneFixtures(['--suite', 'mirage', '--unit', '--shard', lane.shard], 'linux').ecosystem,
+    );
+    assert.equal(shardsWithEcosystem.length, 1, `one Mirage unit shard on ${target} runs the ecosystem import checks`);
+  }
+  for (let total = 2; total <= 12; total++) {
+    const withEcosystem = Array.from({ length: total }, (_, index) => `${index + 1}/${total}`).filter((shard) =>
+      needsEcosystem('mirage', true, shard),
+    );
+    assert.equal(withEcosystem.length, 1, `one of ${total} Mirage unit shards needs the ecosystem fixtures`);
+  }
   // Linux Mirage lanes run the original plug-in DLLs on the .NET SDK they install, so they prepare the SDK fixture too.
   assert.deepEqual(laneFixtures(['--suite', 'mirage', '--unit'], 'linux'), { ecosystem: true, sdk_reference: true });
   assert.deepEqual(laneFixtures(['--suite', 'mirage', '--browser', '--shard', '1/2'], 'win32'), {
@@ -2128,12 +2863,15 @@ test('the new hosted runner label remains linted and Windows npm script argument
   assert.deepEqual(config, { 'self-hosted-runner': { labels: ['ubuntu-26.04', 'ubuntu-26.04-arm'] } });
   const ci = YAML.parse(fs.readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'));
   assert.equal(ci.defaults.run.shell, 'bash');
-  const port = ci.jobs.windows.steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate');
+  const port = ci.jobs['sdk-windows'].steps.find((step) => step.name === 'Release port 80 for the ServiceClient gate');
   assert.equal(port.shell, 'pwsh', 'the Windows service operation keeps its explicit PowerShell shell');
   const expectedNpm = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).packageManager;
-  const npmSetup = ci.jobs.windows.steps.find((step) => step.name === 'Install the pinned npm version');
-  assert.ok(npmSetup.run.includes(expectedNpm));
-  assert.equal(npmSetup['working-directory'], '${{ runner.temp }}');
+  for (const job of ['windows', 'sdk-windows']) {
+    const npmSetup = ci.jobs[job].steps.find((step) => step.name === 'Install the pinned npm version');
+    assert.ok(npmSetup.run.includes(expectedNpm), job);
+    assert.equal(npmSetup['working-directory'], '${{ runner.temp }}', job);
+    assert.equal(npmSetup.shell, undefined, `${job} runs npm through the default bash shell`);
+  }
 });
 
 test('every tracked npm lockfile is covered by the dependency vulnerability audit', async () => {
@@ -2293,4 +3031,46 @@ test('package cache primer removes its preparation directory after success, fail
   assert.equal(kept.status, 1);
   assert.equal(leftovers().length, 1);
   assert.ok(kept.stderr.includes(path.join(dir, '.paqvilo', 'distribution', leftovers()[0])));
+});
+
+// @test-kind tooling: the commit hook reads the full validation receipt only when the working tree is the staged tree
+test('the commit hook asks for a full pass only when the working tree equals the index, and anything unreadable runs the checks', async () => {
+  const calls = [];
+  const clean = (args) => {
+    calls.push(args[0]);
+    return '';
+  };
+  const answering = (answer) => async () => ({
+    fullPassCovers: async (tree, scripts) => {
+      calls.push(['covers', tree, scripts]);
+      return answer;
+    },
+  });
+  const proven = (scripts, options) => provenByFullPass('staged-tree', scripts, options);
+  assert.equal(await proven(['quality'], { readGit: clean, load: answering(true) }), true);
+  assert.deepEqual(calls, ['diff', 'ls-files', ['covers', 'staged-tree', ['quality']]]);
+
+  // Nothing was selected: there is nothing to prove, and Git is not asked.
+  calls.length = 0;
+  assert.equal(await proven([], { readGit: clean, load: answering(true) }), false);
+  assert.deepEqual(calls, []);
+  // An unstaged edit (git diff --quiet fails), an untracked file and a failed listing: the receipt is not read, since
+  // this checkout's scripts may then differ from the staged ones.
+  for (const readGit of [
+    () => null,
+    (args) => (args[0] === 'ls-files' ? 'untracked.mjs\0' : ''),
+    (args) => (args[0] === 'ls-files' ? null : ''),
+  ])
+    assert.equal(await proven(['quality'], { readGit, load: answering(true) }), false);
+  assert.deepEqual(calls, []);
+  // No proof from the receipt, an answer that is not the proof, and a validation module that cannot be loaded.
+  for (const load of [
+    answering(false),
+    answering('yes'),
+    async () => ({}),
+    async () => {
+      throw new Error('missing');
+    },
+  ])
+    assert.equal(await proven(['quality'], { readGit: clean, load }), false);
 });

@@ -20,7 +20,6 @@ test('a public name, a missing token and a page of another site cannot move the 
     dataverse: { enabled: true, tls: false, tds: { enabled: false }, publicOrigins: [ORG] },
     projectRoot: root,
     solutionRoots: [],
-    stateFile: path.join(root, 'state.json'),
     port: 0,
     watch: false,
   });

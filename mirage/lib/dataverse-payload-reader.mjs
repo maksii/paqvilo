@@ -168,6 +168,21 @@ const PARAMETER_TERMS = new Set([
   ].map((name) => `odata.${name}`),
 ]);
 
+/** A collection navigation takes records to create with a new row; it is not a column, so any other value is refused. */
+export function assertRelatedRecords(mapping, name, relationship, value, { update = false } = {}) {
+  if (relationship?.many !== true || Object.hasOwn(mapping.fields ?? {}, name)) return;
+  const record = (item) => item !== null && typeof item === 'object' && !Array.isArray(item);
+  if (!update && Array.isArray(value) && value.every(record)) return;
+  throw new DataError(
+    update
+      ? 'Deep update of navigation properties is not allowed.'
+      : `The collection-valued navigation property ${name} requires an array of records.`,
+    400,
+    'InvalidRequest',
+    update ? { innerCode: '0x80060888' } : undefined,
+  );
+}
+
 /** The reader's refusal of a plain value where a related record or a structure belongs. */
 export const navigationValueMessage = (name) =>
   `A 'PrimitiveValue' node with non-null value was found when trying to read the value of the property '${name}'; however, a 'StartArray' node, a 'StartObject' node, or a 'PrimitiveValue' node with null value was expected.`;

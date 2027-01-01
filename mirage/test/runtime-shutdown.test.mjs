@@ -149,11 +149,11 @@ test('a persona runtime ends a stalled request body at its parent runtime idle b
       `Content-Length: 1000\r\n\r\n{`,
   );
   await received.promise;
-  const server = new URL('../server.mjs', import.meta.url).href,
+  const bodyGuard = new URL('../lib/http-body.mjs', import.meta.url).href,
     originalSetTimeout = setTimeout,
     bounds = [];
   t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
-    if (calledFrom(server, import.meta.url)) bounds.push(delay);
+    if (calledFrom(bodyGuard, import.meta.url)) bounds.push(delay);
     return originalSetTimeout(callback, delay, ...args);
   });
   await app.close();

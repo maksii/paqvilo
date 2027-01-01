@@ -1,5 +1,5 @@
 // The tables that a portal export names, and what a state needs for them. mirage/docs/bootstrap-and-sources.md, "New tables".
-import { portalField as field } from './importer.mjs';
+import { portalField as field } from './portal-field.mjs';
 import { isRemovedMapping } from './solution-data.mjs';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { membershipMapping } from './site-tables.mjs';

@@ -149,7 +149,7 @@ export async function startNoncePortal(options = {}) {
     sim = await createSimulator({
       sourceDir: path.join(root, 'portal'),
       solutionRoots: [path.join(root, 'solution')],
-      stateFile: path.join(root, 'state.json'),
+      projectRoot: root,
       port: 0,
       watch: false,
       initial: files.initial,

@@ -195,8 +195,9 @@ test('the editor sends what was removed and refuses another name or ID', () => {
 for (const raw of [true, false])
   test(`numbers keep every digit ${raw ? 'with' : 'without'} raw JSON support`, (t) => {
     if (!raw) {
-      const { rawJSON } = JSON;
-      t.after(() => (JSON.rawJSON = rawJSON));
+      // Put back as it was defined: an assignment would leave it enumerable for the files that share the process.
+      const rawJSON = Object.getOwnPropertyDescriptor(JSON, 'rawJSON');
+      t.after(() => Object.defineProperty(JSON, 'rawJSON', rawJSON));
       delete JSON.rawJSON;
     }
     const text =

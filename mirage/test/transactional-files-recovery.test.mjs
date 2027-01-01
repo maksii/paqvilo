@@ -29,6 +29,79 @@ async function fixture(t) {
   return { directory, files, before, entries, journalFile: path.join(directory, 'transaction.json') };
 }
 
+test('large publication checks reuse a bounded buffer and handle short reads of each validated descriptor', async (t) => {
+  const f = await fixture(t);
+  const large = 'data '.repeat(300000);
+  const file = f.files[0];
+  await fs.writeFile(file, large);
+  f.entries[0].expectedDigest = hash(large);
+  f.entries[0].value = { large };
+  let checks = 0;
+  const io = {
+    ...fs,
+    async open(target, ...args) {
+      const handle = await fs.open(target, ...args);
+      if (target !== file) return handle;
+      const read = handle.read.bind(handle);
+      let first;
+      handle.readFile = () => assert.fail('must not buffer the complete file for a digest');
+      handle.read = async (buffer) => {
+        if (!first) {
+          first = buffer;
+          checks++;
+        }
+        assert.equal(buffer, first);
+        assert.ok(buffer.length < large.length);
+        return read(buffer, 0, Math.min(buffer.length, 65537));
+      };
+      return handle;
+    },
+  };
+  const published = await publishTransactionalFiles({ ...f, io });
+  assert.ok(checks >= 3, 'the original is checked before preparation, before the journal and before replacement');
+  assert.equal(published[0].digest, hash(await fs.readFile(file)));
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), f.entries[0].value);
+});
+
+for (const committed of [true, false])
+  test(`failed release attempts every pack lock and permits the next write (committed=${committed})`, async (t) => {
+    const f = await fixture(t);
+    const attempts = [];
+    const original = Object.assign(new Error('Invented publication failure'), { code: 'EIO' });
+    const io = {
+      ...fs,
+      async unlink(target) {
+        if (f.files.some((file) => target === file + '.lock')) {
+          attempts.push(target);
+          if (attempts.length === 1) throw Object.assign(new Error('Invented cleanup failure'), { code: 'EBUSY' });
+        }
+        return fs.unlink(target);
+      },
+      async rename(from, to) {
+        if (!committed && to === f.files[1]) throw original;
+        return fs.rename(from, to);
+      },
+    };
+    const publish = publishTransactionalFiles({ ...f, io });
+    if (committed) {
+      const results = await publish;
+      for (const [i, item] of results.entries()) f.entries[i].expectedDigest = item.digest;
+    } else {
+      await assert.rejects(publish, (error) => error === original);
+      assert.deepEqual(await Promise.all(f.files.map((file) => fs.readFile(file, 'utf8'))), f.before);
+    }
+    assert.deepEqual(
+      attempts,
+      f.files.toReversed().map((file) => file + '.lock'),
+    );
+    for (const entry of f.entries) entry.value = { value: 'Next save' };
+    const reclaimed = [];
+    await publishTransactionalFiles({ ...f, onReclaim: (entry) => reclaimed.push(entry.lock) });
+    assert.deepEqual(reclaimed, [attempts[0]]);
+    for (const file of f.files) assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).value, 'Next save');
+    assert.deepEqual((await fs.readdir(f.directory)).sort(), ['one.json', 'two.json']);
+  });
+
 async function interruptedWriter(t, fixture, alive = false) {
   const script = `
     import fs from 'node:fs/promises';
@@ -68,6 +141,30 @@ async function interruptedWriter(t, fixture, alive = false) {
   else assert.equal((await exited)[0], 77, diagnostic);
   return { child, exited };
 }
+
+test('successful recovery tries every release before reporting the first cleanup failure', async (t) => {
+  const f = await fixture(t);
+  await interruptedWriter(t, f);
+  let recovered = false;
+  const failures = [];
+  const io = {
+    ...fs,
+    async unlink(target) {
+      if (recovered && f.files.some((file) => target === file + '.lock')) {
+        const error = Object.assign(new Error('Invented cleanup failure'), { code: 'EBUSY' });
+        failures.push(error);
+        throw error;
+      }
+      await fs.unlink(target);
+      if (target === f.journalFile) recovered = true;
+    },
+  };
+  await assert.rejects(recoverTransactionalFiles({ ...f, io }), (error) => error === failures[0]);
+  assert.equal(failures.length, f.files.length);
+  await recoverTransactionalFiles(f);
+  assert.deepEqual(await Promise.all(f.files.map((file) => fs.readFile(file, 'utf8'))), f.before);
+  assert.deepEqual((await fs.readdir(f.directory)).sort(), ['one.json', 'two.json']);
+});
 
 test('a journal-owned crashed writer is recovered before restart, with a no-op subsequent recovery', async (t) => {
   const f = await fixture(t);

@@ -12,7 +12,7 @@ import { createSimulator } from '../server.mjs';
 import { nativeFormControlIds, nativeFormPostbackDescriptor } from '../lib/native-postback.mjs';
 import { nativeFormSubmissionContext } from '../lib/form-service.mjs';
 import { submitNativePostback } from '../lib/native-form-submission.mjs';
-import { fieldDefinition } from '../lib/solution-schema.mjs';
+import { fieldDefinition } from '../lib/solution-fields.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const OPTIONS = [

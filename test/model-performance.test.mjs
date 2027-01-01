@@ -1,12 +1,12 @@
+// @test-kind contract: portal indexing and Git refreshes preserve route selection and current file versions.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { PortalModel } from '../lense/portal-model.mjs';
+import { PortalModel, pageKey } from '../lense/portal-model.mjs';
 import { GitBaseline } from '../lense/git.mjs';
 import { createFixture, HOME_ID, ABOUT_ID } from './fixture.mjs';
-import { pageKey } from '../lense/html-rewriter.mjs';
 
 test('enhanced exported site languages resolve exact prefixes and preserve native short routes', (t) => {
   const fx = createFixture();

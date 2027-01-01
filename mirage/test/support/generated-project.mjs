@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { DataStore } from '../../lib/data.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 import { writeGeneratedSolution } from './generated-solution.mjs';
@@ -34,9 +35,14 @@ export async function generatedProject(t, solution) {
     solutionRoots,
     portal,
     stateFile,
-    startPortal: async () => own(await createSimulator({ ...shared, sourceDir: portal, port: 0, watch: false })),
+    startPortal: async () =>
+      own(await createSimulator(withTestSigningKey({ ...shared, sourceDir: portal, port: 0, watch: false }))),
     startStandalone: async () =>
-      own(await createSimulator({ ...shared, runtime: { kind: 'dataverse-api' }, port: 0, watch: false })),
+      own(
+        await createSimulator(
+          withTestSigningKey({ ...shared, runtime: { kind: 'dataverse-api' }, port: 0, watch: false }),
+        ),
+      ),
   };
 }
 

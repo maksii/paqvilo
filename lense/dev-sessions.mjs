@@ -3,9 +3,10 @@
 import { OverlaySession } from './session.mjs';
 import { interceptOrigins } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
-import { enablePanel } from './panel.mjs';
+import { enablePanel, panelVisibilityNotice, servedByLocalMirage } from './panel.mjs';
 import { startAgentServer } from './agent-server.mjs';
-import { watchSources, trackOnlineState, logHits, logServedBy, printSummary } from './commands/dev.mjs';
+import { logHits, logServedBy, printSummary } from './dev-reports.mjs';
+import { watchSources, trackOnlineState } from './dev-source-watch.mjs';
 import { isExtract } from './config.mjs';
 import { GitBaseline } from './git.mjs';
 import { compareWebFile } from './online.mjs';
@@ -89,6 +90,17 @@ async function initializeDevelopmentTarget(origin, context) {
     }
     throw error;
   }
+}
+
+export function logDevPanel(runtime, cfg) {
+  if (!cfg.panel) return;
+  const panel = runtime.active.get(cfg.origin).panel;
+  const { keys } = panel;
+  const visibilityNotice = panelVisibilityNotice(panel);
+  if (visibilityNotice) console.log(visibilityNotice);
+  // In front of a local Mirage there is no Online to switch to: the panel has no switch and the key does nothing.
+  const mode = servedByLocalMirage(cfg) ? '' : `, ${keys.mode} switches local / online`;
+  console.log(`dev panel   on the page: ${keys.panel} opens it, ${keys.hide} hides or shows it${mode}`);
 }
 
 export async function startDevSessions(

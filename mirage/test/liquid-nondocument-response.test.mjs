@@ -55,7 +55,6 @@ for (const [label, script] of [
     const root = await portalSource(t, script);
     const app = await createSimulator({
       sourceDir: root,
-      stateFile: path.join(root, 'state.json'),
       watch: false,
       initial: { settings: { permissionMode: 'permissive' }, simulator: { identity: { id: null, roles: [] } } },
     });
@@ -131,7 +130,6 @@ test('documents report local compatibility adapters in a response header, not as
   }
   const app = await createSimulator({
     sourceDir: root,
-    stateFile: path.join(root, 'state.json'),
     watch: false,
     compat: { footerSpacing: true },
     initial: { settings: { permissionMode: 'permissive' }, simulator: { identity: { id: null, roles: [] } } },

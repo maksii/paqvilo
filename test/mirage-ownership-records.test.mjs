@@ -5,13 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { spawn } from 'node:child_process';
-import {
-  createHeld,
-  miragePaths,
-  ownedSessions,
-  processStartTimeMs,
-  updateOwnedSessions,
-} from '../lense/commands/mirage.mjs';
+import { createHeld, ownedSessions, processStartTimeMs, updateOwnedSessions } from '../lense/mirage-ownership.mjs';
+import { miragePaths } from '../mirage/lib/source-state.mjs';
 import { tempDir } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
@@ -799,7 +794,7 @@ test('three waiters on one abandoned lock all take it in turn', async (t) => {
   await fs.writeFile(lock, abandoned);
   // Three commands, each with its own copy of the module (its own queue and locks), as three processes have.
   const waiters = await Promise.all(
-    [1, 2, 3].map((n) => import(new URL(`../lense/commands/mirage.mjs?waiter=${n}`, import.meta.url).href)),
+    [1, 2, 3].map((n) => import(new URL(`../lense/mirage-ownership.mjs?waiter=${n}`, import.meta.url).href)),
   );
   // Each waiter reads one clock through its own function. A waiter first reads it to start its watch on the abandoned
   // lock, which nobody can remove before the guard ends. The clock steps past the guard once all three have started

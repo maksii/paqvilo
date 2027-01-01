@@ -1,3 +1,5 @@
+import { globSync } from 'node:fs';
+
 // Explicit executable/browser URL entries; package wildcard deep imports are not public roots.
 export const runtimeEntries = [
   'bin/paqvilo.mjs',
@@ -88,6 +90,7 @@ export const runtimeEntries = [
   'mirage/capture-shell.mjs',
   'mirage/trace.mjs',
   'mirage/operations.mjs',
+  'mirage/scene.mjs',
   'mirage/time.mjs',
   'mirage/lib/persona-chooser-client.mjs',
   'mirage/dataverse-parity.mjs',
@@ -102,6 +105,14 @@ export const runtimeProject = [
   'mirage/admin/**/*.mjs',
   'mirage/testing/**/*.mjs',
 ];
+
+// The same runtime sources are checked for import cycles and inclusion in the npm package.
+// The CommonJS helpers and installation script ship outside the ES module review.
+export function runtimeFiles(root) {
+  const shipped = [...runtimeProject, 'lense/**/*.cjs', 'mirage/lib/**/*.cjs', 'scripts/ensure-dependencies.mjs'];
+  return globSync(shipped, { cwd: root }).map((name) => name.replaceAll('\\', '/'));
+}
+
 export const testEntries = [
   'test/*.test.mjs',
   'test-browser/*.test.mjs',

@@ -1,7 +1,7 @@
 // Project-owned declaration text from imported metadata. No runtime code,
 // business labels, table prefixes or generated dependencies are embedded.
 import { assertKnownOptions } from './known-options.mjs';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { inspectionBudget, chargeSchemaMetadata } from './inspection-budget.mjs';
 import { requiredArgument } from './required-argument.mjs';
 

@@ -80,7 +80,7 @@ async function launch(t) {
     permissions: [{ id: 'read-account', entity: 'account', scope: 'global', roles: ['Editor'], operations: ['read'] }],
     settings: { permissionMode: 'enforce' },
   };
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   const headers = signInHeaders(app, CONTACT, { roles: ['Editor'] });
   const base = `${app.url}/EntityList/Calendar/${SITE}/${LIST}/${VIEW}`;

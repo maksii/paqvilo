@@ -574,7 +574,8 @@ test('browser shim calls the endpoints with the CSRF header from context', async
   t.after(() => {
     globalThis.fetch = original;
   });
-  const shim = await import('../lib/code-apps-client.js');
+  // An instance of its own: the module keeps what `configure` was given, and another test file configures the shared one.
+  const shim = await import('../lib/code-apps-client.js?instance=code-apps-http');
   await assert.rejects(shim.getContext(), /configure/);
   shim.configure({ app: 'invented', origin: url });
   assert.equal((await shim.getContext()).user.systemUserId, STAFF);

@@ -1,13 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import {
-  parsePluginDocument,
-  importSolutionPlugins,
-  pluginCatalogue,
-  runPluginPhase,
-  pluginStepMatchesEntity,
-} from 'paqvilo/mirage/lib/exported-plugins.mjs';
+import { parsePluginDocument } from 'paqvilo/mirage/lib/solution-plugin-document.mjs';
+import { importSolutionPlugins } from 'paqvilo/mirage/lib/solution-plugin-metadata.mjs';
+import { pluginCatalogue, runPluginPhase, pluginStepMatchesEntity } from 'paqvilo/mirage/lib/exported-plugins.mjs';
 import {
   prepareClrRuntime,
   validateClrDescriptor,

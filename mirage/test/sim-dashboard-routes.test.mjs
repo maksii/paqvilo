@@ -11,6 +11,7 @@ import { createSimulator } from '../api.mjs';
 import { fixedClock } from '../lib/runtime-clock.mjs';
 import { createDashboardRoutes, DASHBOARD_STATUSES, activityFacts } from '../lib/sim-dashboard-routes.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { writeFixtureFiles } from './support/pcf-fixture-files.mjs';
 
 const CLIENT = '77777777-7777-4777-8777-777777777781';
 const ENDPOINT = '77777777-7777-4777-8777-777777777782';
@@ -37,18 +38,13 @@ async function standalone(t) {
     'Entities/x_widget/Entity.xml':
       '<Entity><Name>x_widget</Name><EntityInfo><entity Name="x_widget"><EntitySetName>x_widgets</EntitySetName><PrimaryIdAttribute>x_widgetid</PrimaryIdAttribute><PrimaryNameAttribute>x_name</PrimaryNameAttribute><attributes><attribute PhysicalName="x_widgetid"><Name>x_widgetid</Name><Type>primarykey</Type></attribute><attribute PhysicalName="x_name"><Name>x_name</Name><Type>nvarchar</Type></attribute></attributes></entity></EntityInfo></Entity>',
   };
-  for (const [relative, content] of Object.entries(files)) {
-    const file = path.join(solution, relative);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, content);
-  }
+  await writeFixtureFiles(solution, files);
   const sim = await createSimulator({
     runtime: { kind: 'dataverse-api' },
     solutionRoots: [solution],
     projectRoot: root,
     port: 0,
     watch: false,
-    stateFile: path.join(root, 'state.json'),
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
     connections: {
       'x-invented-connection': {
@@ -321,7 +317,6 @@ test('Power Pages dashboard adds the portal listener, admin hosts and the portal
   const clock = fixedClock(Date.now());
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     clock,
@@ -409,14 +404,10 @@ test('Power Pages dashboard connects code components to the pages that host them
     [`${control}/ControlManifest.xml.data.xml`]: '<CustomControl><Name>x_Invented.Editor</Name></CustomControl>',
     [`${control}/bundle.js`]: 'window.ComponentFramework.registerControl("Invented.Editor",class{});',
   };
-  for (const [name, body] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
-    await fs.writeFile(path.join(dir, name), body);
-  }
+  await writeFixtureFiles(dir, files);
   const sim = await createSimulator({
     sourceDir: path.join(dir, 'portal'),
     solutionRoots: [path.join(dir, 'solution')],
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
   });

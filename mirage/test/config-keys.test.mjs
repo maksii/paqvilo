@@ -31,7 +31,7 @@ import { personaContextSettings } from '../lib/persona-context-settings.mjs';
 import { identityProviderSettings } from '../lib/identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from '../lib/deployment-profiles.mjs';
 import { contentPolicyDefaults } from '../lib/content-policy-defaults.mjs';
-import { validateLocalOverrides } from '../lib/local-overrides.mjs';
+import { validateLocalOverrides } from '../lib/local-override-settings.mjs';
 import { validateCatalogue } from '../../lense/config-schema.mjs';
 import { resolveMirageConfig } from '../../lense/config.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
@@ -380,6 +380,25 @@ test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incomp
   );
 });
 
+test(
+  'a Windows plug-in host switch prevents reuse of the previous Mirage process',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const previous = process.env.PAQVILO_CLR_RUNTIME;
+    t.after(() => {
+      if (previous === undefined) delete process.env.PAQVILO_CLR_RUNTIME;
+      else process.env.PAQVILO_CLR_RUNTIME = previous;
+    });
+    delete process.env.PAQVILO_CLR_RUNTIME;
+    const original = runtimeIdentity();
+    process.env.PAQVILO_CLR_RUNTIME = 'netfx';
+    assert.deepEqual(runtimeIdentity(), original);
+    process.env.PAQVILO_CLR_RUNTIME = 'dotnet';
+    assert.deepEqual(runtimeIdentity(), { ...original, clrRuntime: 'dotnet' });
+    assert.notDeepEqual(runtimeIdentity(), original);
+  },
+);
+
 test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
   const identity = async (dataverseExpandLimit) => {
     const project = await resolveProjectConfig(
@@ -568,7 +587,8 @@ function serve(t, args, cwd) {
       }
     };
     child.stdout.on('data', check);
-    closed.then(() => reject(new Error(`CLI exited.\nstdout: ${stdout}\nstderr: ${stderr}`)));
+    // Only turns the exit into the rejection of the promise that is returned.
+    void closed.then(() => reject(new Error(`CLI exited.\nstdout: ${stdout}\nstderr: ${stderr}`)));
   });
 }
 

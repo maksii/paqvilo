@@ -1,6 +1,6 @@
 {
   "name": "paqvilo",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local development toolkit for Microsoft Power Pages, Dataverse and Power Platform: a local simulator (Mirage) and live-portal source previews (Lense).",
   "keywords": [
     "power-pages",
@@ -107,10 +107,10 @@
     "lense": "node bin/paqvilo.mjs lense",
     "check:boundary": "node scripts/project-boundary.mjs",
     "test:sdk": "node --test --test-timeout=600000 mirage/test-sdk/toolkit-client/gate.test.mjs mirage/test-sdk/python-dataverse/gate.test.mjs mirage/test-sdk/webapi-samples/gate.test.mjs mirage/test-sdk/serviceclient/gate.test.mjs mirage/test-sdk/azure-clients/gate.test.mjs mirage/test-sdk/functions-worker/gate.test.mjs && npm --prefix mirage/test-sdk/dynamics-web-api test && npm --prefix mirage/test-sdk/cert-auth test && npm --prefix mirage/test-sdk/tds test",
-    "lint": "eslint --config eslint.config.mjs . --max-warnings=0",
+    "lint": "eslint --config eslint.config.mjs . --max-warnings=0 --concurrency 4",
     "lint:fix": "eslint --config eslint.config.mjs . --fix --max-warnings=0",
     "format": "node scripts/format.mjs",
-    "format:check": "prettier . --check",
+    "format:check": "node scripts/format.mjs --check",
     "quality": "npm run format:check && npm run lint && npm run check:workflows && npm run review:code",
     "ci:prepare": "node scripts/ci.mjs prepare",
     "ci:verify": "node scripts/ci.mjs verify",
@@ -195,13 +195,13 @@
     "eslint-plugin-n": "18.6.0",
     "eslint-plugin-sonarjs": "4.2.3",
     "eslint-plugin-unicorn": "81.0.2",
-    "globals": "17.15.0",
+    "globals": "17.15.1",
     "jscpd": "5.4.4",
     "knip": "6.57.0",
     "prettier": "3.10.3",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.76.0",
-    "vite": "8.4.4"
+    "typescript-eslint": "8.77.0",
+    "vite": "8.4.5"
   },
   "devEngines": {
     "runtime": {
@@ -216,7 +216,7 @@
     }
   },
   "overrides": {
-    "glob": "15.0.9",
-    "minimatch": "11.0.19"
+    "glob": "15.0.20",
+    "minimatch": "11.0.31"
   }
 }

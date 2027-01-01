@@ -6,20 +6,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import { once } from 'node:events';
-import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
 import { createFixture, loopbackServer, tempDirSync } from './fixture.mjs';
 import { AGENT_ACTIONS } from '../lense/commands/agent.mjs';
-import { boundedCommand, COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { COMMAND_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 import { operationBudget, countOperations } from './helpers/operation-budget.mjs';
 
-const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('PAQVILO_')));
 // Commands run from an empty folder: the toolkit checkout's own paqvilo.config.yml and .paqvilo must not take part.
 const cwd = tempDirSync('paqvilo-envelopes-cwd-');
 after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-// Asynchronous so that the independent invocations of one test run concurrently.
-const run = (t, ...args) => boundedCommand(t, process.execPath, [cli, ...args], { cwd, env, maxBuffer: 64 << 20 });
+// Each command is read by the document it prints: it runs in the CLI host of this file (helpers/cli-host.mjs), which
+// test/cli-host.test.mjs holds to a process of its own for every family of commands.
+const run = (t, ...args) => hostedCli(args, { cwd, env, signal: t.signal });
 // Each executing command has its own hang guard. A finite batch may wait for
 // process slots longer than a single command without losing any cases.
 const COMMAND_COUNTS = { offline: 14, codes: 7, selectors: 12, failures: 11 };
@@ -48,7 +48,8 @@ test(
       config,
       YAML.stringify({
         sourceRoot: fx.dir,
-        sites: { sample: { source: '.', environments: { local: origin } } },
+        // Port 0: doctor then takes no port of this machine to see whether the default one is free.
+        sites: { sample: { source: '.', environments: { local: origin }, mirage: { port: 0 } } },
       }),
     );
     fx.write(

@@ -12,10 +12,10 @@ import {
   contextUrl,
   decodeQuerySkipToken,
   encodeSkipToken,
+  nextLinkOf,
   parseDataverseRoute,
   preferenceApplied,
 } from './dataverse-odata.mjs';
-import { nextLinkOf } from './dataverse-records.mjs';
 import {
   compileODataPredicate,
   expressionPaths,
@@ -54,7 +54,13 @@ function writeMessage(c, api) {
   return held ? 'Update' : 'Create';
 }
 
-const columns = new Set(Object.keys(standardTableDef(LOGICAL).attributes));
+let viewColumns;
+// The columns of the view. The standard tables they come from are read with the first activitypointer request, not
+// with the import of this module.
+const isColumn = (name) => {
+  viewColumns ??= new Set(Object.keys(standardTableDef(LOGICAL).attributes));
+  return viewColumns.has(name);
+};
 // A lookup travels as _name_value; the base name is the activitypointer column.
 const baseName = (key) => /^_(.+)_value$/.exec(key)?.[1] ?? key;
 // The key before its annotation: a plain column, a lookup's _name_value, or the column an annotation annotates.
@@ -83,7 +89,7 @@ function projectRow(row, source) {
   const typed = [];
   for (const [key, value] of Object.entries(row)) {
     if (annotatedName(key) === TYPE_COLUMN) typed.push([key, value]);
-    else if (key === '@odata.etag' || columns.has(baseName(annotatedName(key)))) out[key] = value;
+    else if (key === '@odata.etag' || isColumn(baseName(annotatedName(key)))) out[key] = value;
   }
   for (const [key, value] of typed) if (key !== TYPE_COLUMN) out[key] = value;
   out[TYPE_COLUMN] = source.logicalName;
@@ -108,7 +114,7 @@ const viewModel = (store) => ({
   table: (name) => store.state.mappings?.[name],
   navigation: () => null,
   assertColumn: (_mapping, name) => {
-    if (!columns.has(baseName(name))) throw unknownProperty(name);
+    if (!isColumn(baseName(name))) throw unknownProperty(name);
   },
   definition: (_mapping, name) => standardTableDef(LOGICAL).attributes[name],
   now: new Date(store.clock.now()),
@@ -116,7 +122,7 @@ const viewModel = (store) => ({
 function selectOf(text, store) {
   const names = parseSelect(ownSelect(text, store));
   if (names == null) return null;
-  for (const name of names) if (!columns.has(baseName(name))) throw unknownProperty(name);
+  for (const name of names) if (!isColumn(baseName(name))) throw unknownProperty(name);
   return new Set([...names, 'activityid']);
 }
 
@@ -197,9 +203,9 @@ async function sourceRows(c, api, source) {
 function assertQueryColumns(store, ast, order) {
   for (const [head] of ast ? expressionPaths(ast) : []) {
     if (castSource(store, head)) notSupported('Filter clause on derived types property is not supported');
-    if (head && !head.startsWith('@') && !columns.has(baseName(head))) throw unknownProperty(head);
+    if (head && !head.startsWith('@') && !isColumn(baseName(head))) throw unknownProperty(head);
   }
-  for (const spec of order) if (!columns.has(baseName(spec.path[0]))) throw unknownProperty(spec.path[0]);
+  for (const spec of order) if (!isColumn(baseName(spec.path[0]))) throw unknownProperty(spec.path[0]);
 }
 // The union rows that match $filter, in $orderby order (store order when there is none).
 async function matchingRows(c, api) {

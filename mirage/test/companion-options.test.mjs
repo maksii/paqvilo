@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import syncFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
@@ -291,6 +292,117 @@ const attaching = (diagnostics) => ({
   onFailure() {},
   onRestoreFailure() {},
 });
+
+test('a rejected companion environment closes the shared outbound guard and its earlier report watchers', async (t) => {
+  const root = await workspace(t);
+  t.mock.method(os, 'tmpdir', () => root);
+  const service = (name, command) =>
+    readers.companionServices({ ...worker, name, command, outbound: 'loopback-only' }, root);
+  const { statSync } = syncFs;
+  t.mock.method(syncFs, 'statSync', (file, ...args) =>
+    /[\\/]dotnet(?:\.exe)?$/i.test(file) ? { isFile: () => false } : statSync(file, ...args),
+  );
+  const watched = t.mock.method(syncFs, 'watchFile');
+  const unwatched = t.mock.method(syncFs, 'unwatchFile');
+  await assert.rejects(
+    startCompanions([service('first', worker.command), service('second', ['dotnet', 'worker.dll'])], {
+      ...attaching([]),
+      outboundPolicy: () => ({ rewrites: [] }),
+    }),
+    /loopback-only needs a \.NET SDK 10 or later/,
+  );
+  const [file] = watched.mock.calls[0].arguments;
+  assert.deepEqual(
+    unwatched.mock.calls.map((call) => call.arguments[0]),
+    [file],
+  );
+  assert.equal(syncFs.existsSync(path.dirname(file)), false);
+});
+
+// @test-kind contract: bare Windows dotnet commands find an SDK outside PATH without replacing an existing runtime or explicit command.
+test(
+  'Windows companion commands use the SDK in either user folder when dotnet is absent from PATH',
+  {
+    skip: process.platform !== 'win32',
+  },
+  async (t) => {
+    const root = await workspace(t);
+    const profile = path.join(root, '.dotnet');
+    const local = path.join(root, 'Microsoft', 'dotnet');
+    const runtime = path.join(root, 'runtime');
+    // The existing Node worker stands in for the SDK command and records which executable actually ran.
+    await fs.writeFile(
+      path.join(root, 'worker.mjs'),
+      FILES['worker.mjs'] + "\nfs.writeFileSync('exe.txt', process.execPath);",
+    );
+    await fs.mkdir(runtime);
+    await fs.copyFile(process.execPath, path.join(runtime, 'dotnet.exe'));
+    for (const directory of [profile, local]) {
+      const compiler = path.join(directory, 'sdk', '10.0.100', 'Roslyn', 'bincore');
+      await fs.mkdir(compiler, { recursive: true });
+      await fs.writeFile(path.join(compiler, 'csc.dll'), '');
+      await fs.link(path.join(runtime, 'dotnet.exe'), path.join(directory, 'dotnet.exe'));
+    }
+    const run = async (command, overrides, expected) => {
+      const env = {
+        Path: root,
+        ProgramFiles: root,
+        DOTNET_ROOT: '',
+        UserProfile: root,
+        LOCALAPPDATA: root,
+        ...overrides,
+      };
+      const service = readers.companionServices({ ...worker, command: [command, './worker.mjs'], env }, root);
+      const group = await startCompanions([service], attaching([]));
+      await group.close();
+      assert.equal(path.relative(expected, path.dirname(await fs.readFile(path.join(root, 'exe.txt'), 'utf8'))), '');
+    };
+    await run('dotnet', {}, profile);
+    await run('dotnet.exe', { UserProfile: path.join(root, 'missing') }, local);
+    const stats = t.mock.method(syncFs, 'statSync');
+    await run('dotnet', { Path: runtime, PathExt: '.EXE' }, runtime);
+    const program = path.join(runtime, 'dotnet.EXE');
+    assert.equal(stats.mock.calls.filter(({ arguments: [file] }) => file === program).length, 1);
+    stats.mock.restore();
+    await run('dotnet', { DOTNET_ROOT: local, Path: profile }, local);
+    await run(path.join(runtime, 'dotnet.exe'), { DOTNET_ROOT: local }, runtime);
+    // Only the service's own PATH names this shim. The parent may have another dotnet installed.
+    for (const name of ['dotnet', 'invented-worker']) {
+      await fs.writeFile(path.join(root, name + '.cmd'), '@"' + process.execPath + '" %*\r\n');
+      await run(name, { Path: root, PathExt: '.CMD;.EXE' }, path.dirname(process.execPath));
+    }
+    await run('dotnet', { Path: '.', PathExt: '.CMD;.EXE' }, path.dirname(process.execPath));
+  },
+);
+
+test(
+  'a Windows companion can use a shim created by an earlier service',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = await workspace(t);
+    const shim = '@"' + process.execPath + '" %*\r\n';
+    await fs.writeFile(
+      path.join(root, 'prepare.mjs'),
+      `import fs from 'node:fs'; fs.writeFileSync('dotnet.cmd', ${JSON.stringify(shim)}); await import('./worker.mjs');`,
+    );
+    const first = readers.companionServices(
+      { ...worker, name: 'prepare', command: [process.execPath, './prepare.mjs'] },
+      root,
+    );
+    const env = {
+      Path: root,
+      PathExt: '.CMD;.EXE',
+      ProgramFiles: root,
+      DOTNET_ROOT: '',
+      UserProfile: root,
+      LOCALAPPDATA: root,
+    };
+    const second = readers.companionServices({ ...worker, command: ['dotnet', './worker.mjs'], env }, root);
+    const group = await startCompanions([first, second], attaching([]));
+    ownedFixture(t).add(() => group.close());
+    assert.equal(group.running(), 2);
+  },
+);
 
 test('a name in plainEnv that looks like a secret is shown and reported, without its value', async (t) => {
   const root = await workspace(t);

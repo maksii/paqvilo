@@ -9,14 +9,15 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { createScheduler, fixedClock, sequentialIds } from '../lib/runtime-clock.mjs';
-import { settleCommittedWork, traceJob } from '../lib/committed-work.mjs';
+import { currentRequest, runWithRequest } from '../lib/request-context.mjs';
+import { runJob, settleCommittedWork, traceJob } from '../lib/committed-work.mjs';
 import { createAsyncPluginRunner } from '../lib/plugin-async.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 
 const HOOK_AUDIT = '0a0d1700-0000-4000-8000-0000000000a1';
-import { webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { workflowExtension, workflowHandlers } from '../lib/dataverse-workflows.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
@@ -108,6 +109,40 @@ test('an async plug-in job opens its job span under the staging span, whatever c
     ['Invented async line'],
   );
   assert.equal(traces.tree(unrelated.traceId).spans.length, 1, 'nothing ran under the unrelated span');
+});
+
+test('scheduled jobs detach immediately and preserve synchronous throws and asynchronous rejections', async () => {
+  const job = { name: 'Scheduled work', kind: 'invented' };
+  const parent = { requestId: 'staging' };
+  const store = { traces: createTraceStore({ settings: { level: 'summary' } }) };
+  const failure = new Error('Invented job failure');
+  await runWithRequest(parent, async () => {
+    assert.equal(
+      runJob({}, job, () => currentRequest()),
+      null,
+    );
+    assert.throws(
+      () =>
+        runJob(store, job, () => {
+          throw failure;
+        }),
+      failure,
+    );
+    await assert.rejects(
+      runJob(store, job, async (span) => {
+        await Promise.resolve();
+        assert.equal(currentRequest(), null);
+        assert.equal(store.traces.current(), span);
+        throw failure;
+      }),
+      failure,
+    );
+    assert.equal(currentRequest(), parent);
+  });
+  assert.deepEqual(
+    store.traces.spans({ kind: 'job' }).items.map((span) => span.status),
+    ['error', 'error'],
+  );
 });
 
 test('traceJob parents explicitly, records retries, fails on a rejection and runs plainly without a trace store', async () => {
@@ -284,7 +319,7 @@ async function webhookWorld(t, { mode, url }) {
     },
     { admin: true },
   );
-  const webhooks = webhookDelivery(store);
+  const webhooks = serviceEndpointDelivery(store);
   const runner = wireRegisteredSteps(store, webhooks);
   ownedFixture(t).add(async () => {
     await runner.close();

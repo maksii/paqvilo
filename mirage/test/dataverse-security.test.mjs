@@ -12,6 +12,7 @@ import { parseDataverseRoute, parsePrefer } from '../lib/dataverse-odata.mjs';
 import {
   ACCESS_RIGHTS,
   DEPTH,
+  applyRoleGrants,
   assertCanJoinTeam,
   assertTeamCanHoldRoles,
   assertTeamCanOwn,
@@ -93,6 +94,39 @@ async function seeded() {
   await ensureSecurityModel(store, SETTINGS);
   return store;
 }
+
+test('replacing a role resolves the privilege catalogue once and keeps its first matching references', () => {
+  const roleid = uuidV5(ORG, 'test role');
+  let reads = 0;
+  const privilege = Array.from({ length: 128 }, (_, i) => {
+    const id = uuidV5(ORG, 'privilege-' + i);
+    return {
+      name: 'Privilege ' + i,
+      get privilegeid() {
+        reads++;
+        return id;
+      },
+    };
+  });
+  const grants = privilege.slice(-32).map(({ privilegeid }) => ({ privilegeid, mask: DEPTH.Basic }));
+  privilege.push({ privilegeid: grants[0].privilegeid.toUpperCase(), name: 'Later duplicate' });
+  const tables = { privilege, role: [{ roleid, name: 'Test role' }], roleprivileges: [] };
+  const store = { state: { tables }, tableRows: (name) => tables[name] };
+  reads = 0;
+  const signature = applyRoleGrants(store, roleid, grants);
+  assert.equal(tables.roleprivileges[0].privilegeid.name, 'Privilege 96');
+  assert.equal(
+    signature,
+    grants
+      .map(({ privilegeid }) => privilegeid + ':1')
+      .sort()
+      .join('|'),
+  );
+  assert.ok(reads <= privilege.length + grants.length, `catalogue id reads: ${reads}`);
+  const written = [...tables.roleprivileges];
+  assert.throws(() => applyRoleGrants(store, roleid, [...grants, { privilegeid: APP_ID, mask: 1 }]), /does not exist/);
+  assert.deepEqual(tables.roleprivileges, written, 'a missing privilege leaves the previous grants intact');
+});
 
 test('insert-only security seed preserves edited grants across all supported GUID spellings and rejects conflicts', async () => {
   const original = await seeded();

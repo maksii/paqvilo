@@ -1,13 +1,12 @@
 // What `paqvilo mirage operations` accepts: its actions, choices and the options that belong together.
 import { unknownNameError } from '../lense/cli-contract.mjs';
 import { operationKey } from './lib/operation-keys.mjs';
-import { TOOL_ACTIONS } from './tool-options.mjs';
+import { checkRuntimeSelection, TOOL_ACTIONS } from './tool-options.mjs';
 import { mirageToolUsage } from './tool-registry.mjs';
 
 const KINDS = ['cloud-flow', 'plugin-step', 'server-logic'];
 const MODES = ['placeholder', 'mock', 'exported', 'handler', 'disabled', 'clr', 'default'];
 const UPLOADED_MODES = ['clr', 'placeholder', 'default'];
-const SELECTORS = ['config', 'site', 'env', 'repo', 'source-profile'];
 
 function checkChoice(option, value, names, kind) {
   if (value === undefined || names.includes(value)) return;
@@ -51,8 +50,5 @@ export function checkOperationsSyntax([action, ...rest], values) {
   checkChoice('--uploaded-assemblies', values['uploaded-assemblies'], UPLOADED_MODES, 'mode');
   if (action === 'list') checkList(rest, values);
   else checkSet(rest, values);
-  const selector = SELECTORS.find((name) => values[name] !== undefined);
-  if (selector && (values.origin || values.project))
-    throw new Error(`Use --origin, --project or the catalogue site; --${selector} selects a catalogue site.`);
-  if (values.origin && values.project) throw new Error('Use either --origin or --project.');
+  checkRuntimeSelection(values);
 }

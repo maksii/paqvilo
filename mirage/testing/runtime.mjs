@@ -1,11 +1,13 @@
 import { queryNames } from '../lib/admin-routes.mjs';
 import { assertKnownOptions } from '../lib/known-options.mjs';
-import { sourceBinding } from '../lib/source-state.mjs';
+import { miragePaths, sourceBinding } from '../lib/source-state.mjs';
+import { DEFAULT_PORT } from '../lib/runtime-port.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
+import { assertExpectedRunId, checkedSceneId } from '../lib/scene-id.mjs';
 import path from 'node:path';
 import { cookieJar } from './cookie-jar.mjs';
 import { VISITOR_OPTIONS, createPortalSession } from './sessions.mjs';
-import { LAUNCH_NAMES, createPersonaSession } from './personas.mjs';
+import { runtimeOrigin } from './runtime-origin.mjs';
 import { eventLineParts } from './event-line.mjs';
 import { CONNECTION_LOST, runtimeFailure } from './transport-failure.mjs';
 import { timeRequests } from '../lib/time-methods.mjs';
@@ -110,28 +112,50 @@ async function* traceFrames(body) {
   }
 }
 
-export function runtimeOrigin(value) {
-  const url = URL.parse(value);
-  if (
-    url?.protocol !== 'http:' ||
-    !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-    url.username ||
-    url.password ||
-    url.pathname !== '/' ||
-    url.search ||
-    url.hash
-  )
-    throw new Error('Runtime origin must be an HTTP loopback origin without credentials, path or query.');
-  return url.origin;
+/** What a launch says about the persona itself. */
+const LAUNCH_NAMES = Object.freeze(['personaKey', 'scenario', 'instanceKey', 'returnUrl']);
+export const LAUNCH_OPTIONS = Object.freeze(['origin', 'config', 'site', ...LAUNCH_NAMES, 'fetchImpl', 'timeoutMs']);
+
+export async function launchPersonaSession(options, call) {
+  const { origin, config, site, fetchImpl, personaKey, scenario, instanceKey, returnUrl } = options;
+  if (!personaKey && !scenario) requiredArgument(call, 'personaKey or scenario');
+  if (personaKey && scenario) throw new Error(`${call} requires either personaKey or scenario, not both.`);
+  const parent = await connectRuntime({
+    origin,
+    config,
+    site,
+    fetchImpl,
+    ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+  });
+  const report = await parent.personas({ allGroups: true });
+  const definition = report.personas.find(
+    (p) => p.key === (scenario ? report.scenarios.find((s) => s.id === scenario)?.persona : personaKey),
+  );
+  const opened = await parent.launchPersona({ personaKey, scenario, instanceKey, returnUrl });
+  const { cookieHeader, ...description } = opened;
+  return { opened, description: { ...description, extensions: definition?.extensions ?? {} } };
+}
+
+/** A cookie-isolated HTTP visitor selected by catalogue key or scenario. The
+ * returned client uses the actual context origin, never a hard-coded port.
+ * close() ends only this visitor; context disposal is an explicit parent API. */
+export async function createPersonaSession(options = {}) {
+  const call = 'createPersonaSession(options)';
+  assertKnownOptions(call, options, [...LAUNCH_OPTIONS, 'roles', 'id', 'signal']);
+  const { opened, description } = await launchPersonaSession(options, call);
+  const { roles, id, signal, fetchImpl, timeoutMs } = options;
+  const { origin, contactId } = opened;
+  const client = await createPortalSession({ origin, contactId, roles, id, signal, fetchImpl, timeoutMs });
+  return Object.freeze({ ...client, persona: description });
 }
 
 // The catalogue, project and discovery modules find a runtime that was not named by its origin. They load on that path
 // only: their module graph is most of this client's start-up, and a caller that passes an origin never needs it.
-const discovery = () => import('../../lense/commands/mirage.mjs');
+const discovery = () => Promise.all([import('../../lense/mirage-status.mjs'), import('../../lense/local-file.mjs')]);
 
 // The live runtime whose discovery record names this project (a standalone runtime or a project's portals).
 async function projectRuntimeOrigin(project) {
-  const { discoveries, miragePaths, samePath } = await discovery();
+  const [{ discoveries }, { samePath }] = await discovery();
   const file = path.resolve(project);
   const owned = await discoveries(miragePaths(null, { project: file }), { probe: false });
   const urls = [
@@ -197,14 +221,14 @@ export async function connectRuntime({
   let samePath;
   if (!origin) {
     const { loadConfig } = await import('../../lense/config.mjs');
-    const { DEFAULT_PORT, discoveries, miragePaths, samePath: sameLocation } = await discovery();
+    const [{ discoveries }, { samePath: sameLocation }] = await discovery();
     samePath = sameLocation;
     cfg = await loadConfig({ config, site, env, repo, 'source-profile': sourceProfile }, process.env, {
       checkSource: false,
     });
     let port = cfg.mirageConfig.port;
     if (cfg.mirageConfig.project) {
-      const { loadProjectConfig, projectPort } = await import('../lib/project-config.mjs');
+      const { loadProjectConfig, projectPort } = await import('../lib/project-settings.mjs');
       const project = await loadProjectConfig(cfg.mirageConfig.project);
       port = projectPort(project, port);
       cfg.sourceDir =
@@ -540,6 +564,19 @@ export async function connectRuntime({
     },
     trace,
     time,
+    // Start is not idempotent. Never replay it after a lost response.
+    scenes: Object.freeze({
+      list: () => request('/scenes'),
+      start(id, expectedRunId) {
+        const scene = checkedSceneId(id);
+        assertExpectedRunId(expectedRunId);
+        return request(`/scenes/${scene}/start`, { method: 'POST', body: { expectedRunId } });
+      },
+      stop(id, runId) {
+        if (typeof runId !== 'string' || !runId.trim()) requiredArgument('runtime.scenes.stop(id, runId)', 'a run ID');
+        return request(`/scenes/${checkedSceneId(id)}/stop`, { method: 'POST', body: { runId } });
+      },
+    }),
     async diagnostics(filters) {
       assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
       return request(`/diagnostics${traceQuery(filters)}`);

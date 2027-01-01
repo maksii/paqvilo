@@ -371,3 +371,31 @@ function refsHolding(tips, compared, fitting, gitFile) {
       ...(shortNames.get(tip.name) > 1 ? { ambiguous: true } : {}),
     }));
 }
+
+/**
+ * One line about files the portal serves in a different version from the baseline.
+ * Keep the terminal quiet while Git is still being asked or when nothing differs.
+ */
+export function servedVersionLine(snapshot) {
+  const differing = (snapshot?.files ?? []).filter((file) => file.state === 'differs');
+  if (!differing.length || snapshot.search?.state === 'searching' || !snapshot.search) return '';
+  // The files Git explains, when there are any: a file no version explains does not speak for a ref.
+  const explained = differing.filter((file) => file.versions?.fits?.length);
+  const files = explained.length ? explained : differing;
+  const names = files
+    .slice(0, 3)
+    .map((file) => file.rel.split('/').pop())
+    .join(', ');
+  const what = `${files.length} file${files.length === 1 ? ' is' : 's are'} served in another version than the baseline ${snapshot.baseline?.spec ?? 'HEAD'} holds (${names}${files.length > 3 ? ', …' : ''})`;
+  if (snapshot.search.state === 'unavailable') return `${what}: Git could not be asked which version that is`;
+  const it = files.length === 1 ? 'it' : 'them';
+  const ref = snapshot.search.refs?.[0];
+  if (ref) {
+    // A ref name is printed as a command only when no shell reads anything into it; the panel offers the others.
+    const target = ref.ambiguous ? (ref.ref ?? ref.name) : ref.name;
+    const how = /^[\w./-]+$/.test(target) ? `use --baseline ${target} (or the panel)` : 'use the panel';
+    return `${what}: the pages opened show ${it} as ${/^[\w./-]+$/.test(ref.name) ? ref.name : 'a ref'} ${ref.commit.slice(0, 7)} has ${it}; ${how} to lay this checkout over the version served`;
+  }
+  const scope = snapshot.search.limited ? ' among the newest versions and refs compared' : ' of this repository';
+  return `${what}: no branch or tag${scope} holds what the portal serves`;
+}

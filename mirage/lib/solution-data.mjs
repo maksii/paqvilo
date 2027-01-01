@@ -9,7 +9,8 @@ import {
   numberAddedColumns,
   restoreApiRelationships,
 } from './dataverse-custom-columns.mjs';
-import { reconcilePermissionDiagnostics, compactBuiltinPresets } from './data.mjs';
+import { reconcilePermissionDiagnostics } from './state-import.mjs';
+import { compactBuiltinPresets } from './presets.mjs';
 import {
   scanSolutionSources,
   buildSolutionSchema,
@@ -880,5 +881,3 @@ function applyPresetMappings(presets, mappings) {
       if (declared[name]?.userConfigured !== true) declared[name] = presetMapping(declared[name], mapping);
   }
 }
-
-export { readSolutionZip } from './solution-schema.mjs';

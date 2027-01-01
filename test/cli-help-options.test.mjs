@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseInvocation, routes } from './helpers/cli-inventory.mjs';
 import { boundedCommand } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
 import { MIRAGE_COMMAND_OPTIONS } from '../mirage/cli-options.mjs';
 import { ANALYZE_OPTIONS, DATAVERSE_OPTIONS, LENSE_OPTIONS } from '../lense/cli-options.mjs';
 import { mirageToolHelp, MIRAGE_TOOLS } from '../mirage/tool-registry.mjs';
@@ -51,10 +52,17 @@ function accepts(route, name) {
   return !REFUSED.test(/argument missing|requires a value/.test(bare) ? refusal(`--${name}=1`) : bare);
 }
 
+// Help and the refusals beside it are read by what they print: `run` asks the CLI host of this file
+// (helpers/cli-host.mjs). `ownProcess` starts the command line as a user's terminal does, where the test is about the
+// launcher; test/cli-host.test.mjs holds the host to a process for every family of commands.
 async function helpFixture(t) {
   const cwd = tempDirSync('paqvilo-help-options-');
   ownedFixture(t).remove(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  return { cwd, run: (args) => boundedCommand(t, process.execPath, [bin, ...args], { cwd, env }) };
+  return {
+    cwd,
+    run: (args) => hostedCli(args, { cwd, env, signal: t.signal }),
+    ownProcess: (args) => boundedCommand(t, process.execPath, [bin, ...args], { cwd, env }),
+  };
 }
 
 test('every command lists exactly the options its parser accepts and accepts each of them', async (t) => {
@@ -91,8 +99,23 @@ test('every command lists exactly the options its parser accepts and accepts eac
   assert.deepEqual(fs.readdirSync(cwd), [], 'help writes nothing');
 });
 
-test('bare paqvilo mirage prints what paqvilo mirage --help prints, with every lifecycle command', async (t) => {
+test('Mirage describes --profile for the selected command and data action', async (t) => {
   const { run } = await helpFixture(t);
+  for (const [command, description] of [
+    ['serve', 'Catalogue startup profile.'],
+    ['preflight', 'Catalogue startup profile.'],
+    ['data', 'Generation profile (generate defaults to deep, scaffold to smoke).'],
+    ['data generate', 'Generation profile (default deep).'],
+    ['data scaffold', 'Scaffold profile (smoke or dev, default smoke).'],
+  ]) {
+    const help = await run(['mirage', ...command.split(' '), '--help']);
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(/^ {2}--profile NAME {2}(.*)$/m.exec(help.stdout)?.[1], description, command);
+  }
+});
+
+test('bare paqvilo mirage prints what paqvilo mirage --help prints, with every lifecycle command', async (t) => {
+  const { ownProcess: run } = await helpFixture(t);
   const [bare, flag, word] = await Promise.all([run(['mirage']), run(['mirage', '--help']), run(['mirage', 'help'])]);
   assert.equal(flag.status, 0, flag.stderr);
   assert.deepEqual(bare, flag);

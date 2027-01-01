@@ -503,6 +503,55 @@ test('one browser tab owns a shared timer clock and another takes over after clo
   );
 });
 
+// Delay delivery of the first granted lock until the same page has restarted and its new timer is running.
+test('Restart requests the new timer clock even when a grant from the old instance arrives late', async (t) => {
+  const page = await player(t);
+  await page.evaluate(() => {
+    const request = navigator.locks.request.bind(navigator.locks);
+    const gate = Promise.withResolvers();
+    window.releaseGrant = gate.resolve;
+    window.clockRequests = [];
+    navigator.locks.request = (key, options, granted) => {
+      window.clockRequests.push(key);
+      if (window.clockRequests.length > 1) return request(key, options, granted);
+      window.firstGrant = request(key, options, async (lock) => {
+        window.grantedClock = lock.name;
+        await gate.promise;
+        return granted(lock);
+      });
+      return window.firstGrant;
+    };
+  });
+  const timer = page.locator('[data-control="Counter"]');
+  await timer.click();
+  await page.waitForFunction(() => window.grantedClock);
+  const started = page.waitForResponse(
+    (response) => response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'start',
+  );
+  await page.getByTestId('canvas-restart').click();
+  const { snapshot } = await (await started).json();
+  const idle = page.locator('[data-testid="canvas-stage"][aria-busy="false"]');
+  await idle.waitFor();
+  await timer.click();
+  await idle.waitFor();
+  const { previous, requests } = await page.evaluate(async () => {
+    window.releaseGrant();
+    await window.firstGrant;
+    return { previous: window.grantedClock, requests: window.clockRequests };
+  });
+  const current = `paqvilo-canvas-clock:${snapshot.clockKey}`;
+  assert.notEqual(previous, current);
+  assert.deepEqual(requests, [previous, current]);
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="canvas-stage"]')?.dataset.clockOwned === 'true',
+  );
+  const locks = await page.evaluate(() => navigator.locks.query());
+  assert.deepEqual(
+    locks.held.map((lock) => lock.name),
+    [current],
+  );
+});
+
 test('screen navigation applies the selected transition and respects reduced motion', async (t) => {
   const page = await player(t);
   await page.emulateMedia({ reducedMotion: 'reduce' });

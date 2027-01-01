@@ -7,9 +7,10 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { makeTemporaryDirectorySync, removeFixtureDirectory } from '../mirage/testing/owned-fixture.mjs';
-import { endLaneTree, reapLanes, runSteps } from '../scripts/ci.mjs';
+import { endLaneTree, pruneRunFolders, reapLanes, runSteps } from '../scripts/ci.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
 import { isAlive, processIdentity, processIdentityAsync } from '../lense/process-identity.mjs';
 
@@ -129,6 +130,105 @@ test('a lane record whose PID has another start identity is dropped and its proc
   await unrelatedExited;
 });
 
+/** A process of this test that runs until the test ends it, with the promise of its exit. */
+async function idleProcess(t) {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+  const exited = once(child, 'exit');
+  t.after(async () => {
+    child.kill('SIGKILL');
+    await exited;
+  });
+  await once(child, 'spawn');
+  return child;
+}
+
+test('a running lane whose start identity cannot be read keeps its record and its run folder, and is not signalled', async (t) => {
+  // macOS reads the identity through ps and Linux through /proc; either read can fail while the process runs.
+  for (const platform of ['darwin', 'linux']) {
+    const { runs } = fixture(t);
+    const run = path.join(runs, 'run-7-unread');
+    fs.mkdirSync(run);
+    const file = path.join(run, 'lanes.json');
+    const lane = await idleProcess(t);
+    const records = JSON.stringify([{ pid: lane.pid, identity: 'recorded-when-the-lane-started', label: 'unit' }]);
+    fs.writeFileSync(file, records);
+    const log = t.mock.method(console, 'log');
+    const stopped = [];
+    await reapLanes(runs, {
+      platform,
+      identityOf: () => null,
+      stopTree: (pid) => {
+        stopped.push(pid);
+        return Promise.resolve();
+      },
+    });
+    const messages = log.mock.calls.map((call) => String(call.arguments[0]));
+    log.mock.restore();
+    assert.deepEqual(stopped, [], platform);
+    assert.equal(isAlive(lane.pid), true, `${platform}: the lane is left running`);
+    assert.equal(fs.readFileSync(file, 'utf8'), records, `${platform}: its record is kept for the next run`);
+    assert.deepEqual(pruneRunFolders(runs, { keep: 0, list: true }), [], `${platform}: its run folder is not removed`);
+    assert.ok(
+      messages.some((message) => message.includes(`pid ${lane.pid}`) && message.includes('cannot be read')),
+      `${platform}: the unread lane is named in the log`,
+    );
+    assert.equal(
+      messages.some((message) => message.includes('has since changed')),
+      false,
+      `${platform}: an unread identity is not reported as a changed one`,
+    );
+  }
+});
+
+test('a lane record entry that names no PID above 1 is removed, and nothing is ended from it', async (t) => {
+  const { runs, run, write } = fixture(t);
+  const file = path.join(run, 'lanes.json');
+  const lane = await idleProcess(t);
+  const identity = 'recorded-when-the-lane-started';
+  write([
+    { pid: 1, identity, label: 'the first process' },
+    { pid: 0, identity, label: 'the group of this process' },
+    { pid: -lane.pid, identity, label: 'a group' },
+    { pid: lane.pid + 0.5, identity, label: 'a fraction' },
+    { pid: String(lane.pid), identity, label: 'a text' },
+    { identity, label: 'no number' },
+    { pid: lane.pid, identity, label: 'a lane' },
+  ]);
+  const log = t.mock.method(console, 'log');
+  const asked = [],
+    stopped = [];
+  await reapLanes(runs, {
+    // Every PID answers with the recorded identity, so only the entry itself keeps a process from being ended.
+    identityOf: (pid) => {
+      asked.push(pid);
+      return identity;
+    },
+    stopTree: (pid) => {
+      stopped.push(pid);
+      return Promise.resolve();
+    },
+  });
+  assert.deepEqual(asked, [lane.pid], 'no identity is read for an entry without a valid PID');
+  assert.deepEqual(stopped, [lane.pid], 'only the valid entry is ended');
+  const reported = log.mock.calls.filter((call) =>
+    String(call.arguments[0]).includes('name no process by a valid PID'),
+  );
+  assert.equal(reported.length, 1, 'the malformed entries are reported once');
+  assert.match(String(reported[0].arguments[0]), /has 6 entries/);
+  assert.equal(fs.existsSync(file), false, 'no entry is left');
+});
+
+test('the lane stop refuses a number that is no PID of a lane before it signals anything', async () => {
+  // Zero, a fraction and a text signal nothing without the refusal either, so no process is at stake here. One and a
+  // negative number are never given to the real stop: the test above keeps them from it.
+  for (const pid of [0, 2.5, 'lane', null, undefined])
+    await assert.rejects(
+      endLaneTree(pid),
+      { name: 'TypeError', message: /Refusing to end the lane tree/ },
+      String(pid),
+    );
+});
+
 // @test-kind contract: on Windows a recorded lane is ended through the held-handle helper and its answer decides the record
 test('Windows lane reaping ends a lane through its held handle and keeps only records it could not end', async (t) => {
   for (const [answer, kept] of [
@@ -218,6 +318,31 @@ test('a corrupt lane record is logged once and removed, and nothing is ended fro
   assert.equal(unreadable.length, 1, 'the corrupt record is reported once');
 });
 
+test('listing the run folders to remove changes no lane record and logs nothing', (t) => {
+  const { runs } = fixture(t);
+  const records = {
+    'run-11-corrup': '{"pid": ',
+    'run-12-nopids': JSON.stringify([{ pid: 1, identity: 'invented', label: 'unit' }]),
+  };
+  for (const [name, text] of Object.entries(records)) {
+    fs.mkdirSync(path.join(runs, name));
+    fs.writeFileSync(path.join(runs, name, 'lanes.json'), text);
+  }
+  const log = t.mock.method(console, 'log');
+  const listed = pruneRunFolders(runs, { keep: 0, list: true });
+  const logged = log.mock.callCount();
+  log.mock.restore();
+  for (const [name, text] of Object.entries(records)) {
+    assert.ok(listed.includes(path.join(runs, name)), `${name} names no lane, so it is listed`);
+    assert.equal(
+      fs.readFileSync(path.join(runs, name, 'lanes.json'), 'utf8'),
+      text,
+      `${name}: its record is as it was`,
+    );
+  }
+  assert.equal(logged, 0);
+});
+
 test('a member that inherited the lease does not reap the lanes of its owner', async (t) => {
   const { directory, runs } = fixture(t);
   const lane = startLane(directory, runs, 'owned');
@@ -285,41 +410,101 @@ test('a lease whose owner has ended is taken over, and the orphaned lane it left
   await release();
 });
 
-test('an interrupted run ends its lanes, removes their records and releases its lease before it exits', async (t) => {
+test('a lane that could not be ended keeps its record and run folder; the coverage directories of earlier runs go all the same', async (t) => {
+  const { directory, runs } = fixture(t);
+  const run = path.join(runs, 'run-3-kept00');
+  fs.mkdirSync(path.join(run, 'logs'), { recursive: true });
+  fs.writeFileSync(path.join(run, 'logs', 'unit.log'), 'what the lane wrote so far');
+  const lane = await idleProcess(t);
+  const identity = 'recorded-when-the-lane-started';
+  const records = JSON.stringify([{ pid: lane.pid, identity, label: 'unit' }]);
+  fs.writeFileSync(path.join(run, 'lanes.json'), records);
+  // Nothing reads a coverage directory, so the one of the lane that still runs is removed with the others.
+  const temporary = path.join(directory, 'temporary');
+  const checkout = createHash('sha256').update(fs.realpathSync(directory)).digest('hex').slice(0, 12);
+  const leftover = path.join(temporary, `paqvilo-v8-coverage-${checkout}-left`);
+  fs.mkdirSync(leftover, { recursive: true });
+  fs.writeFileSync(path.join(leftover, 'coverage-1.json'), '{}');
+  const log = t.mock.method(console, 'log');
+  await runSteps([{ label: 'unit', commands: [{ args: ['-e', '0'], coverage: true }] }], 1, {
+    cwd: directory,
+    temporary,
+    environment: { PAQ_CI_WORKSPACE_LEASE: JSON.stringify({ root: directory, pid: process.pid, token: 'owner' }) },
+    identityOf: () => identity,
+    stopTree: () => Promise.reject(new Error('the lane refused to end')),
+  });
+  const messages = log.mock.calls.map((call) => String(call.arguments[0]));
+  assert.ok(messages.some((message) => message.includes('did not end (the lane refused to end)')));
+  assert.equal(isAlive(lane.pid), true);
+  assert.equal(fs.readFileSync(path.join(run, 'lanes.json'), 'utf8'), records, 'the next run tries the lane again');
+  assert.equal(fs.readFileSync(path.join(run, 'logs', 'unit.log'), 'utf8'), 'what the lane wrote so far');
+  assert.deepEqual(fs.readdirSync(temporary), [], 'no coverage directory of the checkout is left');
+});
+
+// A closed terminal sends SIGHUP; the run stops for it as for an interrupt and a termination.
+for (const [signal, exitCode] of [
+  ['SIGINT', 130],
+  ['SIGTERM', 143],
+  ['SIGHUP', 129],
+])
+  test(`a run that gets ${signal} ends its lanes, removes their records and releases its lease before it exits`, (t) =>
+    interruptedRun(t, signal, exitCode));
+
+async function interruptedRun(t, signal, exitCode) {
   const { directory, runs } = fixture(t);
   const lock = path.join(directory, '.paqvilo', 'ci', 'workspace.lock');
   const ci = new URL('../scripts/ci.mjs', import.meta.url).href;
   const lease = new URL('../scripts/ci-workspace-lease.mjs', import.meta.url).href;
-  // The child stands in for a runner interrupted while its lane runs. It reports the lane PID on stdout (a synchronous
-  // write, so it survives the exit) and then raises SIGINT in-process.
+  // Wait for both workers to own a running lane before interrupting. Give the scheduler time to finish
+  // before releasing the lease, so a lane wrongly started on close cannot escape detection at process exit.
   const script = `
     import fs from 'node:fs';
     import path from 'node:path';
+    import { setTimeout as delay } from 'node:timers/promises';
     import { acquireCiWorkspaceLease } from ${JSON.stringify(lease)};
     import { endOnShutdown, runSteps } from ${JSON.stringify(ci)};
+    const directory = ${JSON.stringify(directory)};
     const runs = ${JSON.stringify(runs)};
     const record = path.join(runs, 'lanes.json');
     const environment = {};
-    const release = await acquireCiWorkspaceLease(${JSON.stringify(directory)}, environment);
-    endOnShutdown(release);
-    runSteps([{ label: 'interrupted', commands: [['-e', 'setInterval(() => {}, 1000)']] }], 1, {
-      cwd: ${JSON.stringify(directory)},
+    const release = await acquireCiWorkspaceLease(directory, environment);
+    // On POSIX a graceful stop can return zero. Even then the next command in that lane must not run.
+    const active = ['-e', [
+      'process.on("SIGTERM", () => process.exit(0));',
+      'require("node:fs").writeFileSync(process.pid + ".ready", "");',
+      'setInterval(() => {}, 1000);',
+    ].join(' ')];
+    const queued = ['-e', 'require("node:fs").writeFileSync("unexpected", "")'];
+    const steps = [
+      { label: 'first', commands: [active, queued] },
+      { label: 'second', commands: [active, queued] },
+      { label: 'queued', commands: [queued] },
+      { label: 'exclusive', commands: [queued], exclusive: true },
+    ];
+    endOnShutdown(async () => {
+      fs.writeSync(1, 'outcome ' + await running + '\\n');
+      await release();
+    });
+    const running = runSteps(steps, 2, {
+      cwd: directory,
       logs: path.join(runs, 'logs'),
       environment,
-    }).catch(() => {});
-    await new Promise((resolve) => {
-      const watcher = fs.watch(runs, () => {
-        if (!fs.existsSync(record)) return;
-        watcher.close();
-        resolve();
-      });
-      if (fs.existsSync(record)) {
-        watcher.close();
-        resolve();
-      }
-    });
-    fs.writeSync(1, 'lane-pid ' + JSON.parse(fs.readFileSync(record, 'utf8'))[0].pid + '\\n');
-    process.emit('SIGINT');
+    }).then(() => 'completed', (error) => error.message);
+    let lanes;
+    for (;;) {
+      lanes = fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : [];
+      if (lanes.length === 2 && lanes.every(({ pid }) => fs.existsSync(path.join(directory, pid + '.ready')))) break;
+      await delay(20);
+    }
+    for (const lane of lanes) fs.writeSync(1, 'lane-pid ' + lane.pid + '\\n');
+    // The system ends a process that does not listen for the signal, and its lanes run on. Here that is reported and
+    // the run is interrupted instead, so the lanes of a failed test end too.
+    const signal = ${JSON.stringify(signal)};
+    if (process.listenerCount(signal)) process.emit(signal, signal);
+    else {
+      fs.writeSync(1, 'unhandled ' + signal + '\\n');
+      process.emit('SIGINT', 'SIGINT');
+    }
   `;
   const child = spawn(process.execPath, ['--input-type=module', '--eval', script], {
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -330,14 +515,24 @@ test('an interrupted run ends its lanes, removes their records and releases its 
   let errors = '';
   child.stderr.on('data', (chunk) => (errors += chunk));
   const [code] = await once(child, 'close');
-  // The runner's own [ci] lines share stdout with the PID line, so the PID is matched rather than read whole.
-  const lanePid = Number(output.match(/^lane-pid (\d+)$/m)?.[1]);
-  assert.ok(Number.isInteger(lanePid) && lanePid > 0, `the child reported its lane PID ${errors}`);
-  assert.equal(code, 130, 'the run exits with the SIGINT code');
-  assert.equal(isAlive(lanePid), false, 'its lane tree has ended');
+  const lanePids = Array.from(output.matchAll(/^lane-pid (\d+)$/gm), (match) => Number(match[1]));
+  assert.equal(new Set(lanePids).size, 2, `the child reported both lane PIDs ${errors}`);
+  assert.doesNotMatch(output, /^unhandled /m, `the run listens for ${signal}`);
+  assert.equal(code, exitCode, `the run exits with the ${signal} code`);
+  for (const pid of lanePids) {
+    assert.ok(Number.isInteger(pid) && pid > 0);
+    assert.equal(isAlive(pid), false, 'its lane tree has ended');
+  }
+  assert.match(output, /^outcome Validation interrupted\.$/m);
+  assert.equal(fs.existsSync(path.join(directory, 'unexpected')), false, 'no further command runs');
+  assert.deepEqual(
+    fs.readdirSync(path.join(runs, 'logs')).sort((a, b) => a.localeCompare(b)),
+    ['first.log', 'second.log'],
+    'no queued work starts',
+  );
   assert.equal(fs.existsSync(path.join(runs, 'lanes.json')), false, 'its lane record is removed');
   assert.equal(fs.existsSync(lock), false, 'its workspace lease is released');
-});
+}
 
 /** The /proc stat line of a process, or '' where /proc is not available. */
 function readStat(pid) {

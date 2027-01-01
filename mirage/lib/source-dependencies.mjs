@@ -1,5 +1,5 @@
 import { PortalSourceCache } from './portal-source-cache.mjs';
-import { adapterEnabled } from './local-overrides.mjs';
+import { adapterEnabled } from './local-override-settings.mjs';
 import { hasPlatformBundles } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
 import { hasWebFileSource } from './web-file-source.mjs';

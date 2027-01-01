@@ -7,7 +7,6 @@ import { standardTable } from './solution-standard.mjs';
 import { ownershipKind, relationshipsOf, standardTableDef } from './dataverse-standard.mjs';
 import { cascadeAction } from './relationship-cascade.mjs';
 import { guidKey } from './dataverse-values.mjs';
-import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { uuidV5 } from './uuid-v5.mjs';
 import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
@@ -445,7 +444,9 @@ const declaredOnly = (values, mapping) =>
 // Privilege names to ids of one table, kept until it gains or loses a row. A store replaces the array when it rewrites it.
 const privilegeIds = new WeakMap();
 function storedPrivilegeId(store, name) {
-  const rows = store?.state?.tables?.privilege;
+  // Only read: the names and ids of the rows, of which the caller gets one id.
+  const tables = store?.state?.tables,
+    rows = tables && untrackedMember(tables, 'privilege');
   if (!rows) return undefined;
   let known = privilegeIds.get(rows);
   if (known?.size !== rows.length) {
@@ -720,9 +721,9 @@ function withSeedIndexes(store, fn) {
 }
 
 // Seeding is insert-only: an existing row is never rewritten, so administrator edits survive a re-seed.
-function insertMissing(rows, idColumn, row) {
-  const index = seedRows.get(rows),
-    id = key(row[idColumn]);
+// `id` is the key of the row's id, for a caller that has it already.
+function insertMissing(rows, idColumn, row, id = key(row[idColumn])) {
+  const index = seedRows.get(rows);
   if (index ? !index.has(id) : !rows.some((r) => sameId(r[idColumn], row[idColumn]))) {
     rows.push(row);
     index?.set(id, row);
@@ -944,14 +945,27 @@ const grantRowsOf = (store, roleId) =>
   grantIndexes.has(store)
     ? (grantIndexes.get(store).ofRole.get(key(roleId)) ?? [])
     : rowsOf(store, 'roleprivileges').filter((g) => sameId(refId(g.roleid), roleId));
-const grantSignature = (store, roleId) =>
-  grantRowsOf(store, roleId)
+const grantSignature = (rows) =>
+  rows
     .map(
       (g) =>
         `${key(refId(g.privilegeid))}:${g.privilegedepthmask}${refId(g.recordfilterid) ? ':' + key(refId(g.recordfilterid)) : ''}`,
     )
     .sort()
     .join('|');
+
+// Outside a Solution import (e.g. a generated portal role), resolve a batch in one pass. As in rowOf,
+// keep the first matching row, and discard the lookup before the next edit of the catalogue.
+function matchingPrivileges(store, grants) {
+  const wanted = new Set(grants.map((grant) => key(grant.privilegeid)));
+  const matched = new Map();
+  for (const row of store.tableRows('privilege')) {
+    const id = key(row.privilegeid);
+    if (wanted.delete(id)) matched.set(id, row);
+    if (!wanted.size) break;
+  }
+  return matched;
+}
 
 // An uninstall restores a role or field security profile from its layer stack (dataverse-solution-messages.mjs popLayers
 // through SECURITY_LAYERS: the layer below, or the component, its grants and its user/team associations removed with the last layer).
@@ -962,8 +976,9 @@ const grantSignature = (store, roleId) =>
 export function applyRoleGrants(store, roleid, grants) {
   const index = grantIndexes.get(store);
   const role = grants.length ? lookupRow(store, 'role', roleid) : null;
+  const privileges = index?.privileges ?? (grants.length > 1 ? matchingPrivileges(store, grants) : null);
   const written = grants.map((grant) => {
-    const privilege = index?.privileges.get(key(grant.privilegeid));
+    const privilege = privileges?.get(key(grant.privilegeid));
     return {
       roleprivilegeid: uuidV5(roleid, grant.privilegeid),
       roleid: { ...role },
@@ -990,7 +1005,7 @@ export function applyRoleGrants(store, roleid, grants) {
     for (const row of written) rows.push(row);
     seedRows.delete(rows); // the seed index no longer matches the rewritten rows
   }
-  return grantSignature(store, roleid);
+  return grantSignature(written);
 }
 
 /** Removes a role row, its roleprivileges and its user/team role associations (the last managed layer was uninstalled). */
@@ -1067,7 +1082,7 @@ function ruleOfLink(store, org, folder) {
 function importedMaskingId(store, org, table, name, solutionId) {
   const known = maskingId(store, org, table, name);
   if (!solutionId || rowOfId(store, table, known)) return known;
-  const id = randomUUID();
+  const id = store.ids.uuid();
   const layers = store.state.dataverse?.managedLayers ?? {};
   const record = layers[layerKey(org, table, known)];
   if (record) {
@@ -1132,7 +1147,7 @@ export const SECURITY_LAYERS = Object.freeze({
   securityrole: grantingSecurity('role', ['name', 'description', 'isinherited'], {
     apply: applyRoleGrants,
     remove: removeRoleGrants,
-    signature: grantSignature,
+    signature: (store, id) => grantSignature(grantRowsOf(store, id)),
   }),
   fieldsecurityprofile: grantingSecurity('fieldsecurityprofile', ['name', 'description'], {
     apply: applyProfilePermissions,
@@ -1575,6 +1590,39 @@ function tablePrivilegesOf(table) {
 const roleIdsOf = (organizationId) =>
   Object.fromEntries(ROLE_NAMES.map((role) => [role, roleIdOf(organizationId, role)]));
 
+// The grants of a privilege to the built-in roles with their row ids, kept for the process by organization and privilege
+// name together with everything else they follow from: the privilege's id and the facts templateGrants reads. Every seed of
+// an organization grants the same privileges (at each start, and again for the tables of a reload), so a later one
+// neither weighs the templates nor derives the ids again. Only ids and depths are kept, no row. The map is emptied when
+// it holds its bound of organizations.
+const grantPlans = new Map(),
+  GRANT_PLAN_ORGANIZATIONS = 8;
+const samePlanFacts = (plan, id, p) =>
+  plan.id === id &&
+  plan.right === p.right &&
+  plan.own === p.own &&
+  plan.table === p.table &&
+  plan.created === p.created &&
+  plan.activity === p.activity;
+function grantPlan(org, roleIds, id, p) {
+  let plans = grantPlans.get(org);
+  if (!plans) {
+    if (grantPlans.size >= GRANT_PLAN_ORGANIZATIONS) grantPlans.clear();
+    plans = new Map();
+    grantPlans.set(org, plans);
+  }
+  const known = plans.get(p.name);
+  if (known && samePlanFacts(known, id, p)) return known;
+  const grants = templateGrants(p).map(([role, depth]) => {
+    const grantId = uuidV5(roleIds[role], id);
+    return { role, depth, id: grantId, key: key(grantId) };
+  });
+  const { right, own, table, created, activity } = p;
+  const plan = { id, right, own, table, created, activity, key: key(id), grants };
+  plans.set(p.name, plan);
+  return plan;
+}
+
 // Insert-only: privileges and role grants that already exist are left as they are, so this is idempotent.
 function grantPrivileges(store, org, privileges, { seeding = false } = {}) {
   // An imported privilege carries its native row id. Beside such a list, what Mirage seeds for its own tables works here but is
@@ -1582,30 +1630,52 @@ function grantPrivileges(store, org, privileges, { seeding = false } = {}) {
   const localonly = seeding && rowsOf(store, 'privilege').some((row) => row.privilegerowid);
   const roleIds = roleIdsOf(org);
   const ids = privileges.map((p) => privilegeId(org, p.name, store));
+  // A role's row does not change while its grants are written: its reference is read at the first grant that names it
+  // (a missing role is refused there) and every grant row gets a copy of its own.
+  const roleRefs = new Map();
+  const roleRef = (role) => {
+    if (!roleRefs.has(role)) roleRefs.set(role, lookupRow(store, 'role', roleIds[role]));
+    return { ...roleRefs.get(role) };
+  };
   for (const [at, p] of privileges.entries()) {
     const id = ids[at],
-      userOwned = p.own === 'user';
-    insertMissing(rowsOf(store, 'privilege'), 'privilegeid', {
-      privilegeid: id,
-      name: p.name,
-      accessright: p.right ? ACCESS_RIGHTS[p.right] : 0,
-      canbebasic: userOwned,
-      canbelocal: userOwned,
-      canbedeep: userOwned,
-      canbeglobal: true,
-      canbeentityreference: false,
-      canbeparententityreference: false,
-      canberecordfilter: false,
-      ...(localonly ? { localonly } : {}),
-    });
-    for (const [role, depth] of templateGrants(p)) {
-      insertMissing(rowsOf(store, 'roleprivileges'), 'roleprivilegeid', {
-        roleprivilegeid: uuidV5(roleIds[role], id),
-        roleid: lookupRow(store, 'role', roleIds[role]),
-        privilegeid: lookupRow(store, 'privilege', id),
-        privilegedepthmask: depth,
-      });
-    }
+      userOwned = p.own === 'user',
+      plan = grantPlan(org, roleIds, id, p);
+    insertMissing(
+      rowsOf(store, 'privilege'),
+      'privilegeid',
+      {
+        privilegeid: id,
+        name: p.name,
+        accessright: p.right ? ACCESS_RIGHTS[p.right] : 0,
+        canbebasic: userOwned,
+        canbelocal: userOwned,
+        canbedeep: userOwned,
+        canbeglobal: true,
+        canbeentityreference: false,
+        canbeparententityreference: false,
+        canberecordfilter: false,
+        ...(localonly ? { localonly } : {}),
+      },
+      plan.key,
+    );
+    grantToRoles(store, id, plan.grants, roleRef);
+  }
+}
+// The role grants of one privilege, whose row exists. The privilege's reference is read once, as each grant would read it.
+function grantToRoles(store, id, grants, roleRef) {
+  if (!grants.length) return;
+  const rows = rowsOf(store, 'roleprivileges');
+  let privilegeRef;
+  for (const grant of grants) {
+    const roleid = roleRef(grant.role);
+    privilegeRef ??= lookupRow(store, 'privilege', id);
+    insertMissing(
+      rows,
+      'roleprivilegeid',
+      { roleprivilegeid: grant.id, roleid, privilegeid: { ...privilegeRef }, privilegedepthmask: grant.depth },
+      grant.key,
+    );
   }
 }
 
@@ -1837,9 +1907,14 @@ export function revokeTablePrivileges(store, organizationId, logical) {
   removeWhere(rowsOf(store, 'privilege'), (p) => ids.has(key(p.privilegeid)));
 }
 
-/** Creates or updates an application user and links its roles (names or role GUIDs). Returns systemuserid. */
-export function createApplicationUser(store, settings, app) {
-  return store.transact(() => applicationUser(store, settings, app));
+/**
+ * Creates or updates an application user and links its roles (names or role GUIDs). Returns systemuserid.
+ * `tracked: true` is for a caller that knows the user does not exist yet: the rollback backup then copies only the
+ * tables this reaches (DataStore#transact) instead of the whole state. A call that may change nothing keeps the default.
+ */
+export function createApplicationUser(store, settings, app, { tracked = false } = {}) {
+  const create = () => applicationUser(store, settings, app);
+  return tracked ? store.transact(create, { tracked: true }) : store.transact(create);
 }
 
 export function assignRoles(store, { systemuserid, roleIds = [] }) {

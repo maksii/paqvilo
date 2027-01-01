@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
-import { portalRecordWrites } from '../lib/form-service.mjs';
+import { portalRecordWrites } from '../lib/portal-record-writes.mjs';
 import { submitNativePostback } from '../lib/native-form-submission.mjs';
 import { nativeFormControlIds, nativeFormPostbackDescriptor } from '../lib/native-postback.mjs';
 import { ticketSite, basicForm, rowId, CONTACT } from './support/ticket-forms-site.mjs';

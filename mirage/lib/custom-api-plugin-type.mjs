@@ -4,15 +4,10 @@
 import path from 'node:path';
 import { child, childText, parseSolutionXml, serializeXml } from './solution-xml.mjs';
 import { solutionLayerFiles } from './solution-content-fingerprint.mjs';
-import { parsePluginDocument } from './exported-plugins.mjs';
+import { canonicalPluginKey as canonical, parsePluginDocument } from './solution-plugin-document.mjs';
 import { DataError } from './data-error.mjs';
 
 const UNKNOWN = 'CUSTOM_API_PLUGIN_TYPE_UNKNOWN';
-const canonical = (value) =>
-  String(value ?? '')
-    .trim()
-    .replace(/[{}]/g, '')
-    .toLowerCase();
 
 /**
  * How `root` (the customapi element) names its plug-in type: `{ id }` for a nested <plugintypeid>, which wins over a key,

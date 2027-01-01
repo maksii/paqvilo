@@ -7,6 +7,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
+import { smallPortal } from '../../test/helpers/small-portal.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const tool = (name) => fileURLToPath(new URL(`../${name}.mjs`, import.meta.url));
@@ -15,11 +16,12 @@ const COMMAND_MODULES = [
   'mirage/lib/importer',
   'mirage/lib/liquid',
   'mirage/lib/project-config',
+  'mirage/lib/provider-modules',
   'mirage/lib/config-keys',
   'mirage/lib/solution-roots',
 ];
 // The modules that find a runtime from a catalogue site or a project file (testing/runtime.mjs connectRuntime).
-const DISCOVERY_MODULES = ['lense/config', 'lense/commands/mirage', 'mirage/lib/project-config'];
+const DISCOVERY_MODULES = ['lense/config', 'lense/mirage-status', 'lense/commands/mirage', 'mirage/lib/project-config'];
 
 // Runs a tool with a preload that reports, at exit, which of the watched modules the process resolved.
 async function resolvedModules(t, script, args, watched) {
@@ -80,6 +82,54 @@ test('an invocation refused for an unknown option or command loads no command mo
   assert.deepEqual(inspected.loaded, COMMAND_MODULES);
 });
 
+test('catalogue paths, pack contracts, visitor options and command entry points avoid unrelated modules', async (t) => {
+  const cases = [
+    ['../lense/resolved-catalogue', 'lense/commands/mirage', 'mirage/lib/project-config'],
+    ['../lense/standalone-mirage', 'lense/commands/dev'],
+    ['lib/pack-exports', 'mirage/lib/extensions'],
+    ['lib/parity-plan', 'mirage/lib/live', 'mirage/lib/fetchxml-engine'],
+    ['lib/acceptance-evidence', 'mirage/lib/live', 'mirage/lib/fetchxml-engine'],
+    ['trace-options', 'mirage/testing/runtime'],
+    ['testing/sessions', 'mirage/testing/runtime'],
+    ['testing/runtime', 'mirage/testing/personas'],
+    ['scene-command', 'mirage/operations-command', 'mirage/operations-options', 'mirage/lib/operation-keys'],
+    ['time-command', 'mirage/operations-command', 'mirage/operations-options', 'mirage/lib/operation-keys'],
+  ];
+  const leaks = [];
+  for (const [entry, ...consumers] of cases) {
+    const { code, stderr, loaded } = await resolvedModules(t, tool(entry), [], consumers);
+    assert.equal(code, 0, stderr);
+    for (const consumer of loaded) leaks.push(`${entry} loaded ${consumer}`);
+  }
+  assert.deepEqual(leaks, []);
+});
+
+test('reading the project heap before launch loads provider settings without the runtime providers', async (t) => {
+  const { write } = smallPortal(t);
+  const project = write('project.json', {
+    version: 2,
+    portals: [{ id: 'main', path: './portal' }],
+    providers: { storage: { local: { kind: 'local-disk', root: 'files' } } },
+    nodeHeapMb: 1500,
+  });
+  const heap = pathToFileURL(tool('lib/serve-heap')).href;
+  const script = write(
+    'read-heap.mjs',
+    `import { serveHeap } from ${JSON.stringify(heap)};
+// The number is written as text: console.log colours a number when FORCE_COLOR is set, as hosted CI sets it.
+for (const command of ['serve', 'preflight']) console.log(String(await serveHeap([command, '--project', process.argv[2]])));`,
+  );
+  const { code, stdout, stderr, loaded } = await resolvedModules(
+    t,
+    script,
+    [project],
+    ['mirage/lib/project-settings', 'mirage/lib/project-config', 'mirage/lib/provider-modules'],
+  );
+  assert.equal(code, 0, stderr);
+  assert.deepEqual(stdout.trim().split(/\s+/), ['1500', '1500']);
+  assert.deepEqual(loaded, ['mirage/lib/project-settings']);
+});
+
 test('a runtime client given an origin loads no catalogue, project or discovery module; a project file loads discovery', async (t) => {
   const trace = (args) => resolvedModules(t, tool('trace'), args, DISCOVERY_MODULES);
   const project = path.join(
@@ -103,7 +153,7 @@ test('a runtime client given an origin loads no catalogue, project or discovery 
   assert.deepEqual(refusedOption.loaded, []);
   // No runtime serves the project: the client says so after reading the discovery records.
   assert.equal(JSON.parse(byProject.stdout).error.code, 'RuntimeUnreachable');
-  assert.deepEqual(byProject.loaded, ['lense/config', 'lense/commands/mirage']);
+  assert.deepEqual(byProject.loaded, ['lense/config', 'lense/mirage-status']);
 });
 
 // @test-kind contract: a capture command needs the live HTTPS origin and says so before the runtime prints any startup event

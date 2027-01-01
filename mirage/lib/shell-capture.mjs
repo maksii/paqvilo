@@ -1,7 +1,7 @@
 import { cssUrlDependencies } from './css-url-dependencies.mjs';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { validateLivePath } from './live.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { cssText, isResourceManagerPath, isAspNetResourcePath, isPcfWebResourcePath } from './asset-cache.mjs';
 import { parse } from 'parse5';
 import { footerLogoClasses } from './extensions.mjs';

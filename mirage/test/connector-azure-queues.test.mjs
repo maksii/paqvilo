@@ -7,7 +7,7 @@ import { azureQueueConnectors } from '../lib/connector-azure-queues.mjs';
 import { connectionSettings } from '../lib/connector-runtime.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { executeFlowDefinition, inspectFlowDefinition } from '../lib/flow-runtime.mjs';
-import { closeProviders, composeProviders } from '../lib/organization-host.mjs';
+import { closeProviders, composeProviders } from '../lib/organization-providers.mjs';
 import { fixedClock, sequentialIds } from '../lib/runtime-clock.mjs';
 import { redactSecrets } from '../lib/sim-messaging-routes.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';

@@ -179,7 +179,9 @@ function receive(message) {
     send({ requestId, functionMetadataResponse: { functions, result: ok } });
   } else if (message.functionLoadRequest)
     send({ requestId, functionLoadResponse: { functionId: message.functionLoadRequest.functionId, result: ok } });
-  else if (message.invocationRequest) invocation(requestId, message.invocationRequest);
+  // Invocations run side by side, as in a real worker: one that is held must not keep the next message waiting. An
+  // invocation that fails ends this process as an unhandled rejection.
+  else if (message.invocationRequest) void invocation(requestId, message.invocationRequest);
   else if (message.workerTerminate) {
     if (process.env.FAKE_IGNORE_STOP) return;
     if (process.env.FAKE_LAST) process.stdout.write(process.env.FAKE_LAST);

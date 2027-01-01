@@ -1,0 +1,32 @@
+# Code scanning configuration of the javascript-typescript CodeQL analysis. The local scan (scripts/codeql.mjs)
+# reads this file. The Security workflow (.github/workflows/security.yml) runs the same analysis as two jobs, each
+# with a part of the queries: javascript-listed.yml and javascript-remaining.yml repeat the `paths-ignore` list below
+# and add the query filter of their job. Change the list in all three files.
+#
+# The analysis covers the code the published package ships (package.json "files") and the repository's
+# own automation (scripts/, .github/, docker/, site/). Test code is left out: query time grows with the
+# square of the analysed code volume, and test code is more than half of it.
+#
+# An entry is one of:
+# - a test folder (named test, tests or test-*), a test file, or the pattern for *.test.* files;
+# - a folder or file that package.json "files" does not ship.
+# Never list shipped code that is not test code. test/codeql-config.test.mjs checks every entry against
+# package.json "files" and fails when a test folder or *.test.* file of the repository is not covered.
+paths-ignore:
+  # Toolkit tests.
+  - test
+  - test-browser
+  - mirage/test
+  - mirage/test-browser
+  - mirage/test-sdk
+  - mirage/test-support
+  - mirage/test-volume
+  # Tests of the shipped examples; the examples themselves stay analysed.
+  - examples/company-operations/test
+  - examples/company-operations/plugins/test
+  - examples/company-operations/plugins/Tests
+  - examples/company-operations/portal-harness/test.mjs
+  - examples/implicit-grant/functions/test
+  - examples/project/test
+  # Test files that sit beside the code they test.
+  - '**/*.test.*'

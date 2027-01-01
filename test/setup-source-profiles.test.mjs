@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import YAML from 'yaml';
+import { watchConfiguration } from '../mirage/lib/configuration-watch.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
 import { startSetupServer } from '../lense/setup/server.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
@@ -18,6 +19,9 @@ test('Setup switches and resets one environment over a shorthand origin, with co
   assert.equal(original.ready, true, JSON.stringify(original.findings));
   const identity = await store.runtimeIdentity('example');
   const release = await store.runtimeIdentity('example', 'Mirage', { env: 'test', explicitSourceProfile: 'release' });
+  const check = (args) => watchConfiguration({ args: { config, ...args }, cwd: directory, site: 'example' });
+  const implicitCheck = await check({});
+  const pinnedCheck = await check({ 'source-profile': 'release' });
   const choice = { site: 'example', environment: 'test', profile: 'current' };
   await store.save({ layer: 'personal', revision: original.revision, sourceChoice: choice });
   const selected = await store.snapshot();
@@ -26,6 +30,8 @@ test('Setup switches and resets one environment over a shorthand origin, with co
   assert.equal(site.sourceStatus.git.branch, 'development');
   assert.equal(site.sourceStatus.git.changed, true);
   assert.notEqual(await store.runtimeIdentity('example'), identity);
+  assert.equal((await implicitCheck()).changed, true);
+  assert.deepEqual(await pinnedCheck(), { changed: false, settings: [] });
   assert.equal(
     await store.runtimeIdentity('example', 'Mirage', { env: 'test', explicitSourceProfile: 'release' }),
     release,
@@ -44,6 +50,7 @@ test('Setup switches and resets one environment over a shorthand origin, with co
   });
   await store.save({ layer: 'personal', revision: selected.revision, sourceChoice: { ...choice, profile: '' } });
   assert.equal(await store.runtimeIdentity('example'), identity);
+  assert.deepEqual(await implicitCheck(), { changed: false, settings: [] });
   assert.equal((await store.snapshot()).sites[0].sourceStatus.path, path.join(main, 'export'));
   assert.equal(await fs.readFile(config, 'utf8'), shared);
   assert.match(await fs.readFile(edited, 'utf8'), /# unsaved to Git/);

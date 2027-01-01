@@ -61,8 +61,10 @@ so changing it never forces a new runtime.
 
 Each `assertAllowed` decision is one `permission` event on the current span; each `rows()`, `find` or `findMany` call
 is one `filtered` event; a bulk evaluation (the model-driven `tableRights` index, the rows of a `bulk` span or a
-BulkDelete job) is one aggregated `evaluated` event. A denied collection read emits the same `deny` event as a denied
-create or delete. Only a denial with no current span opens a `permission` span (status `denied`). Why: per-row spans
+BulkDelete job) is one aggregated `evaluated` event. A list read that follows a lookup row by row (a `$filter`,
+`$orderby` or `$expand` over a navigation) reads one related row at a time: those reads are one `filtered` event for
+each related table, written when the read ends, whose `rows` and `allowed` count each related row once. A denied
+collection read emits the same `deny` event as a denied create or delete. Only a denial with no current span opens a `permission` span (status `denied`). Why: per-row spans
 would exceed `spansPerTrace` on any list read. The Dataverse security model uses the same attribute names plus `depth`
 and `privilege`.
 
@@ -116,8 +118,9 @@ action ends `cancelled`. Why: otherwise a handled 400 would leave the span `ok` 
 
 Server logic `HttpClient`, add-on flows, async callbacks, the plug-in registration check, Azurite storage, the sign-in
 flow and the code-app dev-server probe send through `tracedFetch` (`trace-hosts.mjs`), which forwards the trace
-headers. An HTTP web hook delivery opens its own `http-out` span the same way; a Service Bus delivery is a `webhook`
-span. Connector calls are `connector` spans; the provider's own HTTP happens inside them.
+headers. An HTTP web hook delivery opens its own `http-out` span the same way. A messaging delivery takes its span
+kind from the transport (`servicebus`, `eventhub` or `eventgrid`). Connector calls are `connector` spans. The provider's
+own HTTP happens inside them.
 
 ### 17. Deferred work never inherits an ended span (D-R3-6)
 

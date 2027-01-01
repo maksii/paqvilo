@@ -7,6 +7,10 @@ A site without these settings gets no site policy, unless it records the platfor
 optional loopback confinement policy (`confinePortalPages`, [configuration](../../docs/configuration.md)) is a separate
 header that Mirage adds on its own. HSTS and CORS are described in [HTTP transport and CORS](http-headers.md).
 
+Under confinement, forms can submit to the portal and, when external sign-in is enabled with a provider,
+to the exact origin of its local identity provider. This lets portal and Tweaks sign-in follow the redirect
+to that listener. The exported provider's online address is not added. The site's own policy still applies.
+
 ## Platform default policy
 
 Learn says that sites created after November 10, 2025 have CSP enabled by default. Hosted sites without an

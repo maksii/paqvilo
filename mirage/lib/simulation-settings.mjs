@@ -1,8 +1,18 @@
+import path from 'node:path';
 import { expectedKeys } from './close-matches.mjs';
 
 /** Explicit simulation levels apply to every local mutation surface. Omission
  * retains existing ignored-state persistence for older project configurations. */
 export const SIMULATION_LEVELS = Object.freeze(['dry-run', 'simulation', 'deep']);
+
+/**
+ * Whether a simulation level keeps durable local files (state, blobs, caches, certificates). Only `dry-run` is memory-only;
+ * `simulation`, `deep` and the legacy configuration without a level (null) persist. Both hosts decide through this helper.
+ */
+export const persistentLevel = (level) => level !== 'dry-run';
+/** The private state directory of a runtime: the state file's folder at a persistent level, else null (memory only). */
+export const stateDirectoryOf = ({ stateFile = null, simulation = null } = {}) =>
+  stateFile && persistentLevel(simulation?.level ?? null) ? path.dirname(path.resolve(stateFile)) : null;
 
 export function simulationSettings(value, label = 'simulation') {
   if (value === undefined || value === null) return null;
@@ -35,7 +45,7 @@ export function simulationReport(settings = null) {
 
 function persistenceFor(settings) {
   if (!settings) return 'local-state';
-  if (settings.level === 'dry-run') return 'memory';
+  if (!persistentLevel(settings.level)) return 'memory';
   return 'pack-data-files';
 }
 
@@ -54,7 +64,7 @@ const FAULT_KEYS = [
   'times',
 ];
 export const FAULT_METHODS = Object.freeze(['GET', 'POST', 'PATCH', 'PUT', 'DELETE']);
-export const FAULT_ANSWERS = Object.freeze([503, 500, 'timeout', 'drop']);
+export const FAULT_ANSWERS = Object.freeze([503, 500, 429, 'timeout', 'drop']);
 export const MAX_FAULT_RULES = 50;
 export const MAX_FAULT_DELAY_MS = 300000;
 const MAX_RETRY_AFTER = 86400;
@@ -111,7 +121,9 @@ function faultRule(value, label, operations) {
   read('retryAfter', whole(0, MAX_RETRY_AFTER));
   read('times', whole(1, Number.MAX_SAFE_INTEGER));
   require(rule.delayMs !== undefined || rule.answer !== undefined, `${label} needs delayMs, answer or both`);
-  require(rule.retryAfter === undefined || rule.answer === 503, `${label}.retryAfter is sent only with answer 503`);
+  require(rule.retryAfter === undefined ||
+    rule.answer === 503 ||
+    rule.answer === 429, `${label}.retryAfter is sent only with answer 503 or 429`);
   return rule;
 }
 

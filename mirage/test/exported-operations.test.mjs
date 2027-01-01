@@ -925,6 +925,11 @@ async function assertOperationRefusals(t, serverLogicResponse, refusedToken) {
     });
   const logic = '/_api/serverlogics/sample?mode=fixture',
     cloud = '/_api/cloudflow/v1.0/trigger/' + flow;
+  // The pack of this test counts its runs in two globals: they end with the test.
+  t.after(() => {
+    delete globalThis.__inventedSampleLogicRuns;
+    delete globalThis.__inventedSampleRequestRuns;
+  });
   delete globalThis.__inventedSampleLogicRuns;
   assert.equal((await post(logic)).status, refusedToken);
   assert.equal(globalThis.__inventedSampleLogicRuns, undefined, 'the refused request did not run the server logic');

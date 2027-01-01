@@ -1,12 +1,10 @@
 // The command behind mirage/operations.mjs: finds the running runtime, lists its operations and changes their modes.
 import { reportResult, unknownNameError } from '../lense/cli-contract.mjs';
 import { printable } from '../lense/printable.mjs';
-import { reportCliError } from './cli-output.mjs';
+import { connect, runtimeCommand } from './runtime-command.mjs';
 import { operationKey } from './lib/operation-keys.mjs';
 import { checkOperationsSyntax } from './operations-options.mjs';
-import { connectRuntime } from './testing/runtime.mjs';
-import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { assertToolPaths } from './tool-options.mjs';
 
 /** What chose a mode: the text of each `modeSource` a list and a receipt name. */
 const SOURCE_TEXT = {
@@ -32,14 +30,6 @@ const operationEntry = (item) => ({
   unsupported: item.unsupported ? String(item.unsupported) : null,
   ...(item.kind === 'plugin-step' ? { uploadedAssembly: Boolean(item.uploadedAssemblyId) } : {}),
 });
-
-/** The running runtime that --origin, --project or the options of a catalogue site select. */
-export async function connect({ origin, project, ...selection }) {
-  if (origin || project) return connectRuntime({ origin, project });
-  const { standaloneSiteOrigin } = await import('./lib/site-runtime.mjs');
-  const { config, site, env, repo, 'source-profile': sourceProfile } = selection;
-  return connectRuntime({ origin: await standaloneSiteOrigin(selection), config, site, env, repo, sourceProfile });
-}
 
 /** The override that gives `item` this mode and keeps its mock answer, action choices and activation; null resets it. */
 const overrideOf = (item, mode) => (mode === 'default' ? null : { ...item.configuration, mode });
@@ -94,9 +84,7 @@ function changeLines({ applied, skipped }) {
   ];
 }
 
-async function run(args, print) {
-  const { values, positionals } = parseToolCommand('operations', args, { allowPositionals: true });
-  if (values.help) return print(mirageToolHelp('operations').trim());
+async function run({ values, positionals }, print) {
   checkOperationsSyntax(positionals, values);
   assertToolPaths('operations', values);
   const [action, key] = positionals;
@@ -110,18 +98,5 @@ async function run(args, print) {
   for (const line of action === 'list' ? listLines(result) : changeLines(result)) print(printable(line));
 }
 
-/** The exit code of a command that asks a running runtime: 0, or 1 for a failure, which is reported. */
-export async function runtimeCommand(run, args, { stdout = process.stdout, stderr = process.stderr } = {}) {
-  try {
-    await run(args, (line) => stdout.write(`${line}\n`));
-    return 0;
-  } catch (error) {
-    // The runtime words its own refusals; the client's text only adds the HTTP status to them.
-    const refusal = error.response?.error?.message;
-    reportCliError(refusal ? Object.assign(new Error(refusal), { code: error.code }) : error, { args, stdout, stderr });
-    return 1;
-  }
-}
-
 /** Runs `paqvilo mirage operations` with these arguments and resolves to its exit code: 0, or 1 for a failure. */
-export const runOperationsCommand = (args, streams) => runtimeCommand(run, args, streams);
+export const runOperationsCommand = (args, streams) => runtimeCommand('operations', run, args, streams);

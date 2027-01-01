@@ -2,7 +2,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ErrorKind, FxDataSource, FxError, evaluateFx, powerFxEngine } from '../lib/power-fx.mjs';
+import { evaluateFx, powerFxEngine } from '../lib/power-fx.mjs';
+import { ErrorKind, FxDataSource, FxError } from '../lib/power-fx-values.mjs';
 const run = (formula) => powerFxEngine.evaluateSync(formula).value;
 
 test('Canvas color approximation follows native channel and fade results', () => {

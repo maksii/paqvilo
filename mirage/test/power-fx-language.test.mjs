@@ -6,7 +6,8 @@
 // July 15, 2013 1:02 PM in Pacific Daylight Time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FxDataSource, LAZY, functionNames, parse, powerFxEngine } from '../lib/power-fx.mjs';
+import { functionNames, parse, powerFxEngine } from '../lib/power-fx.mjs';
+import { FxDataSource, LAZY } from '../lib/power-fx-values.mjs';
 
 const NOW = Date.UTC(2013, 6, 15, 20, 2);
 const hostOf = (extra = {}) => ({

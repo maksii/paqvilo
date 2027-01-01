@@ -6,9 +6,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { before, after } from 'node:test';
 import { chromium } from 'playwright-core';
-import { syntaxNodes } from '../../test/estree.mjs';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, drainFixture } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
@@ -35,15 +33,18 @@ export function sharedBrowser(launchOptions) {
     { timeout: SCENARIO_HANG_GUARD_MS },
   );
   after(() => browser?.close(), { timeout: SCENARIO_HANG_GUARD_MS });
+  const ownedContext = async (t, contextOptions) => {
+    const context = await browser.newContext(contextOptions);
+    ownedFixture(t).add(() => context.close());
+    return context;
+  };
   return {
     get browser() {
       return browser;
     },
-    async page(t, contextOptions) {
-      const context = await browser.newContext(contextOptions);
-      ownedFixture(t).add(() => context.close());
-      return context.newPage();
-    },
+    /** A fresh context that closes with the test, for a test that opens several pages in it or sets it up first. */
+    context: ownedContext,
+    page: async (t, contextOptions) => (await ownedContext(t, contextOptions)).newPage(),
   };
 }
 
@@ -84,21 +85,14 @@ const MODULE_REFERENCES = new Set([
 const specifierOf = ({ source }) =>
   source?.type === 'TemplateLiteral' && !source.expressions.length ? source.quasis[0].value.cooked : source?.value;
 
-// Every relative module specifier a source file imports: static, side-effect, re-export and literal dynamic imports.
-// Text that is not a JavaScript module (JSON, a stylesheet) has no module references.
-const relativeImports = (source) =>
-  syntaxNodes(source)
-    .filter((node) => MODULE_REFERENCES.has(node.type))
-    .map(specifierOf)
-    .filter((specifier) => typeof specifier === 'string' && /^\.\.?\//.test(specifier))
-    .toArray();
-
 /**
  * The modules an entry module imports, transitively, keyed by the path each is served at: the entry at `servedPath`,
  * each relative import at the path it resolves to from its importer's served path. Serving every key from its
  * file lets a fixture server answer a module import with the real module instead of a fallback page.
  */
 export async function moduleGraph(entry, servedPath) {
+  // Only fixtures which serve a module graph need Vite's JavaScript parser.
+  const { syntaxNodes } = await import('../../test/estree.mjs');
   const modules = new Map();
   const pending = [[new URL(entry), servedPath]];
   while (pending.length) {
@@ -106,8 +100,12 @@ export async function moduleGraph(entry, servedPath) {
     if (modules.has(served)) continue;
     modules.set(served, file);
     const source = await fs.readFile(file, 'utf8');
-    for (const specifier of relativeImports(source))
-      pending.push([new URL(specifier, file), new URL(specifier, new URL(served, MODULE_BASE)).pathname]);
+    for (const node of syntaxNodes(source)) {
+      if (!MODULE_REFERENCES.has(node.type)) continue;
+      const specifier = specifierOf(node);
+      if (typeof specifier === 'string' && /^\.\.?\//.test(specifier))
+        pending.push([new URL(specifier, file), new URL(specifier, new URL(served, MODULE_BASE)).pathname]);
+    }
   }
   return modules;
 }
@@ -352,6 +350,7 @@ export async function signedInSimulatorPage(
   browser,
   { dir, initial, contact, identityProvider, contextOptions, compat },
 ) {
+  const { createSimulator } = await import('../server.mjs');
   const app = await createSimulator({
     sourceDir: dir,
     stateFile: path.join(dir, 'state.json'),
@@ -373,16 +372,16 @@ export async function signedInSimulatorPage(
 
 /**
  * A simulator over the portal sources in `root` and the state `state` (written to root/state.json), with `options`, and
- * a page of its own browser. The simulator and the browser close with the test; `errors` collects the page's errors.
+ * a page in a fresh context of `browser`. The simulator and the context close with the test; `errors` collects the
+ * page's errors.
  */
-export async function statefulSimulatorPage(t, { root, state, ...options }) {
+export async function statefulSimulatorPage(t, browser, { root, state, ...options }) {
+  const { createSimulator } = await import('../server.mjs');
   const stateFile = path.join(root, 'state.json');
   await fs.writeFile(stateFile, JSON.stringify(state));
   const app = await createSimulator({ sourceDir: root, stateFile, watch: false, ...options });
   ownedFixture(t).add(() => app.close());
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   return { app, page, errors };

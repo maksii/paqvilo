@@ -114,6 +114,36 @@ test('a process that cannot be ended, or a table that cannot be read, is an erro
   assert.deepEqual(unread.signals, [[-200, 'SIGKILL']]);
 });
 
+test('a root that is no PID of a command is refused before the table is read or anything is signalled', async () => {
+  // Processes that a tree led by the first process, or by its group, would take in.
+  const rows = [row(1, 0, 1), row(60, 1, 1), row(61, 60, 61), row(200, 50, 200)];
+  for (const platform of ['darwin', 'linux', 'win32'])
+    for (const root of [1, 0, -1, -200, 1.5, '200', Number.NaN, Infinity, 2 ** 53, null, undefined]) {
+      // An unread table gets the group of the root killed, so both a read and an unread one are tried.
+      for (const table of [rows, []]) {
+        const processes = system(table, { platform });
+        let reads = 0;
+        const read = processes.overrides.table;
+        processes.overrides.table = (options) => {
+          reads += 1;
+          return read(options);
+        };
+        await assert.rejects(
+          endProcessTree(root, { environment: ENVIRONMENT, graceMs: 0 }, processes.overrides),
+          { name: 'TypeError', message: /Refusing to end the process tree/ },
+          `${platform} ${String(root)}`,
+        );
+        assert.deepEqual(processes.signals, [], `${platform} ${String(root)}`);
+        assert.equal(reads, 0, `${platform} ${String(root)}`);
+        assert.deepEqual(processes.left(), pids(table));
+      }
+    }
+  // The smallest PID a command can have still leads a tree that is ended.
+  const smallest = system([row(1, 0, 1), row(2, 1, 2), row(3, 2, 2)]);
+  await endProcessTree(2, { environment: ENVIRONMENT, graceMs: 0 }, smallest.overrides);
+  assert.deepEqual(smallest.left(), [1]);
+});
+
 test('Windows ends the tree of the wrapper and reports a refusal', async () => {
   const options = { environment: ENVIRONMENT, graceMs: 5000 };
   for (const windowsAnswer of ['ended', 'gone']) {

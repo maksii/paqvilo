@@ -133,7 +133,6 @@ async function fixture(t) {
   await fs.writeFile(path.join(directory, 'webrole.yml'), '- adx_webroleid: reader\n  adx_name: Reader');
   const app = await createSimulator({
     sourceDir: directory,
-    stateFile: path.join(directory, '.paqvilo', 'state.json'),
     initial: initial(),
     watch: false,
     port: 0,

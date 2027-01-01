@@ -5,6 +5,48 @@ export const STATE_IMPORT_LIMIT = 256 * 1024 * 1024;
 export const STATE_COPY_ADVICE =
   'Copy a larger state with its files instead: stop this Mirage and use copyState (Mirage guide, Local state storage).';
 
+/** Fresh defaults for both kinds of host and for omitted sections of older states. */
+export function emptyState() {
+  return {
+    version: 1,
+    mappings: {},
+    tables: {},
+    permissions: [],
+    plugins: [],
+    presets: {},
+    settings: { permissionMode: 'enforce' },
+  };
+}
+
+/** Refresh only the import findings of inactive permissions after a mapping or a stored rule changes. */
+export function reconcilePermissionDiagnostics(state) {
+  if (!state.simulator) return state;
+  const byId = new Map((state.permissions ?? []).map((p) => [p.id, p]));
+  const codes = new Set(['PERMISSION_MAPPING_REQUIRED', 'PERMISSION_ENTITY_UNRESOLVED']);
+  const existing = (state.simulator.importDiagnostics ?? [])
+    .filter((d) => !codes.has(d.code) || (byId.get(d.id)?.enabled === false && !byId.get(d.id).switchedOff))
+    .map((d) =>
+      codes.has(d.code) && byId.get(d.id)?.disabledReason
+        ? {
+            ...d,
+            entity: byId.get(d.id).entity,
+            message: byId.get(d.id).disabledReason,
+          }
+        : d,
+    );
+  const seen = new Set(existing.filter((d) => codes.has(d.code)).map((d) => d.id));
+  for (const p of state.permissions ?? [])
+    if (p.imported && p.enabled === false && !p.switchedOff && p.disabledReason && !seen.has(p.id))
+      existing.push({
+        code: 'PERMISSION_MAPPING_REQUIRED',
+        id: p.id,
+        entity: p.entity,
+        message: p.disabledReason,
+      });
+  state.simulator.importDiagnostics = existing;
+  return state;
+}
+
 // The sections of a state, as POST /_sim/api/state/import takes them and as a state file is read (state-storage.mjs).
 // Compiling a state reads them before the store validates it (data.mjs normalizeState), so a section of another shape is
 // refused here. Any section may be absent, or null: an earlier release did not have it, and the store and the

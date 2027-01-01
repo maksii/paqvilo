@@ -5,10 +5,8 @@
 // findings. Dynamic names are counted and never guessed. Nothing is written and no portal is contacted.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { codeComponentGuid, importCodeComponents, portalPcfRefusals } from '../mirage/lib/code-components.mjs';
-import { pcfPlatformLibraries } from '../mirage/lib/pcf-sources.mjs';
-import { scanSolutionSources } from '../mirage/lib/solution-schema.mjs';
-import { codeComponentReferences, inspectionSources } from './source-inspection.mjs';
+import { codeComponentGuid, pcfPlatformLibraries } from '../mirage/lib/pcf-sources.mjs';
+import { codeComponentReferences } from './pcf-references.mjs';
 
 const TEXT = /\.(?:html?|ya?ml|liquid|json|txt)$/i;
 const SKIP = new Set(['.git', '.portalconfig', 'node_modules', '.paqvilo']);
@@ -133,7 +131,7 @@ function importCauseFindings(name, at, { catalogue, findings, reported }) {
   }
 }
 
-function auditReference(reference, context) {
+function auditReference(reference, context, portalPcfRefusals) {
   const { catalogue, observed, findings } = context;
   const direct = [...catalogue.controls.keys()].find((key) => norm(key) === norm(reference.name));
   const schema = direct ?? observed?.codeComponents?.[codeComponentGuid(reference.name) ?? norm(reference.name)];
@@ -173,6 +171,12 @@ export async function auditCodeComponents(cfg) {
   const named = references.filter((reference) => !reference.dynamic && reference.name);
   result.dynamic = references.length - named.length;
   if (!named.length) return result;
+  const [{ inspectionSources }, { scanSolutionSources }, { importCodeComponents, portalPcfRefusals }] =
+    await Promise.all([
+      import('./source-inspection.mjs'),
+      import('../mirage/lib/solution-schema.mjs'),
+      import('../mirage/lib/code-components.mjs'),
+    ]);
   const sources = await inspectionSources(cfg);
   for (const diagnostic of sources.diagnostics)
     if (String(diagnostic.code).startsWith('PCF_'))
@@ -195,6 +199,6 @@ export async function auditCodeComponents(cfg) {
     findings: result.findings,
     reported: new Set(),
   };
-  for (const reference of named) auditReference(reference, context);
+  for (const reference of named) auditReference(reference, context, portalPcfRefusals);
   return result;
 }

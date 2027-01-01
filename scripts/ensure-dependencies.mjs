@@ -8,28 +8,22 @@ import { createRequire } from 'node:module';
 
 const canonicalDependencies = (value) =>
   JSON.stringify(Object.entries(value ?? {}).sort(([a], [b]) => a.localeCompare(b)));
-const publishedLock = (root) => {
-  const snapshot = path.join(root, 'paqvilo-lock.json');
-  return fs.existsSync(snapshot) ? snapshot : path.join(root, 'npm-shrinkwrap.json');
-};
 export const MINIMUM_NODE = '26.13.1';
 // Match the one-command Git hang guard used by lense/git.mjs. This bootstrap
 // stays built-in-only so readiness also works before toolkit dependencies exist.
 export const GIT_PREREQUISITE_HANG_GUARD_MS = 120_000;
 
 /** Readiness checks never install or contact a registry, and can run before dependencies exist. */
-function projectDependencyReadiness(root, { resolved = false } = {}) {
+function projectDependencyReadiness(root, { resolved, hasLock = fs.existsSync(path.join(root, 'package-lock.json')) }) {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const packageLockPath = path.join(root, 'package-lock.json');
-    const snapshotPath = publishedLock(root);
-    const lockPath = fs.existsSync(packageLockPath) ? packageLockPath : snapshotPath;
-    const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
-    if (
-      fs.existsSync(packageLockPath) &&
-      fs.existsSync(snapshotPath) &&
-      fs.readFileSync(packageLockPath, 'utf8') !== fs.readFileSync(snapshotPath, 'utf8')
-    )
+    const snapshot = path.join(root, 'paqvilo-lock.json');
+    const legacy = path.join(root, 'npm-shrinkwrap.json');
+    const published = fs.existsSync(snapshot) ? snapshot : legacy;
+    const contents = fs.readFileSync(hasLock ? packageLockPath : published, 'utf8');
+    const lock = JSON.parse(contents);
+    if (hasLock && (published === snapshot || fs.existsSync(legacy)) && contents !== fs.readFileSync(published, 'utf8'))
       return {
         ready: false,
         canInstall: false,
@@ -105,10 +99,16 @@ function projectDependencyReadiness(root, { resolved = false } = {}) {
   }
 }
 
-/** Check the toolkit and its bundled Mirage as separate locked npm projects. */
-export function dependencyReadiness(root) {
+/** Check the toolkit and its bundled Mirage as separate locked npm projects. Only setup loads the modules. */
+export function dependencyReadiness(root, { verify = false } = {}) {
   const packaged = !fs.existsSync(path.join(root, 'package-lock.json'));
-  const projects = [{ name: 'toolkit', directory: '.', ...projectDependencyReadiness(root, { resolved: packaged }) }];
+  const projects = [
+    {
+      name: 'toolkit',
+      directory: '.',
+      ...projectDependencyReadiness(root, { resolved: packaged, hasLock: !packaged }),
+    },
+  ];
   const mirageRoot = path.join(root, 'mirage');
   if (fs.existsSync(path.join(mirageRoot, 'package.json')))
     projects.push({
@@ -116,6 +116,12 @@ export function dependencyReadiness(root) {
       directory: 'mirage',
       ...projectDependencyReadiness(mirageRoot, { resolved: packaged }),
     });
+  if (verify && projects.every((project) => project.canInstall)) {
+    for (const project of projects) {
+      if (project.ready) verifyResolvedDependencies(root, project);
+      if (!project.ready) checkRepairDirectory(root, project);
+    }
+  }
   const failed = projects.find((project) => !project.canInstall);
   const ready = projects.every((project) => project.ready);
   return {
@@ -314,16 +320,25 @@ function readOptions() {
     return { error };
   }
 }
-function verifyResolvedDependencies(root, result) {
-  if (!result.ready) return;
+function verifyResolvedDependencies(root, project) {
   try {
-    for (const project of result.projects) {
-      const require = createRequire(path.join(root, project.directory, 'package.json'));
-      for (const name of project.dependencies) require(name);
-    }
+    const require = createRequire(path.join(root, project.directory, 'package.json'));
+    for (const name of project.dependencies) require(name);
   } catch {
-    result.ready = false;
-    result.reason = 'locked dependencies are incomplete. Run npm run setup.';
+    project.ready = false;
+    project.reason = 'locked dependencies are incomplete. Run npm run setup.';
+  }
+}
+function checkRepairDirectory(root, project) {
+  // npm ci can traverse a linked node_modules directory on Windows.
+  try {
+    const modules = path.join(root, project.directory, 'node_modules');
+    if (!fs.lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    project.canInstall = false;
+    project.reason = `${project.name}: repair the linked node_modules directory at its source.`;
+  } catch {
+    project.canInstall = false;
+    project.reason = `${project.name}: cannot inspect the node_modules directory for repair.`;
   }
 }
 function printReadinessReport(options, result, prerequisites, report) {
@@ -464,8 +479,7 @@ async function main() {
     return 0;
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const result = dependencyReadiness(root);
-  verifyResolvedDependencies(root, result);
+  const result = dependencyReadiness(root, { verify: true });
   const prerequisites = await prerequisiteReadiness({ browser: options.browser });
   const report = {
     schemaVersion: 1,

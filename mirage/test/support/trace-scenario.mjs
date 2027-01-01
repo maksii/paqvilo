@@ -12,9 +12,11 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { createSimulator } from '../../api.mjs';
 import { localOrganizationService } from '../../lib/local-organization-service.mjs';
 import { drainFixture, makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
+
+// The server's modules load with the first simulator: a test that takes only the files or names of this fixture starts none.
+const createSimulator = async (options) => (await import('../../api.mjs')).createSimulator(options);
 
 export const id = (n) => `e2e00000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 export const STEP = {
@@ -241,6 +243,9 @@ async function registerWebhook(store, url) {
 
 /** Resolves with the tree of `traceId` once no span of it runs (its trace-end event, or at once when it ended). */
 export function endedTree(trace, traceId) {
+  // No trace has another id than a text: the wait for one would never end. A response without its trace header fails here.
+  if (typeof traceId !== 'string' || !traceId)
+    throw new TypeError(`endedTree(trace, traceId) needs the id of a trace, and got ${traceId}.`);
   return new Promise((resolve) => {
     let off = () => {};
     const check = () => {
@@ -361,7 +366,6 @@ export async function runTraceScenario({ level = 'full' } = {}) {
       sourceDir: path.join(root, 'portal'),
       solutionRoots: [path.join(root, 'solution')],
       projectRoot: root,
-      stateFile: path.join(root, 'state.json'),
       port: 0,
       watch: false,
       packs: [pack],

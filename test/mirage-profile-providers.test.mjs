@@ -43,8 +43,16 @@ async function workspace(t, mirage, defaults) {
   const environments = { local: 'http://127.0.0.1:8787' };
   const sites = { contoso: { source: 'portal', defaultEnv: 'local', environments, mirage } };
   await fs.writeFile(config, JSON.stringify({ sites, ...(defaults && { defaults: { mirage: defaults } }) }));
+  // Its project folder is the workspace: the folder a test runs from (a checkout, with the developer's .env) is not read.
   const start = async (profile, options = {}) => {
-    const simulator = await createSimulator({ config, site: 'contoso', profile, watch: false, ...options });
+    const simulator = await createSimulator({
+      config,
+      site: 'contoso',
+      profile,
+      watch: false,
+      projectRoot: root,
+      ...options,
+    });
     owned.add(() => simulator.close());
     return simulator;
   };
@@ -77,6 +85,22 @@ test('only the profile that asks for the Azure endpoints starts them, for its co
   ]);
   await functions.close();
   assert.equal(await status(await start('pages')), null);
+});
+
+test('embedded starts isolate site and profile Azure ports while explicit API ports still bind', async (t) => {
+  const dev = await (await workspace(t, {})).start();
+  const port = Number(new URL(dev.url).port);
+  const storage = { blobPort: port, queuePort: port, tablePort: port };
+  const serviceBus = { port };
+  const { start } = await workspace(t, {
+    providers: { azureEndpoints: { storage, key: 'development' } },
+    profiles: { team: { providers: { azureEndpoints: { serviceBus } } } },
+  });
+  const azure = await status(await start('team'));
+  assert.equal(azure.listening, true);
+  assert.equal(azure.key, 'development');
+  assert.ok(azure.storage.blob && azure.storage.queue && azure.storage.table && azure.serviceBus.endpoint);
+  await assert.rejects(start('team', { providers: { azureEndpoints: { storage } } }), /port .*in use/);
 });
 
 test('a profile switches endpoints of its site off, all of them or one part', async (t) => {
@@ -226,7 +250,7 @@ test('a resolved startupProfile applies its providers, and providers passed besi
   const { root, config, start } = await workspace(t, {
     profiles: { functions: { providers: { azureEndpoints: true } } },
   });
-  const direct = { sourceDir: path.join(root, 'portal'), port: 0, watch: false };
+  const direct = { sourceDir: path.join(root, 'portal'), port: 0, watch: false, projectRoot: root };
   const body = { name: 'functions', providers: { azureEndpoints: { storage: false } } };
   const simulator = await createSimulator({ ...direct, startupProfile: body });
   ownedFixture(t).add(() => simulator.close());

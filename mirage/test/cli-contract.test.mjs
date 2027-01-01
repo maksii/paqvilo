@@ -17,16 +17,21 @@ import { assertReportOutput } from '../lib/report-output.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { operationBudget } from '../../test/helpers/operation-budget.mjs';
+import { hostedCli } from '../../test/helpers/cli-host.mjs';
 
 // hang guard only: a blocked synchronous child cannot be ended by the test runner
 const CLI_HANG_GUARD_MS = 170_000;
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const run = (program, ...args) =>
+const ownProcess = (program, ...args) =>
   spawnSync(process.execPath, [path.join(root, program), ...args], {
     cwd: root,
     encoding: 'utf8',
     timeout: CLI_HANG_GUARD_MS,
   });
+// A tool started as `node mirage/<tool>.mjs` is read here by its exit status and what it prints: it runs in the CLI host
+// of this file (test/helpers/cli-host.mjs), which test/cli-host.test.mjs holds to a process of its own. The launcher's
+// own help stays a process (ownProcess).
+const run = (program, ...args) => hostedCli(args, { entry: path.join(root, program), cwd: root });
 // Every child has its own hang guard. An asynchronous test that runs several of them declares their finite budget: on a
 // loaded slow host each is slow but none hung, and the lane's 180 s hang guard would otherwise fail the test at its
 // next await. A synchronous test cannot be interrupted, so it needs none.
@@ -46,13 +51,13 @@ const runMirage = async (...args) => {
 };
 
 // @test-kind tooling: a command name must not be both a core command and a public tool with two different usages
-test('core command names and public tool names are disjoint and mirage help prints each usage once', () => {
+test('core command names and public tool names are disjoint and mirage help prints each usage once', async () => {
   const tools = Object.keys(MIRAGE_TOOLS);
   assert.deepEqual(
     MIRAGE_CORE_COMMANDS.filter((name) => tools.includes(name)),
     [],
   );
-  const help = run('bin/paqvilo.mjs', 'mirage', '--help');
+  const help = ownProcess('bin/paqvilo.mjs', 'mirage', '--help');
   assert.equal(help.status, 0, help.stderr);
   const usages = [...help.stdout.matchAll(/^Usage: paqvilo mirage (\S+)/gm)].map((match) => match[1]);
   assert.deepEqual(
@@ -89,10 +94,10 @@ test('Solution order is validated even when inspection or standalone preflight s
   }
 });
 
-test('render and matrix limits reject invalid values before running', () => {
+test('render and matrix limits reject invalid values before running', async () => {
   for (const value of ['nope', '0', '1.5', '1e3', '9007199254740992']) {
     for (const tool of ['render-sweep', 'portal-matrix']) {
-      const result = run(`mirage/${tool}.mjs`, '--limit', value);
+      const result = await run(`mirage/${tool}.mjs`, '--limit', value);
       assert.equal(result.status, 2, `${tool}: ${result.stderr}`);
       assert.match(result.stderr, /--limit must be a positive integer/);
       assert.equal(result.stdout, '');
@@ -101,14 +106,14 @@ test('render and matrix limits reject invalid values before running', () => {
 });
 
 test('manual tool parsers reject missing option values and invalid timeouts', commandBatch(7), async () => {
-  const query = run('mirage/query-inventory.mjs', '--portal', '--json');
+  const query = await run('mirage/query-inventory.mjs', '--portal', '--json');
   assert.equal(query.status, 1);
   assert.match(JSON.parse(query.stdout).error.message, /--portal/);
-  const missing = run('mirage/liquid-conformance.mjs', '--suite', '--json');
+  const missing = await run('mirage/liquid-conformance.mjs', '--suite', '--json');
   assert.equal(missing.status, 2);
   assert.match(JSON.parse(missing.stdout).error.message, /--suite/);
   for (const value of ['nope', '0', '-1', '2147483648']) {
-    const result = run('mirage/liquid-conformance.mjs', '--suite', 'unused', `--timeout=${value}`);
+    const result = await run('mirage/liquid-conformance.mjs', '--suite', 'unused', `--timeout=${value}`);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /--timeout must be an integer/);
   }
@@ -116,7 +121,7 @@ test('manual tool parsers reject missing option values and invalid timeouts', co
   try {
     const suite = path.join(dir, 'suite.json');
     await fs.writeFile(suite, JSON.stringify({ tests: [] }));
-    const result = run('mirage/liquid-conformance.mjs', '--suite', suite, '--json', '--timeout', '100');
+    const result = await run('mirage/liquid-conformance.mjs', '--suite', suite, '--json', '--timeout', '100');
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '');
     const report = JSON.parse(result.stdout);
@@ -127,32 +132,40 @@ test('manual tool parsers reject missing option values and invalid timeouts', co
   }
 });
 
-test('baseline suite rejects extra actions before reading or writing files', () => {
-  const result = run('mirage/baseline-suite.mjs', 'capture', 'unexpected', '--matrix', 'absent', '--out', 'absent');
+test('baseline suite rejects extra actions before reading or writing files', async () => {
+  const result = await run(
+    'mirage/baseline-suite.mjs',
+    'capture',
+    'unexpected',
+    '--matrix',
+    'absent',
+    '--out',
+    'absent',
+  );
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Usage:/);
 });
 
-test('parity-suite rejects invalid delays before reading a plan or connecting', () => {
+test('parity-suite rejects invalid delays before reading a plan or connecting', async () => {
   for (const value of ['nope', '-1', '1.5', '2147483648']) {
-    const result = run('mirage/parity-suite.mjs', `--delay-ms=${value}`);
+    const result = await run('mirage/parity-suite.mjs', `--delay-ms=${value}`);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /--delay-ms must be an integer/);
   }
 });
 
-test('verify-storage rejects unexpected arguments before starting the large check', () => {
+test('verify-storage rejects unexpected arguments before starting the large check', async () => {
   for (const args of [['--bogus'], ['unexpected']]) {
-    const result = run('mirage/verify-storage.mjs', ...args);
+    const result = await run('mirage/verify-storage.mjs', ...args);
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /--bogus|unexpected/);
     assert.equal(result.stdout, '');
   }
 });
 
-test('every public Mirage tool rejects unknown flags with an error and empty stdout', () => {
+test('every public Mirage tool rejects unknown flags with an error and empty stdout', async () => {
   for (const name of Object.keys(MIRAGE_TOOLS)) {
-    const result = run(`mirage/${name}.mjs`, '--bogus');
+    const result = await run(`mirage/${name}.mjs`, '--bogus');
     assert.ok(result.status > 0, `${name}: ${result.stderr}`);
     assert.match(result.stderr, /--bogus/, name);
     assert.equal(result.stdout, '', name);
@@ -177,7 +190,7 @@ test('core commands reject options belonging to another command with JSON errors
   assert.equal(result.stderr, '');
 });
 
-test('JSON-capable tools return one structured error for invalid flags', () => {
+test('JSON-capable tools return one structured error for invalid flags', async () => {
   for (const name of [
     'bootstrap-report',
     'render-sweep',
@@ -190,7 +203,7 @@ test('JSON-capable tools return one structured error for invalid flags', () => {
     'verify-storage',
     'trace',
   ]) {
-    const result = run(`mirage/${name}.mjs`, '--bogus', '--json');
+    const result = await run(`mirage/${name}.mjs`, '--bogus', '--json');
     assert.ok(result.status > 0, name);
     assert.match(JSON.parse(result.stdout).error.message, /--bogus/, name);
     assert.equal(result.stderr, '', name);
@@ -211,7 +224,7 @@ test('JSON and preflight detection respect option values and the terminator', as
   assert.match(positional.stderr, /Unexpected positional/);
   const value = await runMirage('render', '--path', 'preflight', '--bogus');
   assert.equal(value.status, 1);
-  const tool = run('mirage/query-inventory.mjs', '--', '--json');
+  const tool = await run('mirage/query-inventory.mjs', '--', '--json');
   assert.equal(tool.status, 1);
   assert.equal(tool.stdout, '');
 });
@@ -256,13 +269,13 @@ test('core rejects explicitly empty option values before source resolution', asy
   }
 });
 
-test('missing selectors write usage to stderr while help succeeds on stdout', () => {
+test('missing selectors write usage to stderr while help succeeds on stdout', async () => {
   for (const name of ['render-sweep', 'liquid-inventory', 'portal-matrix']) {
-    const missing = run(`mirage/${name}.mjs`);
+    const missing = await run(`mirage/${name}.mjs`);
     assert.equal(missing.status, 2, name);
     assert.match(missing.stderr, /Usage:/, name);
     assert.equal(missing.stdout, '', name);
-    const help = run(`mirage/${name}.mjs`, '--help');
+    const help = await run(`mirage/${name}.mjs`, '--help');
     assert.equal(help.status, 0, name);
     assert.match(help.stdout, /Usage:/, name);
     assert.equal(help.stderr, '', name);
@@ -288,14 +301,14 @@ test('explicit source selectors and data flags are validated before source reads
   }
 });
 
-test('public tool option tables reject empty string values', () => {
+test('public tool option tables reject empty string values', async () => {
   for (const [name, option] of [
     ['portal-matrix', '--only='],
     ['liquid-inventory', '--out='],
     ['webapi-inventory', '--portal='],
     ['render-sweep', '--path='],
   ]) {
-    const result = run(`mirage/${name}.mjs`, option, '--json');
+    const result = await run(`mirage/${name}.mjs`, option, '--json');
     assert.ok(result.status > 0, name);
     assert.match(JSON.parse(result.stdout).error.message, /requires a nonempty value/, name);
     assert.equal(result.stderr, '', name);
@@ -331,7 +344,16 @@ test(
       await fs.writeFile(rules, rulesData);
       await fs.link(suite, alias);
       for (const out of [suite, rules, alias]) {
-        const result = run('mirage/liquid-conformance.mjs', '--suite', suite, '--rules', rules, '--out', out, '--json');
+        const result = await run(
+          'mirage/liquid-conformance.mjs',
+          '--suite',
+          suite,
+          '--rules',
+          rules,
+          '--out',
+          out,
+          '--json',
+        );
         assert.equal(result.status, 2);
         assert.match(JSON.parse(result.stdout).error.message, /--out must not refer to the suite or rules/);
         assert.equal(await fs.readFile(suite, 'utf8'), suiteData);
@@ -372,7 +394,7 @@ test(
         ['liquid-inventory', ['--config', config, '--site', 'sample'], '--out'],
       ]) {
         for (const output of [sourceFile, sourceLink, config, configLink]) {
-          const result = run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
+          const result = await run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
           assert.ok(result.status > 0, `${tool}: ${output}`);
           assert.match(JSON.parse(result.stdout).error.message, /Report output must/);
           assert.equal(result.stderr, '');
@@ -380,7 +402,7 @@ test(
           assert.deepEqual(await fs.readFile(config), configBytes);
         }
         const output = path.join(dir, `${tool}.json`);
-        const good = run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
+        const good = await run(`mirage/${tool}.mjs`, ...selector, outputFlag, output, '--json');
         assert.equal(good.status, 0, good.stderr || good.stdout);
         assert.equal(good.stderr, '');
         const report = JSON.parse(good.stdout);
@@ -448,7 +470,7 @@ test('report output rejects dangling symbolic links instead of writing through t
     const target = path.join(source, process.platform === 'win32' ? 'new-dir' : 'new-report.json');
     const output = process.platform === 'win32' ? path.join(link, 'report.json') : link;
     await fs.symlink(target, link, process.platform === 'win32' ? 'junction' : 'file');
-    const result = run('mirage/liquid-inventory.mjs', '--portal', source, '--out', output, '--json');
+    const result = await run('mirage/liquid-inventory.mjs', '--portal', source, '--out', output, '--json');
     assert.notEqual(result.status, 0);
     assert.match(JSON.parse(result.stdout).error.message, /dangling symbolic link/);
     await assert.rejects(fs.stat(target), { code: 'ENOENT' });
@@ -482,25 +504,32 @@ const requiredStarts = [
 ];
 const flagsOf = (values) => Object.entries(values).flatMap(([key, value]) => [`--${key}`, value]);
 
-test('file-reading tools name a missing required option or a malformed URL before reading any input', () => {
+test('file-reading tools name a missing required option or a malformed URL before reading any input', async () => {
   for (const [program, values] of requiredStarts) {
     for (const option of Object.keys(values)) {
       const missing = Object.fromEntries(Object.entries(values).filter(([key]) => key !== option));
-      const result = run(program, ...flagsOf(missing));
+      const result = await run(program, ...flagsOf(missing));
       assert.equal(result.status, 1, program);
       assert.match(result.stderr, new RegExp(`--${option} is required`), program);
       assert.equal(result.stdout, '', program);
     }
     for (const option of Object.keys(values).filter((key) => ['local', 'origin', 'cdp'].includes(key))) {
-      const result = run(program, ...flagsOf({ ...values, [option]: 'not a url' }));
+      const result = await run(program, ...flagsOf({ ...values, [option]: 'not a url' }));
       assert.equal(result.status, 1, program);
       assert.match(result.stderr, new RegExp(`--${option} must be a valid URL`), program);
     }
   }
 });
 
-test('baseline suite names a missing side and prints the registry usage before reading the matrix', () => {
-  const result = run('mirage/baseline-suite.mjs', 'capture', '--matrix', 'absent-matrix.json', '--out', 'absent-out');
+test('baseline suite names a missing side and prints the registry usage before reading the matrix', async () => {
+  const result = await run(
+    'mirage/baseline-suite.mjs',
+    'capture',
+    '--matrix',
+    'absent-matrix.json',
+    '--out',
+    'absent-out',
+  );
   assert.equal(result.status, 1);
   assert.match(result.stderr, /--side must be live or mirage/);
   assert.match(result.stderr, /Usage: paqvilo mirage baseline-suite capture\|compare/);
@@ -514,7 +543,7 @@ test('render-sweep refuses an output folder inside the swept portal before writi
     const source = path.join(dir, 'portal');
     await fs.cp(fixture, source, { recursive: true });
     const out = path.join(source, 'report');
-    const result = run('mirage/render-sweep.mjs', '--source', source, '--out', out);
+    const result = await run('mirage/render-sweep.mjs', '--source', source, '--out', out);
     assert.equal(result.status, 2, result.stderr || result.stdout);
     assert.match(result.stderr, /outside portal and solution sources/);
     await assert.rejects(fs.stat(out), { code: 'ENOENT' });
@@ -538,7 +567,7 @@ async function assertSweepRefusesSourceLink(name) {
     const out = path.join(dir, 'report');
     await fs.mkdir(out);
     await fs.symlink(linkedFolder, path.join(out, name), DIRECTORY_LINK_TYPE);
-    const result = run('mirage/render-sweep.mjs', '--source', source, '--out', out);
+    const result = await run('mirage/render-sweep.mjs', '--source', source, '--out', out);
     assert.equal(result.status, 2, result.stderr || result.stdout);
     assert.match(result.stderr, /outside portal and solution sources/);
     assert.equal(await fs.readFile(sourceFile, 'utf8'), 'source bytes\n');
@@ -567,12 +596,12 @@ test(
   commandBatch(3),
   async () => {
     for (const name of ['query-inventory', 'liquid-conformance']) {
-      const result = run(`mirage/${name}.mjs`);
+      const result = await run(`mirage/${name}.mjs`);
       assert.ok(result.status > 0, name);
       assert.ok(result.stderr.includes(mirageToolUsage(name)), `${name}: ${result.stderr}`);
       assert.doesNotMatch(result.stderr, /node mirage\//);
     }
-    const help = run('mirage/bootstrap-report.mjs', '--help');
+    const help = await run('mirage/bootstrap-report.mjs', '--help');
     assert.equal(help.stdout, mirageToolHelp('bootstrap-report'));
     const data = await runMirage('data', 'bogus');
     assert.equal(data.status, 1);

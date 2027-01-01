@@ -115,3 +115,34 @@ for (const level of ['dry-run', 'simulation', 'deep'])
     await assertAdded(app);
     await app.store.transact(() => {});
   });
+
+test('reading an inferred FetchXML table identifies the tag on the page even when permissions give no rows', async (t) => {
+  const misspelled = query('x_taks');
+  const joined = query('x_task').replace(
+    '</entity>',
+    '<link-entity name="x_widgte" from="x_widgteid" to="x_taskid"/></entity>',
+  );
+  const site = await writeSite(t, {
+    [template]: SITE[template].replace('</body>', `\n${misspelled}\n${joined}\n</body>`),
+  });
+  const app = await site.start('typo');
+  const findings = async () =>
+    (await api(app, '/diagnostics')).diagnostics.filter(({ code }) => code === 'LIQUID_FETCH_INFERRED_TABLE');
+  assert.deepEqual(await findings(), []);
+  for (let visit = 0; visit < 2; visit++) assert.match(await (await fetch(app.url)).text(), /\[x_taks 0\]/);
+  const items = await findings();
+  assert.deepEqual(
+    items.map(({ table, line }) => [table, line]),
+    [
+      ['x_taks', 2],
+      ['x_widgte', 3],
+    ],
+    'a declared empty table has no warning',
+  );
+  const [{ table, variable, line, template: name, count, message }] = items;
+  assert.deepEqual(
+    { table, variable, line, name, count },
+    { table: 'x_taks', variable: 'more', line: 2, name: 'Main', count: 2 },
+  );
+  assert.match(message, /x_taks.*spelling/);
+});

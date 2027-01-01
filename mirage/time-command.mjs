@@ -1,11 +1,10 @@
 // The command behind mirage/time.mjs: finds the running runtime, reads its server time and sends one change.
 import { reportResult } from '../lense/cli-contract.mjs';
 import { printable } from '../lense/printable.mjs';
-import { connect, runtimeCommand } from './operations-command.mjs';
+import { connect, runtimeCommand } from './runtime-command.mjs';
 import { timeRequest } from './time-options.mjs';
 import { movesTenant, selectedTenant, tenantTime } from './time-tenant.mjs';
-import { assertToolPaths, parseToolCommand } from './tool-options.mjs';
-import { mirageToolHelp } from './tool-registry.mjs';
+import { assertToolPaths } from './tool-options.mjs';
 
 const SOURCES = {
   default: 'the time of this computer',
@@ -101,9 +100,7 @@ function tenantLines({ tenant, authority, sites, stopped, differ }) {
   ];
 }
 
-async function run(args, print) {
-  const { values, positionals } = parseToolCommand('time', args, { allowPositionals: true });
-  if (values.help) return print(mirageToolHelp('time').trim());
+async function run({ values, positionals }, print) {
   const request = timeRequest(positionals, values);
   assertToolPaths('time', values);
   const command = positionals[0] ?? 'show';
@@ -121,4 +118,4 @@ async function run(args, print) {
 }
 
 /** Runs `paqvilo mirage time` with these arguments and resolves to its exit code: 0, or 1 for a failure. */
-export const runTimeCommand = (args, streams) => runtimeCommand(run, args, streams);
+export const runTimeCommand = (args, streams) => runtimeCommand('time', run, args, streams);

@@ -3,6 +3,7 @@
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
+import { testSigningKey } from './support/signed-in-dataverse.mjs';
 import { uuidV5 } from '../lib/dataverse-security.mjs';
 import { randomUUID } from 'node:crypto';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
@@ -43,7 +44,7 @@ export async function attachmentApi(t, { before = () => {} } = {}) {
       },
     ],
   });
-  const server = await startDataverseApi({ store, settings, log: () => {} });
+  const server = await startDataverseApi({ store, settings, log: () => {}, signingKey: testSigningKey() });
   ownedFixture(t).add(() => server.close());
   // What a Solution declares for a table with notes: the navigation from the note to its row.
   for (const table of ['annotation', 'activitymimeattachment']) {

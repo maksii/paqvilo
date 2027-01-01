@@ -7,7 +7,8 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
-import { zipOf, solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { latestSolutionAssetEntries, readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import {
   solutionDocumentComponents,

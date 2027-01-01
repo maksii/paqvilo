@@ -1,6 +1,6 @@
 // JSON.parse defines the values the mapper sees; a syntax tree independently checks
 // for object keys that JSON.parse would silently collapse. Diagnostics contain no bodies.
-import YAML from 'yaml';
+import YAML from './yaml-lazy.mjs';
 import { componentContentSpan } from './portal-model.mjs';
 
 export function inspectJsonText(text) {

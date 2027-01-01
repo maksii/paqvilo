@@ -2,8 +2,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspectPage, resolvePageResources } from '../lib/page-resources.mjs';
-import { scanLiquidTokens, findWebTemplate } from '../lib/liquid-source.mjs';
-import { effectiveSnippetRecords, snippetLanguageRank } from '../lib/importer.mjs';
+import { scanLiquidTokens } from '../lib/liquid-source.mjs';
+import { webTemplateLookup } from '../lib/portal-records.mjs';
+import { effectiveSnippetRecords, snippetLanguageRank } from '../lib/page-snippets.mjs';
 
 const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = G(900);
@@ -497,6 +498,29 @@ test('C26: chart, powerbi, searchindex, redirect and rating tags are reported', 
   );
 });
 
+test('inspecting more literal includes does not rescan the template collection', () => {
+  const scans = (count) => {
+    const parts = Array.from({ length: 100 }, (_, index) => 'part-' + index);
+    const html = parts
+      .slice(0, count)
+      .map((name) => "{% include '" + name + "' %}")
+      .join('');
+    const input = site({ html, pageTemplateId: 'pt-copy' });
+    for (const name of parts) input.templates[name] = { id: name, name, source: 'part', metadata: {} };
+    let enumerations = 0;
+    input.templates = new Proxy(input.templates, {
+      ownKeys(target) {
+        enumerations++;
+        return Reflect.ownKeys(target);
+      },
+    });
+    const report = resources(input);
+    assert.equal(report.webTemplates.filter((row) => row.id.startsWith('part-')).length, count);
+    return enumerations;
+  };
+  assert.equal(scans(100), scans(1));
+});
+
 test('C29: a duplicate web template name selects the record the runtime selects', () => {
   const first = { id: 'd1', name: 'Dup', source: "{{ snippets['Promo'] }}", metadata: { _file: 'C:/site/wt/d1.yml' } };
   const second = { id: 'd2', name: 'Dup', source: "{{ snippets['Only'] }}", metadata: { _file: 'C:/site/wt/d2.yml' } };
@@ -505,7 +529,7 @@ test('C29: a duplicate web template name selects the record the runtime selects'
   // Importer order: id key, name key (overwritten by the last record of that name), id key.
   input.templates = { ...input.templates, d0: lower, dup: lower, d1: first, Dup: second, d2: second };
   const report = resources(input);
-  assert.equal(findWebTemplate(input, 'Dup').id, 'd1');
+  assert.equal(webTemplateLookup(input)('Dup').id, 'd1');
   assert.deepEqual(
     report.webTemplates.filter((row) => /^d\d$/.test(row.id)).map((row) => row.id),
     ['d1'],

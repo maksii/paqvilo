@@ -383,7 +383,9 @@ export function expandOperationGroups(settings, label) {
     const at = label + '.profiles.' + name;
     settings.profiles[name] = {
       ...withOperationGroups(profile, groups, at),
-      companionServices: servicesWithGroups(profile.companionServices, groups, at),
+      companionServices: profile.companionServices
+        ? servicesWithGroups(profile.companionServices, groups, at)
+        : (settings.companionServices ?? []),
     };
   }
   return settings;
@@ -510,14 +512,13 @@ export function startupProfiles(value, label, base, outbound) {
       // The values are checked over the site's `providers`, whose names they may use (profileProviders, config-keys.mjs).
       if (profile.providers != null) map(profile.providers, at + '.providers', PROVIDER_SETTINGS);
       const operations = whenGiven(profile.operations, at + '.operations', operationMap);
-      if (profile.operationGroups !== undefined) groupNames(profile.operationGroups, at + '.operationGroups');
-      if (profile.pluginRules !== undefined) ruleSwitches(profile.pluginRules, at + '.pluginRules');
+      whenGiven(profile.operationGroups, at + '.operationGroups', groupNames);
+      whenGiven(profile.pluginRules, at + '.pluginRules', ruleSwitches);
       const environmentVariables = whenGiven(
         profile.environmentVariables,
         at + '.environmentVariables',
         launchEnvironment,
       );
-      const services = companions(profile.companionServices ?? [], at + '.companionServices', base, outbound);
       const preStart = preStartSetting(profile.preStart, at + '.preStart', base);
       return [
         name,
@@ -527,7 +528,9 @@ export function startupProfiles(value, label, base, outbound) {
           datasets,
           ...(operations && { operations }),
           environmentVariables,
-          companionServices: services,
+          ...(profile.companionServices !== undefined && {
+            companionServices: companions(profile.companionServices ?? [], at + '.companionServices', base, outbound),
+          }),
           ...(preStart && { preStart }),
         },
       ];

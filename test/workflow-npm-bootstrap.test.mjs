@@ -15,10 +15,12 @@ const cachedJobs = {
   'ci.lense-rendering': ['paqvilo-lock.json'],
   'ci.windows': pairedLocks,
   'ci.sdk-linux': ['package-lock.json'],
+  'ci.sdk-windows': pairedLocks,
   'ci.package': pairedLocks,
   'pages.build': ['package-lock.json'],
   'release.publish': ['package-lock.json'],
   'sonarqube.coverage': pairedLocks,
+  'sonarqube.full-source': ['paqvilo-lock.json'],
   'sonarqube.analysis': ['paqvilo-lock.json'],
 };
 
@@ -87,8 +89,8 @@ test('every hosted Node bootstrap installs strict npm before restoring all exist
       if (result.caches) visited.push(label);
     }
   }
-  assert.equal(initial, 16, 'every Node-installing job is covered, including jobs that only use Node built-ins');
-  assert.equal(caches, 11, 'jobs that run npm install or publish retain their cache inputs');
+  assert.equal(initial, 18, 'every Node-installing job is covered, including jobs that only use Node built-ins');
+  assert.equal(caches, 13, 'jobs that run npm install or publish retain their cache inputs');
   assert.deepEqual(visited.sort(), Object.keys(cachedJobs).sort());
 });
 

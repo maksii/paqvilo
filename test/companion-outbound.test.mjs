@@ -193,6 +193,8 @@ for (const [client, protocol] of [[http, 'http:'], [https, 'https:']])
         }));
 const direct = await new Promise((resolve) => http.get(local, undefined, (response) => resolve(response.statusCode)));
 console.log(JSON.stringify({ calls: answers.length, answers: [...new Set(answers)], direct }));
+// The answer to the last request is not read, and its connection would keep this process until the server ends it.
+process.exit();
 `;
 
 test('a rewritten request calls back when its options are left out, undefined or null', async (t) => {
@@ -220,7 +222,7 @@ import fs from 'node:fs';
 import http2 from 'node:http2';
 import os from 'node:os';
 import { promisify } from 'node:util';
-const [name, local] = process.argv.slice(2);
+const [name, local, bashFolder] = process.argv.slice(2);
 const failure = (error) => (error.cause ?? error).code + ' ' + (error.cause ?? error).message.split('Refused ')[1];
 const viaCallback = (send) => new Promise((resolve) => send((error, value) => resolve(error ? failure(error) : value)));
 const viaEvent = (target) => new Promise((resolve) => target.on('error', (error) => resolve(failure(error))));
@@ -296,13 +298,40 @@ if (local) {
   await inShell('"invented-secret" | contoso-tool', { shell: 'powershell.exe' });
   await inShell('node --version & contoso-tool');
   tool('cmd', ['/c', 'node', '--version', '&', 'contoso-tool']);
-  tool('bash', ['contoso.sh', '-c', 'node']);
+  // The start of bash is what is reported, whichever bash the PATH of that one child has, and without one too.
+  const others = Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'PATH');
+  const bashEnv = bashFolder ? { env: { ...Object.fromEntries(others), PATH: bashFolder } } : {};
+  tool('bash', ['contoso.sh', '-c', 'node'], bashEnv);
   try { process.dlopen({ exports: {} }, local + 'contoso.node'); } catch {}
   process.binding('tcp_wrap');
 }
 console.log(JSON.stringify(report));
 process.exit();
 `;
+
+/**
+ * The folder that is the PATH of the one child that starts `bash`: empty where the PATH of the service finds it, which
+ * is everywhere but on Windows. There the first bash of the PATH can be the launcher of the Windows Subsystem for
+ * Linux (in the system folder and in WindowsApps). It starts a virtual machine to run a script that does not exist,
+ * which takes seconds and on a busy machine many more. Git for Windows has a bash that starts at once, on the PATH or
+ * beside its git.exe. Without one the folder is `none`, which has no bash: the guard reports a start when it is asked
+ * for, whether or not the program exists (as for contoso-tool).
+ */
+function bashFolderFor(none) {
+  if (process.platform !== 'win32') return '';
+  const folders = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const ofGit = folders
+    .filter((folder) => fs.existsSync(path.join(folder, 'git.exe')))
+    .flatMap((folder) => [path.join(folder, '..', 'usr', 'bin'), path.join(folder, '..', 'bin')]);
+  const system = path.resolve(process.env.SystemRoot ?? 'C:\\Windows').toLowerCase() + path.sep;
+  const launches = (folder) => {
+    const resolved = path.resolve(folder).toLowerCase() + path.sep;
+    return resolved.startsWith(system) || resolved.endsWith(path.join('microsoft', 'windowsapps') + path.sep);
+  };
+  return (
+    [...folders, ...ofGit].find((folder) => !launches(folder) && fs.existsSync(path.join(folder, 'bash.exe'))) ?? none
+  );
+}
 
 test('lookups, datagrams and children of Node services are guarded, and what cannot be is reported', async (t) => {
   const directory = await folder(t);
@@ -311,7 +340,8 @@ test('lookups, datagrams and children of Node services are guarded, and what can
   const guard = guardFor(t, [], { toolchain: null });
   const reports = [];
   const env = guard.environment({ PATH: process.env.PATH }, [process.execPath], (text) => reports.push(text));
-  const { stdout, stderr } = await output(process.execPath, [script, 'example.invalid', directory + path.sep], { env });
+  const args = [script, 'example.invalid', directory + path.sep, bashFolderFor(directory)];
+  const { stdout, stderr } = await output(process.execPath, args, { env });
   assert.ok(stdout, stderr);
   const refused = (target) => 'PAQVILO_OUTBOUND_REFUSED ' + target;
   const names = ['lookup', 'lookupPromise', 'promisified', 'resolve', 'resolver', 'resolverPromise'];

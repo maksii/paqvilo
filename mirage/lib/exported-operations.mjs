@@ -4,9 +4,16 @@ import { readLocalFile, readLocalFileSync, savedText } from '../../lense/local-f
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
-import { DataError, parseFetchXml } from './data.mjs';
+import { DataError } from './data-error.mjs';
+import { parseFetchXml } from './fetchxml-engine.mjs';
 import { parseSolutionXml, descendants, childText } from './solution-xml.mjs';
-import { executeFlowDefinition, flowCommit, runTrackedFlow, traceFlowRun } from './flow-runtime.mjs';
+import {
+  answersWithResponse,
+  executeFlowDefinition,
+  flowCommit,
+  runTrackedFlow,
+  traceFlowRun,
+} from './flow-runtime.mjs';
 import { flowRunsOf } from './flow-runs.mjs';
 import { validateServiceProfile } from './local-organization-service.mjs';
 import { parseExactJson, stringifyExactJson } from './exact-numeric.mjs';
@@ -19,7 +26,7 @@ import { tracedFetch } from './trace-hosts.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { baseHeaders } from './dataverse-odata.mjs';
 import { siteSetting } from './redirects.mjs';
-import { portalRecordWrites } from './form-service.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
 import {
   hostedMissingRow,
@@ -101,16 +108,6 @@ export function powerPagesFlowPayload(eventData, { portal, portalId = null, site
   return { ...injected, ...(plainObject(eventData) ? eventData : {}), ...injected };
 }
 
-/** Whether a flow definition answers with a Response action anywhere (scopes, branches and loops included). */
-export const answersWithResponse = (actions) =>
-  Object.values(actions ?? {}).some(
-    (action) =>
-      action?.type === 'Response' ||
-      answersWithResponse(action?.actions) ||
-      answersWithResponse(action?.else?.actions) ||
-      answersWithResponse(action?.default?.actions) ||
-      Object.values(action?.cases ?? {}).some((branch) => answersWithResponse(branch?.actions)),
-  );
 /** Whether an imported workflow (importOperationWorkflows entry) has a Response action; false without a definition. */
 export function workflowAnswers(workflow) {
   const definition = workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
@@ -758,7 +755,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
             if (!payload || typeof payload !== 'object' || Array.isArray(payload))
               throw failure('The Dataverse payload must be a JSON object.', 400, 'InvalidRequest');
           }
-          // The one portal write path (form-service.mjs portalRecordWrites): table permissions, the record pipeline and, under
+          // The one portal write path (portal-record-writes.mjs): table permissions, the record pipeline and, under
           // enhanced authorization, the visitor's mapped user and column security.
           const writes = portalRecordWrites(store),
             write = (fn) => store.transact(fn, { incremental: true });

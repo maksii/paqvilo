@@ -526,6 +526,42 @@ test('an organization closes the scheduler it opened and leaves a backend-owned 
   assert.equal(shared.scheduler.status().closed, true);
 });
 
+test('a failed second organization releases only its own scheduler reference', async (t) => {
+  const store = new DataStore({ state: initialState() });
+  const options = { store, settings: dataverseSettings({ enabled: false }), extensions: [] };
+  const first = await createOrganizationRuntime(options);
+  ownedFixture(t).add(() => first.close());
+  const broken = {
+    install() {
+      throw new Error('setup failed');
+    },
+  };
+  await assert.rejects(createOrganizationRuntime({ ...options, extensions: [broken] }), /setup failed/);
+  assert.equal(first.scheduler.status().closed, false);
+  await first.close();
+  assert.equal(first.scheduler.status().closed, true);
+});
+
+test('a failure while seeding mappings releases the installed extensions', async () => {
+  const store = new DataStore({ state: initialState() });
+  let closed = 0;
+  const extension = {
+    install() {},
+    seedMappings() {
+      throw new Error('mapping failed');
+    },
+    close() {
+      closed++;
+    },
+  };
+  await assert.rejects(
+    createOrganizationRuntime({ store, settings: dataverseSettings({ enabled: false }), extensions: [extension] }),
+    /mapping failed/,
+  );
+  assert.equal(closed, 1);
+  assert.equal(store.scheduler.status().closed, true);
+});
+
 test('a composition that fails after opening the scheduler closes it again', async () => {
   const settings = dataverseSettings({ enabled: false }),
     extensions = await sourceOrganizationExtensions();

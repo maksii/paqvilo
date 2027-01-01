@@ -16,11 +16,11 @@ import net from 'node:net';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { buildDotnetProject, dotnetGateFiles, dotnetGateSkip, jsonLines, runSdkChild } from '../dotnet-gate.mjs';
 import { startGate, clientCredentialsToken } from '../harness.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const project = path.join(here, 'Gate', 'Gate.csproj');
-const exe = path.join(here, 'Gate', 'bin', 'Release', 'net11.0', process.platform === 'win32' ? 'Gate.exe' : 'Gate');
+const { project, exe } = dotnetGateFiles(here);
 const ORG_CURRENT = [
   "/api/data/v9.0/RetrieveCurrentOrganization(AccessType='Default')",
   '/api/data/v9.0/RetrieveCurrentOrganization(AccessType=%27Default%27)',
@@ -57,11 +57,7 @@ const PASSES = [
 
 const ONE_LOOPBACK = process.platform === 'darwin' && 'macOS has no loopback address besides 127.0.0.1';
 
-const dotnet = spawnSync('dotnet', ['--version'], { encoding: 'utf8' });
-const dotnetSkip =
-  dotnet.status === 0 || process.env.PAQ_TEST_REQUIRE_SDK_GATES === '1'
-    ? false
-    : 'dotnet is not installed: ServiceClient gate skipped';
+const dotnetSkip = dotnetGateSkip('ServiceClient gate');
 
 // The SDK drops ports but retains the host; bind the actual gate before building.
 const gateHost = () => `127.${randomInt(16, 240)}.${randomInt(1, 255)}.${randomInt(1, 255)}`;
@@ -87,27 +83,6 @@ function port80Owners() {
     return pid === '4' ? 'PID 4 (http.sys)' : `PID ${pid} (${name})`;
   });
   return owners.length ? `; listening on port 80: ${owners.join(', ')}` : '; nothing listens on port 80';
-}
-
-/** Runs the built gate executable with the given env; async spawn, since spawnSync would starve the in-process simulator. */
-function runGate(env) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(exe, [], { env: { ...process.env, ...env }, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk;
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk;
-    });
-    const timer = setTimeout(() => child.kill(), 300_000);
-    child.on('error', reject);
-    child.on('close', (status) => {
-      clearTimeout(timer);
-      resolve({ status, stdout, stderr });
-    });
-  });
 }
 
 test(
@@ -186,17 +161,19 @@ test(
   },
 );
 
+// Both routes run the same client. Build only after a gate binds, whichever test runs first.
+let built = false;
+
 /** Runs both passes of the built client, with `clientEnvironment` deciding how it reaches the simulator. */
 async function runPasses(t, gate, clientEnvironment) {
-  const buildStarted = Date.now();
-  const build = spawnSync('dotnet', ['build', project, '-c', 'Release', '-nologo', '--disable-build-servers'], {
-    encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  const buildMs = Date.now() - buildStarted;
-  assert.equal(build.status, 0, `dotnet build failed:\n${`${build.stdout}${build.stderr}`.slice(-4000)}`);
-  assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
-  t.diagnostic(`dotnet build: ${buildMs} ms`);
+  if (!built || !fs.existsSync(exe)) {
+    const buildStarted = Date.now();
+    buildDotnetProject(project);
+    const buildMs = Date.now() - buildStarted;
+    assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
+    t.diagnostic(`dotnet build: ${buildMs} ms`);
+    built = true;
+  }
 
   const token = await clientCredentialsToken(gate);
 
@@ -215,7 +192,7 @@ async function runPasses(t, gate, clientEnvironment) {
   for (const pass of PASSES) {
     const before = gate.requests().length;
     const runStarted = Date.now();
-    const run = await runGate({
+    const run = await runSdkChild(exe, [], {
       ...clientEnvironment,
       SIM_ORG: gate.origin,
       SIM_ORG_ID: gate.organizationId,
@@ -225,10 +202,7 @@ async function runPasses(t, gate, clientEnvironment) {
     });
     t.diagnostic(`${pass.name} pass: ${Date.now() - runStarted} ms, exit ${run.status}`);
 
-    const steps = run.stdout
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('{'))
-      .map((line) => JSON.parse(line));
+    const steps = jsonLines(run.stdout);
     t.diagnostic(
       `${pass.name} pass steps:\n${steps.map((s) => `${s.step}: ${s.ok ? 'ok' : 'FAIL'} ${s.detail}`).join('\n')}`,
     );

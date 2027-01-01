@@ -9,8 +9,13 @@ import { clrContext, dispatchSdkCall, recordToSdkEntity } from '../lib/plugin-cl
 import { createPrincipals, ensureSecurityModel } from '../lib/dataverse-security.mjs';
 import { createRecordHandlers, createRecordHooks } from '../lib/dataverse-records.mjs';
 import { createChangeLog } from '../lib/dataverse-changes.mjs';
-import { assertPluginMessageAdmission, pluginMessageHasPipeline } from '../lib/plugin-message-admission.mjs';
-import { pluginStepMatchesEntity, pluginUnsupported, runPluginPhase } from '../lib/exported-plugins.mjs';
+// @parity-evidence: Only the import of pluginUnsupported moved. The native and native-r2 scenarios and assertions are unchanged.
+import {
+  assertPluginMessageAdmission,
+  pluginMessageHasPipeline,
+  pluginUnsupported,
+} from '../lib/plugin-message-admission.mjs';
+import { pluginStepMatchesEntity, runPluginPhase } from '../lib/exported-plugins.mjs';
 
 // Invented organization: one widget row, a second user, a team and the SYSTEM user.
 const caller = '10000000-0000-4000-8000-000000000001',

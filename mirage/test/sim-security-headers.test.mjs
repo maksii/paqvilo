@@ -1,3 +1,4 @@
+// @test-kind security+contract: both hosts serve only local admin assets with the expected response headers and I/O.
 // The /_sim/ administration page and its assets on both hosts: the shared CSP (runtime-admin.mjs ADMIN_CSP), nosniff,
 // text/javascript modules, and 404 for anything outside the admin asset pattern.
 import test from 'node:test';
@@ -52,7 +53,7 @@ const REFUSED = [
   '/_sim/index.html',
 ];
 
-async function assertHeaders(base) {
+async function assertHeaders(t, base) {
   const index = await fetch(`${base}/_sim/`);
   assert.equal(index.status, 200);
   assert.equal(index.headers.get('content-security-policy'), CSP);
@@ -69,6 +70,24 @@ async function assertHeaders(base) {
   }
   for (const target of REFUSED) assert.equal(await raw(base, target), 404, target);
   assert.equal(await raw(base, '/__sim/app.mjs'), 200, 'the raw helper reaches the asset route');
+
+  const access = t.mock.method(fs, 'access');
+  const read = t.mock.method(fs, 'readFile');
+  const asset = new URL('../admin/app.mjs', import.meta.url).href;
+  const module = await fetch(`${base}/_sim/app.mjs`);
+  assert.ok((await module.text()).length > 0);
+  assert.equal(access.mock.calls.filter(({ arguments: [file] }) => file?.href === asset).length, 0);
+  assert.equal(read.mock.calls.filter(({ arguments: [file] }) => file?.href === asset).length, 1);
+  read.mock.resetCalls();
+  for (const path of ['/', '/app.mjs', '/persona-search.mjs']) {
+    const head = await fetch(`${base}/_sim${path}`, { method: 'HEAD' });
+    assert.equal(head.status, 200, path);
+    assert.equal(head.headers.get('x-content-type-options'), 'nosniff');
+    if (path === '/') assert.equal(head.headers.get('content-security-policy'), CSP);
+    assert.equal(await head.text(), '');
+  }
+  assert.equal((await fetch(`${base}/_sim/missing-module.mjs`, { method: 'HEAD' })).status, 404);
+  assert.equal(read.mock.calls.length, 0, 'HEAD never reads an asset body');
 }
 
 test('Power Pages /_sim/ sends the admin CSP and nosniff; assets resolve by pattern only', async (t) => {
@@ -86,7 +105,6 @@ test('Power Pages /_sim/ sends the admin CSP and nosniff; assets resolve by patt
   });
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     initial: {
@@ -104,7 +122,7 @@ test('Power Pages /_sim/ sends the admin CSP and nosniff; assets resolve by patt
     },
   });
   ownedFixture(t).add(() => sim.close());
-  await assertHeaders(sim.url);
+  await assertHeaders(t, sim.url);
 });
 
 test('standalone /_sim/ sends the same CSP and nosniff; assets resolve by pattern only', async (t) => {
@@ -124,5 +142,5 @@ test('standalone /_sim/ sends the same CSP and nosniff; assets resolve by patter
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   });
   ownedFixture(t).add(() => sim.close());
-  await assertHeaders(sim.url);
+  await assertHeaders(t, sim.url);
 });

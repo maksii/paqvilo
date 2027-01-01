@@ -1,6 +1,6 @@
 import { nameChoices, expectedKeys } from './close-matches.mjs';
 import { assertKnownOptions } from './known-options.mjs';
-import { validatePortalOverrides } from './portal-overrides.mjs';
+import { validatePortalOverrides } from './portal-override-validation.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { personaCatalogError, personaStartPath } from './persona-path.mjs';
 export { personaStartPath };

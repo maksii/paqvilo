@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { buildPreflightReport, preflightExitCode, preflight } from '../lib/capability-report.mjs';
+import { buildPreflightReport, preflightExitCode } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { createCapabilityRegistry } from '../lib/capability-registry.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 

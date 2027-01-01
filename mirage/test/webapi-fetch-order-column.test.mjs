@@ -1,5 +1,5 @@
 // @test-kind observation: recorded live 2026-12-22, two equal runs: the answer of a portal Web API FetchXML read carries a column the query names only in its order
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
 
@@ -42,11 +42,21 @@ async function start(t) {
       `/_api/x_orders?fetchXml=${encodeURIComponent(`<fetch${head}><entity name="x_order">${body}</entity></fetch>`)}`,
     );
 }
+// The tests that start no site of their own only read, as one signed-in visitor: they share this site, which is
+// started for the file and closed after it.
+const closers = [];
+let shared;
+before(async () => {
+  shared = await start({ after: (close) => closers.push(close) });
+});
+after(async () => {
+  for (const close of closers) await close();
+});
 const CODE = '<attribute name="x_code"/>';
 const cells = ({ json }) => json.value.map((row) => [row.x_code, row.x_rank]);
 
-test('a column used only for ordering is part of every row that has a value', async (t) => {
-  const read = await start(t);
+test('a column used only for ordering is part of every row that has a value', async () => {
+  const read = shared;
   const answer = await read(`${CODE}<order attribute="x_rank" descending="true"/>`);
   assert.equal(answer.status, 200);
   assert.deepEqual(cells(answer), [
@@ -63,16 +73,16 @@ test('a column used only for ordering is part of every row that has a value', as
 });
 
 // @test-kind security: an order column must not carry a value the site's Web API column list withholds
-test('a column that is not listed is refused as an order and never returned', async (t) => {
-  const read = await start(t);
+test('a column that is not listed is refused as an order and never returned', async () => {
+  const read = shared;
   const answer = await read(`${CODE}<order attribute="x_secret"/>`);
   assert.deepEqual([answer.status, answer.json.error.code], [403, '90040101']);
   assert.equal(answer.json.value, undefined);
 });
 
 // @test-kind observation+unproven: recorded live 2026-12-22, two equal runs: top is dropped and keeps the column, distinct leaves it out, and the context names it when the first row has a value; the context without that value is as recorded for a direct Dataverse Web API read
-test('distinct answers the selected columns only, top changes nothing, and the context names the column after the key', async (t) => {
-  const read = await start(t);
+test('distinct answers the selected columns only, top changes nothing, and the context names the column after the key', async () => {
+  const read = shared;
   const ordered = (direction) => `${CODE}<order attribute="x_rank" descending="${direction}"/>`;
   const ranks = async (head) => cells(await read(ordered(true), head)).map((row) => row[1]);
   assert.deepEqual(await ranks(' top="3"'), [2, 1, undefined]);

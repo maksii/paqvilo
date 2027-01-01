@@ -42,8 +42,8 @@ async function startPreviews({ work, target }) {
   return { ordinary, linked };
 }
 
-async function setup(t, directory) {
-  const server = await startSetupServer({ directory, processEnv: {} });
+async function setup(t, directory, project) {
+  const server = await startSetupServer({ directory, project, processEnv: {} });
   ownedFixture(t).add(() => server.close());
   const request = async (route, payload, expected = 200) => {
     const response = await fetch(
@@ -91,9 +91,13 @@ async function setup(t, directory) {
         sourceChoice: { site: 'sample', environment: 'test', profile },
       });
     },
-    control: (action, pid, expected = 202) => request('preview', { site: 'sample', action, pid }, expected),
+    control: (action, pid, expected = 202) =>
+      request('preview', { site: project ? null : 'sample', action, pid }, expected),
   };
 }
+
+// Match the PID sent by the Restart and Stop buttons, including sites without a source picker.
+const selectedPid = (session) => (session.profileMismatch === false ? session.pid : undefined);
 
 async function checkSelected(page, selected, sibling) {
   const sessions = await page.sessions();
@@ -143,6 +147,97 @@ test('Setup rejects a stale preview and scopes restart, stop and the live relay 
   await page.noRelay();
   await page.choose('linked');
   await page.control('stop', next.pid);
+  assert.deepEqual(await page.sessions(), []);
+});
+
+// @test-kind contract: restarting a preview keeps its named services and listener options after selecting its source
+test('Setup restart preserves the startup profile and Dataverse flags and refuses a removed profile before stopping', async (t) => {
+  const { work, target } = await sharedCheckout(t);
+  const config = path.join(work.directory, 'paqvilo.config.yml');
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  const { mirage } = catalogue.sites.sample;
+  mirage.companionServices = [{ name: 'worker', command: [process.execPath, 'must-not-start.mjs'] }];
+  mirage.profiles = { 'no.workers': { companionServices: [] } };
+  const save = () => fs.writeFile(config, JSON.stringify(catalogue));
+  await save();
+  const started = await work.start([
+    ...target,
+    '--source-profile',
+    'linked',
+    '--profile',
+    'no.workers',
+    '--dataverse-enabled',
+    '--dataverse-port',
+    '0',
+  ]);
+  const page = await setup(t, work.directory);
+  await page.choose('linked');
+  await page.control('restart', started.pid);
+  const [next] = await page.sessions();
+  assert.ok(next?.ready);
+  assert.notEqual(next.pid, started.pid);
+  assert.equal(next.sourceProfile, 'linked');
+  const status = await (await fetch(new URL('/_setup/api/status', next.adminUrl))).json();
+  assert.match(status.runtime.restartCommand, /--profile no\.workers --dataverse-enabled --dataverse-port 0/);
+  delete mirage.profiles['no.workers'];
+  await save();
+  await page.control('restart', next.pid, 409);
+  await alive(next);
+  await page.control('stop', next.pid);
+  assert.deepEqual(await page.sessions(), []);
+});
+
+// @test-kind contract: a project and a site without source profiles both use their normal stop and keep listener flags
+for (const kind of ['project', 'catalogue'])
+  test('Setup restarts a ' + kind + ' with its explicit Dataverse port and no source profile', async (t) => {
+    const { directory, defaults, start } = await workspace(t);
+    const project = kind === 'project' ? path.join(directory, 'api.project.json') : undefined;
+    const site = { source: 'portal', environments: { test: 'https://preview.invalid' }, mirage: { port: 0 } };
+    const settings = project
+      ? { version: 2, runtime: { kind: 'dataverse-api' }, solutions: [], port: 0 }
+      : { sourceRoot: defaults, sites: { sample: site } };
+    const config = project ?? path.join(directory, 'paqvilo.config.yml');
+    await fs.writeFile(config, JSON.stringify(settings));
+    const args = project ? ['--project', project] : ['--config', config, '--site', 'sample'];
+    const started = await start([...args, '--dataverse-port', '0']);
+    const page = await setup(t, directory, project);
+    const [before] = await page.sessions();
+    await page.control('restart', selectedPid(before));
+    const [next] = await page.sessions();
+    assert.ok(next?.ready);
+    assert.notEqual(next.pid, started.pid);
+    const status = await (await fetch(new URL('/_setup/api/status', next.adminUrl))).json();
+    assert.match(status.runtime.restartCommand, /--dataverse-port 0/);
+    assert.doesNotMatch(status.runtime.restartCommand, /--source-profile/);
+    await page.control('stop', selectedPid(next));
+    assert.deepEqual(await page.sessions(), []);
+  });
+
+// @test-kind contract: a site selected from a multi-portal catalogue can restart without launching its siblings
+test('Setup restart keeps --portals selected without a profile or listener override', async (t) => {
+  const { directory, defaults, alternate, start } = await workspace(t);
+  const config = path.join(directory, 'paqvilo.config.yml');
+  const site = (root) => ({
+    source: path.join(root, 'portal'),
+    environments: { test: 'https://preview.invalid' },
+    mirage: { port: 0 },
+  });
+  const sites = { sample: site(defaults), other: site(alternate) };
+  await fs.writeFile(config, JSON.stringify({ portals: 'all', sites }));
+  const started = await start(['--config', config, '--site', 'sample', '--portals', 'selected']);
+  const page = await setup(t, directory);
+  const [before] = await page.sessions();
+  assert.equal(before.setupLaunchFlags.launchPortals, 'selected');
+  await page.control('restart', selectedPid(before));
+  const sessions = await page.sessions();
+  assert.deepEqual(
+    sessions.map((item) => item.site),
+    ['sample'],
+  );
+  const [next] = sessions;
+  assert.notEqual(next.pid, started.pid);
+  assert.equal(next.setupLaunchFlags.launchPortals, 'selected');
+  await page.control('stop', selectedPid(next));
   assert.deepEqual(await page.sessions(), []);
 });
 

@@ -18,7 +18,19 @@ import {
 } from '../../lense/process-identity.mjs';
 import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
-const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// Compare through the validated descriptor. Large checkpoints need several independent checks per publication.
+const HASH_BUFFER_BYTES = 512 * 1024;
+async function digest(handle, size) {
+  const hash = createHash('sha256');
+  if (size <= HASH_BUFFER_BYTES || !handle.read) return hash.update(await handle.readFile()).digest('hex');
+  const buffer = Buffer.alloc(HASH_BUFFER_BYTES);
+  for (;;) {
+    const { bytesRead } = await handle.read(buffer);
+    if (!bytesRead) return hash.digest('hex');
+    hash.update(buffer.subarray(0, bytesRead));
+  }
+}
+const readUtf8 = (handle) => handle.readFile('utf8');
 const samePath = (left, right) =>
   process.platform === 'win32'
     ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase()
@@ -41,7 +53,7 @@ async function atDeclaredLocation(file, io) {
 }
 // Read through the validated descriptor. A path check followed by readFile(path)
 // could follow a replacement symlink between those two operations.
-async function readDeclaredFile(file, io, encoding) {
+async function readDeclaredFile(file, io, read = readUtf8) {
   let handle;
   try {
     handle = await io.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -59,7 +71,7 @@ async function readDeclaredFile(file, io, encoding) {
         `Transaction path is not a regular file at its declared location: ${file}.`,
         'PersistenceRecoveryRequired',
       );
-    return await handle.readFile(encoding);
+    return await read(handle, opened.size);
   } catch (error) {
     if (error.code === 'ELOOP')
       throw failure(`Transaction path is a symbolic link: ${file}.`, 'PersistenceRecoveryRequired');
@@ -70,7 +82,7 @@ async function readDeclaredFile(file, io, encoding) {
 }
 async function currentDigest(file, io) {
   try {
-    return digest(await readDeclaredFile(file, io));
+    return await readDeclaredFile(file, io, digest);
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -437,7 +449,7 @@ async function durableWrite(file, value, io) {
 /* NOSONAR: preserve transaction and recovery await boundaries */ async function readJournal(journalFile, allowed, io) {
   let journal;
   try {
-    journal = JSON.parse(await readDeclaredFile(journalFile, io, 'utf8'));
+    journal = JSON.parse(await readDeclaredFile(journalFile, io));
   } catch (error) {
     if (error.code === 'ENOENT') return;
     throw failure('Cannot read the pack transaction journal.', 'PersistenceRecoveryRequired');
@@ -529,7 +541,7 @@ async function durableWrite(file, value, io) {
 ) {
   const journal = await readJournal(journalFile, new Set(files), io);
   if (journal?.version !== 2) return;
-  const read = (name) => readDeclaredFile(name, io, 'utf8');
+  const read = (name) => readDeclaredFile(name, io);
   const judged = [];
   for (const file of journal.lockFiles) {
     const found = await reclaimWriterLock(file, { io, read, reclaim: false, journalOwner: journal.lockOwner });
@@ -563,13 +575,19 @@ async function journalPending(journalFile, io) {
   const journal = Boolean(journalFile) && (await journalPending(journalFile, io));
   if (journal) await reclaimJournalLocks(journalFile, files, io, onReclaim);
   const owner = newLockOwner(),
-    read = (name) => readDeclaredFile(name, io, 'utf8'),
+    read = (name) => readDeclaredFile(name, io),
     owned = [];
   const release = async () => {
-    for (const taken of /* NOSONAR */ owned.reverse()) {
-      // NOSONAR: retain in-place receiver mutation and ordering
-      await releaseWriterLock(taken.file, taken, { io, read });
+    // Every lock holds the same owner nonce. Leave none held in memory if one file cannot be removed.
+    const failures = [];
+    for (const taken of owned.toReversed()) {
+      try {
+        await releaseWriterLock(taken.file, taken, { io, read });
+      } catch (error) {
+        failures.push(error);
+      }
     }
+    if (failures.length) throw failures[0];
   };
   try {
     for (const file of [...files]./* NOSONAR */ sort()) {
@@ -581,7 +599,7 @@ async function journalPending(journalFile, io) {
     release.owner = owner;
     return release;
   } catch (error) {
-    await release();
+    await release().catch(() => {});
     throw error;
   }
 }
@@ -592,12 +610,14 @@ export async function recoverTransactionalFiles({ journalFile, files, io = fs, o
     const release = await locks(files, io, journalFile, onReclaim);
     try {
       await recover(journalFile, new Set(files), io);
-    } finally {
-      await release();
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
     }
+    await release();
   }
   // A live, foreign or unidentified lock is left as it is: the first write reports it.
-  const read = (name) => readDeclaredFile(name, io, 'utf8');
+  const read = (name) => readDeclaredFile(name, io);
   for (const file of files) await recoverWriterLock(file, { io, read, onReclaim });
 }
 
@@ -700,7 +720,7 @@ export async function recoverTransactionalFiles({ journalFile, files, io = fs, o
         await io.rm(item.temp, { force: true }).catch(() => {});
         await io.rm(item.backup, { force: true }).catch(() => {});
       }
-    if (committed) await release().catch(() => {});
-    else await release();
+    // Cleanup cannot undo a completed publication or hide the error that caused rollback.
+    await release().catch(() => {});
   }
 }

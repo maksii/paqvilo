@@ -14,9 +14,9 @@ Contributor setup is in [CONTRIBUTING](../CONTRIBUTING.md).
 | Functions worker gate    | `net10.0` (rolls forward), Functions Worker 2.52.0, restored with a lock file  | `mirage/test-sdk/functions-worker/App/App.csproj`                      |
 | Python SDK client        | CPython 3.15, locked with wheel SHA-256 hashes                                 | `mirage/test-sdk/python-dataverse/requirements.lock.txt`               |
 | CI runners               | `ubuntu-26.04`, `windows-2025`, `macos-26`; Docker arm64 on `ubuntu-26.04-arm` | workflows; `.github/actionlint.yaml` registers the Ubuntu 26.04 labels |
-| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.76.0, ESLint 10.17.0                     | `package.json`                                                         |
+| Root compiler and linter | TypeScript 6.0.3, typescript-eslint 8.77.0, ESLint 10.17.0                     | `package.json`                                                         |
 | Browser automation       | playwright-core 1.66.1 in the root, Mirage and the example project             | each `package.json`                                                    |
-| Code Apps                | Vite 8.4.4 (root), @microsoft/power-apps 1.7.0 (root and example project)      | `package.json`, `examples/project/package.json`                        |
+| Code Apps                | Vite 8.4.5 (root), @microsoft/power-apps 1.7.0 (root and example project)      | `package.json`, `examples/project/package.json`                        |
 | PCF examples             | pcf-scripts and pcf-start 1.51.1, TypeScript 5.9.3, ESLint 9.39.5              | `examples/project/components/pcf-*/package.json`                       |
 | PCF/solution MSBuild     | Microsoft.PowerApps.MSBuild.Pcf and .Solution 2.17.1                           | `*.pcfproj`, `*.cdsproj`                                               |
 | Plug-in examples         | `net462`; Microsoft.CrmSdk.CoreAssemblies 9.0.2.60, ReferenceAssemblies 1.0.3  | `*.csproj`                                                             |
@@ -32,7 +32,9 @@ requirements weekly. Review the PCF and Solution MSBuild packages together when 
 - **Root lockfile.** npm 12 neither reads nor packs `npm-shrinkwrap.json`. The package ships `paqvilo-lock.json`, an
   exact copy of `package-lock.json` that the installed-package bootstrap uses to repair dependencies. The glob and minimatch
   overrides keep the coverage tooling on patched releases. After changing root dependencies, copy
-  `package-lock.json` to `paqvilo-lock.json`. The release check fails while they differ.
+  `package-lock.json` to `paqvilo-lock.json`. The release check fails while they differ. Refresh the linked copy of
+  the root package metadata with `npm install --prefix examples/company-operations --package-lock-only --ignore-scripts`.
+  Check both steps when reviewing Dependabot updates.
 - **Node.js.** `package.json` `engines` only tells npm where it may install the package. npm passes over a release whose
   range excludes the running Node and installs an older one without a warning, so the range stays broad and the
   `paqvilo` command checks `MINIMUM_NODE` when it starts (`bin/paqvilo.mjs` holds an equal copy).

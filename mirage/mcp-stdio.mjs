@@ -41,9 +41,14 @@ export function startMcpServer({
   const exit = new Promise((resolve) => {
     resolveExit = resolve;
   });
-  child.once('error', () => {
-    stop(new Error('MCP process failed to start.'));
-    resolveExit();
+  let spawned = false;
+  child.once('spawn', () => {
+    spawned = true;
+  });
+  child.on('error', () => {
+    // A failed spawn has no exit event. A running child can report a failed signal and still be alive.
+    stop(new Error(spawned ? 'MCP process reported an error.' : 'MCP process failed to start.'));
+    if (!spawned) resolveExit();
   });
   child.once('exit', (code, signal) => {
     stop(new Error(`MCP process exited (${signal ?? code ?? 'unknown'}).`));
@@ -95,12 +100,13 @@ export function startMcpServer({
         return;
       }
       const id = ++nextId;
+      const line = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error(`MCP ${method} timed out after ${timeout} ms`));
       }, timeout);
       pending.set(id, { resolve, reject, timer });
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+      child.stdin.write(line);
     });
   const notify = (method, params = {}) => {
     if (failure) throw failure;
@@ -129,21 +135,16 @@ export function startMcpServer({
       return (await request('tools/list', {}, 60000)).tools ?? [];
     },
     close() {
-      if (closePromise == null)
-        closePromise = (async () => {
-          stop(new Error('MCP client closed.'));
-          try {
-            child.stdin.end();
-          } catch {
-            /* already closed */
-          }
-          closeGuard = setTimeout(endHungChild, closeGuardMs);
-          try {
-            await exit;
-          } finally {
-            clearTimeout(closeGuard);
-          }
-        })();
+      if (closePromise) return closePromise;
+      // Ending input can synchronously request another close. It shares this wait and its one guard.
+      closePromise = exit.finally(() => clearTimeout(closeGuard));
+      stop(new Error('MCP client closed.'));
+      try {
+        child.stdin.end();
+      } catch {
+        /* already closed */
+      }
+      closeGuard = setTimeout(endHungChild, closeGuardMs);
       return closePromise;
     },
   };

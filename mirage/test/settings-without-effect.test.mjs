@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../api.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { settingsWithoutEffect } from '../lib/settings-without-effect.mjs';

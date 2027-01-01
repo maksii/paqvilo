@@ -19,9 +19,11 @@ import {
   parseDateValue,
   scalar,
   valuesEqual,
+  textListMatcher,
   wallToUtc,
 } from './dataverse-values.mjs';
 import { conditionDateLiteral } from './condition-dates.mjs';
+import { lastDecimalParts } from './exact-numeric.mjs';
 
 /**
  * The offset a condition on this column evaluates in. settings.userLocalTimeZone (a function of the UTC instant, set for
@@ -404,7 +406,8 @@ export function compileOperator(
   const kind = fieldKind(definition) ?? undefined;
   const collation = settings.collation ?? 'CI_AI';
   const timeZoneOffsetMinutes = conditionTimeZone(settings, definition);
-  const options = { kind, collation, timeZoneOffsetMinutes };
+  // The values of the condition are the same for every row: the exact number of the last one compared is kept.
+  const options = { kind, collation, timeZoneOffsetMinutes, literalDecimalParts: lastDecimalParts() };
   values = withoutNullParameters(op, kind, values);
   if (!values) return () => false;
   if (kind === 'datetime') values = values.map((value) => conditionDateLiteral(value, definition, now));
@@ -418,6 +421,10 @@ export function compileOperator(
   validateOperatorOperands(op, operator, attribute, values, definition);
   const choices = kind === 'multichoice' ? compileChoicesPredicate(op, values, collation) : null;
   if (choices) return choices;
+  if (kind === 'string' && (op === 'in' || op === 'not-in') && values.every((item) => typeof item === 'string')) {
+    const matches = textListMatcher(values, collation);
+    return (x) => (!isNullValue(x) && matches(x)) === (op === 'in');
+  }
   const equal = (x, y) => valuesEqual(x, y, options);
   const compare = (x, y) => compareForFilter(x, y, options);
   return compileOperatorPredicate(op, operator, {
@@ -504,7 +511,7 @@ function compileIdentityOperator(op, { attribute, values, table, identity }) {
 }
 
 /** Column comparison (valueof) supports only eq/ne/gt/ge/lt/le between same-typed values. */
-export function compileColumnComparison(operator, { attribute, definition, settings = {} } = {}) {
+export function compileColumnComparison(operator, { attribute, definition, otherDefinition, settings = {} } = {}) {
   const op = operator === 'neq' ? 'ne' : operator;
   if (!COLUMN_COMPARISON_OPERATORS.has(op))
     throw new DataError(
@@ -516,6 +523,8 @@ export function compileColumnComparison(operator, { attribute, definition, setti
     kind: fieldKind(definition) ?? undefined,
     collation: settings.collation ?? 'CI_AI',
     timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
+    // Both operands are a column's value: one that its own column cannot hold compares with nothing.
+    literalColumnKind: fieldKind(otherDefinition) ?? null,
   };
   return (x, y) => {
     // A multi-select choice is compared with itself, whatever column is named (live open51 valueof.*, filter.7, open52).

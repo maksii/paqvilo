@@ -5,7 +5,6 @@ import os from 'node:os';
 import { parseOptions } from '../lense/cli-options.mjs';
 import { joinNegativeValues } from '../mirage/tool-options.mjs';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { createSimulator } from '../mirage/server.mjs';
 import { performanceFixture } from '../mirage/test/runtime-performance-fixture.mjs';
 
 // Opt-in source-volume investigation, deliberately absent from ordinary CI.
@@ -78,8 +77,14 @@ function optionsFromValues(values) {
     'catalogue-budget': 'catalogueBudgetMs',
     'heartbeat-budget': 'heartbeatBudgetMs',
     'data-budget': 'dataBudgetMs',
-  }))
-    if (values[flag] !== undefined) options[property] = positive(values[flag], flag);
+  })) {
+    if (values[flag] === undefined) continue;
+    const value = positive(values[flag], flag);
+    // Only strict request budgets use AbortSignal.timeout, whose timer wraps to 1 ms beyond this limit.
+    if (!values.large && flag.endsWith('-budget') && value > 2_147_483_647)
+      throw new Error(`--${flag} must be at most 2147483647 ms.`);
+    options[property] = value;
+  }
   options.startupBudgets = { ...options.startupBudgets };
   for (const [flag, phase] of Object.entries({
     'startup-budget': 'fresh',
@@ -159,6 +164,8 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
   onProgress = () => {},
   phases = ['fresh', 'unchanged', 'journal-grown'],
 } = {}) {
+  // Keep simulator loading out of CLI option handling and out of the measured intervals.
+  const { createSimulator } = await import('../mirage/server.mjs');
   const results = [],
     findings = [];
   const checkBudget = (durationMs, limitMs, finding) => {
@@ -204,23 +211,25 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
         });
         const startupMs = performance.now() - started;
         onProgress({ tables, run: phase, phase: 'startup-complete', elapsedMs: Math.round(startupMs) });
+        const startupBudgetMs = startupBudgets[phase] ?? budgetMs;
+        checkBudget(startupMs, startupBudgetMs, { tables, phase, stage: 'startup' });
         const statusStarted = performance.now();
         let firstStatusError;
         try {
           const firstStatus = await fetch(sim.url + '/_sim/api/status', {
-            signal: budgetSignal(catalogueBudgetMs),
+            signal: budgetSignal(heartbeatBudgetMs),
           });
           if (!firstStatus.ok) throw new Error(`Status ${firstStatus.status}`);
           await firstStatus.arrayBuffer();
         } catch (error) {
-          if (strictBudgets) throw budgetMiss(error, 'first status request', catalogueBudgetMs);
+          if (strictBudgets) throw budgetMiss(error, 'first status request', heartbeatBudgetMs);
           firstStatusError = { name: error.name, message: error.message };
           findings.push({
             tables,
             phase,
             stage: 'first status request',
             error: error.name,
-            budgetMs: catalogueBudgetMs,
+            budgetMs: heartbeatBudgetMs,
           });
         }
         const firstStatusMs = performance.now() - statusStarted;
@@ -328,10 +337,12 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
         const metadataTransport = [];
         for (const attempt of ['first', 'repeat'])
           for (const route of ['index', 'metadata/x_scale0']) {
+            const stage = '/_apps/api/' + route;
             const at = performance.now();
-            const text = await budgetedRead(sim.url + '/_apps/api/' + route, catalogueBudgetMs, `metadata ${route}`),
-              transferredMs = performance.now() - at,
-              parseAt = performance.now();
+            const text = await budgetedRead(sim.url + stage, catalogueBudgetMs, stage);
+            const transferredMs = performance.now() - at;
+            checkBudget(transferredMs, catalogueBudgetMs, { tables, phase, attempt, stage });
+            const parseAt = performance.now();
             const value = JSON.parse(text),
               parseMs = performance.now() - parseAt;
             if (
@@ -357,7 +368,7 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
           ['first-record', '/_apps/api/tables/x_scale0/' + recordId],
         ]) {
           const at = performance.now();
-          const value = JSON.parse(await budgetedRead(sim.url + route, catalogueBudgetMs, kind));
+          const value = JSON.parse(await budgetedRead(sim.url + route, dataBudgetMs, kind));
           if (kind === 'first-grid' && (!value.rows.length || value.rows.length > 50))
             throw new Error('First grid did not return its populated bounded page');
           if (kind === 'first-record' && value.row.x_scale0id !== recordId)
@@ -376,7 +387,6 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
           .filter(([name]) => /^x_scale\d+$/.test(name))
           .reduce((total, [, rows]) => total + rows.length, 0);
         if (actualRecords !== records) throw new Error('Imported fixture record count changed');
-        const startupBudgetMs = startupBudgets[phase] ?? budgetMs;
         const memoryAfter = process.memoryUsage(),
           peakRssBytes = process.resourceUsage().maxRSS * 1024;
         results.push({
@@ -410,7 +420,6 @@ export async function budgetedText(url, limitMs, stage, { strict = true } = {}) 
         });
         loopDelay.disable();
         loopDelay = null;
-        checkBudget(startupMs, startupBudgetMs, { tables, phase, stage: 'startup' });
         if (phase === 'unchanged')
           for (let i = 0; i < 25; i++)
             await sim.store.update(

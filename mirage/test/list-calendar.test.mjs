@@ -126,7 +126,7 @@ test('calendar event feed returns rows in the requested period with summary and 
       componentSchemas: { Accounts: { entity: 'account', fields: [{ name: 'name', label: 'Name' }] } },
     },
   };
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   const headers = signInHeaders(app, CONTACT, { roles: ['Editor'] });
   const base = `${app.url}/EntityList/Calendar/${SITE}/${LIST}/${VIEW}`;

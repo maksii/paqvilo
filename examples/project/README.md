@@ -26,6 +26,21 @@ Use **Alex Example 01** for editor access and **Alex Demo 01** for reader access
 contacts and notes; their write requests are denied. Exported web roles and table permissions give global account access
 and contact access scoped through parent accounts.
 
+## Run a scene
+
+Open **Manage data and personas > Data > Scenes**. Start **One editor** (`solo`) with the default data. Alex Example
+01 creates an account, pauses for two seconds and adds a phone number. Open **Approach > Web API** and search for
+`Office of` to see the new account.
+
+For **Busy office** (`busy-office`), first open **Data > Plugins & presets > Apply a preset** and apply **Team account
+workspace** (`example-team`). Applying a preset replaces the local data it defines, including your edits. Return to
+**Scenes** and start **Busy office**. Ten additional contacts create accounts in parallel. Over the next 40 seconds,
+one editor adds a phone number every four seconds. Repeat the `Office of` search to see the changes or edit another
+account alongside the team. Alex Demo 01 keeps read-only access.
+
+Stopping a scene keeps completed writes. Restarting creates new accounts. Apply **Populated account workspace**
+(`example-demo`) to restore the original rows and remove the ten extra editor assignments.
+
 ## Try simulated Microsoft Entra
 
 Open **Manage data and personas > Portal identity & permissions**, then choose **Entra · editor** or **Entra · reader**
@@ -75,7 +90,7 @@ preserves source edits and restores sample data. Close its browser or press **Ct
 | `components/`                     | Editable TypeScript PCF and C# Dataverse plug-in projects                                            |
 | `deployment/`                     | PAC-built importable Solutions, cloned solution project, sample data and setup helper                |
 | [`metadata/`](metadata/README.md) | Standard metadata absent from the sample's Solution export                                           |
-| `pack/`                           | Invented data, personas, plug-in models and populated/empty presets                                  |
+| `pack/`                           | Invented data, personas, plug-in models, scenes and data presets                                     |
 
 Follow [deployment instructions](deployment/README.md) to import the portal, components and data into your own
 environment. Local personas are not online credentials. Add your portal address to the catalogue before using Lense; its

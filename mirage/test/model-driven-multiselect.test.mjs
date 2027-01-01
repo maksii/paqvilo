@@ -8,7 +8,7 @@ import { createWebApiFormatter } from '../lib/webapi-format.mjs';
 import { compileOperator } from '../lib/dataverse-conditions.mjs';
 import { validateValues } from '../lib/model-driven/data.mjs';
 import { modelDrivenFixture } from './model-driven-fixture.mjs';
-import { multiSelectValues } from '../lib/platform.mjs';
+import { multiSelectValues } from '../lib/native-form-fields.mjs';
 import { attributeEntry } from '../lib/native-services.mjs';
 import { buildCatalog, projectRow } from '../lib/dataverse-tds-catalog.mjs';
 import { liquidRecord, choiceColumnsOf } from '../lib/liquid.mjs';
@@ -108,7 +108,7 @@ test('boolean metadata choice values retain boolean form writes for both option 
 });
 
 test('imported multiselect metadata round trips through the shared organization pipeline', async (t) => {
-  const fixture = await modelDrivenFixture(t, { defer: true });
+  const fixture = await modelDrivenFixture(t, { defer: true, stateFile: false });
   const file = path.join(fixture.solutionDir, 'Entities/x_item/Entity.xml');
   const xml = await fs.readFile(file, 'utf8');
   await fs.writeFile(

@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { emptyState } from '../lib/data.mjs';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { createSimulator } from '../api.mjs';
+import { sourceFixture } from './fixtures/source-site.mjs';
+import { DataStore, emptyState } from '../lib/data.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
-import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { ownedFixture, ownedClose, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { startAdminHosts } from './support/admin-hosts.mjs';
 
 /** Both hosts over a state file each: `[{ name, sim, names() }]`; names() reads the rows from the file. */
@@ -54,6 +57,99 @@ test('a host that closes saves a write that nobody awaits, also one that begins 
   }
 });
 
+test('a closing portal saves accepted presets and cannot change the next simulator’s state', async (t) => {
+  const { root, sourceDir } = await sourceFixture(t, {
+    prefix: 'host-reopen-',
+    subdirectory: 'portal',
+    files: { 'website.yml': 'adx_websiteid: site\nadx_name: Invented' },
+  });
+  const stateFile = path.join(root, 'state.json');
+  const open = async () => ownedClose(t, await createSimulator({ sourceDir, stateFile, port: 0, watch: false }));
+  const first = await open();
+  const accepted = first.applyPreset('strict-permissions');
+  const closing = first.close();
+  await assert.rejects(first.applyPreset('open-sandbox'), { code: 'HostEnded' });
+  await Promise.all([accepted, closing]);
+  const second = await open();
+  await assert.rejects(first.applyPreset('open-sandbox'), { code: 'HostEnded' });
+  assert.equal((await readStateFile(stateFile)).settings.permissionMode, 'enforce');
+  await second.applyPreset('open-sandbox');
+  assert.equal((await readStateFile(stateFile)).settings.permissionMode, 'permissive');
+});
+
+test('closed simulator stores refuse new transactions and direct checkpoints after a clean drain', async (t) => {
+  for (const { name, sim, names } of await hosts(t)) {
+    const { store } = sim;
+    await store.finishWrites();
+    await store.transact(() => add(store, 'accepted'));
+    await sim.close();
+    const ended = { code: 'HostEnded', status: 503 };
+    await assert.rejects(
+      store.transact(() => add(store, 'stale')),
+      ended,
+      name,
+    );
+    await assert.rejects(store.save(), ended, name);
+    await assert.rejects(store.compact(), ended, name);
+    assert.deepEqual(await names(), ['accepted'], name);
+  }
+});
+
+test('a direct checkpoint already publishing finishes before the owning simulator releases storage', async (t) => {
+  for (const { name, sim, names } of await hosts(t)) {
+    const { store } = sim;
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const stopping = Promise.withResolvers();
+    const checkpoint = store.storage.prepareCheckpoint.bind(store.storage);
+    t.mock.method(store.storage, 'prepareCheckpoint', async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return checkpoint(...args);
+    });
+    const stop = store.stopCompaction.bind(store);
+    t.mock.method(store, 'stopCompaction', async () => {
+      await stop();
+      stopping.resolve();
+    });
+    const releaseStorage = t.mock.method(store, 'closeRecordStorage');
+    add(store, 'checkpoint');
+    const saving = store.save({ checkpoint: true });
+    await entered.promise;
+    const closing = sim.close();
+    try {
+      await stopping.promise;
+      await nextTurn();
+      assert.equal(releaseStorage.mock.callCount(), 0, name);
+    } finally {
+      release.resolve();
+      await Promise.all([saving, closing]);
+    }
+    assert.equal(releaseStorage.mock.callCount(), 1, name);
+    assert.deepEqual(await names(), ['checkpoint'], name);
+  }
+});
+
+test('a checkpoint inside a transaction is still a save while the host waits for writes', async () => {
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const store = new DataStore({
+    storageAdapter: {
+      async save() {
+        entered.resolve();
+        await release.promise;
+      },
+    },
+  });
+  const write = store.transact(() => store.save());
+  await entered.promise;
+  const finish = store.finishWrites({ idleMs: 0 });
+  // Queue the release behind the first idle check, while the callback is saving outside the final commit.
+  setTimeout(release.resolve, 0);
+  const [drained] = await Promise.all([finish, write]);
+  assert.equal(drained, true);
+});
+
 test('a write that waits for something else does not hold the close, and is not saved after it', async (t) => {
   for (const { name, sim, names } of await hosts(t)) {
     const { store } = sim;
@@ -69,8 +165,13 @@ test('a write that waits for something else does not hold the close, and is not 
       behind = store.transactLater(() => add(store, 'behind'));
     });
     await sim.close();
+    const checkpoint = assert.rejects(store.compact(), { code: 'HostEnded' }, name);
+    // A stale checkpoint cannot wait behind the abandoned transaction.
+    const refused = await Promise.race([checkpoint.then(() => true), nextTurn(false)]);
     answer();
+    await checkpoint;
     for (const write of [waiting, behind]) await assert.rejects(write, { code: 'HostEnded' }, name);
+    assert.equal(refused, true, name);
     assert.deepEqual(await names(), [], name);
   }
 });

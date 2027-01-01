@@ -3,7 +3,7 @@ import { requiredArgument } from './required-argument.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { compactBuiltinPresets } from './data.mjs';
+import { compactBuiltinPresets } from './presets.mjs';
 import { restoreConfiguredRules } from './permission-source.mjs';
 
 /** Keep separately captured assets; the current baseline wins only the same origin/path. */

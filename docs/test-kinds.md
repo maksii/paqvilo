@@ -20,7 +20,7 @@ not exist, `--base` without a revision and `--event` without `GITHUB_EVENT_PATH`
 
 ## Tag syntax
 
-A file-level tag in the first 40 lines applies to every test in the file. The replay runner is tagged this way:
+A file-level tag in the first 40 lines applies to every test in the file. Each replay runner is tagged this way:
 
 ```js
 // @test-kind parity: replays recorded oracle cases from mirage/test/parity/cases; every expected value is read from a case file built from two or more captures
@@ -92,8 +92,8 @@ memory, another tool, a forum post or an assumption cannot establish parity.
 
 ## Replay cases
 
-Replay cases are how `parity` is asserted. A recorded oracle run becomes a case file, and one runner replays every case
-into Mirage and compares the whole output. The expected value is never typed by hand.
+Replay cases are how `parity` is asserted. A recorded oracle run becomes a case file, and the replay runners replay every
+case into Mirage and compare the whole output. The expected value is never typed by hand.
 
 ### Where things live
 
@@ -101,7 +101,9 @@ into Mirage and compares the whole output. The expected value is never typed by 
 | ------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `mirage/testing/parity-cases.mjs`                 | Validation, building, diffing and the replay runner (exported from `paqvilo/mirage/testing`) |
 | `scripts/parity-cases.mjs`                        | CLI: `build`, `check`, `report` (`--help` prints the usage)                                  |
-| `mirage/test/parity-replay.test.mjs`              | The runner that registers the cases of every surface                                         |
+| `mirage/test/parity-replay*.test.mjs`             | The runners: entry files with the same code; each registers the case files of its part       |
+| `mirage/test/support/parity-replay-parts.mjs`     | The number of entry files and the part of a case file, a hash of `<surface>/<suite>`         |
+| `mirage/test/replay-parts.test.mjs`               | Checks that the entry files replay every recorded case exactly once                          |
 | `mirage/test/parity/cases/<surface>/<suite>.json` | Case files (data only)                                                                       |
 | `mirage/test/parity/adapters/<surface>.mjs`       | One adapter per surface: recorded input to Mirage to output in the oracle's shape            |
 | `mirage/test/parity/known-gaps/<surface>.json`    | Declared differences between Mirage and the recording                                        |
@@ -257,12 +259,16 @@ A `run` that throws fails its case, except under a whole-case gap.
 ### Verifying and reporting
 
 ```sh
-node --test mirage/test/parity-replay.test.mjs
+node --test "mirage/test/parity-replay*.test.mjs"
 node scripts/parity-cases.mjs check
 node scripts/parity-cases.mjs report
 ```
 
-The runner names each test `<surface>/<suite>#<id>`. A failing case reports `output differs at <pointers>` followed by
+The entry files (`parity-replay.test.mjs`, then `parity-replay-2.test.mjs` and so on) share the case files: all cases of
+one file are replayed by the same entry file, and a new case file needs no registration. To replay the cases of one
+suite, run `node --test --test-name-pattern "^<surface>/<suite>#" "mirage/test/parity-replay*.test.mjs"`.
+
+A runner names each test `<surface>/<suite>#<id>`. A failing case reports `output differs at <pointers>` followed by
 the actual-versus-expected diff, in which volatile values show as `<volatile>` and declared gap pointers as
 `<known gap>`. `check` validates every case file and known-gap file. `report` prints, per oracle kind, the suites, cases
 and declared gaps (whole-case and pointer); `--json` prints the same totals as JSON. Run it for current numbers, because
@@ -306,6 +312,10 @@ await replayParityDirectory({
   knownGaps: new URL('./parity/known-gaps/', import.meta.url),
 });
 ```
+
+With `select`, a function that is called with `{ surface, suite }` for each case file, a test file replays only the
+case files it answers `true` for; no other case file is read and no other adapter is imported. Several test files can
+share one directory this way, as the entry files of this repository do.
 
 Captures that contain private data (exports, identities, raw records) stay in the project and are not committed to this
 repository. The CLI's `check` and `report` commands take the case directory as an optional argument (default

@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { DataError } from './data.mjs';
+import { DataError } from './data-error.mjs';
 
 // Only the configured form submission establishes this scope. Consume it at
 // the root create before plugins or deep inserts can perform another write.
@@ -176,3 +176,17 @@ export function currentContactPartyDeepInsert(party, { activityMapping, partyMap
     ],
   };
 }
+
+/** The Update inside the Associate of a row that a form has just created; the form tells a step that refuses it (savedLinkRefusal). */
+export function* savedLinkUpdate(update) {
+  try {
+    yield* update;
+  } catch (error) {
+    if (error?.traceError?.step && (error.status ?? 400) < 500) savedLinkRefusals.add(error);
+    throw error;
+  }
+}
+const savedLinkRefusals = new WeakSet();
+/** The step that refused the Update inside the Associate of a new row: { step, message }; null for any other error. */
+export const savedLinkRefusal = (error) =>
+  savedLinkRefusals.has(error) ? { step: error.traceError.step, message: error.message } : null;

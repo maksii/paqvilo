@@ -1,5 +1,3 @@
-import { webTemplateLookup } from './portal-records.mjs';
-
 const WORD = String.raw`\p{L}\p{Mn}\p{Nd}\p{Pc}`;
 const TAG_NAME = new RegExp(String.raw`^\s*([${WORD}]+)`, 'u');
 // Tags whose body the runtime does not tokenise (RawBlock subclasses in liquid-engine.mjs / liquid.mjs).
@@ -126,15 +124,6 @@ function tokenOf(type, name, markup, text, start, end, stack) {
     conditional: stack.some((block) => CONDITIONAL_BLOCKS.has(block)),
   };
 }
-
-/**
- * The web template record that an include, render or extends name selects, as the runtime's
- * template lookup selects it (portal-records.mjs webTemplateLookup): the first record in
- * portal.templates order whose name equals the reference exactly, else the first whose trimmed,
- * case-insensitive name equals it. Inspection reads the body of this record (by its id), never
- * `portal.templates[name]`, which the importer overwrites with the last record of that name.
- */
-export const findWebTemplate = (portal, reference) => webTemplateLookup(portal)(reference);
 
 /** Hide non-executing Liquid bodies when indexing Liquid references, preserving offsets. */
 export function stripLiquidLiteralBlocks(source) {

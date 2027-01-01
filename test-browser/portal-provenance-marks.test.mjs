@@ -3,11 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
-import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { listenOwnedServer } from './helpers/owned-server.mjs';
 import { dynamicPortal, settled, answers, lineOf, LAYOUT } from './helpers/dynamic-dom-portal.mjs';
+import { sharedBrowser } from '../mirage/test-browser/shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 // The document shell the fake portal writes the template into (helpers/dynamic-dom-portal.mjs).
 const shell = (template) =>
@@ -78,9 +79,7 @@ async function withoutLense(t) {
     return response.writeHead(200, { 'content-type': 'text/html' }).end(shell(template));
   });
   const origin = await listenOwnedServer(t, server);
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.page(t);
   await page.goto(origin + '/', { waitUntil: 'load' });
   await page.evaluate(() => window.__late());
   return page.evaluate(() => ({ records: window.__records, inline: window.__inline }));

@@ -2,7 +2,7 @@
 // never from table prefixes, display labels or GUID-looking business text.
 import { assertKnownOptions } from './known-options.mjs';
 import { guidKey } from './dataverse-values.mjs';
-import { fieldDefinition } from './solution-schema.mjs';
+import { fieldDefinition } from './solution-fields.mjs';
 import { requiredArgument } from './required-argument.mjs';
 
 const own = (value, key) => (Object.hasOwn(value, key) ? value[key] : undefined);

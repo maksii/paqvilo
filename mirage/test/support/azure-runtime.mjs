@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../api.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
 
 /** → start(more options): each call starts the runtime over the same directory; the caller closes the earlier one first. */
@@ -16,17 +17,19 @@ export async function startAzureRuntime(t, options) {
     '<ImportExportXml><SolutionManifest><UniqueName>Contoso</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
   );
   const start = async (more = {}) => {
-    const sim = await createSimulator({
-      runtime: { kind: 'dataverse-api' },
-      solutionRoots: [solution],
-      projectRoot: root,
-      stateFile: path.join(root, 'state.json'),
-      port: 0,
-      watch: false,
-      dataverse: { enabled: true, tls: false, tds: { enabled: false } },
-      ...options,
-      ...more,
-    });
+    const sim = await createSimulator(
+      withTestSigningKey({
+        runtime: { kind: 'dataverse-api' },
+        solutionRoots: [solution],
+        projectRoot: root,
+        stateFile: path.join(root, 'state.json'),
+        port: 0,
+        watch: false,
+        dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+        ...options,
+        ...more,
+      }),
+    );
     ownedFixture(t).add(() => sim.close());
     return sim;
   };

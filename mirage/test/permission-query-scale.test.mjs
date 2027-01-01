@@ -72,6 +72,30 @@ function fixture() {
   return { store, identity };
 }
 
+test('direct contact grants on the root and linked table do not index unrelated parent permissions', () => {
+  let unrelated = 0;
+  const permissions = Array.from({ length: 100 }, (_, i) => ({
+    get id() {
+      unrelated++;
+      return 'other-' + i;
+    },
+    entity: 'other',
+    scope: 'global',
+  }));
+  permissions.push({ id: 'own', entity: 'item', scope: 'contact', field: 'owner' });
+  for (const field of ['first', 'second', 'third'])
+    permissions.push({ id: field, entity: 'detail', scope: 'contact', field });
+  const query = compilePermissionFetchXml(
+    '<fetch><entity name="item"><link-entity name="detail" from="itemid" to="itemid"/></entity></fetch>',
+    { permissions, identity: { contactId: 'person' }, linkedPermissionOrdinals: [0] },
+  );
+  assert.equal(query.permissionGranted, true);
+  assert.equal(query.authoredLinkCount, 1);
+  assert.equal(query.permissionLinkCount, 3);
+  assert.deepEqual(query.grantIds, ['own']);
+  assert.equal(unrelated, 0);
+});
+
 test('distinct permission unions prune private principal paths without changing observable XML or local safety bounds', () => {
   const { store, identity } = fixture();
   const result = store.fetchXml('<fetch><entity name="item"><attribute name="itemid"/></entity></fetch>', identity);

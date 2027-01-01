@@ -157,7 +157,6 @@ test('observed service failures retain HTTP200 and server logic404 through the l
   for (const mode of ['dotliquid', 'observed']) {
     const app = await createSimulator({
       sourceDir: root,
-      stateFile: path.join(root, mode + '-state.json'),
       watch: false,
       observed: { liquidServiceTags: mode, evidence: 'loopback/service-contract.json' },
     });

@@ -2,6 +2,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
+import diagnosticsChannel from 'node:diagnostics_channel';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
@@ -15,6 +17,7 @@ import { readLocalFile } from '../../lense/local-file.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 import { asciiTemporaryFolder } from './support/ascii-folder.mjs';
+import { calledFrom } from './support/timer-origin.mjs';
 
 const APP = '77777777-7777-4777-8777-777777777777';
 const CLIENT = '99999999-9999-4999-8999-999999999999';
@@ -295,6 +298,38 @@ test('solution-only API runtime exposes administration and organization API with
   const org = await client(sim);
   const row = await body(await org('POST', '/x_items', { x_name: 'API only' }), 201);
   assert.equal((await body(await org('GET', `/x_items(${row.x_itemid})`))).x_name, 'API only');
+});
+
+// @test-kind contract: returned simulator configuration is independent of the running host.
+test('standalone state reports detach nested simulator settings', async (t) => {
+  const { sim } = await fixture(t, {
+    runtime: { kind: 'dataverse-api' },
+    project: { simulation: { level: 'dry-run' } },
+    dataverse: { tls: false, tds: { enabled: false } },
+  });
+  sim.store.state.simulator.scenarios = [{ id: 'invented' }];
+  for (const summary of [true, false]) {
+    const view = sim.state({ summary });
+    view.config.scenarios[0].id = 'local edit';
+    view.config.runtime.kind = 'model-driven';
+    view.config.simulation.level = 'deep';
+    const roots = [...view.status.solutionRoots];
+    view.status.solutionRoots.push('local edit');
+    const memory = view.status.bootstrap.timings.memory;
+    const rss = memory.rss;
+    memory.rss = -1;
+    assert.equal(sim.status().bootstrap.timings.memory.rss, rss);
+    const href = view.status.docs.setup.href;
+    view.status.docs.setup.href = 'local edit';
+    assert.equal(sim.status().docs.setup.href, href);
+    view.status.project.simulation.level = 'deep';
+    assert.equal(sim.status().project.simulation.level, 'dry-run');
+    const next = sim.state({ summary });
+    assert.deepEqual(next.status.solutionRoots, roots);
+    assert.equal(next.config.scenarios[0].id, 'invented');
+    assert.equal(next.config.runtime.kind, 'dataverse-api');
+    assert.equal(next.config.simulation.level, 'dry-run');
+  }
 });
 
 test('JSON groups with a later external predecessor roll back creates, updates, versions and tracking', async (t) => {
@@ -727,6 +762,55 @@ test('selected Dataverse locale reaches source apps, navigation, forms, views an
     assert.equal(await fs.readFile(path.join(solution, relative), 'utf8'), content);
 });
 
+for (const finish of [true, false]) {
+  // @test-kind contract: shutdown guards both listeners and preserves an in-progress write when the sender finishes.
+  test(`standalone close ${finish ? 'drains an active' : 'ends an idle'} request body`, async (t) => {
+    const idleMs = finish ? 60_000 : 50;
+    const { sim } = await fixture(t, { runtime: { kind: 'dataverse-api' }, shutdownBodyIdleMs: idleMs });
+    const url = new URL('/_sim/api/records/x_item', finish ? sim.url : sim.adminOrigin);
+    const payload = JSON.stringify({ x_name: 'Accepted during shutdown' });
+    const received = Promise.withResolvers();
+    const started = ({ request }) => {
+      if (request.socket.localPort === Number(url.port) && request.url === url.pathname) received.resolve();
+    };
+    diagnosticsChannel.subscribe('http.server.request.start', started);
+    const request = http.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': payload.length, 'x-sim-csrf': sim.csrf },
+    });
+    const result = Promise.withResolvers();
+    request.on('response', (response) => {
+      response.resume();
+      result.resolve(response.statusCode);
+    });
+    request.on('error', (error) => {
+      received.reject(error);
+      result.resolve(null);
+    });
+    try {
+      request.write(payload[0]);
+      await received.promise;
+      const bounds = [];
+      const original = setTimeout;
+      const source = new URL('../lib/http-body.mjs', import.meta.url).href;
+      t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+        if (calledFrom(source, import.meta.url)) bounds.push(delay);
+        return original(callback, delay, ...args);
+      });
+      const closing = sim.close();
+      assert.deepEqual(bounds, [idleMs]);
+      if (finish) request.end(payload.slice(1));
+      assert.equal(await result.promise, finish ? 201 : null);
+      await closing;
+      assert.equal(sim.pendingWork().requests, 0);
+      assert.equal(sim.store.tableRows('x_item').length, finish ? 1 : 0);
+    } finally {
+      diagnosticsChannel.unsubscribe('http.server.request.start', started);
+      request.destroy();
+    }
+  });
+}
+
 test('standalone close settles an accepted admin write before tearing down its organization', async (t) => {
   const { sim } = await fixture(t, { runtime: { kind: 'model-driven' } });
   let entered,
@@ -764,4 +848,50 @@ test('standalone close settles an accepted admin write before tearing down its o
   await closing;
   assert.equal(closed, true);
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Accepted write');
+});
+
+// @test-kind contract: a data pack's initial rows and later writes share one organization-wide version counter.
+test('a version filter sees preset rows from startup, then only the updated row', async (t) => {
+  const accounts = [1, 2, 3].map((n) => ({
+    accountid: `77777777-7777-4777-8777-00000000000${n}`,
+    name: `Example ${n}`,
+  }));
+  const pack = {
+    id: 'seed',
+    name: 'Seed',
+    description: 'Invented',
+    matches: () => true,
+    presets: () => ({
+      accounts: {
+        name: 'Accounts',
+        tables: { account: accounts, x_item: [{ x_itemid: APP, x_name: 'Existing', versionnumber: 50 }] },
+      },
+    }),
+  };
+  const { sim } = await fixture(t, {
+    runtime: { kind: 'dataverse-api' },
+    dataverse: { tls: false, tds: { enabled: false } },
+    packs: [pack],
+    preset: 'accounts',
+  });
+  const org = await client(sim);
+  const changes = async (version) => {
+    const selected = await body(
+      await org('GET', `/accounts?$select=versionnumber&$filter=versionnumber gt ${version}&$orderby=versionnumber`),
+    );
+    for (const row of selected.value) assert.equal(row['@odata.etag'], `W/"${row.versionnumber}"`);
+    return selected.value;
+  };
+  const before = await changes(0);
+  assert.equal(before.length, 3);
+  assert.equal(sim.store.tableRows('x_item')[0].versionnumber, 50);
+  assert.ok(before[0].versionnumber > 50);
+  assert.equal(new Set(before.map((row) => row.versionnumber)).size, 3);
+  const changed = await body(await org('PATCH', `/accounts(${accounts[0].accountid})`, { name: 'Changed' }));
+  const after = await changes(before.at(-1).versionnumber);
+  assert.deepEqual(
+    after.map((row) => [row.accountid, row.versionnumber]),
+    [[accounts[0].accountid, changed.versionnumber]],
+  );
+  assert.equal((await changes(0)).length, 3);
 });

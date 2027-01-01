@@ -1,13 +1,15 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { recordedStamp } from '../../lense/file-cache.mjs';
-import { normalizePortalPath, portalField, pageTemplateKind } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
+import { portalField } from './portal-field.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
-import { stripLiquidLiteralBlocks, scanLiquidTokens, findWebTemplate } from './liquid-source.mjs';
+import { stripLiquidLiteralBlocks, scanLiquidTokens } from './liquid-source.mjs';
+import { pageTemplateKind, webTemplateLookup } from './portal-records.mjs';
 import { pageRuleMatcher } from './page-access.mjs';
 import { localizedPortalPage, localizedSnippet } from './portal-languages.mjs';
 import { tagAttributes } from './liquid-engine.mjs';
-import { runtimeTemplateFallback } from './liquid.mjs';
+import { runtimeTemplateFallback } from './runtime-templates.mjs';
 import { rewritePageLayout } from './platform-manifest.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { authRoute } from './auth-session.mjs';
@@ -285,7 +287,7 @@ function visitInclude(token, frame, context) {
   const name = literal[1] ?? literal[2];
   usage(context, frame, token, { kind: 'include', reference: name });
   const args = token.markup.slice(literal[0].length);
-  const record = findWebTemplate(context.portal, name);
+  const record = context.findTemplate(name);
   const fallback = runtimeTemplateFallback(name, record ?? null);
   if (record) addWebTemplate(record, 'Liquid include/layout', token, frame, context, fallback);
   if (fallback) {
@@ -1545,7 +1547,7 @@ function walkPageShell(pageTemplate, context) {
   ]) {
     const value = field(portal.website, fieldName);
     if (!value) continue;
-    const template = lookup(context.templateRows, value) ?? findWebTemplate(portal, value);
+    const template = lookup(context.templateRows, value) ?? context.findTemplate(value);
     if (template) addWebTemplate(template, via, null, { ...root, owner }, context);
     else
       context.unresolved.push({
@@ -1697,6 +1699,7 @@ function resolveRouteResources(portal, rawRoute, { solutionMetadata = {}, langua
     siteMarkers = [],
     optionalAbsent = [];
   const siteLanguageId = languageId ?? portal.selectedLanguageId ?? id(field(portal.website ?? {}, 'defaultlanguage'));
+  let findTemplate;
   const context = {
     portal,
     page,
@@ -1717,6 +1720,10 @@ function resolveRouteResources(portal, rawRoute, { solutionMetadata = {}, langua
     siteSettings,
     languageId,
     siteLanguageId: siteLanguageId || null,
+    findTemplate(name) {
+      findTemplate ??= webTemplateLookup(portal);
+      return findTemplate(name);
+    },
     templateRows: unique(
       Object.values(portal.templates ?? {}).filter((item) => item && typeof item === 'object'),
       (item) => id(item.id),

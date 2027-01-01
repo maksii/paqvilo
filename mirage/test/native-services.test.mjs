@@ -11,6 +11,7 @@ import {
   unprotectConfiguration,
   portalNotes,
   reportCapturedBundleRequirements,
+  gridData,
   gridRecord,
   handleNativeService,
   attributeEntry,
@@ -60,6 +61,92 @@ test('native grids preserve zone-less DateOnly and independent dates across host
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
   }
+});
+
+test('grid cells reuse formatters across dates and decimals without sharing offsets or precision', (t) => {
+  const dates = t.mock.method(Intl, 'DateTimeFormat');
+  const numbers = t.mock.method(Intl, 'NumberFormat');
+  const localized = t.mock.method(Number.prototype, 'toLocaleString');
+  const date = (value) =>
+    attributeEntry('start', value, { field: { dataverseType: 'datetime' }, timeZone: 'America/Denver' }).FormattedValue;
+  const decimal = (value, precision) =>
+    attributeEntry('rate', value, { field: { dataverseType: 'decimal', precision } }).FormattedValue;
+  assert.equal(date('2026-01-02T12:30:00Z'), '1/2/2026 5:30 AM');
+  assert.equal(date('2026-07-02T12:30:00Z'), '7/2/2026 6:30 AM');
+  assert.equal(decimal(1234.5678, 3), '1,234.568');
+  assert.equal(decimal(-0, '3'), '-0.000');
+  assert.equal(decimal(1234.5678, 1), '1,234.6');
+  assert.ok(dates.mock.callCount() <= 1);
+  assert.ok(numbers.mock.callCount() + localized.mock.callCount() <= 2);
+});
+
+test('grid currency lookups are lazy, shared by a record and refreshed for the next render', () => {
+  const money = { dataverseType: 'money', precision: 2 };
+  const fields = { amount: money, tax: money, amount_base: money, tax_base: money };
+  const model = {
+    entity: 'item',
+    idColumn: 'itemid',
+    kind: 'lookup',
+    view: { fetchXml: '<fetch><entity name="item"/></fetch>' },
+  };
+  const reads = [];
+  let symbol = '€';
+  const store = {
+    state: { settings: { currencySymbol: '$' } },
+    get(entity) {
+      reads.push(entity);
+      return entity === 'item' ? { transactioncurrencyid: 'local' } : { currencysymbol: symbol };
+    },
+  };
+  const context = { metadata: { entities: { item: { fields } } }, portal: { settings: {} }, store };
+  const prices = { amount: 10, tax: 1, amount_base: 12, tax_base: 2 };
+  const render = (values) =>
+    gridRecord({ itemid: 'i', ...values }, model, { Columns: [] }, context)
+      .Attributes.filter((entry) => entry.Name !== 'itemid')
+      .map((entry) => entry.FormattedValue);
+  assert.deepEqual(render({ amount: null, tax: 'masked' }), ['masked']);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(render(prices), ['€10.00', '€1.00', '$12.00', '$2.00']);
+  symbol = '£';
+  assert.deepEqual(render(prices), ['£10.00', '£1.00', '$12.00', '$2.00']);
+  assert.deepEqual(reads, ['item', 'transactioncurrency', 'item', 'transactioncurrency']);
+});
+
+test('linked grid columns resolve once per page and use fresh metadata on the next request', async () => {
+  let reads = 0;
+  let type = 'nvarchar';
+  const fields = {
+    get value() {
+      reads++;
+      return { dataverseType: type };
+    },
+  };
+  const view = {
+    id: 'view',
+    fields: [{ name: 'linked.value' }],
+    fetchXml:
+      '<fetch><entity name="item"><link-entity name="detail" alias="linked" from="detailid" to="detail"><attribute name="value"/></link-entity></entity></fetch>',
+  };
+  const model = { entity: 'item', idColumn: 'itemid', kind: 'list', userFilters: {}, settings: {}, views: [view] };
+  const entities = [{ itemid: 'a', 'linked.value': '9' }];
+  const context = {
+    portal: { settings: {}, website: {} },
+    store: {},
+    metadata: { entities: { detail: { fields } } },
+    identity: {},
+    readProvider: { fetchXml: () => ({ entities }) },
+  };
+  const render = async () =>
+    (await gridData(model, { page: 1 }, context)).Records.map(
+      ({ Attributes }) => Attributes.find((entry) => entry.Name === 'linked.value').DisplayValue,
+    );
+  assert.deepEqual(await render(), ['9']);
+  const once = reads;
+  reads = 0;
+  type = 'decimal';
+  entities.push({ itemid: 'b', 'linked.value': '15' });
+  assert.deepEqual(await render(), ['9.00', '15.00']);
+  assert.equal(reads, once);
 });
 
 test('native grids name a lookup stored as a bare id through its N:1 relationship', async () => {
@@ -242,7 +329,7 @@ async function fixture(t, { roles = ['Editor'], siteSettings = '', accountList =
     },
   };
   extend?.(initial);
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   // Portal requests are signed in explicitly (paqvilo-mirage-auth session) as the persona.
   const session = signInHeaders(app, CONTACT, { roles });

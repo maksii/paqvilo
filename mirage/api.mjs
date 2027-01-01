@@ -12,5 +12,5 @@ export { migrateScenarioState } from './lib/state-migration.mjs';
 export { discoverPacks, loadPack, presetLibrary } from './lib/preset-registry.mjs';
 export { loadProjectConfig } from './lib/project-config.mjs';
 export { createMirageContext } from './lib/mirage-context.mjs';
-export { loadSourceGraph } from './lib/source-graph.mjs';
-export { preflight } from './lib/capability-report.mjs';
+export { loadSourceGraph } from './lib/solution-runtime-source.mjs';
+export { preflight } from './lib/preflight.mjs';

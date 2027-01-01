@@ -7,106 +7,60 @@
  */
 import { printableText } from '../lense/printable.mjs';
 import { startedAsProgram } from './cli-output.mjs';
-import { assertKnownOptions } from './lib/known-options.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { selectedPluginSettings } from './lib/source-state.mjs';
 import { observeDocumentCommits } from './lib/document-commits.mjs';
 import { openBrowserWriteNet, UNATTRIBUTED } from './lib/browser-write-net.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
-import { readLocalFile } from '../lense/local-file.mjs';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { sha256, GUID, normalizeText, redactUrl, createRedactor, loadSourceCorpus } from './lib/parity-evidence.mjs';
+export { normalizeText, redactUrl, createRedactor, loadSourceCorpus };
+import {
+  activatePackDeniedRoutes,
+  assertReadOnlyPath,
+  validatePlan,
+  loadScenarioPlans,
+  scenarioPath,
+  ruleRegex,
+  rulesFor,
+  PORTAL_DISCOVERY,
+} from './lib/parity-plan.mjs';
+export {
+  activatePackDeniedRoutes,
+  assertReadOnlyPath,
+  validatePlan,
+  loadScenarioPlans,
+  scenarioPath,
+  rulesFor,
+  PORTAL_DISCOVERY,
+};
+export {
+  DENIED_ROUTE_PATTERNS,
+  CORE_SCENARIOS_FILE,
+  packScenarioFiles,
+  scenarioSources,
+  mergePlans,
+  COMPARE_JSON_KINDS,
+  DELTA_KINDS,
+} from './lib/parity-plan.mjs';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
-import { CDP_CONNECT_FAILURE, validateLivePath, decodePagingCookie } from './lib/live.mjs';
+import { CDP_CONNECT_FAILURE, decodePagingCookie } from './lib/live.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
 import { isToolkitAttribute, isToolkitElement } from './lib/render-provenance.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
-import { requiredArgument } from './lib/required-argument.mjs';
 import {
   normalizeSemicolonWhitespace,
-  replaceEmails,
   replaceParenthesizedPath,
   stripTrailingCharacter,
   trimLineEndSpaces,
 } from './lib/text-scanning.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
-const SCENARIO_KINDS = Object.freeze([
-  'page-dom',
-  'page-text',
-  'page-shell',
-  'client-object',
-  'api-json',
-  'api-status',
-  'liquid-probe',
-  'anonymous',
-  'error-page',
-  'headers',
-  'reference-contracts',
-  'webfile-drift',
-]);
-const IDENTITIES = Object.freeze(['signed-in', 'anonymous']);
-const DELTA_CLASSES = Object.freeze([
-  'runtime-gap',
-  'data-difference',
-  'source-deployment',
-  'hosted-infrastructure',
-  'harness',
-  'unclassified',
-]);
 /** Expected classes explain a delta without a Mirage defect: data, deployed-source drift, hosting. */
 const EXPECTED_CLASSES = new Set(['data-difference', 'source-deployment', 'hosted-infrastructure']);
 
-/**
- * Paths whose load or intent can create, submit, sign out or export, on any portal. They are
- * never requested. A project's own routes of that kind belong in its plan's `deniedRoutes`
- * (a data pack ships them in its parity plan), which loading the plan adds to this list.
- */
-export const DENIED_ROUTE_PATTERNS = Object.freeze([
-  /(?:^|\/)(?:sign-?out|log-?off|logout)(?:[/?]|$)/i,
-  /\/(?:signin|sign-in|login)(?:[/?]|$)/i,
-  /\/Account\/Login\//i,
-  /\/clearcache(?:\/|\?|$)/i,
-  /\/_services\//i,
-  /\/_portal\/modal-form-template-path\//i,
-  /\/__?sim(?:\/|-|$)/i,
-  /\/(?:delete|remove|deactivate|reopen|submit|approve|assign|upload)(?:[/?]|$)/i,
-]);
-
-/** `deniedRoutes` entries ({ pattern, reason }) as case-insensitive expressions. */
-function compileDeniedRoutes(entries = []) {
-  if (!Array.isArray(entries)) throw new Error('deniedRoutes must be an array.');
-  return entries.map((entry) => {
-    if (
-      typeof entry?.pattern !== 'string' ||
-      !entry.pattern ||
-      typeof entry.reason !== 'string' ||
-      entry.reason.trim().length < 10
-    )
-      throw new Error('Each denied route needs a pattern and a documented reason.');
-    try {
-      return new RegExp(entry.pattern, 'i');
-    } catch {
-      throw new Error(`Denied route pattern ${entry.pattern} is not a valid regular expression.`);
-    }
-  });
-}
-/**
- * Denied routes of the plans validated in this process and of the data packs matching the run's
- * portal (activatePackDeniedRoutes). A route that any of them denies stays denied: the list only
- * grows, so validating another plan never lifts a denial.
- */
-const planDeniedRoutes = new Map();
-const rememberDeniedRoutes = (entries, compiled) =>
-  entries.forEach((entry, index) => planDeniedRoutes.set(entry.pattern, compiled[index]));
-const activePlanDeniedRoutes = () => [...planDeniedRoutes.values()];
-
-const sha256 = (value) =>
-  createHash('sha256')
-    .update(typeof value === 'string' ? value : JSON.stringify(value))
-    .digest('hex');
 const loopbackHost = (host) => ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Phase trace on stderr when PARITY_DEBUG is set (no values, only phase names and timings). */
@@ -114,31 +68,6 @@ const trace = (...parts) => {
   if (process.env.PARITY_DEBUG)
     process.stderr.write(`[parity ${new Date().toISOString().slice(11, 19)}] ${parts.join(' ')}\n`);
 };
-
-// ---- Read-only guards
-
-/** Validate a portal-relative scenario path before any request is formed. */
-export function assertReadOnlyPath(
-  value = requiredArgument('assertReadOnlyPath(value, options)', 'a portal-relative path'),
-  { allowDenied = false, denied = activePlanDeniedRoutes(), ...unknown } = {},
-) {
-  assertKnownOptions('assertReadOnlyPath(value, options)', unknown, ['allowDenied', 'denied']);
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.length > 8192)
-    throw new Error('Scenario paths must be portal-relative.');
-  validateLivePath(value);
-  if (!allowDenied) {
-    const decodedPath = (() => {
-      try {
-        return decodeURIComponent(value.split('?')[0]);
-      } catch {
-        return value.split('?')[0];
-      }
-    })();
-    for (const pattern of [...DENIED_ROUTE_PATTERNS, ...denied])
-      if (pattern.test(decodedPath)) throw new Error(`Scenario path is on the read-only deny list: ${decodedPath}`);
-  }
-  return value;
-}
 
 /**
  * Non-GET requests the suite lets reach the reference portal: none. No platform request other
@@ -172,349 +101,6 @@ export function isAllowedRequest(method, url, { origins = [] } = {}) {
   return { allowed: false, reason: 'non-read-method' };
 }
 
-const PLACEHOLDER = /\{([A-Za-z]\w*)\}/g;
-const usesId = (scenario) =>
-  [scenario.path, scenario.fetchXml, ...Object.values(scenario.query ?? {})].some(
-    (value) => typeof value === 'string' && /\{[A-Za-z]\w*\}/.test(value),
-  );
-
-/** Values `discover.from: "portal"` supplies, chosen from the exported portal and the local mappings. */
-export const PORTAL_DISCOVERY = Object.freeze({
-  protectedPage: 'page that anonymous visitors may not read',
-  publicWebFile: 'stylesheet web file that anonymous visitors may read',
-  enabledEntitySet: 'table enabled for the Web API',
-  enabledField: 'column of a table enabled for the Web API',
-  notEnabledEntitySet: 'mapped table that is not enabled for the Web API',
-  ambiguousPage: 'URL shared by exported pages with different anonymous access',
-});
-const PORTAL_DISCOVERY_SAMPLE = Object.freeze({
-  protectedPage: '/sample/',
-  publicWebFile: '/sample.css',
-  enabledEntitySet: 'samples',
-  enabledField: 'sampleid',
-  notEnabledEntitySet: 'others',
-  ambiguousPage: '/shared/',
-});
-
-/** Build the portal-relative request path; FetchXML and OData options are encoded here. */
-export function scenarioPath(scenario, id) {
-  // id is either one record identifier ({id}) or a map of named placeholders ({id}, {appTypeId}, ...).
-  let values;
-  if (id === undefined) values = null;
-  else if (typeof id === 'object') values = id;
-  else values = { id };
-  const fill = (value) =>
-    values
-      ? String(value).replace(PLACEHOLDER, (match, name) =>
-          Object.hasOwn(values, name) ? String(values[name]) : match,
-        )
-      : value;
-  let target = fill(scenario.path);
-  const params = [];
-  for (const [name, value] of Object.entries(scenario.query ?? {}))
-    params.push(`${encodeURIComponent(name)}=${encodeURIComponent(fill(value))}`);
-  if (scenario.fetchXml) params.push(`fetchXml=${encodeURIComponent(fill(scenario.fetchXml.trim()))}`);
-  if (params.length) target += (target.includes('?') ? '&' : '?') + params.join('&');
-  return target;
-}
-
-const ALLOWED_PREFER =
-  /^(?:odata\.maxpagesize=[1-9]\d{0,4}|odata\.include-annotations="(?:\*|[\w.*,-]+)"(?:\s*,\s*odata\.maxpagesize=[1-9]\d{0,4})?)$/i; // NOSONAR: regex kept: a rewrite would change matches or captures
-
-/** Validate the scenario plan. Unsafe or ambiguous definitions fail before any request. */
-export function validatePlan(plan = requiredArgument('validatePlan(plan)', 'a parity plan object')) {
-  if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('A parity plan object is required.');
-  if (plan.version !== 1) throw new Error('Parity plan version 1 is required.');
-  if (!Array.isArray(plan.scenarios) || !plan.scenarios.length || plan.scenarios.length > 300)
-    throw new Error('Supply 1–300 parity scenarios.');
-  // A project plan may deny its own state-changing routes ({ pattern, reason }).
-  const denied = compileDeniedRoutes(plan.deniedRoutes ?? []);
-  const ids = new Set();
-  assertKnownOptions('The parity plan', plan, PLAN_KEYS);
-  assertKnownOptions('Parity plan defaults', plan.defaults, DEFAULT_KEYS);
-  for (const scenario of plan.scenarios) validateScenario(scenario, ids, denied);
-  validatePlanRules(plan);
-  // A run validates its plan before any request: its denied routes guard every later request.
-  rememberDeniedRoutes(plan.deniedRoutes ?? [], denied);
-  return plan;
-}
-
-function validatePlanRules(plan) {
-  validateAllowPost(plan);
-  validateFulfilRules(plan);
-  validateNotObservableRules(plan);
-  validateClassificationRules(plan);
-}
-
-function validateAllowPost(plan) {
-  if (plan.allowPost !== undefined && (!Array.isArray(plan.allowPost) || plan.allowPost.length))
-    throw new Error(
-      "Plans cannot allow non-GET requests: the suite sends only GET and HEAD to the reference. Answer a page's write locally with a fulfil rule instead.",
-    );
-}
-
-function validateFulfilRules(plan) {
-  for (const rule of plan.fulfil ?? []) {
-    if (
-      !rule?.method ||
-      ['GET', 'HEAD'].includes(String(rule.method).toUpperCase()) ||
-      typeof rule.pathPattern !== 'string' ||
-      !Number.isInteger(rule.status) ||
-      rule.status < 200 ||
-      rule.status > 299 ||
-      typeof rule.reason !== 'string' ||
-      rule.reason.length < 10
-    )
-      throw new Error(
-        'Each fulfilment rule needs a non-read method, path pattern, 2xx status and a documented reason.',
-      );
-    new RegExp(rule.pathPattern); // NOSONAR: constructor validates the pattern or has side effects
-  }
-}
-
-function validateNotObservableRules(plan) {
-  for (const item of plan.notObservable ?? [])
-    if (typeof item?.id !== 'string' || typeof item.reason !== 'string')
-      throw new Error('Each not-observable question needs an id and reason.');
-}
-
-// Every key the suite reads. Another key is refused: a misspelt one would compare something else than the plan says.
-const keyList = (...lines) => Object.freeze(lines.join(' ').split(' '));
-const PLAN_KEYS = keyList(
-  'version description scenarios defaults classifications persona conditions',
-  'fulfil allowPost notObservable deniedRoutes sources',
-);
-const SCENARIO_KEYS = keyList(
-  'id kind identity title tags questions planSource timeoutMs expect',
-  'path query fetchXml method prefer accept redirect via discover',
-  'roots exclude opaque dataSelectors ignoreClasses ignoreAttributes maxDeltas saveTrees',
-  'settleMs quietMs settleTimeout facts defaultFacts factsPresenceOnly network compareNetwork',
-  'collection compareValues compareCount compareBody referenceData unordered ignoreTopKeys',
-  'followNextLink fetchXmlPaging preferenceApplied',
-  'headers headerNames cookies conditional bodyTitle probe plan paths fromPages max',
-);
-const PROBE_KEYS = keyList(
-  'source selector expression regex flags group decode compare atMost',
-  'redactAttributes revealSanitized revealLive revealReason',
-);
-const DISCOVER_KEYS = keyList('from path key keys field selector attribute pathPattern settleMs settleTimeout');
-const RULE_KEYS = keyList('id scenario kind path attribute field text dataDependent class owner note planSource');
-const DEFAULT_KEYS = keyList(
-  'delayMs scenarioTimeoutMs settleMs quietMs settleTimeout facts factsPresenceOnly',
-  'exclude dataSelectors ignoreClasses ignoreAttributes preset deploymentProfile',
-);
-
-function validateScenarioKeys(scenario) {
-  assertKnownOptions(`Scenario ${scenario.id}`, scenario, SCENARIO_KEYS);
-  for (const [name, keys] of [
-    ['probe', PROBE_KEYS],
-    ['discover', DISCOVER_KEYS],
-    ['expect', ['liveStatus']],
-  ])
-    assertKnownOptions(`Scenario ${scenario.id} ${name}`, scenario[name], keys);
-}
-
-function validateClassificationRules(plan) {
-  for (const rule of plan.classifications ?? []) {
-    assertKnownOptions(`Classification ${rule?.id ?? 'rule'}`, rule, RULE_KEYS);
-    if (
-      !DELTA_CLASSES.includes(rule.class) ||
-      (rule.class === 'runtime-gap' && !rule.owner) ||
-      typeof rule.note !== 'string'
-    )
-      throw new Error('Each classification needs a known class, a note, and an owner for runtime gaps.');
-    validateRuleKind(rule.kind);
-  }
-}
-
-function validateRuleKind(kind) {
-  if (kind === undefined || ruleRegex(kind) || DELTA_KINDS.includes(kind)) return;
-  throw new Error(`Classification kind ${String(kind)} is not a known delta kind.`);
-}
-
-function validateScenario(scenario, ids, denied) {
-  validateScenarioIdentity(scenario, ids);
-  validateScenarioKeys(scenario);
-  if (validateSpecialScenario(scenario, denied)) return;
-  validateScenarioPath(scenario, denied);
-  validateScenarioDiscovery(scenario, denied);
-  validateScenarioLists(scenario, ['tags', 'questions', 'facts']);
-  if (scenario.via !== undefined && !['navigation', 'fetch'].includes(scenario.via))
-    throw new Error(`Scenario ${scenario.id} via must be navigation or fetch.`);
-  validateLiquidProbe(scenario);
-  validateScenarioPaging(scenario);
-  validateScenarioLists(scenario, ['roots', 'exclude', 'dataSelectors', 'opaque', 'compareValues']);
-}
-
-function validateScenarioIdentity(scenario, ids) {
-  if (!scenario || typeof scenario.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(scenario.id))
-    throw new Error('Each scenario needs a short identifier.');
-  if (ids.has(scenario.id)) throw new Error(`Duplicate scenario id: ${scenario.id}`);
-  ids.add(scenario.id);
-  if (!SCENARIO_KINDS.includes(scenario.kind)) throw new Error(`Scenario ${scenario.id} has an unsupported kind.`);
-  if (scenario.method && !['GET', 'HEAD'].includes(String(scenario.method).toUpperCase()))
-    throw new Error(`Scenario ${scenario.id} must be a GET/HEAD read.`);
-  if (scenario.identity && !IDENTITIES.includes(scenario.identity))
-    throw new Error(`Scenario ${scenario.id} has an unsupported identity.`);
-  if (scenario.kind === 'anonymous' && scenario.identity && scenario.identity !== 'anonymous')
-    throw new Error(`Scenario ${scenario.id} is anonymous by definition.`);
-}
-
-function validateSpecialScenario(scenario, denied) {
-  if (scenario.kind === 'reference-contracts') {
-    if (typeof scenario.plan !== 'string' || !scenario.plan.endsWith('.json'))
-      throw new Error(`Scenario ${scenario.id} must name a JSON contract plan.`);
-    return true;
-  }
-  if (scenario.kind !== 'webfile-drift') return false;
-  if (scenario.identity !== 'anonymous')
-    throw new Error(`Scenario ${scenario.id} reads deployed web files anonymously; set identity to anonymous.`);
-  if (
-    scenario.paths !== undefined &&
-    (!Array.isArray(scenario.paths) || scenario.paths.some((item) => typeof item !== 'string'))
-  )
-    throw new Error(`Scenario ${scenario.id} paths must be a string array.`);
-  for (const item of scenario.paths ?? []) assertReadOnlyPath(item, { denied });
-  if (!scenario.paths?.length && !scenario.fromPages)
-    throw new Error(`Scenario ${scenario.id} needs paths or fromPages.`);
-  return true;
-}
-
-function validateScenarioPath(scenario, denied) {
-  if (typeof scenario.path !== 'string') throw new Error(`Scenario ${scenario.id} needs a path.`);
-  if (
-    scenario.query !== undefined &&
-    (!scenario.query ||
-      typeof scenario.query !== 'object' ||
-      Array.isArray(scenario.query) ||
-      Object.values(scenario.query).some((value) => typeof value !== 'string'))
-  )
-    throw new Error(`Scenario ${scenario.id} query must be a string map.`);
-  if (
-    scenario.fetchXml !== undefined &&
-    (typeof scenario.fetchXml !== 'string' || !/^<fetch\b[\s\S]*<\/fetch>$/.test(scenario.fetchXml.trim()))
-  )
-    throw new Error(`Scenario ${scenario.id} fetchXml must be one fetch document.`);
-  assertReadOnlyPath(
-    scenarioPath(
-      scenario,
-      scenario.discover?.from === 'portal' ? PORTAL_DISCOVERY_SAMPLE : '00000000-0000-0000-0000-000000000000',
-    ),
-    { denied },
-  );
-  if (scenario.prefer !== undefined && (typeof scenario.prefer !== 'string' || !ALLOWED_PREFER.test(scenario.prefer)))
-    throw new Error(`Scenario ${scenario.id} has an unsupported Prefer header.`);
-}
-
-function validateScenarioDiscovery(scenario, denied) {
-  if (!scenario.discover) {
-    if (usesId(scenario)) throw new Error(`Scenario ${scenario.id} uses {id} without discovery.`);
-    return;
-  }
-  const discover = scenario.discover;
-  if (discover.from !== 'ids' && discover.from !== 'portal') {
-    if (typeof discover.path !== 'string') throw new Error(`Scenario ${scenario.id} discovery needs a path.`);
-    assertReadOnlyPath(discover.path, { denied });
-  }
-  if (discover.from === 'portal') return validatePortalDiscovery(scenario, discover);
-  if (discover.from === 'ids') return validateIdDiscovery(scenario, discover);
-  if (discover.from === 'page') return validatePageDiscovery(scenario, discover);
-  validateFieldDiscovery(scenario, discover);
-}
-
-function validatePortalDiscovery(scenario, discover) {
-  if (
-    !Array.isArray(discover.keys) ||
-    !discover.keys.length ||
-    discover.keys.some((key) => !Object.hasOwn(PORTAL_DISCOVERY, key))
-  )
-    throw new Error(`Scenario ${scenario.id} portal discovery needs known keys.`);
-  if (!usesId(scenario)) throw new Error(`Scenario ${scenario.id} portal discovery needs placeholders.`);
-}
-
-function validateIdDiscovery(scenario, discover) {
-  if (typeof discover.key !== 'string' || !/^[\w-]{1,80}$/.test(discover.key))
-    throw new Error(`Scenario ${scenario.id} id discovery needs a key.`);
-  if (!usesId(scenario)) throw new Error(`Scenario ${scenario.id} id discovery needs placeholders.`);
-}
-
-function validatePageDiscovery(scenario, discover) {
-  if (typeof discover.selector !== 'string' || !discover.selector.trim())
-    throw new Error(`Scenario ${scenario.id} page discovery needs a selector.`);
-  if (discover.attribute !== undefined && !/^[\w:-]+$/.test(discover.attribute))
-    throw new Error(`Scenario ${scenario.id} discovery attribute is invalid.`);
-  if (discover.pathPattern !== undefined) new RegExp(discover.pathPattern); // NOSONAR: constructor validates the pattern or has side effects
-}
-
-function validateFieldDiscovery(scenario, discover) {
-  if (typeof discover.field !== 'string') throw new Error(`Scenario ${scenario.id} discovery needs a field.`);
-  if (!discover.path.startsWith('/_api/')) throw new Error(`Scenario ${scenario.id} discovery must be a Web API read.`);
-  if (!usesId(scenario)) throw new Error(`Scenario ${scenario.id} discovery needs an {id} placeholder.`);
-}
-
-function validateScenarioLists(scenario, lists) {
-  for (const list of lists)
-    if (
-      scenario[list] !== undefined &&
-      (!Array.isArray(scenario[list]) || scenario[list].some((item) => typeof item !== 'string'))
-    )
-      throw new Error(`Scenario ${scenario.id} ${list} must be a string array.`);
-}
-
-function validateLiquidProbe(scenario) {
-  if (scenario.kind !== 'liquid-probe') return;
-  const probe = scenario.probe;
-  if (!probe || ((probe.source ?? 'html') !== 'html' && probe.source !== 'dom'))
-    throw new Error(`Scenario ${scenario.id} needs an html or dom probe.`);
-  if (probe.regex !== undefined) new RegExp(probe.regex, probe.flags ?? ''); // NOSONAR: constructor validates the pattern or has side effects
-  if ((probe.source ?? 'html') === 'html' && typeof probe.regex !== 'string')
-    throw new Error(`Scenario ${scenario.id} html probe needs a regex.`);
-  if (probe.source === 'dom' && typeof probe.selector !== 'string')
-    throw new Error(`Scenario ${scenario.id} dom probe needs a selector.`);
-  if (probe.revealLive === true && (typeof probe.revealReason !== 'string' || probe.revealReason.trim().length < 20))
-    throw new Error(`Scenario ${scenario.id} keeps the live probe value; state why in revealReason.`);
-}
-
-function validateScenarioPaging(scenario) {
-  if (
-    scenario.followNextLink !== undefined &&
-    (!Number.isInteger(scenario.followNextLink) || scenario.followNextLink < 1 || scenario.followNextLink > 5)
-  )
-    throw new Error(`Scenario ${scenario.id} may follow 1–5 next links.`);
-  if (
-    scenario.fetchXmlPaging !== undefined &&
-    (!Number.isInteger(scenario.fetchXmlPaging) || scenario.fetchXmlPaging < 2 || scenario.fetchXmlPaging > 5)
-  )
-    throw new Error(`Scenario ${scenario.id} may follow FetchXML pages 2–5.`);
-}
-
-// ---- Normalisation and redaction
-
-const GUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
-const ISO_DATETIME = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g; // NOSONAR: regex kept: a rewrite would change matches or captures
-const ISO_DATE = /\b\d{4}-\d{2}-\d{2}\b/g;
-const NUMERIC_DATE = /\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g;
-const LONG_DATE =
-  /\b\d{1,2}(?:st|nd|rd|th)? (?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec) \d{4}\b/gi; // NOSONAR: regex kept: a rewrite would change matches or captures
-const TIME = /\b\d{1,2}:\d{2}(?::\d{2})?(?:\s?[AP]M)?\b/gi;
-const TOKENISH = /\b[A-Za-z0-9_\-+/]{40,}={0,2}/g;
-const LONG_NUMBER = /\b\d{5,}\b/g;
-
-/** Normalise volatile and data-shaped substrings so equal structure compares equal. */
-export function normalizeText(value, { origins = [] } = {}) {
-  let text = String(value ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-  for (const origin of origins) if (origin) text = text.split(origin).join('@portal');
-  return replaceEmails(text.replace(TOKENISH, '{token}').replace(GUID, '{guid}'), '{email}')
-    .replace(ISO_DATETIME, '{datetime}')
-    .replace(ISO_DATE, '{date}')
-    .replace(LONG_DATE, '{date}')
-    .replace(NUMERIC_DATE, '{date}')
-    .replace(TIME, '{time}')
-    .replace(LONG_NUMBER, '{n}');
-}
-
 const URL_ATTRIBUTES = new Set([
   'href',
   'src',
@@ -529,171 +115,6 @@ const URL_ATTRIBUTES = new Set([
 ]);
 const SENSITIVE_NAME =
   /(?:password|token|secret|nonce|cookie|credential|authorization|viewstate|eventvalidation|requestverification|antiforgery)/i;
-
-/** Origin-relative URL with GUID/number path segments generalised and query values removed. */
-/** Paging parameters whose small integer values carry no record data (kept for paging evidence). */
-const PAGING_PARAMS = new Set(['count', 'page', 'top', '$top', 'pagesize', 'pageSize']);
-
-export function redactUrl(value, { origins = [], base, keepPaging = false } = {}) {
-  const raw = String(value ?? '').trim();
-  if (!raw) return '';
-  if (/^(?:javascript|data|blob|mailto|tel):/i.test(raw)) return raw.split(':')[0].toLowerCase() + ':';
-  // about:blank and its kin have an opaque origin ("null"): keep the URL itself instead of "null" + "blank".
-  if (/^about:[\w-]*$/i.test(raw)) return raw.toLowerCase();
-  if (raw.startsWith('#')) return '#' + normalizeText(raw.slice(1));
-  let parsed;
-  try {
-    parsed = new URL(raw, base ?? origins[0] ?? 'https://portal.invalid');
-  } catch {
-    return '{invalid-url}';
-  }
-  const sameOrigin = origins.includes(parsed.origin) || (!/^[a-z][a-z\d+.-]*:/i.test(raw) && !raw.startsWith('//'));
-  const pathname = parsed.pathname
-    .split('/')
-    .map((segment) => {
-      let decoded = segment;
-      try {
-        decoded = decodeURIComponent(segment);
-      } catch {
-        /* keep encoded segment */
-      }
-      return decoded
-        .replace(GUID, '{guid}')
-        .replace(/^\d{3,}$/, '{n}')
-        .replace(TOKENISH, '{token}');
-    })
-    .join('/');
-  const names = [...new Set(parsed.searchParams.keys())].sort(/* NOSONAR: preserve default string coercion */);
-  const shown = (name) => {
-    const valueOf = parsed.searchParams.get(name);
-    return keepPaging && PAGING_PARAMS.has(name) && /^\d{1,6}$/.test(valueOf ?? '') ? valueOf : '…';
-  };
-  const query = names.length ? '?' + names.map((name) => `${name}=${shown(name)}`).join('&') : '';
-  const fragment = parsed.hash ? '#' + normalizeText(parsed.hash.slice(1)) : '';
-  return (sameOrigin ? '' : parsed.origin) + pathname + query + fragment;
-}
-
-/**
- * Live strings are saved only when they are source-derived (present in the exported portal
- * sources), equal to a local synthetic rendering, or trivially short. Everything else becomes a
- * shape plus an HMAC digest under a per-run key that is never written.
- */
-export function createRedactor({ corpus = null, key = randomBytes(32), revealShort = 3 } = {}) {
-  const local = new Set();
-  const cache = new Map();
-  const digest = (value) => createHmac('sha256', key).update(String(value)).digest('hex').slice(0, 12);
-  const sourceDerived = (text) => {
-    if (cache.has(text)) return cache.get(text);
-    const result = Boolean(corpus && text.length >= 2 && corpus.has(text));
-    cache.set(text, result);
-    return result;
-  };
-  return {
-    rememberLocal(text) {
-      if (typeof text === 'string' && text) local.add(text);
-    },
-    /* NOSONAR: mixed return values are part of the contract */ reveal(text) {
-      const value = String(text ?? '');
-      const safe = (part) => {
-        const residue = part.replace(/\{(?:guid|date|datetime|time|n|email|token|value|redacted|data|long:\d+)\}/g, '');
-        return (
-          !part || part.length <= revealShort || !/[A-Za-z0-9]/.test(residue) || local.has(part) || sourceDerived(part)
-        );
-      };
-      if (safe(value)) return value;
-      // Composed strings (for example "Page title · Site") are revealed when every part is.
-      const parts = value
-        .split(/(?<!\s)\s+[·|–-]\s+|,\s+/)
-        .map((part) => part.trim())
-        .filter(Boolean);
-      if (parts.length > 1 && parts.every(safe)) return value;
-      return {
-        redacted: true,
-        length: value.length,
-        words: value.split(/\s+/).filter(Boolean).length,
-        digest: digest(value),
-      };
-    },
-    digest,
-    sourceDerived,
-  };
-}
-
-const WORD_CHARACTER = /[\p{L}\p{N}_]/u;
-
-/** Whether the match at [start, end) has no letter, digit or underscore on either side. */
-function atTokenBoundary(haystack, start, end) {
-  // Each slice is spread into code points, so a surrogate pair next to the match counts as one character.
-  const textBefore = haystack.slice(Math.max(0, start - 2), start);
-  const textAfter = haystack.slice(end, end + 2);
-  const before = [...textBefore].at(-1) ?? '';
-  const after = [...textAfter][0] ?? '';
-  return !WORD_CHARACTER.test(before) && !WORD_CHARACTER.test(after);
-}
-
-/** The first occurrence of needle at token boundaries, or -1. */
-function indexAtTokenBoundary(haystack, needle) {
-  for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + 1)) {
-    if (atTokenBoundary(haystack, index, index + needle.length)) return index;
-  }
-  return -1;
-}
-
-/** Exported source text index used by the reveal policy. */
-export async function loadSourceCorpus(sourceDir, { maxFileBytes = 4 * 1024 * 1024 } = {}) {
-  const parts = [];
-  async function walk(directory) {
-    let entries;
-    try {
-      entries = await fs.readdir(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (entry.isSymbolicLink() || ['.git', 'node_modules', '.paqvilo', '.portalconfig'].includes(entry.name))
-        continue;
-      const file = path.join(directory, entry.name);
-      if (entry.isDirectory()) await walk(file);
-      else if (entry.isFile() && /\.(?:html?|ya?ml|js|json|xml|txt|liquid)$/i.test(entry.name)) {
-        const stat = await fs.stat(file);
-        if (stat.size <= maxFileBytes)
-          parts.push(await readLocalFile(file, { root: sourceDir, maxBytes: maxFileBytes, encoding: 'utf8' }));
-      }
-    }
-  }
-  if (sourceDir) await walk(sourceDir);
-  const decode = (text) =>
-    text.replace(
-      /&(?:nbsp|#160|amp|quot|#39|apos|lt|gt);/gi,
-      (entity) =>
-        ({
-          '&nbsp;': ' ',
-          '&#160;': ' ',
-          '&amp;': '&',
-          '&quot;': '"',
-          '&#39;': "'",
-          '&apos;': "'",
-          '&lt;': '<',
-          '&gt;': '>',
-        })[entity.toLowerCase()],
-    );
-  const corpus = decode(parts.join('\n')).replace(/\s+/g, ' ');
-  const lower = corpus.toLowerCase();
-  const found = new Map();
-  return {
-    size: corpus.length,
-    files: parts.length,
-    has(text) {
-      const needle = String(text).replace(/\s+/g, ' ').trim();
-      if (!needle) return false;
-      if (!found.has(needle)) {
-        const exact = indexAtTokenBoundary(corpus, needle) !== -1;
-        found.set(needle, exact || indexAtTokenBoundary(lower, needle.toLowerCase()) !== -1);
-      }
-      return found.get(needle);
-    },
-  };
-}
 
 // ---- Semantic DOM capture (runs in the page) and comparison (runs in Node)
 
@@ -974,118 +395,6 @@ function dynamicAlign(a, b, same) {
   }
   return pairs;
 }
-
-/** Every delta kind compareJson returns. compareNetwork emits each one under a `network-` prefix. */
-export const COMPARE_JSON_KINDS = Object.freeze([
-  'json-kind',
-  'error-keys',
-  'error-body-keys',
-  'error-code-shape',
-  'error-code',
-  'error-innererror',
-  'top-key-missing',
-  'top-key-extra',
-  'next-link',
-  'next-link-shape',
-  'paging-cookie',
-  'more-records',
-  'count',
-  'odata-count',
-  'total-record-count',
-  'emptiness',
-  'field-missing',
-  'field-type',
-  'field-extra',
-  'annotations',
-  'values',
-  'value-order',
-]);
-
-const COMPARER_DELTA_KINDS = [
-  'tag',
-  'repeat-count',
-  'node-type',
-  'text',
-  'visibility',
-  'class',
-  'control-state',
-  'opaque',
-  'attribute-missing',
-  'attribute-extra',
-  'attribute-value',
-  'missing',
-  'extra',
-  'text-missing',
-  'text-extra',
-  'json-kind',
-  'error-keys',
-  'error-body-keys',
-  'error-code-shape',
-  'error-code',
-  'error-innererror',
-  'top-key-missing',
-  'top-key-extra',
-  'next-link',
-  'next-link-shape',
-  'paging-cookie',
-  'more-records',
-  'count',
-  'odata-count',
-  'total-record-count',
-  'emptiness',
-  'field-missing',
-  'field-type',
-  'field-extra',
-  'annotations',
-  'values',
-  'value-order',
-  'csp-directive-missing',
-  'csp-directive-extra',
-  'csp-sources',
-  'header',
-  'status',
-  'client-object-missing',
-  'client-key-missing',
-  'client-key-extra',
-  'client-key-order',
-  'client-key-type',
-  'client-value-empty',
-  'body-title',
-  'bundle-order',
-  'hosted-resource-missing',
-  'hosted-resource-extra',
-  'bundle-missing',
-  'bundle-extra',
-  'network-missing',
-  'network-status',
-  'network-extra',
-  'page-unresponsive',
-  'expected-live-status',
-  'fact',
-  'probe-text',
-  'root-count',
-  'shell-unavailable',
-  'client-object-unavailable',
-  'webfile-drift',
-  'webfile-local-status',
-  'contract',
-  'conditional-status',
-  'redirect',
-  'probe-classification',
-  'probe-mask',
-  'probe-case',
-  'probe-limit',
-  'probe-class',
-  'probe-shape',
-  'probe-format',
-  'probe-roles',
-];
-
-/** Every delta kind the comparers below emit. A classification rule may name only these kinds or a /regex/. */
-export const DELTA_KINDS = Object.freeze([
-  ...COMPARER_DELTA_KINDS,
-  ...COMPARE_JSON_KINDS.map((kind) => `network-${kind}`),
-]);
 
 /** Structural deltas between a live (reference) tree and a local tree. */
 export function compareTrees(live, local, { maxDeltas = 250, ignoreText = false } = {}) {
@@ -1765,14 +1074,6 @@ export function checkPersonaAccess(roles, observations) {
 }
 
 // ---- Delta classification
-
-/** "/source/flags" is a regular expression; any other string is not. */
-function ruleRegex(pattern) {
-  if (typeof pattern !== 'string' || !/^\/.+\/[dgimsuy]*$/.test(pattern)) return null;
-  if (/^\/[\w.-]+\/[\w.-]+$/.test(pattern)) return null;
-  const end = pattern.lastIndexOf('/');
-  return new RegExp(pattern.slice(1, end), pattern.slice(end + 1));
-}
 
 /** Criterion check: a regex matches by pattern, any other string must satisfy `compare`. */
 function ruleMatches(pattern, value, compare) {
@@ -3432,7 +2733,7 @@ export async function startIsolatedMirage({
     if (preset) await app.applyPreset(preset);
     const response = await fetch(app.url + '/__sim/api/config', {
       method: 'PATCH',
-      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.state().csrf },
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
       body: JSON.stringify({ mode: 'local', pageMode: 'local', live: { allowWrites: false } }),
     });
     if (!response.ok) throw new Error(`Local runtime configuration failed (${response.status}).`);
@@ -3645,161 +2946,6 @@ function admitPageProbe({ live, local, identity, redactor, observations, deltas,
 }
 
 const GUID_EXACT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Find a comparable record on one side: from a Web API read, or from a link the page renders. */
-// ---- Scenario sources: the portal-agnostic core set and data-pack plans
-
-/** The portal-agnostic core scenario set shipped with the Mirage (anonymous, read-only). */
-export const CORE_SCENARIOS_FILE = fileURLToPath(new URL('./lib/parity-core-scenarios.json', import.meta.url));
-
-/** Plan files a data pack contributes through `parity: { scenarios: [...] }` (paths inside the pack). */
-export function packScenarioFiles(pack, packDir) {
-  const parity = pack?.parity;
-  if (parity === undefined || parity === null) return [];
-  if (typeof parity !== 'object' || Array.isArray(parity) || !Array.isArray(parity.scenarios))
-    throw new Error(`Data pack ${pack.id}: parity.scenarios must be an array of plan files.`);
-  const root = path.resolve(packDir);
-  return parity.scenarios.map((entry) => {
-    if (
-      typeof entry !== 'string' ||
-      !entry.endsWith('.json') ||
-      path.isAbsolute(entry) ||
-      /^[a-z][a-z0-9+.-]*:/i.test(entry)
-    )
-      throw new Error(`Data pack ${pack.id}: parity scenario files must be relative .json paths inside the pack.`);
-    const file = path.resolve(root, entry);
-    const relative = path.relative(root, file);
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative))
-      throw new Error(`Data pack ${pack.id}: parity scenario file ${entry} leaves the pack directory.`);
-    return file;
-  });
-}
-
-/**
- * Select scenario sources: the core set, data-pack plans (`auto`: packs whose matches({ portal })
- * accepts the imported portal; `all`; `none`; or a list of pack ids) and explicit plan files.
- */
-// NOSONAR: preserve extension callbacks and the existing async control boundary.
-export async function /* NOSONAR */ scenarioSources({
-  core = true,
-  packs = 'auto',
-  boundPacks = [],
-  portal = null,
-  files = [],
-  packsRoot,
-  project,
-  explicit = [],
-} = {}) {
-  const sources = [];
-  if (core) sources.push({ source: 'core', file: CORE_SCENARIOS_FILE });
-  if (packs && packs !== 'none') {
-    if (!Array.isArray(packs) && !['auto', 'all'].includes(packs))
-      throw new Error('Pack selection must be auto, all, none or a list of pack ids.');
-    const { packModules, loadPack, packMatches, packDirectory } = await import('./lib/preset-registry.mjs');
-    const wanted = Array.isArray(packs) ? new Set(packs) : null;
-    const found = new Set();
-    const modules = [
-      ...(await packModules({ project, explicit, ...(packsRoot ? { root: packsRoot } : {}) })),
-      ...boundPacks.map((module) => ({ module })),
-    ];
-    for (const { module } of modules) {
-      const pack = await loadPack(module);
-      const selected = wanted ? wanted.has(pack.id) : packs === 'all' || (portal != null && packMatches(pack, portal));
-      if (!selected) continue;
-      found.add(pack.id);
-      if (pack.parity?.scenarios?.length && !packDirectory(pack))
-        throw new Error(`Loaded pack ${pack.id} needs parity.directory for relative scenario files`);
-      for (const file of packScenarioFiles(pack, packDirectory(pack) ?? process.cwd()))
-        sources.push({ source: `pack:${pack.id}`, file });
-    }
-    for (const id of wanted ?? []) if (!found.has(id)) throw new Error(`Data pack ${id} was not found.`);
-  }
-  for (const file of files) sources.push({ source: 'file', file: path.resolve(file) });
-  return sources;
-}
-
-/**
- * The denied routes of every data pack that matches the portal guard the run whatever scenarios
- * were selected (a custom --plan file included). They live in the packs' own parity plans.
- */
-export async function activatePackDeniedRoutes(portal, options = {}) {
-  assertKnownOptions('activatePackDeniedRoutes(portal, options)', options, [
-    'core',
-    'packs',
-    'boundPacks',
-    'files',
-    'packsRoot',
-    'project',
-    'explicit',
-  ]);
-  for (const { file } of await scenarioSources({ core: false, packs: 'auto', portal, ...options })) {
-    const entries = JSON.parse(await fs.readFile(file, 'utf8')).deniedRoutes ?? [];
-    rememberDeniedRoutes(entries, compileDeniedRoutes(entries));
-  }
-  return activePlanDeniedRoutes();
-}
-
-/**
- * Merge validated plans. Scenario ids stay unique across sources, every scenario and rule keeps
- * its source so a plan's rules classify only its own scenarios, and later sources refine the
- * defaults of earlier ones. A single explicit plan file is returned unchanged.
- */
-export function mergePlans(entries) {
-  if (!entries.length) throw new Error('No parity scenario source was selected.');
-  if (entries.length === 1 && entries[0].source === 'file') return validatePlan(entries[0].plan);
-  const merged = {
-    version: 1,
-    defaults: {},
-    conditions: [],
-    fulfil: [],
-    allowPost: [],
-    notObservable: [],
-    deniedRoutes: [],
-    scenarios: [],
-    classifications: [],
-    sources: [],
-  };
-  const owner = new Map();
-  for (const entry of entries) mergePlanEntry(merged, owner, entry);
-  return validatePlan(merged);
-}
-
-function mergePlanEntry(merged, owner, { source, file, plan }) {
-  validatePlan(plan);
-  for (const scenario of plan.scenarios) {
-    if (owner.has(scenario.id))
-      throw new Error(`Scenario id ${scenario.id} is defined by ${owner.get(scenario.id)} and ${source}.`);
-    owner.set(scenario.id, source);
-    merged.scenarios.push({ ...scenario, planSource: source });
-  }
-  merged.classifications.push(...(plan.classifications ?? []).map((rule) => ({ ...rule, planSource: source })));
-  Object.assign(merged.defaults, plan.defaults ?? {});
-  for (const key of ['conditions', 'fulfil', 'allowPost', 'notObservable', 'deniedRoutes'])
-    for (const item of plan[key] ?? [])
-      if (!merged[key].some((existing) => JSON.stringify(existing) === JSON.stringify(item))) merged[key].push(item);
-  if (plan.persona && !merged.persona) merged.persona = plan.persona;
-  merged.sources.push({
-    source,
-    file: path.basename(file),
-    scenarios: plan.scenarios.length,
-    fingerprint: sha256(plan).slice(0, 16),
-  });
-}
-
-/** Load and merge the selected scenario sources. */
-export async function loadScenarioPlans(options = {}) {
-  const entries = [];
-  for (const item of await scenarioSources(options))
-    entries.push({ ...item, plan: JSON.parse(await fs.readFile(item.file, 'utf8')) });
-  return mergePlans(entries);
-}
-
-/** Classification rules for one scenario: rules from a merged plan apply only to their own source. */
-export function rulesFor(plan, scenario) {
-  const rules = plan.classifications ?? [];
-  const source = scenario?.planSource;
-  return source ? rules.filter((rule) => !rule.planSource || rule.planSource === source) : rules;
-}
 
 /**
  * Values for `discover.from: "portal"`, chosen deterministically from the exported portal and the

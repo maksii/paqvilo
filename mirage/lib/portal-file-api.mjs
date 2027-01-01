@@ -36,7 +36,7 @@ import { pipeline } from 'node:stream/promises';
 import { DataError } from './data-error.mjs';
 import { mimeOfName } from './dataverse-files.mjs';
 import { GUID_PATTERN } from './dataverse-values.mjs';
-import { portalRecordWrites } from './form-service.mjs';
+import { portalRecordWrites } from './portal-record-writes.mjs';
 import { readRawBody } from './http-body.mjs';
 import { platformErrorDocument } from './page-error-presentation.mjs';
 import { grantsOfEvery, parentGrant } from './permissions.mjs';
@@ -599,7 +599,7 @@ async function initializeUpload(route, req, res, deps) {
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
-  const annotationId = randomUUID();
+  const annotationId = deps.store.ids.uuid();
   const candidate = {
     annotationid: annotationId,
     objectid: { id: recordId, logical_name: mapping.logicalName },

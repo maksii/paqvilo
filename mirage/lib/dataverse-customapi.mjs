@@ -56,7 +56,7 @@ import { uploadedAssemblyOfType, uploadedClrRuntime } from './plugin-uploaded.mj
 import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { denied } from './dataverse-fls.mjs';
 import { changedColumns, dataverseHost } from './power-fx-dataverse.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import {
   authorizeGrant,
   authorizeMessage,

@@ -82,7 +82,7 @@ const pathExtensions = (env) =>
   (environmentValue(env, 'PATHEXT', 'win32') ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
 // The file a command resolves to. A name with a path is resolved as given; a bare name is tried with each PATHEXT entry, in
 // order, in each PATH directory, and the first regular file wins.
-function resolvedFile(name, cwd, env, exists) {
+export function windowsCommandFile(name, cwd, env, exists = (file) => isFile(path.resolve(cwd, file))) {
   const pathGiven = /[\\/]/.test(name);
   const extensions = pathGiven || path.extname(name) ? [''] : pathExtensions(env);
   const bases = pathGiven ? [path.resolve(cwd, name)] : pathDirectories(env).map((dir) => path.join(dir, name));
@@ -153,7 +153,7 @@ function shimInvocation(file, args, env) {
 export function launchOf(
   command,
   cwd,
-  { platform = process.platform, env = process.env, isFile: exists = isFile } = {},
+  { platform = process.platform, env = process.env, isFile: exists, windowsCommand } = {},
 ) {
   if (platform !== 'win32') return { file: command[0], args: command.slice(1), wrapped: false, message: null };
   const wrapper = {
@@ -161,12 +161,15 @@ export function launchOf(
     args: [fileURLToPath(new URL('./code-app-dev-wrapper.mjs', import.meta.url))],
     wrapped: true,
   };
-  const file = resolvedFile(command[0], cwd, env, exists);
+  // Resolve against the child environment now: earlier services may have installed or removed commands.
+  const selected = windowsCommand?.(command, cwd, env);
+  const file = selected ? selected.file : windowsCommandFile(command[0], cwd, env, exists);
+  const program = selected?.command ?? command;
   if (file && /\.(?:cmd|bat)$/i.test(file)) {
-    const shim = shimInvocation(file, command.slice(1), env);
+    const shim = shimInvocation(file, program.slice(1), env);
     return { ...wrapper, message: { command: [shim.file, ...shim.args], verbatim: true } };
   }
-  return { ...wrapper, message: { command, verbatim: false } };
+  return { ...wrapper, message: { command: program, verbatim: false } };
 }
 function cwdOf(app, words) {
   const base = fs.realpathSync(app.dir);
@@ -262,24 +265,38 @@ function startConfiguredChild(
   app,
   command,
   cwd,
-  { platform, mirageUrl, output, captureOutput, onFailure, isClosing, owned, spawnChild, inheritedEnv, groups, report },
+  {
+    platform,
+    mirageUrl,
+    output,
+    captureOutput,
+    onFailure,
+    isClosing,
+    owned,
+    spawnChild,
+    inheritedEnv,
+    groups,
+    report,
+    windowsCommand,
+  },
 ) {
-  const launch = launchOf(command, cwd, { platform });
   const group = groups?.launch();
+  const env = mergeEnvironments(
+    [
+      NO_BUILD_SERVERS,
+      inheritedEnv,
+      group?.env,
+      app.devServer.env,
+      { ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}), PAQVILO_CODE_APP: app.name },
+    ],
+    platform,
+  );
+  const launch = launchOf(command, cwd, { platform, env, windowsCommand });
   // A child that asks for it reads end of file when this process ends, however it ends. Nothing is written to it.
   const stdin = app.stdin === 'pipe' ? 'pipe' : 'ignore';
   const child = spawnChild(launch.file, [...launch.args, ...(group?.args ?? [])], {
     cwd,
-    env: mergeEnvironments(
-      [
-        NO_BUILD_SERVERS,
-        inheritedEnv,
-        group?.env,
-        app.devServer.env,
-        { ...(mirageUrl ? { PAQVILO_MIRAGE_URL: mirageUrl } : {}), PAQVILO_CODE_APP: app.name },
-      ],
-      platform,
-    ),
+    env,
     shell: false,
     // POSIX: the child leads its process group. Windows: the wrapper stays out of the job that ends with this process, so
     // it outlives a killed owner and ends the tree it started.
@@ -328,7 +345,9 @@ function startupError(error, signal, failure, kind) {
 // The start-up hang guard; a configured timeoutMs overrides it. It stops only a wait for a server that never
 // answers: readiness, a child failure and cancellation end the wait first, so elapsed time alone never fails a start.
 const CODE_APP_START_HANG_GUARD_MS = 120_000;
-const READINESS_POLL_MS = 100;
+// The pauses between two readiness probes: a server that is up at once is seen at once, and one that takes longer is
+// probed ten times a second. The hang guard is a time, not a count of probes.
+const READINESS_POLLS_MS = [10, 20, 40, 80, 100];
 
 const scheduleTimer = (callback, ms) => {
   const timer = setTimeout(callback, ms);
@@ -364,6 +383,7 @@ async function startOwnedApp(app, url, state, watch) {
   const command = commandOf(app);
   const { getFailure, child } = startConfiguredChild(app, command, cwd, {
     platform: state.platform,
+    windowsCommand: state.windowsCommand,
     mirageUrl: state.mirageUrl,
     output: state.output,
     captureOutput: state.captureOutput,
@@ -381,11 +401,13 @@ async function startOwnedApp(app, url, state, watch) {
   const capture = state.captureStderr?.(app, child.stderr);
   if (capture) state.captures.set(app, capture);
   const probing = probeSignal(state.signal, watch.abort.signal);
+  let probes = 0;
   while (!(await ready(url, state.probe, probing))) {
     throwIfStartupFailed(getFailure);
     throwIfStartupAborted(state.signal);
     throwIfGuardExpired(watch, app, url, state.report);
-    await state.sleep(READINESS_POLL_MS);
+    await state.sleep(READINESS_POLLS_MS[Math.min(probes, READINESS_POLLS_MS.length - 1)]);
+    probes += 1;
   }
   throwIfStartupFailed(getFailure);
   state.output?.(`[code app ${app.name}] ready at ${url.origin}\n`);
@@ -425,6 +447,7 @@ export async function startCodeAppDevServers(
     mirageUrl,
     reuse = true,
     inheritedEnv = process.env,
+    windowsCommand,
     captureStderr,
     captureOutput,
     groups,
@@ -466,6 +489,7 @@ export async function startCodeAppDevServers(
     groups,
     captures: new Map(),
     inheritedEnv,
+    windowsCommand,
     releaseReservation,
     signal,
     platform,

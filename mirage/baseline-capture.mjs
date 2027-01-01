@@ -7,7 +7,7 @@ import { ensureCaptureDestination } from './baseline-paths.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { redactUrl, normalizeText } from './parity-suite.mjs';
+import { redactUrl, normalizeText } from './lib/parity-evidence.mjs';
 import { redactCaptureControlEvidence, redactCaptureControlText } from './lib/capture-control-redaction.mjs';
 
 const SIGN_IN_MARKERS = Object.freeze([
@@ -185,7 +185,7 @@ function redactFormCredentials(text) {
  * Keep the keys and replace each credential value with {token}; a body without credential keys is returned as is.
  * flowKeys: whether the top level of a JSON body also redacts code, state and session_state.
  */
-export function redactCredentialBody(text, flowKeys) {
+function redactCredentialBody(text, flowKeys) {
   const value = parseJsonObject(text);
   if (value === null) return redactFormCredentials(text);
   const redacted = JSON.stringify(redactJsonCredentials(value, flowKeys));
@@ -406,13 +406,11 @@ function redactHeaders(headers, origin = null) {
   };
   const raw = { requests: [], console: [], pageErrors: [], blockedWrites: [], identityTraffic: [], dialogs: [] };
   const summary = { id: scenario.id, status: 'captured', problems: [], steps: 0, startedAt: new Date().toISOString() };
-  const owned = await context.newPage();
-  await owned.setViewportSize({ width: 1440, height: 1000 });
   const inflight = new Set();
   // Response-body reads the capture owns, by request: settle waits for them. A read of a request still in flight is left
   // to its page, which closes at the end and ends the read.
   const bodyReads = new Map();
-  let lastActivity = Date.now();
+  let lastActivity;
   let seq = 0;
   const entries = new Map();
   const sameOrigin = (url) => {
@@ -507,8 +505,7 @@ function redactHeaders(headers, origin = null) {
       read.then(() => bodyReads.delete(request)),
     );
   };
-  // Returns the requests this target contributed to the capture, so a page that turns out to be unrelated can be dropped,
-  // and `detach`, which removes the listeners that observe it.
+  // Return a cleanup function that discards provisional observations when ownership cannot be confirmed.
   const observe = (target) => {
     const recorded = [];
     const onRequest = (request) => {
@@ -557,18 +554,26 @@ function redactHeaders(headers, origin = null) {
     target.on('requestfailed', onRequestFailed);
     target.on('requestfinished', onRequestFinished);
     target.on('response', onResponse);
-    const detach = () => {
+    return () => {
       target.off('request', onRequest);
       target.off('requestfailed', onRequestFailed);
       target.off('requestfinished', onRequestFinished);
       target.off('response', onResponse);
+      forget(recorded);
     };
-    return { recorded, detach };
   };
   // Playwright's page routes do not see a popup's first request, so the guard lives on the context. A page is
   // unrelated only when its opener is known to be unrelated (no opener, or an unrelated page); any other page,
   // including one whose opener is unknown, is guarded.
   const popups = [];
+  const pendingPopups = new Set();
+  const closePopup = async (popup) => {
+    try {
+      await popup.close();
+    } catch {
+      // The popup may already have closed.
+    }
+  };
   const popupWaiters = [];
   const unrelated = new Set();
   // Drops what an unrelated page contributed: its entries and its requests in flight.
@@ -586,16 +591,21 @@ function redactHeaders(headers, origin = null) {
   // The page is observed from its creation, so its first request is never missed. It counts only when the owned page opened it.
   const onPage = async (popup) => {
     lastActivity = Date.now();
-    const { recorded, detach } = observe(popup);
+    const discard = observe(popup);
+    pendingPopups.add(discard);
     const opener = await popup.opener().catch(() => undefined);
+    // Shutdown does not wait for another page's opener. Only a confirmed child is ours to close.
+    if (!pendingPopups.delete(discard)) {
+      if (opener === owned) await closePopup(popup);
+      return;
+    }
     if (opener === owned) {
       popups.push(popup);
       for (const wake of popupWaiters.splice(0)) wake();
       return;
     }
     if (opener === null || unrelated.has(opener)) unrelated.add(popup);
-    detach();
-    forget(recorded);
+    discard();
   };
   const popupsReached = async (count) => {
     while (popups.length < count) {
@@ -634,25 +644,6 @@ function redactHeaders(headers, origin = null) {
   const onContextClose = () => {
     contextClosed = true;
   };
-  context.on('page', onPage);
-  context.on('close', onContextClose);
-  await context.route('**/*', guardPopups);
-  await owned.route('**/*', guard);
-  observe(owned);
-  owned.on('console', (message) => {
-    const location = message.location();
-    raw.console.push({
-      type: message.type(),
-      text: String(message.text()).slice(0, 2000),
-      url: location?.url ?? null,
-      line: location?.lineNumber ?? null,
-    });
-  });
-  owned.on('pageerror', (error) => raw.pageErrors.push(String(error?.message || error).slice(0, 2000)));
-  owned.on('dialog', async (dialog) => {
-    raw.dialogs.push({ type: dialog.type(), message: String(dialog.message()).slice(0, 500) });
-    await dialog.accept().catch(() => {});
-  });
   const loadingProbe = () => {
     const visible = (element) =>
       element.getClientRects().length &&
@@ -869,148 +860,179 @@ function redactHeaders(headers, origin = null) {
     }
     return out;
   };
-  const started = Date.now();
-  let urlBeforeHarness = null;
-  let refusedBeforeHarness = null;
-  summary.timeline = [];
-  summary.stepOutcomes = [];
-  const mark = (name) => summary.timeline.push({ at: Date.now() - started, name });
+  const owned = await context.newPage();
+  let routing = false;
   try {
-    // A `harness: true` step (clearing the portal cache between a save and a reload) is not portal behaviour: what it
-    // records (requests, console entries, page errors, dialogs) is dropped once it has run, and a scenario that ends on one
-    // is judged at the URL before it. Its errors still fail the scenario.
-    for (const step of scenario.steps ?? []) {
-      const before = step.harness
-        ? {
-            requests: raw.requests.length,
-            console: raw.console.length,
-            pageErrors: raw.pageErrors.length,
-            dialogs: raw.dialogs.length,
-            seq,
-            url: owned.url(),
-            refusedNavigation,
-          }
-        : null;
-      await observeStep(step, summary.steps + 1, () => runStep(step));
-      summary.steps++;
-      mark('step ' + summary.steps + ' ' + Object.keys(step)[0] + (step.harness ? ' (harness)' : ''));
-      if (before) {
-        for (const key of ['requests', 'console', 'pageErrors', 'dialogs']) raw[key].splice(before[key]);
-        for (const [request, entry] of entries) if (entry.seq > before.seq) entries.delete(request);
-        seq = before.seq;
-        urlBeforeHarness = before.url;
-        refusedBeforeHarness = before.refusedNavigation;
-      } else urlBeforeHarness = null;
-    }
-    await settle();
-    mark('settled');
-    const url = new URL(urlBeforeHarness && urlBeforeHarness !== 'about:blank' ? urlBeforeHarness : owned.url());
-    const expect = scenario.expect || {};
-    // A form that redirects off the site ends the scenario on another origin: with `expect.leavesOrigin` the hostname is
-    // the evidence and the foreign page is not inventoried.
-    if (url.origin !== origin) {
-      if (expect.leavesOrigin) summary.leftOrigin = url.hostname;
-      else summary.problems.push('page left the portal origin (' + url.hostname + ')');
-    } else if (expect.leavesOrigin) summary.problems.push('page stayed on the portal origin');
-    const refused = urlBeforeHarness ? refusedBeforeHarness : refusedNavigation;
-    if (refused) summary.problems.push('page submission refused: ' + refused);
-    for (const marker of signInMarkers)
-      if (
-        await owned
-          .locator(marker)
-          .count()
-          .catch(() => 0)
-      )
-        summary.problems.push('sign-in marker present: ' + marker);
-    for (const selector of expect.present || [])
-      if (
-        !(await owned
-          .locator(selector)
-          .count()
-          .catch(() => 0))
-      )
-        summary.problems.push('expected element missing: ' + selector);
-    for (const selector of expect.absent || [])
-      if (
-        await owned
-          .locator(selector)
-          .count()
-          .catch(() => 0)
-      )
-        summary.problems.push('unexpected element present: ' + selector);
-    for (const text of expect.text || [])
-      if (!(await owned.evaluate(() => document.body?.innerText ?? '').catch(() => '')).includes(text))
-        summary.problems.push('expected text missing: ' + JSON.stringify(text));
-    if (expect.urlPattern && !new RegExp(expect.urlPattern).test(url.pathname + url.search))
-      summary.problems.push('url does not match expectation');
-  } catch (error) {
-    summary.status = 'error';
-    summary.problems.push(String(error?.message || error).slice(0, 1200));
-  }
-  if (summary.problems.length && summary.status === 'captured') summary.status = 'failed';
-  mark('checked');
-  raw.dom = summary.leftOrigin ? '' : await owned.evaluate(() => document.documentElement.outerHTML).catch(() => '');
-  raw.elements = summary.leftOrigin ? [] : await owned.evaluate(elementInventory).catch(() => []);
-  // Same-origin frames (modal forms, lookup create dialogs) are inventoried too: their DOM keyed by the frame path
-  // (a repeated path gets #2, #3 …) and their elements with the selector prefixed by "frame(<path>) ".
-  raw.frames = [];
-  if (!summary.leftOrigin) {
-    const seen = {};
-    for (const frame of owned.frames()) {
-      if (frame === owned.mainFrame()) continue;
-      let frameUrl;
-      try {
-        frameUrl = new URL(frame.url());
-      } catch {
-        continue;
-      }
-      if (frameUrl.origin !== origin) continue;
-      seen[frameUrl.pathname] = (seen[frameUrl.pathname] ?? 0) + 1;
-      const key = frameUrl.pathname + (seen[frameUrl.pathname] > 1 ? '#' + seen[frameUrl.pathname] : '');
-      const dom = await frame.evaluate(() => document.documentElement.outerHTML).catch(() => null);
-      if (dom === null) continue;
-      raw.frames.push({ path: key, dom });
-      for (const element of await frame.evaluate(elementInventory).catch(() => []))
-        raw.elements.push({ ...element, selector: 'frame(' + key + ') ' + element.selector });
-    }
-  }
-  mark('inventoried');
-  raw.title = await owned.title().catch(() => '');
-  raw.finalUrl = urlBeforeHarness && urlBeforeHarness !== 'about:blank' ? urlBeforeHarness : owned.url();
-  // Only reads of finished requests are awaited here: they end without network. A read of a request still in flight ends
-  // with its page.
-  await Promise.allSettled([...bodyReads].filter(([request]) => !inflight.has(request)).map(([, read]) => read));
-  try {
-    // Only the guard bounds the screenshot, so a slow host gets the full budget before the capture is marked failed.
-    let guard;
-    const shot = owned.screenshot({ fullPage: true, timeout: 0 });
-    const expired = new Promise((_resolve, reject) => {
-      guard = setTimeout(
-        () => reject(new Error(`screenshot guard expired after ${screenshotGuardMs} ms without a screenshot`)),
-        screenshotGuardMs,
-      );
+    await owned.setViewportSize({ width: 1440, height: 1000 });
+    lastActivity = Date.now();
+    routing = true;
+    context.on('page', onPage);
+    context.on('close', onContextClose);
+    await context.route('**/*', guardPopups);
+    await owned.route('**/*', guard);
+    observe(owned);
+    owned.on('console', (message) => {
+      const location = message.location();
+      raw.console.push({
+        type: message.type(),
+        text: String(message.text()).slice(0, 2000),
+        url: location?.url ?? null,
+        line: location?.lineNumber ?? null,
+      });
     });
+    owned.on('pageerror', (error) => raw.pageErrors.push(String(error?.message || error).slice(0, 2000)));
+    owned.on('dialog', async (dialog) => {
+      raw.dialogs.push({ type: dialog.type(), message: String(dialog.message()).slice(0, 500) });
+      await dialog.accept().catch(() => {});
+    });
+    const started = Date.now();
+    let urlBeforeHarness = null;
+    let refusedBeforeHarness = null;
+    summary.timeline = [];
+    summary.stepOutcomes = [];
+    const mark = (name) => summary.timeline.push({ at: Date.now() - started, name });
     try {
-      raw.screenshot = (await Promise.race([shot, expired])).toString('base64');
-    } finally {
-      clearTimeout(guard);
+      // A `harness: true` step (clearing the portal cache between a save and a reload) is not portal behaviour: what it
+      // records (requests, console entries, page errors, dialogs) is dropped once it has run, and a scenario that ends on one
+      // is judged at the URL before it. Its errors still fail the scenario.
+      for (const step of scenario.steps ?? []) {
+        const before = step.harness
+          ? {
+              requests: raw.requests.length,
+              console: raw.console.length,
+              pageErrors: raw.pageErrors.length,
+              dialogs: raw.dialogs.length,
+              seq,
+              url: owned.url(),
+              refusedNavigation,
+            }
+          : null;
+        await observeStep(step, summary.steps + 1, () => runStep(step));
+        summary.steps++;
+        mark('step ' + summary.steps + ' ' + Object.keys(step)[0] + (step.harness ? ' (harness)' : ''));
+        if (before) {
+          for (const key of ['requests', 'console', 'pageErrors', 'dialogs']) raw[key].splice(before[key]);
+          for (const [request, entry] of entries) if (entry.seq > before.seq) entries.delete(request);
+          seq = before.seq;
+          urlBeforeHarness = before.url;
+          refusedBeforeHarness = before.refusedNavigation;
+        } else urlBeforeHarness = null;
+      }
+      await settle();
+      mark('settled');
+      const url = new URL(urlBeforeHarness && urlBeforeHarness !== 'about:blank' ? urlBeforeHarness : owned.url());
+      const expect = scenario.expect || {};
+      // A form that redirects off the site ends the scenario on another origin: with `expect.leavesOrigin` the hostname is
+      // the evidence and the foreign page is not inventoried.
+      if (url.origin !== origin) {
+        if (expect.leavesOrigin) summary.leftOrigin = url.hostname;
+        else summary.problems.push('page left the portal origin (' + url.hostname + ')');
+      } else if (expect.leavesOrigin) summary.problems.push('page stayed on the portal origin');
+      const refused = urlBeforeHarness ? refusedBeforeHarness : refusedNavigation;
+      if (refused) summary.problems.push('page submission refused: ' + refused);
+      for (const marker of signInMarkers)
+        if (
+          await owned
+            .locator(marker)
+            .count()
+            .catch(() => 0)
+        )
+          summary.problems.push('sign-in marker present: ' + marker);
+      for (const selector of expect.present || [])
+        if (
+          !(await owned
+            .locator(selector)
+            .count()
+            .catch(() => 0))
+        )
+          summary.problems.push('expected element missing: ' + selector);
+      for (const selector of expect.absent || [])
+        if (
+          await owned
+            .locator(selector)
+            .count()
+            .catch(() => 0)
+        )
+          summary.problems.push('unexpected element present: ' + selector);
+      for (const text of expect.text || [])
+        if (!(await owned.evaluate(() => document.body?.innerText ?? '').catch(() => '')).includes(text))
+          summary.problems.push('expected text missing: ' + JSON.stringify(text));
+      if (expect.urlPattern && !new RegExp(expect.urlPattern).test(url.pathname + url.search))
+        summary.problems.push('url does not match expectation');
+    } catch (error) {
+      summary.status = 'error';
+      summary.problems.push(String(error?.message || error).slice(0, 1200));
     }
-  } catch (error) {
-    summary.problems.push('screenshot: ' + String(error && error.message).slice(0, 200)); // NOSONAR: optional chaining would change the false/null result
+    if (summary.problems.length && summary.status === 'captured') summary.status = 'failed';
+    mark('checked');
+    raw.dom = summary.leftOrigin ? '' : await owned.evaluate(() => document.documentElement.outerHTML).catch(() => '');
+    raw.elements = summary.leftOrigin ? [] : await owned.evaluate(elementInventory).catch(() => []);
+    // Same-origin frames (modal forms, lookup create dialogs) are inventoried too: their DOM keyed by the frame path
+    // (a repeated path gets #2, #3 …) and their elements with the selector prefixed by "frame(<path>) ".
+    raw.frames = [];
+    if (!summary.leftOrigin) {
+      const seen = {};
+      for (const frame of owned.frames()) {
+        if (frame === owned.mainFrame()) continue;
+        let frameUrl;
+        try {
+          frameUrl = new URL(frame.url());
+        } catch {
+          continue;
+        }
+        if (frameUrl.origin !== origin) continue;
+        seen[frameUrl.pathname] = (seen[frameUrl.pathname] ?? 0) + 1;
+        const key = frameUrl.pathname + (seen[frameUrl.pathname] > 1 ? '#' + seen[frameUrl.pathname] : '');
+        const dom = await frame.evaluate(() => document.documentElement.outerHTML).catch(() => null);
+        if (dom === null) continue;
+        raw.frames.push({ path: key, dom });
+        for (const element of await frame.evaluate(elementInventory).catch(() => []))
+          raw.elements.push({ ...element, selector: 'frame(' + key + ') ' + element.selector });
+      }
+    }
+    mark('inventoried');
+    raw.title = await owned.title().catch(() => '');
+    raw.finalUrl = urlBeforeHarness && urlBeforeHarness !== 'about:blank' ? urlBeforeHarness : owned.url();
+    // Only reads of finished requests are awaited here: they end without network. A read of a request still in flight ends
+    // with its page.
+    await Promise.allSettled([...bodyReads].filter(([request]) => !inflight.has(request)).map(([, read]) => read));
+    try {
+      // Only the guard bounds the screenshot, so a slow host gets the full budget before the capture is marked failed.
+      let guard;
+      const shot = owned.screenshot({ fullPage: true, timeout: 0 });
+      const expired = new Promise((_resolve, reject) => {
+        guard = setTimeout(
+          () => reject(new Error(`screenshot guard expired after ${screenshotGuardMs} ms without a screenshot`)),
+          screenshotGuardMs,
+        );
+      });
+      try {
+        raw.screenshot = (await Promise.race([shot, expired])).toString('base64');
+      } finally {
+        clearTimeout(guard);
+      }
+    } catch (error) {
+      summary.problems.push('screenshot: ' + String(error && error.message).slice(0, 200)); // NOSONAR: optional chaining would change the false/null result
+    }
+    mark('screenshot');
+  } finally {
+    if (routing) {
+      context.off('page', onPage);
+      context.off('close', onContextClose);
+      for (const discard of pendingPopups) discard();
+      pendingPopups.clear();
+      await context.unroute('**/*', guardPopups).catch(() => {});
+      for (const popup of popups) await closePopup(popup);
+      await owned.unroute('**/*', guard).catch(() => {});
+    }
+    const closed = await owned.close().then(
+      () => true,
+      () => false,
+    );
+    // Closing the page rejects the reads it still holds, so they end here. A page that did not close may leave them pending,
+    // and the capture then returns without them: their evidence keeps body null.
+    if (closed) await Promise.allSettled(bodyReads.values());
   }
-  mark('screenshot');
-  context.off('page', onPage);
-  context.off('close', onContextClose);
-  await context.unroute('**/*', guardPopups).catch(() => {});
-  for (const popup of popups) await popup.close().catch(() => {});
-  await owned.unroute('**/*', guard).catch(() => {});
-  const closed = await owned.close().then(
-    () => true,
-    () => false,
-  );
-  // Closing the page rejects the reads it still holds, so they end here. A page that did not close may leave them pending,
-  // and the capture then returns without them: their evidence keeps body null.
-  if (closed) await Promise.allSettled(bodyReads.values());
   summary.finishedAt = new Date().toISOString();
   return { summary, raw };
 }

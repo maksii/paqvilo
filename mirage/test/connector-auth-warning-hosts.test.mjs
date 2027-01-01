@@ -77,7 +77,6 @@ async function start(t, kind) {
     sim = await createSimulator({
       ...common,
       sourceDir: path.join(root, 'portal'),
-      stateFile: path.join(root, 'state.json'),
     });
   }
   ownedFixture(t).add(() => sim.close());

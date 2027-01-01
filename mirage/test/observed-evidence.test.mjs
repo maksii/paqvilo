@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../server.mjs';
 import { OBSERVED_CHOICES, observedConfig } from '../lib/project-config.mjs';
 import { observedRedundancies } from '../lib/observed-settings.mjs';

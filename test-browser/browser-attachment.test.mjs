@@ -142,7 +142,8 @@ test('late inspection preserves an edited initial document and manual reload app
     const clock = {
       setTimeout(callback, ms, ...args) {
         const timer = { id: null, cleared: false };
-        gate.then(() => {
+        // A timer is armed at once, as setTimeout arms it: its count starts when the gate opens.
+        void gate.then(() => {
           if (!timer.cleared) timer.id = setTimeout(callback, ms, ...args);
         });
         return timer;
@@ -403,10 +404,11 @@ async function pendingResponseEdit(t, { delayRequestObservation = false, release
     // Fetch and Playwright observe this navigation through separate CDP sessions.
     // Cancellation can only be asserted through Playwright after it knows the request.
     stage = 'Fetch pause and Playwright request (held: false, observed: false)';
-    held.then(() => {
+    // Both only note in `stage` which of the two has arrived; they are awaited together right below.
+    void held.then(() => {
       if (!editingStarted) stage = stage.replace('held: false', 'held: true');
     });
-    observed.promise.then(() => {
+    void observed.promise.then(() => {
       if (!editingStarted) stage = stage.replace('observed: false', 'observed: true');
     });
     await Promise.all([held, observed.promise]);

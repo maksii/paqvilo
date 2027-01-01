@@ -38,20 +38,6 @@
       "reason": "Generated standalone jQuery watcher; one authored fragment is enforced by generate-compat-watchers --check."
     },
     {
-      "key": "runtime:clone:mirage/lib/dataverse-app-messages.mjs|mirage/lib/dataverse-calendar-messages.mjs:9d762064264c8a56fe81a19ce5e1203ca85e97ab4e38bf2a32bf8d7a92cae378",
-      "files": ["mirage/lib/dataverse-app-messages.mjs", "mirage/lib/dataverse-calendar-messages.mjs"],
-      "lines": 14,
-      "type": "clone",
-      "reason": "Local write/transaction wrappers retain operation-specific response and privilege policy; pure context/read mechanics are shared."
-    },
-    {
-      "key": "runtime:clone:mirage/lib/dataverse-app-messages.mjs|mirage/lib/dataverse-org-messages.mjs:82a62236b7acf4d1a78456eafb86c6fc6530b6de2603ce10215ee456f1745033",
-      "files": ["mirage/lib/dataverse-app-messages.mjs", "mirage/lib/dataverse-org-messages.mjs"],
-      "lines": 12,
-      "type": "clone",
-      "reason": "Local write/transaction wrappers retain operation-specific response and privilege policy; pure context/read mechanics are shared."
-    },
-    {
       "key": "runtime:clone:mirage/lib/dataverse-fls.mjs|mirage/lib/dataverse-security.mjs:3b19d5e92b0f2570de6f30b71ab380f6cf6f4b8224f82d3d1f9bd163155e9caf",
       "files": ["mirage/lib/dataverse-fls.mjs", "mirage/lib/dataverse-security.mjs"],
       "lines": 13,
@@ -111,13 +97,6 @@
       "key": "runtime:clone:mirage/lib/dataverse-solution-messages.mjs|mirage/lib/dataverse-solution-messages.mjs:68760b0406adc3ddedf441c03ddb9919cbb98f8b2832499c9ab82e4af2b163a5",
       "files": ["mirage/lib/dataverse-solution-messages.mjs", "mirage/lib/dataverse-solution-messages.mjs"],
       "lines": 19,
-      "type": "clone",
-      "reason": "Separate solution operations retain dependency direction, message names and wire contracts."
-    },
-    {
-      "key": "runtime:clone:mirage/lib/dataverse-solution-messages.mjs|mirage/lib/dataverse-solution-messages.mjs:c003863dc2ebbc0e2cc46030771b43b4869fa8d3e960d7a5bed0860f31d7eb39",
-      "files": ["mirage/lib/dataverse-solution-messages.mjs", "mirage/lib/dataverse-solution-messages.mjs"],
-      "lines": 24,
       "type": "clone",
       "reason": "Separate solution operations retain dependency direction, message names and wire contracts."
     },
@@ -213,13 +192,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:lense/code-app-dev-servers.mjs:launchOf",
-      "file": "lense/code-app-dev-servers.mjs",
-      "type": "exports",
-      "name": "launchOf",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:lense/code-app-dev-wrapper.mjs:runWrapper",
       "file": "lense/code-app-dev-wrapper.mjs",
       "type": "exports",
@@ -248,20 +220,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:lense/dataverse/provision.mjs:compatible",
-      "file": "lense/dataverse/provision.mjs",
-      "type": "exports",
-      "name": "compatible",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/dataverse/provision.mjs:metadataXml",
-      "file": "lense/dataverse/provision.mjs",
-      "type": "exports",
-      "name": "metadataXml",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:lense/dev-messages.mjs:DEV_BACKGROUND",
       "file": "lense/dev-messages.mjs",
       "type": "exports",
@@ -280,13 +238,6 @@
       "file": "lense/element-provenance.mjs",
       "type": "exports",
       "name": "elementSourceHintCacheStats",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/git.mjs:gitMarkerExists",
-      "file": "lense/git.mjs",
-      "type": "exports",
-      "name": "gitMarkerExists",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -381,34 +332,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:lense/process-identity.mjs:windowsOwnershipScript",
-      "file": "lense/process-identity.mjs",
-      "type": "exports",
-      "name": "windowsOwnershipScript",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/project-check.mjs:inspectProjectAdoption",
-      "file": "lense/project-check.mjs",
-      "type": "exports",
-      "name": "inspectProjectAdoption",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/project-check.mjs:inspectProjectPaths",
-      "file": "lense/project-check.mjs",
-      "type": "exports",
-      "name": "inspectProjectPaths",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/project-check.mjs:scaffoldMarkers",
-      "file": "lense/project-check.mjs",
-      "type": "exports",
-      "name": "scaffoldMarkers",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:lense/request-classes.mjs:platformAssetName",
       "file": "lense/request-classes.mjs",
       "type": "exports",
@@ -490,13 +413,6 @@
       "file": "lense/source-inspection.mjs",
       "type": "exports",
       "name": "enrichInspection",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:lense/source-inspection.mjs:inspectionSources",
-      "file": "lense/source-inspection.mjs",
-      "type": "exports",
-      "name": "inspectionSources",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -714,13 +630,6 @@
       "file": "mirage/baseline-capture.mjs",
       "type": "exports",
       "name": "pageRunner",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/baseline-capture.mjs:redactCredentialBody",
-      "file": "mirage/baseline-capture.mjs",
-      "type": "exports",
-      "name": "redactCredentialBody",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -990,83 +899,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:AMQP_HEADER",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "AMQP_HEADER",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:decode",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "decode",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:Described",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "Described",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:encode",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "encode",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:frame",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "frame",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:readFrame",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "readFrame",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:SASL_HEADER",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "SASL_HEADER",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:ubyte",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "ubyte",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:uint",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "uint",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/amqp-client.mjs:ulong",
-      "file": "mirage/lib/amqp-client.mjs",
-      "type": "exports",
-      "name": "ulong",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/auth-session.mjs:AUTH_COOKIE",
-      "file": "mirage/lib/auth-session.mjs",
-      "type": "exports",
-      "name": "AUTH_COOKIE",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/canvas-player.mjs:canvasPlayerAssetNames",
       "file": "mirage/lib/canvas-player.mjs",
       "type": "exports",
@@ -1179,25 +1011,32 @@
       "reason": "Full unit/trace graph consumes this exported test seam: trace-code-apps.test.mjs replaces the dev-server probe limit inside a whole simulator, where no option reaches it; runtime-only traversal excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/code-components.mjs:controlRelativePath",
+      "file": "mirage/lib/code-components.mjs",
+      "type": "exports",
+      "name": "controlRelativePath",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/code-components.mjs:liquidControlProperty",
+      "file": "mirage/lib/code-components.mjs",
+      "type": "exports",
+      "name": "liquidControlProperty",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/code-components.mjs:nativeColumnPcfType",
+      "file": "mirage/lib/code-components.mjs",
+      "type": "exports",
+      "name": "nativeColumnPcfType",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/code-components.mjs:pcfAdmission",
       "file": "mirage/lib/code-components.mjs",
       "type": "exports",
       "name": "pcfAdmission",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/committed-work.mjs:encodeEvent",
-      "file": "mirage/lib/committed-work.mjs",
-      "type": "exports",
-      "name": "encodeEvent",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/compile-cache.mjs:fileDigest",
-      "file": "mirage/lib/compile-cache.mjs",
-      "type": "exports",
-      "name": "fileDigest",
-      "reason": "Test seam: the CLR SDK fixture (mirage/test/fixtures/clr-sdk.mjs) forms its cache keys with this digest; the module also uses it to identify compilers."
     },
     {
       "key": "runtime:exports:mirage/lib/component-provenance.mjs:platformComponentIntervals",
@@ -1211,13 +1050,6 @@
       "file": "mirage/lib/connection-settings.mjs",
       "type": "exports",
       "name": "connectionSettings",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/connector-runtime.mjs:DEFAULT_CONNECTOR_TIMEOUT_MS",
-      "file": "mirage/lib/connector-runtime.mjs",
-      "type": "exports",
-      "name": "DEFAULT_CONNECTOR_TIMEOUT_MS",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1242,6 +1074,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/connector-runtime.mjs:DEFAULT_CONNECTOR_TIMEOUT_MS",
+      "file": "mirage/lib/connector-runtime.mjs",
+      "type": "exports",
+      "name": "DEFAULT_CONNECTOR_TIMEOUT_MS",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/custom-connector-script.mjs:DOTNET_PROBE_GUARD_MS",
       "file": "mirage/lib/custom-connector-script.mjs",
       "type": "exports",
@@ -1260,13 +1099,6 @@
       "file": "mirage/lib/custom-connector-script.mjs",
       "type": "exports",
       "name": "scriptHash",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/data.mjs:compileFilter",
-      "file": "mirage/lib/data.mjs",
-      "type": "exports",
-      "name": "compileFilter",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1445,6 +1277,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/dataverse-fls.mjs:MASKING_FIELD_KEYS",
+      "file": "mirage/lib/dataverse-fls.mjs",
+      "type": "exports",
+      "name": "MASKING_FIELD_KEYS",
+      "reason": "Full unit graph consumes this exported test seam: dataverse-fls-masked-names.test.mjs records every key the masking rules read of a column definition and holds this list, which the projection copies its view of a column from, against them in both directions; runtime-only traversal excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/dataverse-fls.mjs:SYSTEM_ADMINISTRATOR_PROFILE_ID",
       "file": "mirage/lib/dataverse-fls.mjs",
       "type": "exports",
@@ -1519,13 +1358,6 @@
       "file": "mirage/lib/dataverse-plugin-registration.mjs",
       "type": "exports",
       "name": "install",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-plugin-registration.mjs:solutionPluginRows",
-      "file": "mirage/lib/dataverse-plugin-registration.mjs",
-      "type": "exports",
-      "name": "solutionPluginRows",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1606,17 +1438,17 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/dataverse-settings.mjs:FAULT_OPERATIONS",
-      "file": "mirage/lib/dataverse-settings.mjs",
-      "type": "exports",
-      "name": "FAULT_OPERATIONS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/dataverse-settings.mjs:dataverseStatus",
       "file": "mirage/lib/dataverse-settings.mjs",
       "type": "exports",
       "name": "dataverseStatus",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/dataverse-settings.mjs:FAULT_OPERATIONS",
+      "file": "mirage/lib/dataverse-settings.mjs",
+      "type": "exports",
+      "name": "FAULT_OPERATIONS",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1638,13 +1470,6 @@
       "file": "mirage/lib/dataverse-soap-xml.mjs",
       "type": "exports",
       "name": "parseOrganizationRequest",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-soap.mjs:SOAP_MESSAGES",
-      "file": "mirage/lib/dataverse-soap.mjs",
-      "type": "exports",
-      "name": "SOAP_MESSAGES",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1676,20 +1501,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/dataverse-standard.mjs:seed",
-      "file": "mirage/lib/dataverse-standard.mjs",
-      "type": "exports",
-      "name": "seed",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-standard.mjs:standardRelationshipsFor",
-      "file": "mirage/lib/dataverse-standard.mjs",
-      "type": "exports",
-      "name": "standardRelationshipsFor",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/dataverse-standard.mjs:standardSchema",
       "file": "mirage/lib/dataverse-standard.mjs",
       "type": "exports",
@@ -1701,13 +1512,6 @@
       "file": "mirage/lib/dataverse-state-transitions.mjs",
       "type": "exports",
       "name": "validateTransitions",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-tds-catalog.mjs:informationSchema",
-      "file": "mirage/lib/dataverse-tds-catalog.mjs",
-      "type": "exports",
-      "name": "informationSchema",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1729,20 +1533,6 @@
       "file": "mirage/lib/dataverse-tds-login.mjs",
       "type": "exports",
       "name": "info",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-tds-messages.mjs:READ_ONLY_ERROR",
-      "file": "mirage/lib/dataverse-tds-messages.mjs",
-      "type": "exports",
-      "name": "READ_ONLY_ERROR",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/dataverse-tds-messages.mjs:readOnlyError",
-      "file": "mirage/lib/dataverse-tds-messages.mjs",
-      "type": "exports",
-      "name": "readOnlyError",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1788,6 +1578,27 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/dataverse-webhooks.mjs:dataContract",
+      "file": "mirage/lib/dataverse-webhooks.mjs",
+      "type": "exports",
+      "name": "dataContract",
+      "reason": "The isolated webhook serializer test calls this encoder directly to check the exact wire representation."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/dataverse-webhooks.mjs:remoteExecutionContext",
+      "file": "mirage/lib/dataverse-webhooks.mjs",
+      "type": "exports",
+      "name": "remoteExecutionContext",
+      "reason": "Webhook message and SDK value tests inspect the execution context before transport encoding."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/dataverse-webhooks.mjs:serviceEndpointTarget",
+      "file": "mirage/lib/dataverse-webhooks.mjs",
+      "type": "exports",
+      "name": "serviceEndpointTarget",
+      "reason": "Provider and message bus tests assert which endpoint the runtime selects before delivery."
+    },
+    {
       "key": "runtime:exports:mirage/lib/date-controls.mjs:datePickerFormat",
       "file": "mirage/lib/date-controls.mjs",
       "type": "exports",
@@ -1830,11 +1641,11 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/external-login.mjs:timeSpanMs",
-      "file": "mirage/lib/external-login.mjs",
+      "key": "runtime:exports:mirage/lib/fetchxml-engine.mjs:canFormEqualityKey",
+      "file": "mirage/lib/fetchxml-engine.mjs",
       "type": "exports",
-      "name": "timeSpanMs",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+      "name": "canFormEqualityKey",
+      "reason": "Full unit graph consumes this exported test seam: fetchxml-distinct-own-buckets.test.mjs holds this predicate against the equality key itself at the bounds of the exact number range and for every other kind of value, which the rows of a query cannot isolate; the engine calls it locally. Runtime-only traversal excludes those consumers."
     },
     {
       "key": "runtime:exports:mirage/lib/fiscal-calendar.mjs:FISCAL_PERIOD_TYPES",
@@ -1900,20 +1711,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/flow-vault.mjs:restrictToCurrentUser",
-      "file": "mirage/lib/flow-vault.mjs",
-      "type": "exports",
-      "name": "restrictToCurrentUser",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/flow-vault.mjs:VAULT_KEY_FILE",
-      "file": "mirage/lib/flow-vault.mjs",
-      "type": "exports",
-      "name": "VAULT_KEY_FILE",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/form-service.mjs:evaluateStepCondition",
       "file": "mirage/lib/form-service.mjs",
       "type": "exports",
@@ -1925,6 +1722,34 @@
       "file": "mirage/lib/form-service.mjs",
       "type": "exports",
       "name": "redirectTarget",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-app.mjs:parseSettingsJson",
+      "file": "mirage/lib/functions-app.mjs",
+      "type": "exports",
+      "name": "parseSettingsJson",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-host.mjs:outputMessages",
+      "file": "mirage/lib/functions-host.mjs",
+      "type": "exports",
+      "name": "outputMessages",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-rpc.mjs:grpcMessages",
+      "file": "mirage/lib/functions-rpc.mjs",
+      "type": "exports",
+      "name": "grpcMessages",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/functions-worker.mjs:crashSummary",
+      "file": "mirage/lib/functions-worker.mjs",
+      "type": "exports",
+      "name": "crashSummary",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -1956,13 +1781,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/importer.mjs:snippetLanguageRank",
-      "file": "mirage/lib/importer.mjs",
-      "type": "exports",
-      "name": "snippetLanguageRank",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/intentional-abort.mjs:REQUEST_EVENT_LAG",
       "file": "mirage/lib/intentional-abort.mjs",
       "type": "exports",
@@ -1974,27 +1792,6 @@
       "file": "mirage/lib/liquid-engine.mjs",
       "type": "exports",
       "name": "assignParts",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/liquid-engine.mjs:Document",
-      "file": "mirage/lib/liquid-engine.mjs",
-      "type": "exports",
-      "name": "Document",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/liquid-engine.mjs:OPERATORS",
-      "file": "mirage/lib/liquid-engine.mjs",
-      "type": "exports",
-      "name": "OPERATORS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/liquid-engine.mjs:Template",
-      "file": "mirage/lib/liquid-engine.mjs",
-      "type": "exports",
-      "name": "Template",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2023,27 +1820,6 @@
       "file": "mirage/lib/liquid-observed-objects.mjs",
       "type": "exports",
       "name": "withLiquidIdentity",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/liquid.mjs:liquidRecord",
-      "file": "mirage/lib/liquid.mjs",
-      "type": "exports",
-      "name": "liquidRecord",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/liquid.mjs:metafilterGroupsFor",
-      "file": "mirage/lib/liquid.mjs",
-      "type": "exports",
-      "name": "metafilterGroupsFor",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/message-bus.mjs:localMessageBusDescriptor",
-      "file": "mirage/lib/message-bus.mjs",
-      "type": "exports",
-      "name": "localMessageBusDescriptor",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2079,13 +1855,6 @@
       "file": "mirage/lib/model-driven/client-runtime.mjs",
       "type": "exports",
       "name": "resolveClientFunction",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/model-driven/controls.mjs:registerControl",
-      "file": "mirage/lib/model-driven/controls.mjs",
-      "type": "exports",
-      "name": "registerControl",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2173,13 +1942,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/native-services.mjs:protectConfiguration",
-      "file": "mirage/lib/native-services.mjs",
-      "type": "exports",
-      "name": "protectConfiguration",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/native-services.mjs:reportCapturedBundleRequirements",
       "file": "mirage/lib/native-services.mjs",
       "type": "exports",
@@ -2236,53 +1998,11 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/odata-permission-query.mjs:odataPermissionPathFeatures",
-      "file": "mirage/lib/odata-permission-query.mjs",
-      "type": "exports",
-      "name": "odataPermissionPathFeatures",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/odata-property-order.mjs:validateODataPropertyOrder",
       "file": "mirage/lib/odata-property-order.mjs",
       "type": "exports",
       "name": "validateODataPropertyOrder",
       "reason": "Runtime own callers invoke this function locally; the exported symbol is consumed by the full-graph unit test, which directly checks invalid configurations. docs/code-review.md permits a reviewed disposition for this test seam; removing the export would require moving the direct assertion to an equally discriminating public caller."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/organization-host.mjs:closeProviders",
-      "file": "mirage/lib/organization-host.mjs",
-      "type": "exports",
-      "name": "closeProviders",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/organization-host.mjs:composeProviders",
-      "file": "mirage/lib/organization-host.mjs",
-      "type": "exports",
-      "name": "composeProviders",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/organization-host.mjs:providerRequirements",
-      "file": "mirage/lib/organization-host.mjs",
-      "type": "exports",
-      "name": "providerRequirements",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/organization-host.mjs:settleProviders",
-      "file": "mirage/lib/organization-host.mjs",
-      "type": "exports",
-      "name": "settleProviders",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/organization-host.mjs:stateDirectoryOf",
-      "file": "mirage/lib/organization-host.mjs",
-      "type": "exports",
-      "name": "stateDirectoryOf",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
       "key": "runtime:exports:mirage/lib/outbox.mjs:outboxDescriptor",
@@ -2299,18 +2019,18 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/pack-exports.mjs:CORE",
-      "file": "mirage/lib/pack-exports.mjs",
-      "type": "exports",
-      "name": "CORE",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/page-access.mjs:shortcutAccess",
       "file": "mirage/lib/page-access.mjs",
       "type": "exports",
       "name": "shortcutAccess",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/page-observer.mjs:__testing",
+      "file": "mirage/lib/page-observer.mjs",
+      "type": "exports",
+      "name": "__testing",
+      "reason": "Full browser graph consumes this exported test seam: observe-context.test.mjs replaces the time a page is given for one answer while it observes a page whose script never ends, where no option of the observation reaches it; runtime-only traversal excludes those consumers."
     },
     {
       "key": "runtime:exports:mirage/lib/page-resources.mjs:pageAccessRules",
@@ -2320,10 +2040,66 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/page-resources.mjs:resolvePageResources",
-      "file": "mirage/lib/page-resources.mjs",
+      "key": "runtime:exports:mirage/lib/page-snippets.mjs:effectiveSnippetRecords",
+      "file": "mirage/lib/page-snippets.mjs",
       "type": "exports",
-      "name": "resolvePageResources",
+      "name": "effectiveSnippetRecords",
+      "reason": "Page language and resource coverage tests exercise the ranking and tie handling directly, alongside rendering and source inspection."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/page-snippets.mjs:snippetLanguageRank",
+      "file": "mirage/lib/page-snippets.mjs",
+      "type": "exports",
+      "name": "snippetLanguageRank",
+      "reason": "Page language and resource coverage tests exercise the ranking and tie handling directly, alongside rendering and source inspection."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:COMPARE_JSON_KINDS",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "COMPARE_JSON_KINDS",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:CORE_SCENARIOS_FILE",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "CORE_SCENARIOS_FILE",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:DELTA_KINDS",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "DELTA_KINDS",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:mergePlans",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "mergePlans",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:packScenarioFiles",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "packScenarioFiles",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/parity-plan.mjs:scenarioSources",
+      "file": "mirage/lib/parity-plan.mjs",
+      "type": "exports",
+      "name": "scenarioSources",
+      "reason": "The parity suite re-exports this plan contract. Scenario ordering, pack loading and comparer tests use it without launching a browser."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/pcf-field-host.mjs:NATIVE_FIELD_ADMISSION",
+      "file": "mirage/lib/pcf-field-host.mjs",
+      "type": "exports",
+      "name": "NATIVE_FIELD_ADMISSION",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2383,25 +2159,11 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/platform.mjs:multiSelectValues",
-      "file": "mirage/lib/platform.mjs",
-      "type": "exports",
-      "name": "multiSelectValues",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/platform.mjs:plainText",
       "file": "mirage/lib/platform.mjs",
       "type": "exports",
       "name": "plainText",
       "reason": "Full unit graph consumes this exported test seam: platform-bounded-markup.test.mjs counts the stripper's delimiter work through its `stats` argument, which no rendering path passes; runtime-only traversal excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/platform.mjs:readLookupView",
-      "file": "mirage/lib/platform.mjs",
-      "type": "exports",
-      "name": "readLookupView",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
       "key": "runtime:exports:mirage/lib/platform.mjs:RENDER_ABORT_MARKER",
@@ -2432,31 +2194,10 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/clr-toolchain.mjs:dotnetToolchain",
-      "file": "mirage/lib/clr-toolchain.mjs",
-      "type": "exports",
-      "name": "dotnetToolchain",
-      "reason": "The plug-in host keeps the .NET Framework on Windows; the netfx-json replay adapter and toolchain tests use this export to find the .NET SDK there too, so the compatible System.Web.Extensions is checked on every lane."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/plugin-clr.mjs:canonicalClrDirectory",
-      "file": "mirage/lib/plugin-clr.mjs",
-      "type": "exports",
-      "name": "canonicalClrDirectory",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/plugin-clr.mjs:clrHostPoolStatus",
       "file": "mirage/lib/plugin-clr.mjs",
       "type": "exports",
       "name": "clrHostPoolStatus",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/plugin-clr.mjs:dispatchSdkCall",
-      "file": "mirage/lib/plugin-clr.mjs",
-      "type": "exports",
-      "name": "dispatchSdkCall",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2472,6 +2213,13 @@
       "type": "exports",
       "name": "validateClrDescriptor",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/plugin-message-admission.mjs:pluginMessageHasPipeline",
+      "file": "mirage/lib/plugin-message-admission.mjs",
+      "type": "exports",
+      "name": "pluginMessageHasPipeline",
+      "reason": "Registration and dispatch share this predicate. The platform message tests check its decisions directly."
     },
     {
       "key": "runtime:exports:mirage/lib/plugin-uploaded.mjs:resolveXrmSdk",
@@ -2502,6 +2250,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/portal-entity-definitions.mjs:portalEntityDefinitionColumns",
+      "file": "mirage/lib/portal-entity-definitions.mjs",
+      "type": "exports",
+      "name": "portalEntityDefinitionColumns",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/portal-fetch-transport.mjs:portalFetchTransportSizes",
       "file": "mirage/lib/portal-fetch-transport.mjs",
       "type": "exports",
@@ -2516,6 +2271,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/power-fx-values.mjs:LAZY",
+      "file": "mirage/lib/power-fx-values.mjs",
+      "type": "exports",
+      "name": "LAZY",
+      "reason": "The Power Fx host tests supply getter-backed records marked with this symbol and verify deferred access."
+    },
+    {
       "key": "runtime:exports:mirage/lib/power-fx.mjs:functionNames",
       "file": "mirage/lib/power-fx.mjs",
       "type": "exports",
@@ -2523,10 +2285,10 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/power-fx.mjs:LAZY",
-      "file": "mirage/lib/power-fx.mjs",
+      "key": "runtime:exports:mirage/lib/project-code-watch.mjs:projectCodeOrigin",
+      "file": "mirage/lib/project-code-watch.mjs",
       "type": "exports",
-      "name": "LAZY",
+      "name": "projectCodeOrigin",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2544,13 +2306,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/response-headers.mjs:rfc5987",
-      "file": "mirage/lib/response-headers.mjs",
-      "type": "exports",
-      "name": "rfc5987",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/response-headers.mjs:sitePolicy",
       "file": "mirage/lib/response-headers.mjs",
       "type": "exports",
@@ -2565,53 +2320,18 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/project-code-watch.mjs:projectCodeOrigin",
-      "file": "mirage/lib/project-code-watch.mjs",
+      "key": "runtime:exports:mirage/lib/runtime-admin.mjs:ADMIN_CSP",
+      "file": "mirage/lib/runtime-admin.mjs",
       "type": "exports",
-      "name": "projectCodeOrigin",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+      "name": "ADMIN_CSP",
+      "reason": "Listener tests compare both hosts against this policy and the admin browser fixture serves the same header."
     },
     {
-      "key": "runtime:exports:mirage/lib/runtime-config.mjs:RUNTIME_KINDS",
-      "file": "mirage/lib/runtime-config.mjs",
+      "key": "runtime:exports:mirage/lib/runtime-admin.mjs:readAdminAsset",
+      "file": "mirage/lib/runtime-admin.mjs",
       "type": "exports",
-      "name": "RUNTIME_KINDS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:FAULT_ANSWERS",
-      "file": "mirage/lib/simulation-settings.mjs",
-      "type": "exports",
-      "name": "FAULT_ANSWERS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:FAULT_METHODS",
-      "file": "mirage/lib/simulation-settings.mjs",
-      "type": "exports",
-      "name": "FAULT_METHODS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:MAX_FAULT_DELAY_MS",
-      "file": "mirage/lib/simulation-settings.mjs",
-      "type": "exports",
-      "name": "MAX_FAULT_DELAY_MS",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:MAX_FAULT_RULES",
-      "file": "mirage/lib/simulation-settings.mjs",
-      "type": "exports",
-      "name": "MAX_FAULT_RULES",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/state-file-claim.mjs:stateFileEndpoints",
-      "file": "mirage/lib/state-file-claim.mjs",
-      "type": "exports",
-      "name": "stateFileEndpoints",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+      "name": "readAdminAsset",
+      "reason": "Browser coverage compares the delivered script with the same source bytes that the runtime reads."
     },
     {
       "key": "runtime:exports:mirage/lib/scaffold-data.mjs:referencedTables",
@@ -2698,24 +2418,38 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:FAULT_ANSWERS",
+      "file": "mirage/lib/simulation-settings.mjs",
+      "type": "exports",
+      "name": "FAULT_ANSWERS",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:FAULT_METHODS",
+      "file": "mirage/lib/simulation-settings.mjs",
+      "type": "exports",
+      "name": "FAULT_METHODS",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:MAX_FAULT_DELAY_MS",
+      "file": "mirage/lib/simulation-settings.mjs",
+      "type": "exports",
+      "name": "MAX_FAULT_DELAY_MS",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/lib/simulation-settings.mjs:MAX_FAULT_RULES",
+      "file": "mirage/lib/simulation-settings.mjs",
+      "type": "exports",
+      "name": "MAX_FAULT_RULES",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
       "key": "runtime:exports:mirage/lib/solution-content-fingerprint.mjs:solutionContentPath",
       "file": "mirage/lib/solution-content-fingerprint.mjs",
       "type": "exports",
       "name": "solutionContentPath",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/solution-data.mjs:readSolutionZip",
-      "file": "mirage/lib/solution-data.mjs",
-      "type": "exports",
-      "name": "readSolutionZip",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/solution-data.mjs:solutionSeedRows",
-      "file": "mirage/lib/solution-data.mjs",
-      "type": "exports",
-      "name": "solutionSeedRows",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2782,13 +2516,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/source-dialect.mjs:PortalSourceError",
-      "file": "mirage/lib/source-dialect.mjs",
-      "type": "exports",
-      "name": "PortalSourceError",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/staff-session.mjs:staffContext",
       "file": "mirage/lib/staff-session.mjs",
       "type": "exports",
@@ -2800,13 +2527,6 @@
       "file": "mirage/lib/state-migration.mjs",
       "type": "exports",
       "name": "mergeAssetManifests",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/state-storage.mjs:stateFileSignature",
-      "file": "mirage/lib/state-storage.mjs",
-      "type": "exports",
-      "name": "stateFileSignature",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -2845,13 +2565,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/storage-azurite.mjs:sharedKeyStringToSign",
-      "file": "mirage/lib/storage-azurite.mjs",
-      "type": "exports",
-      "name": "sharedKeyStringToSign",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/lib/storage-provider.mjs:PREFLIGHT_IDLE_TIMEOUT_MS",
       "file": "mirage/lib/storage-provider.mjs",
       "type": "exports",
@@ -2878,13 +2591,6 @@
       "type": "exports",
       "name": "emailMatches",
       "reason": "The active tooling consumer scripts/baseline-reference.mjs:leaks imports this matcher to report actual email matches in GUID/email/host order; the full graph also verifies exact match tuples. Runtime-only traversal excludes that tooling consumer."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/trace-store.mjs:redactPayload",
-      "file": "mirage/lib/trace-store.mjs",
-      "type": "exports",
-      "name": "redactPayload",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
       "key": "runtime:exports:mirage/lib/trace-store.mjs:SPAN_KINDS",
@@ -2915,90 +2621,6 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
-      "key": "runtime:exports:mirage/lib/webapi-handler.mjs:parseWebApiRoute",
-      "file": "mirage/lib/webapi-handler.mjs",
-      "type": "exports",
-      "name": "parseWebApiRoute",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/webapi-handler.mjs:webApiErrorResponse",
-      "file": "mirage/lib/webapi-handler.mjs",
-      "type": "exports",
-      "name": "webApiErrorResponse",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/code-components.mjs:controlRelativePath",
-      "file": "mirage/lib/code-components.mjs",
-      "type": "exports",
-      "name": "controlRelativePath",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/code-components.mjs:liquidControlProperty",
-      "file": "mirage/lib/code-components.mjs",
-      "type": "exports",
-      "name": "liquidControlProperty",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/code-components.mjs:nativeColumnPcfType",
-      "file": "mirage/lib/code-components.mjs",
-      "type": "exports",
-      "name": "nativeColumnPcfType",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/functions-app.mjs:parseSettingsJson",
-      "file": "mirage/lib/functions-app.mjs",
-      "type": "exports",
-      "name": "parseSettingsJson",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/functions-host.mjs:outputMessages",
-      "file": "mirage/lib/functions-host.mjs",
-      "type": "exports",
-      "name": "outputMessages",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/functions-rpc.mjs:grpcMessages",
-      "file": "mirage/lib/functions-rpc.mjs",
-      "type": "exports",
-      "name": "grpcMessages",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/functions-worker.mjs:crashSummary",
-      "file": "mirage/lib/functions-worker.mjs",
-      "type": "exports",
-      "name": "crashSummary",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/pcf-field-host.mjs:NATIVE_FIELD_ADMISSION",
-      "file": "mirage/lib/pcf-field-host.mjs",
-      "type": "exports",
-      "name": "NATIVE_FIELD_ADMISSION",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/lib/portal-entity-definitions.mjs:portalEntityDefinitionColumns",
-      "file": "mirage/lib/portal-entity-definitions.mjs",
-      "type": "exports",
-      "name": "portalEntityDefinitionColumns",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
-      "key": "runtime:exports:mirage/liquid-conformance.mjs:DEFAULT_RULES",
-      "file": "mirage/liquid-conformance.mjs",
-      "type": "exports",
-      "name": "DEFAULT_RULES",
-      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
-    },
-    {
       "key": "runtime:exports:mirage/liquid-conformance.mjs:classify",
       "file": "mirage/liquid-conformance.mjs",
       "type": "exports",
@@ -3010,6 +2632,13 @@
       "file": "mirage/liquid-conformance.mjs",
       "type": "exports",
       "name": "conformance",
+      "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/liquid-conformance.mjs:DEFAULT_RULES",
+      "file": "mirage/liquid-conformance.mjs",
+      "type": "exports",
+      "name": "DEFAULT_RULES",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
@@ -3046,6 +2675,20 @@
       "type": "exports",
       "name": "__testing",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/parity-suite.mjs:activatePackDeniedRoutes",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "activatePackDeniedRoutes",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
+    },
+    {
+      "key": "runtime:exports:mirage/parity-suite.mjs:assertReadOnlyPath",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "assertReadOnlyPath",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
     },
     {
       "key": "runtime:exports:mirage/parity-suite.mjs:bodyShape",
@@ -3195,6 +2838,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/parity-suite.mjs:DENIED_ROUTE_PATTERNS",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "DENIED_ROUTE_PATTERNS",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
+    },
+    {
       "key": "runtime:exports:mirage/parity-suite.mjs:derivePersona",
       "file": "mirage/parity-suite.mjs",
       "type": "exports",
@@ -3265,6 +2915,13 @@
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
     },
     {
+      "key": "runtime:exports:mirage/parity-suite.mjs:normalizeText",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "normalizeText",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
+    },
+    {
       "key": "runtime:exports:mirage/parity-suite.mjs:openCdpTabDriver",
       "file": "mirage/parity-suite.mjs",
       "type": "exports",
@@ -3333,6 +2990,13 @@
       "type": "exports",
       "name": "redactTree",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/parity-suite.mjs:redactUrl",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "redactUrl",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
     },
     {
       "key": "runtime:exports:mirage/parity-suite.mjs:requestDecision",
@@ -3410,6 +3074,13 @@
       "type": "exports",
       "name": "treeText",
       "reason": "Full unit/browser/SDK graph consumes this exported test seam; runtime-only traversal intentionally excludes those consumers."
+    },
+    {
+      "key": "runtime:exports:mirage/parity-suite.mjs:validatePlan",
+      "file": "mirage/parity-suite.mjs",
+      "type": "exports",
+      "name": "validatePlan",
+      "reason": "Existing suite callers and tests use this binding. Packs and evidence helpers now import the owner directly to avoid loading the runner."
     },
     {
       "key": "runtime:exports:mirage/parity-suite.mjs:withFetchXmlPage",
@@ -3859,34 +3530,6 @@
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },
     {
-      "key": "tests:clone:mirage/test-browser/native-form-actions.test.mjs|mirage/test-browser/native-pcf.test.mjs:897a0bcc6957c6b981e9207328e8bc9b9a497a34483b7be414d124527e5a292d",
-      "files": ["mirage/test-browser/native-form-actions.test.mjs", "mirage/test-browser/native-pcf.test.mjs"],
-      "lines": 11,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test-browser/portal-documents-folders.test.mjs|mirage/test/portal-host-surfaces.test.mjs:daef39a2d7f47f3ddef7e7fa131c69b48ec400c7fd9508fd83b3beeb2b0ab7bd",
-      "files": ["mirage/test-browser/portal-documents-folders.test.mjs", "mirage/test/portal-host-surfaces.test.mjs"],
-      "lines": 31,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test-sdk/cert-auth/gate.test.mjs|mirage/test-sdk/serviceclient/gate.test.mjs:d29ecb3c18151caefa7311cb2b21abf08a09643dc700ec608c4dc2372dabcf6f",
-      "files": ["mirage/test-sdk/cert-auth/gate.test.mjs", "mirage/test-sdk/serviceclient/gate.test.mjs"],
-      "lines": 16,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test-sdk/cert-auth/gate.test.mjs|mirage/test-sdk/webapi-samples/gate.test.mjs:4c23b69b083460de26bcf55779db06b6fc81088d0bea59a61a7bdb61e1bd7943",
-      "files": ["mirage/test-sdk/cert-auth/gate.test.mjs", "mirage/test-sdk/webapi-samples/gate.test.mjs"],
-      "lines": 17,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
       "key": "tests:clone:mirage/test/baseline-admin-cleanup.test.mjs|mirage/test/baseline-hook-uncertainty.test.mjs:4bb7ce75deb61390f6f6d87c4032b6d5591cbbfa93c722717a32c27663c19efb",
       "files": ["mirage/test/baseline-admin-cleanup.test.mjs", "mirage/test/baseline-hook-uncertainty.test.mjs"],
       "lines": 16,
@@ -3915,13 +3558,6 @@
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },
     {
-      "key": "tests:clone:mirage/test/dataverse-addon-pva.test.mjs|mirage/test/dataverse-addon-workqueues.test.mjs:8e0e4dbeb92b85326fee8bbac6d3d0d01186d752e6050357ef03c5bb964cd5da",
-      "files": ["mirage/test/dataverse-addon-pva.test.mjs", "mirage/test/dataverse-addon-workqueues.test.mjs"],
-      "lines": 19,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
       "key": "tests:clone:mirage/test/dataverse-api-integration.test.mjs|mirage/test/dataverse-plugin-registration.test.mjs:cb8e203ac24c372522677223bd94c2b83902ed656ed952c0804cc26661338a7f",
       "files": ["mirage/test/dataverse-api-integration.test.mjs", "mirage/test/dataverse-plugin-registration.test.mjs"],
       "lines": 33,
@@ -3943,13 +3579,6 @@
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },
     {
-      "key": "tests:clone:mirage/test/dataverse-calendar-messages.test.mjs|mirage/test/dataverse-org-messages.test.mjs:0e6d2b0eccbc07aad66f152be2c24a1d344eaad4799de33b5d5b8d9242d7f4c7",
-      "files": ["mirage/test/dataverse-calendar-messages.test.mjs", "mirage/test/dataverse-org-messages.test.mjs"],
-      "lines": 21,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
       "key": "tests:clone:mirage/test/dataverse-calendar-messages.test.mjs|mirage/test/dataverse-org-messages.test.mjs:54bef6363b9d09c2c1e2d75fde226850d3e48487ad1dc3e479951f71c08f2c0c",
       "files": ["mirage/test/dataverse-calendar-messages.test.mjs", "mirage/test/dataverse-org-messages.test.mjs"],
       "lines": 25,
@@ -3957,35 +3586,8 @@
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },
     {
-      "key": "tests:clone:mirage/test/dataverse-calendar-messages.test.mjs|mirage/test/environment-variable-secret-messages.test.mjs:1ddc93e13df01d2f9f487fb6c1a962bc0420f2c9dde6657e836a02cabea80b3a",
-      "files": [
-        "mirage/test/dataverse-calendar-messages.test.mjs",
-        "mirage/test/environment-variable-secret-messages.test.mjs"
-      ],
-      "lines": 27,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/dataverse-calendar-messages.test.mjs|mirage/test/environment-variable-secret-type.test.mjs:89bf9d333c9a15072c019986234f5bb53b2769cace9ffd37b9dcdc65287c83fe",
-      "files": [
-        "mirage/test/dataverse-calendar-messages.test.mjs",
-        "mirage/test/environment-variable-secret-type.test.mjs"
-      ],
-      "lines": 29,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
       "key": "tests:clone:mirage/test/dataverse-duplicates.test.mjs|mirage/test/dataverse-duplicates.test.mjs:2e334fff9cf02bdfc3a9d6f3be72188228072d67df077c62458c1b9e65495cf1",
       "files": ["mirage/test/dataverse-duplicates.test.mjs", "mirage/test/dataverse-duplicates.test.mjs"],
-      "lines": 12,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/dataverse-managed-identity.test.mjs|mirage/test/dataverse-server.test.mjs:402128d01fff327d7c6a9771ad5ff620553bad357f432c9d884561740053cfde",
-      "files": ["mirage/test/dataverse-managed-identity.test.mjs", "mirage/test/dataverse-server.test.mjs"],
       "lines": 12,
       "type": "clone",
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
@@ -4147,41 +3749,6 @@
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },
     {
-      "key": "tests:clone:mirage/test/model-driven-client-state.test.mjs|mirage/test/model-driven-offline.test.mjs:df432b2868c6a65a8f8734aa4350a3388f25a85d9e8acd6fe2922a2e30c26a7e",
-      "files": ["mirage/test/model-driven-client-state.test.mjs", "mirage/test/model-driven-offline.test.mjs"],
-      "lines": 14,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/model-driven-client-state.test.mjs|mirage/test/model-driven-pages.test.mjs:6d19d1894ea2a55c2f336d59b08076d2d3ef26e7a189680b7e4364d071942a78",
-      "files": ["mirage/test/model-driven-client-state.test.mjs", "mirage/test/model-driven-pages.test.mjs"],
-      "lines": 13,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/model-driven-client-state.test.mjs|mirage/test/model-driven-staff-context.test.mjs:31924183d7723c11c1edb3465b0d7be732cfaad52e9dd1873d5b7c2aee2a19a4",
-      "files": ["mirage/test/model-driven-client-state.test.mjs", "mirage/test/model-driven-staff-context.test.mjs"],
-      "lines": 19,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/model-driven-dashboard-host.test.mjs|mirage/test/model-driven-pages.test.mjs:3195295f022f899ea2d6b27c4d541aa11aa33dd1dca510222db45b64968b066d",
-      "files": ["mirage/test/model-driven-dashboard-host.test.mjs", "mirage/test/model-driven-pages.test.mjs"],
-      "lines": 13,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/model-driven-offline.test.mjs|mirage/test/model-driven-pages.test.mjs:c2cd760815fb111c1cddc51d597e6cae311b8d1e368c81db6e2586fd378fc421",
-      "files": ["mirage/test/model-driven-offline.test.mjs", "mirage/test/model-driven-pages.test.mjs"],
-      "lines": 14,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
       "key": "tests:clone:mirage/test/model-driven-offline.test.mjs|mirage/test/model-driven-staff-context.test.mjs:b5ebeb3c0889dc4a5e6051a0e9dd8ea81fefdb3b275a514f492859e8519350e5",
       "files": ["mirage/test/model-driven-offline.test.mjs", "mirage/test/model-driven-staff-context.test.mjs"],
       "lines": 15,
@@ -4206,20 +3773,6 @@
       "key": "tests:clone:mirage/test/plugin-double-values.test.mjs|mirage/test/plugin-lookup-values.test.mjs:dccff654712eabc3b63e49ca58fd12bf6118f9daed50d69eed3fae7cd748a6b7",
       "files": ["mirage/test/plugin-double-values.test.mjs", "mirage/test/plugin-lookup-values.test.mjs"],
       "lines": 12,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/portal-search.test.mjs|mirage/test/portal-search.test.mjs:7dbd6ec0714d82dd56b372c2b295d3620962a579d57ca28b872447ff77a9285f",
-      "files": ["mirage/test/portal-search.test.mjs", "mirage/test/portal-search.test.mjs"],
-      "lines": 20,
-      "type": "clone",
-      "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
-    },
-    {
-      "key": "tests:clone:mirage/test/sim-dashboard-routes.test.mjs|mirage/test/sim-environment-routes.test.mjs:bf2ab32fec5f303fe270389b0e2335aa4343ca929b88f69a5fca6d16cabfda99",
-      "files": ["mirage/test/sim-dashboard-routes.test.mjs", "mirage/test/sim-environment-routes.test.mjs"],
-      "lines": 15,
       "type": "clone",
       "reason": "Independent scenario assertions and invented protocol fixtures; behavior and failure evidence stay in each suite."
     },

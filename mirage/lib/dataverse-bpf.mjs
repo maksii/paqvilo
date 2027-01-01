@@ -25,7 +25,7 @@ import { cloneStateData } from './state-clone.mjs';
 // ponytail: no branches: a move forward passes every stage of the list on its way.
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './entity-reference.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { stampMs } from './runtime-clock.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { onceReporter } from './dataverse-addon-common.mjs';

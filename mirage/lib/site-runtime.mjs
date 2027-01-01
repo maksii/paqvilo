@@ -1,7 +1,8 @@
 // The running runtime of a catalogue site that serves no portal. connectRuntime() finds a portal's runtime by its source
 // folder; a standalone runtime has none, so it is found by the site its identity document names.
 import { catalogueOptions, loadCatalogue } from '../../lense/config.mjs';
-import { discoveries, miragePaths } from '../../lense/commands/mirage.mjs';
+import { discoveries } from '../../lense/mirage-status.mjs';
+import { miragePaths } from './source-state.mjs';
 import { identifyMirage } from '../../lense/mirage-identity.mjs';
 import { standaloneCatalogueConfiguration } from '../../lense/standalone-mirage.mjs';
 

@@ -6,7 +6,14 @@ import { cloneStateData } from './state-clone.mjs';
 import { DataError } from './data-error.mjs';
 import { conditionTree, readNativeFilter } from './dataverse-filter-reader.mjs';
 import { looseDateTime, parameterDateTime, parseGuidText } from './dataverse-filter-values.mjs';
-import { isExactNumeric, parseNumericLiteral, roundNumeric, sumNumeric, averageNumeric } from './exact-numeric.mjs';
+import {
+  isExactNumeric,
+  lastDecimalParts,
+  parseNumericLiteral,
+  roundNumeric,
+  sumNumeric,
+  averageNumeric,
+} from './exact-numeric.mjs';
 import { distinctValues, extremeAggregate, numericAggregate } from './dataverse-aggregates.mjs';
 import {
   filterWithJoinedHierarchy,
@@ -23,6 +30,9 @@ import {
   edmOfLiteral,
   equalityKey,
   fieldKind,
+  heldByColumn,
+  isColumnText,
+  lastGuidKey,
   looksLikeDate,
   lookupColumnValue,
   makeSortKey,
@@ -30,6 +40,7 @@ import {
   parseDateValue,
   scalar,
   valuesEqual,
+  textListMatcher,
   MANAGED_MEMBERS,
   isManagedProperty,
 } from './dataverse-values.mjs';
@@ -613,6 +624,23 @@ function joinedHierarchyFilter(ast, mapping, ctx) {
   return filterWithJoinedHierarchy(ast, joined);
 }
 
+// A code lookup often names the same column once per code. Resolve and fold it once per row.
+// Keep mixed predicates, navigations and non-text columns on their ordinary comparison paths.
+function textAlternatives(node) {
+  const literals = [];
+  let column;
+  const collect = (part) => {
+    if (part.type === 'or') return collect(part.right) && collect(part.left);
+    if (part.type !== 'compare' || part.op !== 'eq' || part.left.type !== 'path' || part.left.segments.length !== 1)
+      return false;
+    column ??= part.left.segments[0];
+    if (column !== part.left.segments[0] || part.right.type !== 'literal' || part.right.kind !== 'string') return false;
+    literals.push(part.right.value);
+    return true;
+  };
+  return collect(node) ? { column, literals } : null;
+}
+
 /**
  * Compile an AST into a predicate over store rows.
  * ctx: { mapping, navigate(mapping,row,name) -> {mapping,value,many}, definition(logical,attr), identity, settings, now,
@@ -626,6 +654,18 @@ export function compileODataPredicate(ast, mapping, ctx) {
     collation: settings.collation ?? 'CI_AI',
     timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
   });
+  // A predicate reads one version of a column. Cache its definition and visibility test, never a row's result.
+  const columns = new Map();
+  const columnInfo = (table, name) => {
+    if (!columns.has(table.logicalName)) columns.set(table.logicalName, new Map());
+    const fields = columns.get(table.logicalName);
+    if (!fields.has(name))
+      fields.set(name, {
+        definition: ctx.definition(table.logicalName, name),
+        hidden: ctx.hiddenColumn?.(table, name),
+      });
+    return fields.get(name);
+  };
   // Resolve a path to { value, definition } for a row in scope.
   /* NOSONAR */ const resolvePath = (segments, row, rowMapping, scope, depth = 0) => {
     let [head, ...rest] = segments;
@@ -672,8 +712,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
         definition: { dataverseType: 'lookup' },
       };
     }
-    const definition = ctx.definition(currentMapping.logicalName, head);
-    const hidden = ctx.hiddenColumn?.(currentMapping, head)?.(currentRow) === true;
+    const { definition, hidden: hides } = columnInfo(currentMapping, head);
+    const hidden = hides?.(currentRow) === true;
     // A direct Dataverse read asks a condition through a lookup of the related row. One whose column is hidden from the caller
     // meets none, as if there were no related row: `ne` and a negated condition take every row, whatever the value (recorded
     // 2026-12-23, four runs). The row's own hidden column stays unknown, and so does a lookup inside any and all.
@@ -731,15 +771,11 @@ export function compileODataPredicate(ast, mapping, ctx) {
   // meets it (`parent/name eq null` included), and always meets its negation (`ne`, `not`).
   // Text the native reader compares with a date or a GUID column is read as one.
   // A decimal parameter holds ten places (live q17w filter.94).
-  const typedText = (side, value, definition) => {
-    if (
-      side.kind === 'number' &&
-      fieldKind(definition) === 'decimal' &&
-      /^[+-]?\d+\.\d{11,}$/.test(String(value?.value ?? value))
-    )
+  // `kind`: the fieldKind of the column's definition, which a comparison reads once per row.
+  const typedText = (side, value, kind) => {
+    if (side.kind === 'number' && kind === 'decimal' && /^[+-]?\d+\.\d{11,}$/.test(String(value?.value ?? value)))
       return roundNumeric(value, 10);
     if (side.kind !== 'string') return value;
-    const kind = fieldKind(definition);
     if (kind === 'guid' || kind === 'lookup') return parseGuidText(value) ?? value;
     return kind === 'date' || kind === 'datetime' ? (looseDateTime(value, ctx.now ?? Date.now()) ?? value) : value;
   };
@@ -753,6 +789,22 @@ export function compileODataPredicate(ast, mapping, ctx) {
       (node.type === 'not' && conditionless(node.operand)) ||
       (node.type === 'compare' && [node.left, node.right].some((side) => side.type === 'not')) ||
       (['and', 'or'].includes(node.type) && conditionless(node.left) && conditionless(node.right)));
+  // Only the root row has the mapping known here. Lambda bodies can use the same name for another column.
+  const textFilter = (node) => {
+    const group = textAlternatives(node);
+    if (!group) return null;
+    const { column, literals } = group;
+    const { definition, hidden } = columnInfo(mapping, column);
+    if (fieldKind(definition) !== 'string') return null;
+    if ((ctx.relationships?.(mapping) ?? mapping.relationships)?.[column]) return null;
+    const matches = textListMatcher(literals, settings.collation);
+    return (row) => {
+      if (hidden?.(row) === true) return null;
+      const value = columnValue(row, column);
+      if (isEmpty(scalar(value))) return ctx.odataNullEquality ? false : null;
+      return matches(value);
+    };
+  };
   const truth = (node) => {
     if (conditionless(node)) return () => true;
     if (['and', 'or'].includes(node.type)) {
@@ -791,6 +843,8 @@ export function compileODataPredicate(ast, mapping, ctx) {
   // included, so no row matches it; another branch of an `or` still can.
   const compile = (node) => {
     const condition = compileNode(node);
+    // A string function taking a path already resolves both the value and its visibility in one step.
+    if (node.type === 'string' && node.args[0].type === 'path') return condition;
     if (!ctx.hiddenColumn || !['compare', 'in', 'string', 'crm'].includes(node.type)) return condition;
     const hidden = readsHidden(node);
     return (row, rowMapping, scope) => (hidden(row, rowMapping, scope) ? null : condition(row, rowMapping, scope));
@@ -853,8 +907,19 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const pathSide = [node.left, node.right].find((side) => side.type === 'path') ?? null;
         const left = compile(node.left),
           right = compile(node.right);
+        // The side that is a literal is the same text for every row: its GUID key is read once (lastGuidKey).
+        const storedGuidKey = node.left.type === 'literal' ? lastGuidKey() : undefined,
+          literalGuidKey = node.right.type === 'literal' ? lastGuidKey() : undefined;
+        // So is its exact number, where the column is a decimal (lastDecimalParts).
+        const storedDecimalParts = node.left.type === 'literal' ? lastDecimalParts() : undefined,
+          literalDecimalParts = node.right.type === 'literal' ? lastDecimalParts() : undefined;
         /* NOSONAR */ return (row, rowMapping, scope) => {
-          let definition = null;
+          // The fieldKind of the compared column's definition, read once for the row.
+          let kind = null;
+          // The kind of its own column for an operand that is a column's value: one that its column cannot hold compares
+          // with nothing (heldByColumn). The other operand, a literal or a computed value, is read as it is.
+          let storedColumnKind = null,
+            literalColumnKind = null;
           let x, y;
           if (pathSide) {
             const resolvedLeft =
@@ -863,8 +928,13 @@ export function compileODataPredicate(ast, mapping, ctx) {
               node.right.type === 'path' ? resolvePath(node.right.segments, row, rowMapping, scope) : null;
             x = resolvedLeft ? resolvedLeft.value : left(row, rowMapping, scope);
             y = resolvedRight ? resolvedRight.value : right(row, rowMapping, scope);
-            definition = resolvedLeft?.definition ?? resolvedRight?.definition ?? null;
-            if (ctx.nativeQuery) [x, y] = [typedText(node.left, x, definition), typedText(node.right, y, definition)];
+            kind = fieldKind(resolvedLeft?.definition ?? resolvedRight?.definition ?? null);
+            if (resolvedLeft) storedColumnKind = resolvedRight ? fieldKind(resolvedLeft.definition) : kind;
+            if (resolvedRight) literalColumnKind = resolvedLeft ? fieldKind(resolvedRight.definition) : kind;
+            if (ctx.nativeQuery) {
+              x = typedText(node.left, x, kind);
+              y = typedText(node.right, y, kind);
+            }
             if (!joined(resolvedLeft) || !joined(resolvedRight)) return node.op === 'ne';
           } else {
             x = left(row, rowMapping, scope);
@@ -883,7 +953,7 @@ export function compileODataPredicate(ast, mapping, ctx) {
           // A multi-select choice is compared with itself, whatever column is named (live open51 filter.7, filter.9).
           if (
             ctx.odataNullEquality &&
-            fieldKind(definition) === 'multichoice' &&
+            kind === 'multichoice' &&
             node.left.type === 'path' &&
             node.right.type === 'path'
           )
@@ -907,16 +977,26 @@ export function compileODataPredicate(ast, mapping, ctx) {
             (leftNull || rightNull) &&
             pathSide?.segments.length === 1 &&
             !scope.has(pathSide.segments[0]) &&
-            fieldKind(definition) === 'string' &&
+            kind === 'string' &&
             ctx.textInequalityMatchesNull(rowMapping, row, pathSide.segments[0])
           )
             return true;
           // SQL semantics: a comparison with a null operand is unknown, so neither it
           // nor its negation matches.
           if (leftNull || rightNull) return null;
-          const opts = options(definition);
-          if (fieldKind(definition) === 'multichoice' && ['eq', 'ne'].includes(node.op))
+          if (kind === 'multichoice' && ['eq', 'ne'].includes(node.op))
             return choicesEqual(x, y) === (node.op === 'eq');
+          const opts = {
+            kind: kind ?? undefined,
+            collation: settings.collation ?? 'CI_AI',
+            timeZoneOffsetMinutes: Number(settings.timeZoneOffsetMinutes ?? 0),
+            storedGuidKey,
+            literalGuidKey,
+            storedDecimalParts,
+            literalDecimalParts,
+            storedColumnKind,
+            literalColumnKind,
+          };
           switch (node.op) {
             case 'eq':
               return valuesEqual(x, y, opts);
@@ -937,9 +1017,16 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const left = compile(node.left);
         const values = node.values.map(compile);
         return (row, m, s) => {
-          const x = left(row, m, s);
+          // A column is read with its definition: the list is compared without the column's type, and a stored value that
+          // the column cannot hold still matches nothing (heldByColumn). Text that only the column's type reads is
+          // compared by that type, as `eq` compares it (isColumnText).
+          const resolved = node.left.type === 'path' ? resolvePath(node.left.segments, row, m, s) : null;
+          const x = resolved ? resolved.value : left(row, m, s);
           if (isEmpty(scalar(x))) return null;
-          return values.some((value) => valuesEqual(x, value(row, m, s), options(null)));
+          const kind = resolved ? fieldKind(resolved.definition) : null;
+          if (resolved && !heldByColumn(kind, scalar(x))) return false;
+          const typed = options(resolved && isColumnText(kind, x) ? resolved.definition : null);
+          return values.some((value) => valuesEqual(x, value(row, m, s), typed));
         };
       }
       case 'string': {
@@ -950,8 +1037,9 @@ export function compileODataPredicate(ast, mapping, ctx) {
         const matcher = stringFunctionMatcher(node.name, pattern.value, settings.collation ?? 'CI_AI');
         return (row, m, s) => {
           const resolved = subject.type === 'path' ? resolvePath(subject.segments, row, m, s) : null;
+          if (resolved?.hidden === true) return null;
           if (resolved && !joined(resolved)) return false;
-          const value = subjectFn(row, m, s);
+          const value = resolved ? resolved.value : subjectFn(row, m, s);
           // A negated text condition takes the rows without a value.
           if (isEmpty(value)) return ctx.nativeQuery || ctx.negatedTextMatchesNull ? false : null;
           return matcher(value, resolved?.definition);
@@ -1088,12 +1176,15 @@ export function compileODataPredicate(ast, mapping, ctx) {
         unsupported(`Unsupported OData expression ${node.type}`);
     }
   };
-  const predicate = truth(joinedHierarchyFilter(ast, mapping, ctx));
+  const root = joinedHierarchyFilter(ast, mapping, ctx);
+  const predicate = (root.type === 'or' ? textFilter(root) : null) ?? truth(root);
   const readable = ctx.readableLambdas ?? [];
+  // Each lambda makes its own scope by copying this empty one.
+  const scope = new Map();
   return (row) =>
-    predicate(row, mapping, new Map()) === true &&
+    predicate(row, mapping, scope) === true &&
     ctx.readableRow?.(row) !== false &&
-    readable.every(({ path }) => collection(path, row, mapping, new Map(), ctx.navigate).rows.length > 0);
+    readable.every(({ path }) => collection(path, row, mapping, scope, ctx.navigate).rows.length > 0);
 }
 
 // ---- Query options
@@ -1209,6 +1300,18 @@ function validateExpandOption(key, expression, dialect) {
   fail(`Term '(${expression})' is not valid in a $select or $expand expression.`, 400, 'InvalidQuery', {
     innerCode: '0x80060888',
   });
+}
+
+// One request reads the same expansion during validation, authorization and formatting. Keep
+// only the last syntax tree, never bound relationships or permissions. A translated URL can
+// replace or drop $expand, so compare its text at each use and parse at the original call site.
+export function createExpandParser(dialect) {
+  let previous;
+  return (text) => {
+    if (text == null || text === '') return [];
+    if (previous?.text !== text) previous = { text, items: parseExpand(text, 0, dialect) };
+    return previous.items;
+  };
 }
 
 /** $expand: nav($select=..;$filter=..;$orderby=..;$top=..;$expand=..) */
@@ -1368,42 +1471,44 @@ export function sortRows(
   return keyed.map((entry) => entry.row);
 }
 
-/* NOSONAR */ function aggregateValue(aggregate, rows, ctx) {
+// Stable ordering picks the first of equal minima and the last of equal maxima.
+function aggregateExtreme(method, values, definition, ctx) {
+  if (!values.length) return null;
+  const options = { definition, rawChoice: true };
+  const minimum = method === 'min';
+  let chosen = values[0];
+  let best = makeSortKey(chosen, options);
+  for (let i = 1; i < values.length; i++) {
+    const key = makeSortKey(values[i], options);
+    const order = compareSortKeys(key, best, ctx.settings?.collation);
+    if (minimum ? order < 0 : order >= 0) {
+      chosen = values[i];
+      best = key;
+    }
+  }
+  let result = isExactNumeric(chosen) ? cloneStateData(chosen) : scalar(chosen);
+  const date = typeof result === 'string' ? parseDateValue(result) : null;
+  if (date && !date.dateOnly) result = new Date(date.ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  return ctx.nativeQuery ? extremeAggregate(result, definition) : result;
+}
+
+function aggregateValue(aggregate, rows, ctx) {
   if (aggregate.method === '$count') return rows.length;
   const values = rows.map((row) => ctx.pathValue(row, aggregate.path)).filter((value) => !isEmpty(scalar(value)));
   if (aggregate.method === 'countdistinct') return distinctValues(values, ctx.settings?.collation).length;
   // The page of a direct read answers 0 for a whole number without a value (dataverse-records.mjs nativeApplyPage).
   if (ctx.nativeQuery && !values.length) return null;
-  if (ctx.nativeQuery && (aggregate.method === 'sum' || aggregate.method === 'average'))
-    return numericAggregate(aggregate.method, values, ctx.pathDefinition(aggregate.path));
+  const definition = ctx.pathDefinition(aggregate.path);
+  if (aggregate.method === 'min' || aggregate.method === 'max')
+    return aggregateExtreme(aggregate.method, values, definition, ctx);
+  if (aggregate.method !== 'sum' && aggregate.method !== 'average') return null;
+  if (ctx.nativeQuery) return numericAggregate(aggregate.method, values, definition);
+  if (values.some(isExactNumeric) || ['decimal', 'money'].includes(fieldKind(definition)))
+    return aggregate.method === 'sum' ? sumNumeric(values) : averageNumeric(values);
   const numbers = values.map((value) => Number(scalar(value))).filter(Number.isFinite);
-  const definition = ctx.pathDefinition(aggregate.path),
-    numericKind = fieldKind(definition),
-    exact = values.some(isExactNumeric) || ['decimal', 'money'].includes(numericKind);
-  let result = null;
-  switch (aggregate.method) {
-    case 'sum':
-      result = exact ? sumNumeric(values) : numbers.reduce((a, b) => a + b, 0);
-      break;
-    case 'average':
-      if (exact) result = averageNumeric(values);
-      else result = numbers.length ? numbers.reduce((a, b) => a + b, 0) / numbers.length : null;
-      break;
-    case 'min':
-    case 'max': {
-      if (!values.length) break;
-      const definition = ctx.pathDefinition(aggregate.path);
-      const keyed = values.map((value) => ({ value, key: makeSortKey(value, { definition, rawChoice: true }) }));
-      keyed.sort((a, b) => compareSortKeys(a.key, b.key, ctx.settings?.collation));
-      const chosen = aggregate.method === 'min' ? keyed[0].value : keyed.at(-1).value;
-      result = isExactNumeric(chosen) ? cloneStateData(chosen) : scalar(chosen);
-      const date = typeof result === 'string' ? parseDateValue(result) : null;
-      if (date && !date.dateOnly) result = new Date(date.ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
-      if (ctx.nativeQuery) result = extremeAggregate(result, definition);
-      break;
-    }
-  }
-  return result;
+  const sum = numbers.reduce((a, b) => a + b, 0);
+  if (aggregate.method === 'sum') return sum;
+  return numbers.length ? sum / numbers.length : null;
 }
 
 function projectBucket(bucket, step, properties, ctx, keyOf) {
@@ -1429,6 +1534,8 @@ function dateLikeGroupValue(properties, values, ctx) {
 }
 
 function groupBuckets(properties, rows, ctx, valueOf) {
+  // An ungrouped aggregate has a single bucket, including when its input is empty.
+  if (!properties.length) return new Map([['[]', { values: [], rows }]]);
   const buckets = new Map();
   const nameIndexed =
     properties.length === 1 && properties[0].length === 1 && properties[0][0] === ctx.mapping?.nameColumn;
@@ -1444,7 +1551,6 @@ function groupBuckets(properties, rows, ctx, valueOf) {
     // on the primary name column, read from its index in key order (live cov2-cross collation-groupby).
     if (ctx.nativeQuery && !nameIndexed) bucket.values = values;
   }
-  if (!properties.length && !buckets.size) buckets.set('[]', { values: [], rows: [] });
   return buckets;
 }
 

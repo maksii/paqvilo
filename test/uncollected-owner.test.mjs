@@ -10,14 +10,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { discoveryOwnerGone } from '../lense/agent-discovery.mjs';
 import { profileLockPresent } from '../lense/browser.mjs';
-import {
-  discoveries,
-  lockHolder,
-  miragePaths,
-  ownedSessions,
-  start,
-  updateOwnedSessions,
-} from '../lense/commands/mirage.mjs';
+import { discoveries, miragePaths, ownedSessions, start, updateOwnedSessions } from '../lense/commands/mirage.mjs';
+import { lockHolder } from '../lense/mirage-ownership.mjs';
 import { isAlive, lockHost, processIdentity } from '../lense/process-identity.mjs';
 import { previewOperation } from '../lense/setup/preview.mjs';
 import { assertOfflineState } from '../mirage/lib/offline-state.mjs';

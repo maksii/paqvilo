@@ -1,9 +1,10 @@
 // @test-kind contract: the administration page for time, its header, and pages that read the server's time (mirage/docs/time.md)
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { checkboxBesideLabel } from './readability.mjs';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { startAdminHosts } from '../test/support/admin-hosts.mjs';
+import { FLOW_KEY, startAdminHosts } from '../test/support/admin-hosts.mjs';
 
 const YEAR_END = '2026-12-31T22:00:00.000Z';
 const HOUR = 3_600_000;
@@ -13,8 +14,8 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function opened(t, url) {
-  const context = await browser.newContext();
+async function opened(t, url, options) {
+  const context = await browser.newContext(options);
   t.after(() => context.close());
   const page = await context.newPage();
   const problems = [];
@@ -74,6 +75,10 @@ test('the administration page previews, sets, freezes, advances and resets the t
     const { page, problems } = await opened(t, `${sim.adminUrl}#time`);
     const outcome = page.locator('[data-time-outcome] h2');
     await page.locator('#time-set-at').fill('2026-12-31T22:00:00Z');
+    assert.ok(
+      await page.locator('#time-set-frozen').evaluate(checkboxBesideLabel),
+      'the checkbox sits beside its single-line label',
+    );
     await page.locator('#time-set-frozen').check();
     await page.locator('#time-set-form [data-time-preview]').click();
     await outcome.filter({ hasText: 'Preview: nothing changed' }).waitFor();
@@ -161,4 +166,40 @@ test('the administration page previews, makes and undoes a move of record dates,
     assert.deepEqual(created(), seeded);
     assert.deepEqual(problems, []);
   }
+});
+
+// @test-kind contract: two runs at the same hour on different dates are distinguishable in the list and details
+test('a clock advance of 14 days is visible on the flow runs before and after it', async (t) => {
+  const [, { sim, call }] = await startAdminHosts(t, {
+    standalone: { time: { server: { at: '2026-12-31T23:30:00Z', frozen: true } } },
+  });
+  const enable = await call('PATCH', '/api/config', {
+    body: { operations: { [FLOW_KEY]: { mode: 'exported', activation: 'local-enabled' } } },
+  });
+  assert.equal(enable.status, 200);
+  const start = async () => {
+    const run = await call('POST', '/api/flow-runs', { body: { processId: FLOW_KEY.split(':')[1] } });
+    assert.equal(run.status, 201);
+    assert.equal(run.body.status, 'Succeeded');
+    return run.body.id;
+  };
+  const first = await start();
+  await sim.time.advance('14d');
+  const second = await start();
+  const { page, problems } = await opened(t, `${sim.adminUrl}#flows`, { timezoneId: 'Europe/Amsterdam' });
+  const rows = page.locator('table[data-table="flow-runs"] tbody tr');
+  await rows.nth(1).waitFor();
+  for (const [id, day] of [
+    [first, '2027-01-01'],
+    [second, '2027-01-15'],
+  ]) {
+    const row = rows.filter({ hasText: id });
+    const dateTime = `${day} 00:30:00.000`;
+    assert.deepEqual(await row.locator('time').allTextContents(), [dateTime, dateTime]);
+    await row.getByRole('button', { name: `Details of run ${id}` }).click();
+    await page.locator('#flow-run-detail', { hasText: id }).waitFor();
+    assert.deepEqual(await page.locator('dl.ui-kv time').allTextContents(), [dateTime, dateTime]);
+    await page.getByRole('button', { name: 'Close run' }).click();
+  }
+  assert.deepEqual(problems, []);
 });

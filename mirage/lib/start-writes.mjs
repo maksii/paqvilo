@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { NO_LINKS, renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
+import { NO_LINKS } from '../../lense/local-file.mjs';
+import { renameThroughSharingHoldsAsync } from './record-file-lease.mjs';
 
 const starts = new AsyncLocalStorage();
 const REMOVE = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };

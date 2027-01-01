@@ -1,0 +1,43 @@
+# Code scanning configuration of the Security workflow's job "CodeQL JavaScript (remaining queries)": the analysis
+# that javascript.yml describes without the queries of javascript-listed.yml, which the job "CodeQL JavaScript (listed
+# queries)" runs. Every query the suite has or gains that is not listed below runs here.
+#
+# Keep `paths-ignore` equal to javascript.yml and the list equal to the `include` list of javascript-listed.yml:
+# test/codeql-query-split.test.mjs checks both.
+paths-ignore:
+  # Toolkit tests.
+  - test
+  - test-browser
+  - mirage/test
+  - mirage/test-browser
+  - mirage/test-sdk
+  - mirage/test-support
+  - mirage/test-volume
+  # Tests of the shipped examples; the examples themselves stay analysed.
+  - examples/company-operations/test
+  - examples/company-operations/plugins/test
+  - examples/company-operations/plugins/Tests
+  - examples/company-operations/portal-harness/test.mjs
+  - examples/implicit-grant/functions/test
+  - examples/project/test
+  # Test files that sit beside the code they test.
+  - '**/*.test.*'
+query-filters:
+  - exclude:
+      id:
+        - js/client-side-request-forgery
+        - js/client-side-unvalidated-url-redirection
+        - js/hardcoded-data-interpreted-as-code
+        - js/http-to-file-access
+        - js/insecure-download
+        - js/insufficient-password-hash
+        - js/prototype-polluting-assignment
+        - js/prototype-pollution-utility
+        - js/regex-injection
+        - js/remote-property-injection
+        - js/request-forgery
+        - js/resource-exhaustion
+        - js/server-side-unvalidated-url-redirection
+        - js/unvalidated-dynamic-method-call
+        - js/user-controlled-bypass
+        - js/xml-bomb

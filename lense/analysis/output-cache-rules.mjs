@@ -101,12 +101,12 @@ function websites(records, inputs) {
 
 function templateIndex(records, units) {
   const byRoot = new Map();
+  // A metadata file can contain several fields. Keep inventory order within each file.
+  const byFile = Map.groupBy(units, (unit) => unit.file);
   for (const record of records) {
     if (record.kind !== 'webtemplate' || !isActive(record)) continue;
     const sidecar = record.file.replace(/\.ya?ml$/i, '.source.html');
-    const unit =
-      units.find((item) => item.file === record.file && item.field === 'source') ??
-      units.find((item) => item.file === sidecar);
+    const unit = byFile.get(record.file)?.find((item) => item.field === 'source') ?? byFile.get(sidecar)?.[0];
     if (!unit) continue;
     const rootId = record.rootId ?? 'source';
     if (!byRoot.has(rootId)) byRoot.set(rootId, []);
@@ -119,7 +119,7 @@ function templateIndex(records, units) {
   return byRoot;
 }
 
-// The include lookup of the runtime (mirage/lib/liquid-source.mjs findWebTemplate): exact name, else trimmed and
+// The include lookup of the runtime (mirage/lib/portal-records.mjs webTemplateLookup): exact name, else trimmed and
 // case-insensitive.
 function templateNamed(templates, name) {
   return (
@@ -276,13 +276,14 @@ export function analyzeOutputCache(records, units, inputs, emit) {
   const sites = websites(records, inputs);
   if (!sites.length) return;
   const settings = siteSettings(records);
-  const templates = templateIndex(records, units);
+  let templates;
   for (const site of sites) {
-    const rootTemplates = templates.get(site.rootId) ?? [];
     const siteCount = sites.filter((other) => other.rootId === site.rootId).length;
     for (const section of SECTIONS) {
       const templateId = identity(site.fields[section.field]);
       if (!templateId || !cachingEnabled(settings, site.rootId, site.id, section.setting, siteCount)) continue;
+      templates ??= templateIndex(records, units);
+      const rootTemplates = templates.get(site.rootId) ?? [];
       const template = rootTemplates.find((item) => item.id === templateId);
       if (template) scanTemplate(template, rootTemplates, emit, new Set());
     }

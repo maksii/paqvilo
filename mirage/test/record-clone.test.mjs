@@ -1,3 +1,4 @@
+// @test-kind contract: how the runtime copies and compares its own state (record tables, native types, member order); no portal behaviour is claimed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -193,6 +194,53 @@ test('private equality agrees with isDeepStrictEqual on ordinary and exotic valu
       );
       assert.equal(await privateRecordEqualAsync(left, right, { quantum: 1 }).catch((error) => error.name), expected);
     }
+});
+
+test('ordered private equality takes equal members in another order for a difference, at every depth and on every path of the comparison', async () => {
+  const ordered = { symbolFreeRight: true, ordered: true };
+  const column = () => ({ dataverseType: 'nvarchar', maxLength: 100 });
+  const forward = () => ({ alpha: { fields: { name: column(), code: column() } }, beta: { list: [{ a: 1, b: 2 }] } });
+  const cases = {
+    'the members of the value': () => {
+      const { alpha, beta } = forward();
+      return { beta, alpha };
+    },
+    'the members of a nested object': () => {
+      const value = forward();
+      const { name, code } = value.alpha.fields;
+      value.alpha.fields = { code, name };
+      return value;
+    },
+    'the members of an object in an array': () => {
+      const value = forward();
+      value.beta.list = [{ b: 2, a: 1 }];
+      return value;
+    },
+  };
+  assert.equal(privateRecordEqual(forward(), forward(), ordered), true, 'the same order');
+  for (const [what, changed] of Object.entries(cases)) {
+    assert.equal(isDeepStrictEqual(forward(), changed()), true, `${what}: equal content`);
+    assert.equal(privateRecordEqual(forward(), changed()), true, `${what}: equal without the option`);
+    assert.equal(privateRecordEqual(forward(), changed(), ordered), false, what);
+    assert.equal(privateRecordEqual(changed(), forward(), ordered), false, `${what}, the other way round`);
+    assert.equal(await privateRecordEqualAsync(forward(), changed(), { ...ordered, quantum: 1 }), false, what);
+  }
+
+  // A pair that isDeepStrictEqual compares (an own member named constructor): its order counts as well.
+  const exotic = (names) => ({ fields: Object.fromEntries(names.map((name) => [name, column()])) });
+  assert.equal(privateRecordEqual(exotic(['constructor', 'name']), exotic(['constructor', 'name']), ordered), true);
+  assert.equal(privateRecordEqual(exotic(['constructor', 'name']), exotic(['name', 'constructor'])), true);
+  assert.equal(privateRecordEqual(exotic(['constructor', 'name']), exotic(['name', 'constructor']), ordered), false);
+
+  // A graph that names itself is compared as a whole: its order counts as well.
+  const cyclic = (names) => {
+    const value = Object.fromEntries(names.map((name) => [name, column()]));
+    value.self = value;
+    return value;
+  };
+  assert.equal(privateRecordEqual(cyclic(['name', 'code']), cyclic(['name', 'code']), ordered), true);
+  assert.equal(privateRecordEqual(cyclic(['name', 'code']), cyclic(['code', 'name'])), true);
+  assert.equal(privateRecordEqual(cyclic(['name', 'code']), cyclic(['code', 'name']), ordered), false);
 });
 
 test('asynchronous private equality yields after each bounded quantum of visited objects', async () => {

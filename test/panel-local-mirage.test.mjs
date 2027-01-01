@@ -29,7 +29,7 @@ test("lense dev against the loopback port of the site's own Mirage is a local Mi
   // Another loopback server, a remote environment on the same port.
   assert.equal(servedByLocalMirage(target('http://127.0.0.1:8788', 8787)), false);
   assert.equal(servedByLocalMirage(target('https://portal.example.com:8787', 8787)), false);
-  // A site without a Mirage port runs its Mirage on the default port 8787 (lense/commands/mirage.mjs DEFAULT_PORT).
+  // A site without a Mirage port runs its Mirage on the default port 8787 (mirage/lib/runtime-port.mjs DEFAULT_PORT).
   assert.equal(servedByLocalMirage(target('http://127.0.0.1:8787')), true, 'the default Mirage port counts');
   assert.equal(servedByLocalMirage({ origin: 'http://localhost:8787', mirageConfig: {} }), true);
   assert.equal(servedByLocalMirage(target('http://127.0.0.1:8788')), false);

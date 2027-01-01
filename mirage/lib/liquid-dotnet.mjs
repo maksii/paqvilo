@@ -1085,14 +1085,16 @@ export function backCompatEqual(a, b, options = {}) {
   }
   return safeTypeInsensitiveEqual(a, b, options);
 }
-const collator = new Intl.Collator('en-US', { sensitivity: 'variant' });
+// Built with the first comparison of two strings (the first collator of a process costs some milliseconds).
+let stringCollator;
+const collator = () => (stringCollator ??= new Intl.Collator('en-US', { sensitivity: 'variant' }));
 /** Comparer<object>.Default.Compare after Convert.ChangeType(right, left type). */
 export function netCompare(left, right, { clock } = {}) {
   const kind = kindOf(left);
   if (kind === 'object')
     throw new LiquidError('At least one object must implement IComparable.', 'System.ArgumentException');
   const converted = changeType(right, kind === 'long' ? 'long' : kind, { clock });
-  if (kind === 'string') return Math.sign(collator.compare(left, converted));
+  if (kind === 'string') return Math.sign(collator().compare(left, converted));
   if (kind === 'bool') {
     if (left === converted) return 0;
     return left ? 1 : -1;

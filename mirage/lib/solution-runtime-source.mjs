@@ -1,3 +1,4 @@
+import { assertKnownOptions } from './known-options.mjs';
 import { scanSolutionSources, buildSolutionSchema, withoutSolutions } from './solution-schema.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { importSolutionMetadata } from './solution-metadata.mjs';
@@ -13,7 +14,14 @@ import { currentInventory } from './solution-inventory.mjs';
  * Load organization sources without creating a portal or reading an unrelated directory. A root that cannot be read is a
  * finding of the result: reports list it, and a host refuses it (assertReadableRoots).
  */
-export async function loadOrganizationSources({
+export async function loadOrganizationSources(options = {}) {
+  const sources = await readOrganizationSources(options);
+  const { scan, metadata, solutionData, workflows } = sources;
+  return { ...sources, graph: buildSourceGraph({ scan, metadata, solutionData, workflows }) };
+}
+
+// An organization snapshot and a portal-aware graph share the source reads, but index different inputs.
+async function readOrganizationSources({
   solutionRoots = [],
   analysisLimits,
   solutionOrder = 'derived',
@@ -57,8 +65,6 @@ export async function loadOrganizationSources({
   metadata.modelDrivenAppActions = clientResources.appActions;
   await scan.cache?.save();
   scan.cache?.release();
-  // inventory: listed Solution components (solution-inventory.mjs); graph: read-only index over these results (source-graph.mjs).
-  const graph = buildSourceGraph({ scan, metadata, solutionData, workflows });
   return {
     scan,
     schema,
@@ -68,6 +74,26 @@ export async function loadOrganizationSources({
     operations,
     clientResources,
     inventory: currentInventory(scan.inventory ?? []),
-    graph,
   };
+}
+
+/** Load the Solution (and optional portal) sources once and return their graph. Public: `paqvilo/mirage`. */
+export async function loadSourceGraph({
+  solutionRoots = [],
+  solutionOrder = 'derived',
+  sourceDir = null,
+  lcid = 1033,
+  bindings,
+  ...unknown
+} = {}) {
+  assertKnownOptions('loadSourceGraph(options)', unknown, [
+    'solutionRoots',
+    'solutionOrder',
+    'sourceDir',
+    'lcid',
+    'bindings',
+  ]);
+  const sources = await readOrganizationSources({ solutionRoots, solutionOrder, lcid });
+  const portal = sourceDir ? await (await import('./importer.mjs')).importPortal(sourceDir, { lcid }) : null;
+  return buildSourceGraph({ ...sources, portal, bindings });
 }

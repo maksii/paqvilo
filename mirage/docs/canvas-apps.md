@@ -161,6 +161,12 @@ Use `tick` to advance time instead of waiting. Bodies are limited to 64 KiB, exc
 Responses are `no-store`, same-origin assets are bounded, SVG assets are sandboxed and source HTML never becomes
 executable markup.
 
+Gallery items include a zero-based `index` and an opaque `itemToken`. Send the index as `item` on an `input` or `text`
+action to edit the row at that position. Include its `itemToken` to follow the same record if it moves before the
+action runs. Tokens belong to one gallery and app instance. A token for a missing record or another gallery or
+instance returns `404 CanvasItemNotFound` without editing the replacement row. When records lack distinct identities
+and have identical contents, the gallery distinguishes them by occurrence order.
+
 A trusted pointer or key press in the player starts its own trace activity, linked to the page load; see
 [request tracing](tracing.md#what-joins-and-what-starts-a-new-trace).
 

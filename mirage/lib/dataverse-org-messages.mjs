@@ -15,7 +15,7 @@ import { objectTypeCode } from './dataverse-metadata.mjs';
 import { ACCESS_MODE, isInteractiveUser, ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { registerInternalMessage } from './dataverse-addon-common.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { payloadFault } from './dataverse-payload-reader.mjs';

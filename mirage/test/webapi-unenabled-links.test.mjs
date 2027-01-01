@@ -1,5 +1,5 @@
 // @test-kind observation: recorded live 2026-12-22, two equal runs: portal Web API FetchXML from an enabled table through two tables that are not enabled to a third that is, with and without a column of a table that is not enabled, and an order, a filter, an aggregate, a grouping, all-attributes and an exists link on one, its key and join column in each of these places, and a condition that names its link
-import test from 'node:test';
+import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
 
@@ -70,13 +70,23 @@ async function start(t, { settings = LISTED, readable = TABLES, observed, scopes
     return status === 200 ? json.value : [status, json.error.code, json.error.message];
   };
 }
+// The tests that start no site of their own only read, as one signed-in visitor: they share this site, which is
+// started for the file and closed after it.
+const closers = [];
+let shared;
+before(async () => {
+  shared = await start({ after: (close) => closers.push(close) });
+});
+after(async () => {
+  for (const close of closers) await close();
+});
 const refused = (column, name) => [403, '90040101', `Attribute ${column} in table ${name} is not enabled for Web Api.`];
 const condition = (column, value) =>
   `<filter><condition attribute="${column}" operator="eq" value="${value}"/></filter>`;
 const names = (rows) => rows.map((row) => [row.x_code, row['l.x_flag'], row['b.x_code']]);
 
-test('links into tables that are not enabled are admitted at any depth while their columns are refused', async (t) => {
-  const read = await start(t);
+test('links into tables that are not enabled are admitted at any depth while their columns are refused', async () => {
+  const read = shared;
   const row = [['O1', 'yes', undefined]];
   assert.deepEqual(names(await read()), row);
   assert.deepEqual(names(await read({ label: `<attribute name="x_flag"/>${condition('x_flag', 'yes')}` })), row);
@@ -100,8 +110,8 @@ test('the same queries answer rows once both tables are enabled, except for a co
   );
 });
 
-test('every recorded use of a column of a table that is not enabled is refused', async (t) => {
-  const read = await start(t);
+test('every recorded use of a column of a table that is not enabled is refused', async () => {
+  const read = shared;
   const grouped = '<attribute name="x_code" alias="n" groupby="true"/>';
   const aggregate = { head: ' aggregate="true"', label: '' };
   for (const [name, query, column] of [
@@ -123,8 +133,8 @@ test('every recorded use of a column of a table that is not enabled is refused',
   assert.deepEqual(names(await read({ root: exists })), [['O1', 'yes', undefined]]);
 });
 
-test('the key and the join column of a table that is not enabled serve only the join', async (t) => {
-  const read = await start(t);
+test('the key and the join column of a table that is not enabled serve only the join', async () => {
+  const read = shared;
   const aggregate = { head: ' aggregate="true"', label: '' };
   for (const [name, query, column = 'x_batchid'] of [
     ['key selected', { batch: '<attribute name="x_batchid"/>' }],
@@ -136,8 +146,8 @@ test('the key and the join column of a table that is not enabled serve only the 
     assert.deepEqual(await read(query), refused(column, 'x_batch'), name);
 });
 
-test('a condition that names the link of a table that is not enabled is refused, also a null test on an outer link', async (t) => {
-  const read = await start(t);
+test('a condition that names the link of a table that is not enabled is refused, also a null test on an outer link', async () => {
+  const read = shared;
   const outer = '<link-entity name="x_batch" from="x_batchid" to="x_batchref" link-type="outer" alias="p"/>';
   for (const column of ['x_code', 'x_batchid']) {
     const test = (alias, rest) =>
@@ -155,7 +165,7 @@ test('with listed join fields a column of a table that is not enabled stays refu
 
 // @test-kind security+observation: recorded live 2026-12-22, two equal runs: an outer link from an enabled table may join a table that is not enabled on two text columns, while a column of it stays refused; an inner link on such columns was recorded on 2026-12-24 (webapi-text-joins.test.mjs) with Global Read on every table only, so it stays refused under another scope, and a join on them below such a table was not recorded and stays refused, because they compare the value as a condition does
 test('a join on a column no relationship uses is accepted only as recorded', async (t) => {
-  const read = await start(t);
+  const read = shared;
   const scoped = await start(t, { scopes: { x_batch: 'contact' } });
   const probe = (from, to, type = '', inner = '', query = read) =>
     query({ root: `<link-entity name="x_batch" from="${from}" to="${to}" alias="p"${type}>${inner}</link-entity>` });
@@ -219,7 +229,7 @@ test('one inner link in an outer text join drops the parents without a match and
 
 // @test-kind security+observation: recorded live 2026-12-22, two equal runs each: an outer link on two text columns is accepted when it is empty or holds one inner link with columns only; with Global Read on every table some more contents were recorded on 2026-12-24 (webapi-text-joins.test.mjs), named here; under another scope of the permission, and for every other content, anything else inside it that drops or empties the rows without a match would tell a visitor whether a value of theirs is stored in a table that is not enabled, and an unlisted root column was recorded as refused
 test('an outer join on text columns with anything else in it, below another link or on an unlisted column is refused', async (t) => {
-  const open = await start(t);
+  const open = shared;
   const scoped = await start(t, { scopes: { x_batch: 'contact' } });
   const link = (name, from, to, rest = '', inner = '') =>
     `<link-entity name="${name}" from="${from}" to="${to}"${rest}>${inner}</link-entity>`;

@@ -14,7 +14,7 @@ import {
   SIMULATION_LEVELS,
 } from '../mirage/lib/simulation-settings.mjs';
 import { PLATFORM_SETTINGS } from '../mirage/lib/platform-setting-definitions.mjs';
-import { OBSERVED_CHOICES } from '../mirage/lib/project-config.mjs';
+import { OBSERVED_CHOICES } from '../mirage/lib/observed-choices.mjs';
 import { RUNTIME_KINDS } from '../mirage/lib/runtime-config.mjs';
 import { STORAGE_ROUTES } from '../mirage/lib/storage-settings.mjs';
 
@@ -308,6 +308,7 @@ const dataverse = closed({
   currencyCode: pattern('^[A-Z]{3}$'),
   currencySymbol: text,
   localeId: integer(1, 65535),
+  languagePacks: list(integer(1, 65535)),
   tds: closed({ enabled: flag, port }),
   gitRemoteDirectory: text,
   maxUploadSessions: integer(1, 4096),
@@ -454,6 +455,19 @@ const observedSettings = {
   odataPermissionGrantOrder: permissionOrder,
   webApiTwoDigitYearMax: integer(99, 9999),
   recordFilterDelaySeconds: integer(0, 86400),
+  enhancedReadGrants: list(
+    {
+      type: 'object',
+      properties: {
+        webRoleId: plainGuid,
+        privilege: pattern('^[Pp][Rr][Vv][Rr][Ee][Aa][Dd][A-Za-z_][A-Za-z0-9_]{0,127}$'),
+        state: choice('granted', 'missing', 'invalid-filter'),
+      },
+      required: ['webRoleId', 'privilege', 'state'],
+      additionalProperties: false,
+    },
+    { maxItems: 5000 },
+  ),
   webApiFetchXmlTransport: closed({
     encoding: choice('double-rfc3986'),
     ...same(['maxHeaderXmlBytes', 'maxUrlXmlBytes', 'maxConstructedXmlBytes'], integer(1, 4_000_000)),
@@ -875,8 +889,7 @@ export function catalogueSchema() {
   return document('Paqvilo catalogue', 'Settings of paqvilo.config.yml and paqvilo.config.local.yml.', closed(root), {
     mirage: nullable(closed(settingReferences(catalogueKeys()))),
     site: closed(site),
-    // A startup profile lists companion services, which are no site setting of their own.
-    ...settingDefinitions([...catalogueKeys(), 'companionServices']),
+    ...settingDefinitions(catalogueKeys()),
   });
 }
 

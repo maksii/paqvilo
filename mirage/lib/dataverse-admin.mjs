@@ -1,5 +1,5 @@
 // Shared local administration for every Mirage organization host. The caller enforces CSRF/origin.
-import { randomUUID, X509Certificate, createPublicKey } from 'node:crypto';
+import { X509Certificate, createPublicKey } from 'node:crypto';
 import {
   dataverseSettings,
   faultRules,
@@ -28,6 +28,8 @@ const ENVIRONMENT_SETTINGS = [
   'faults',
 ];
 const error = (message, status = 400, code = 'INVALID_REQUEST') => Object.assign(new Error(message), { status, code });
+// A transaction whose callback takes the state from the store only: its backup copies what it reaches (DataStore#transact).
+const TRACKED = { tracked: true };
 // The failure rules of a PATCH with the settings checks; null turns them off, as an empty list does.
 const checkFaults = (value) => {
   try {
@@ -272,7 +274,7 @@ export function createDataverseAdmin({
     if (method === 'POST' && relative === '/dataverse/applications')
       return changeBody(req, async (readBody) => {
         const body = readBody();
-        const appId = lower(body.appId ?? randomUUID());
+        const appId = lower(body.appId ?? store.ids.uuid());
         if (!DATAVERSE_GUID.test(appId)) throw error('appId must be a GUID.');
         // applicationid identifies one application user (dataverse-security.mjs indexes users by it), so an appId a
         // managed identity already uses is refused as well.
@@ -283,16 +285,22 @@ export function createDataverseAdmin({
           throw error(`An application user with appId ${appId} already exists.`, 409, 'DATAVERSE_APPLICATION_EXISTS');
         const fields = registrationFields(body, { requireName: true });
         const roleIds = roleIdsFor(body.roles ?? ['System Administrator']);
-        // Creates the application user in its own transaction first, so a refusal leaves no registration behind.
-        const systemuserid = await createApplicationUser(
-          store,
-          { organizationId: dataverse.organizationId, tenantId: dataverse.tenantId },
-          { appId, displayName: fields.displayName, roles: roleIds },
-        );
         const secret = newClientSecret();
         const { hash, salt } = hashSecret(secret);
-        const entry = { id: randomUUID(), hash, salt, hint: secret.slice(0, 3), expiresOn: expiry() };
-        await store.transact(() => {
+        const entry = { id: store.ids.uuid(), hash, salt, hint: secret.slice(0, 3), expiresOn: expiry() };
+        // The application user and its registration are one transaction: a failure of either leaves neither behind. No
+        // user has this appId (checked above), so the transaction backs up only what it reaches (DataStore#transact).
+        let systemuserid;
+        await store.transact(async () => {
+          // Joined: the user's own transaction would wait behind this one.
+          systemuserid = await store.joinTransaction(() =>
+            createApplicationUser(
+              store,
+              { organizationId: dataverse.organizationId, tenantId: dataverse.tenantId },
+              { appId, displayName: fields.displayName, roles: roleIds },
+              { tracked: true },
+            ),
+          );
           registrations().push({
             appId,
             createdOn: new Date(store.clock.now()).toISOString(),
@@ -304,7 +312,7 @@ export function createDataverseAdmin({
             allowedGrants: ['client_credentials'],
             ...fields,
           });
-        });
+        }, TRACKED);
         json(res, 201, { appId, systemuserid, secret });
       });
 
@@ -352,7 +360,7 @@ export function createDataverseAdmin({
         const app = requireApp(secretAppId);
         const secret = newClientSecret();
         const { hash, salt } = hashSecret(secret);
-        const entry = { id: randomUUID(), hash, salt, hint: secret.slice(0, 3), expiresOn: expiry() };
+        const entry = { id: store.ids.uuid(), hash, salt, hint: secret.slice(0, 3), expiresOn: expiry() };
         await store.transact(() => {
           app.secrets ??= [];
           app.secrets.push(entry);
@@ -471,9 +479,9 @@ export function createDataverseAdmin({
     if (method === 'POST' && relative === '/dataverse/managed-identities')
       return changeBody(req, async (readBody) => {
         const body = readBody();
-        const clientId = lower(body.clientId ?? randomUUID());
+        const clientId = lower(body.clientId ?? store.ids.uuid());
         if (!DATAVERSE_GUID.test(clientId)) throw error('clientId must be a GUID.');
-        const principalId = lower(body.principalId ?? randomUUID());
+        const principalId = lower(body.principalId ?? store.ids.uuid());
         if (!DATAVERSE_GUID.test(principalId)) throw error('principalId must be a GUID.');
         if (body.resourceId != null) {
           if (!isManagedIdentityResourceId(body.resourceId))
@@ -497,13 +505,17 @@ export function createDataverseAdmin({
             409,
             'DATAVERSE_MANAGED_IDENTITY_EXISTS',
           );
-        const systemuserid = await createApplicationUser(
-          store,
-          { organizationId: dataverse.organizationId, tenantId: dataverse.tenantId },
-          { appId: clientId, displayName: body.displayName, roles: roleIds },
-        );
-        // Same sync as the registration at startup: the managedidentity rows follow the configured plus runtime list.
-        await store.transact(() => {
+        // The application user and the identity are one transaction: a failure of either leaves neither behind.
+        let systemuserid;
+        await store.transact(async () => {
+          systemuserid = await store.joinTransaction(() =>
+            createApplicationUser(
+              store,
+              { organizationId: dataverse.organizationId, tenantId: dataverse.tenantId },
+              { appId: clientId, displayName: body.displayName, roles: roleIds },
+            ),
+          );
+          // Same sync as the registration at startup: the managedidentity rows follow the configured plus runtime list.
           const stateDataverse = store.state.dataverse;
           let identities = stateDataverse.managedIdentities;
           if (identities === null || identities === undefined) {
@@ -584,7 +596,7 @@ export function createDataverseAdmin({
         // domainname identifies one user, case-insensitively, as the security index and sign-in lookups read it.
         if (userRows().some((user) => lower(user.domainname) === lower(body.domainname)))
           throw error(`A user with domainname ${body.domainname} already exists.`, 409, 'DATAVERSE_USER_EXISTS');
-        const objectId = lower(body.objectId ?? randomUUID());
+        const objectId = lower(body.objectId ?? store.ids.uuid());
         if (!DATAVERSE_GUID.test(objectId)) throw error('objectId must be a GUID.');
         const systemuserid = uuidV5(dataverse.organizationId, `systemuser:oid:${objectId}`);
         if (userRows().some((user) => lower(user.systemuserid) === systemuserid))

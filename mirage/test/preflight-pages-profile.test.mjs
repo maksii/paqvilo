@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { preflight } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { profileFixture } from './fixtures/deployment-profiles.mjs';
 
 async function site(t) {

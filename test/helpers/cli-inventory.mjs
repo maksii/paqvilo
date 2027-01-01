@@ -17,6 +17,7 @@ import { MIRAGE_LIFECYCLE, MIRAGE_CORE_COMMANDS, MIRAGE_TOOLS } from '../../mira
 import { TOOL_ACTIONS, parseToolCommand, parseToolHelp } from '../../mirage/tool-options.mjs';
 import { checkTraceSyntax } from '../../mirage/trace-options.mjs';
 import { checkOperationsSyntax } from '../../mirage/operations-options.mjs';
+import { checkSceneSyntax } from '../../mirage/scene-options.mjs';
 import { timeRequest } from '../../mirage/time-options.mjs';
 
 const optionsOf = (options) => (args) => parseOptions({ args, options });
@@ -85,12 +86,21 @@ function parseTool(command, args) {
     throw new Error('Expected an action of mirage ' + command);
   if (command === 'trace' && !parsed.values.help) checkTraceSyntax(action, rest, parsed.values);
   if (command === 'operations' && !parsed.values.help) checkOperationsSyntax(parsed.positionals, parsed.values);
+  if (command === 'scene' && !parsed.values.help) checkSceneSyntax(parsed.positionals, parsed.values);
   const route = ['mirage', command, action].filter(Boolean).join(' ');
   if (command === 'time' && !parsed.values.help) {
     timeRequest(parsed.positionals, parsed.values);
     return checked(route, { ...parsed, positionals: rest }, null, rest.length);
   }
-  const values = ['mirage trace show', 'mirage operations set'].includes(route) ? 1 : 0;
+  const values = [
+    'mirage trace show',
+    'mirage operations set',
+    'mirage scene start',
+    'mirage scene status',
+    'mirage scene stop',
+  ].includes(route)
+    ? 1
+    : 0;
   return checked(route, { ...parsed, positionals: rest }, null, values);
 }
 

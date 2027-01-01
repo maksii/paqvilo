@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { portalField } from './importer.mjs';
-import { validateLivePath } from './live.mjs';
+import { portalField } from './portal-field.mjs';
+import { validateLivePath } from './live-path.mjs';
 import { webFileBytes, webFileBytesSync, webFileSourcePath } from './web-file-source.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { expectedKeys } from './close-matches.mjs';

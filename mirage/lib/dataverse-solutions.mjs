@@ -6,7 +6,7 @@
 // state.dataverse.solutionComponents, filled by metadata writes that name the solution in MSCRM.SolutionUniqueName
 // (dataverse-metadata-relationships.mjs withSolutionMembership). A solution loaded from a source starts from the source's own
 // files (solution-source-archive.mjs). Import reads the zip with the Solution reader
-// (solution-schema.mjs readSolutionZip, parseSchemaDocument) and creates each component through the metadata create
+// (solution-documents.mjs and solution-schema.mjs) and creates each component through the metadata create
 // functions (createTable, replaceColumn, createOneToMany, createManyToMany, createGlobalSet), so the rows, mappings and
 // metadata log match an API-created component. An import runs in one isolated store transaction: a throw discards it.
 //
@@ -18,12 +18,13 @@
 // importjob id. App/form/view/workflow definitions and opaque asset bytes
 // persist in bounded, per-solution transport layers; metadata rows share the record store and export retains current edits.
 // Error messages and statuses the platform does not document are guesses.
-import { randomUUID } from 'node:crypto';
+import { bindOrganizationHook } from './store-hooks.mjs';
 import { DataError } from './data-error.mjs';
-import { stampMs, systemClock } from './runtime-clock.mjs';
+import { idsOf, stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
 import { errorNumber, whenJobSettled } from './dataverse-async.mjs';
-import { readSolutionZip, parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
+import { solutionAssetDocuments } from './solution-documents.mjs';
+import { parseSchemaDocument, parseZipDocument } from './solution-schema.mjs';
 import { parseSolutionXml, child, childText, labelsOf, pickLabel } from './solution-xml.mjs';
 import { solutionFormulaResolver } from './solution-formulas.mjs';
 import {
@@ -60,6 +61,7 @@ import { addStepMessages, registrationOrganization } from './dataverse-plugin-re
 import { contentOf } from './dataverse-web-resource-content.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { isPlatformColumn, rowOwners, tableBehaviors, takeoverRules } from './managed-takeover.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
 import { archivePluginTypeIds, assertImportedPluginTypes } from './custom-api-plugin-type.mjs';
 import {
   installSolutionDelete,
@@ -111,7 +113,6 @@ import {
   namedSolution,
   solutionHeadersOf,
   assertUnpatched,
-  componentObjectId,
   lastMetadataSeq,
   managedLayerOf,
   managedLayerId,
@@ -120,8 +121,7 @@ import {
   projectManagedFlags,
   DEFAULT_SOLUTION,
 } from './dataverse-metadata-relationships.mjs';
-
-export { zipOf };
+import { componentObjectId } from './dataverse-metadata-writes.mjs';
 
 const DEFAULT_LCID = 1033;
 // asyncoperation.operationtype of an ImportSolutionAsync job: 203 "Import Solution Async Operation".
@@ -1218,9 +1218,8 @@ function readArchiveParts(base64) {
     throw invalid('CustomizationFile is required and must be a base64 solution zip.');
   let docs, assetEntries;
   try {
-    const bytes = Buffer.from(base64, 'base64');
-    assetEntries = readSolutionAssetEntries(bytes);
-    docs = readSolutionZip(bytes);
+    assetEntries = readSolutionAssetEntries(Buffer.from(base64, 'base64'));
+    docs = solutionAssetDocuments(assetEntries);
   } catch (_error) /* NOSONAR: error intentionally ignored */ {
     // Invalid archive details are intentionally hidden behind the stable bad-zip response.
     throw new DataError(
@@ -1949,7 +1948,7 @@ function upsertPublisher(store, info) {
   const publisherRows = store.state.tables.publisher;
   let publisher = publisherRows.find((p) => lower(p.uniquename) === lower(info.publisher.uniqueName));
   if (!publisher && info.publisher.uniqueName) {
-    publisherRows.push({ publisherid: randomUUID(), uniquename: info.publisher.uniqueName });
+    publisherRows.push({ publisherid: store.ids.uuid(), uniquename: info.publisher.uniqueName });
     // The stored row, which the values below go to: a paged table keeps a copy of what it takes.
     publisher = publisherRows.at(-1);
   }
@@ -1978,7 +1977,11 @@ function recordSolution(api, archive, members) {
   const solutions = store.state.tables.solution;
   let row = solutions.find((s) => lower(s.uniquename) === lower(info.uniqueName));
   if (!row) {
-    solutions.push({ solutionid: randomUUID(), uniquename: info.uniqueName, installedon: stamp(api) });
+    solutions.push({
+      solutionid: idsOf(api).uuid(),
+      uniquename: info.uniqueName,
+      installedon: stamp(api),
+    });
     row = solutions.at(-1); // the stored row, as for the publisher
   }
   Object.assign(row, {
@@ -2152,7 +2155,11 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
             entityId: (logical) => metadataIdOf(api, 'entity', logical),
             takes: archive.solution.managed === true ? rowOwners(api) : undefined,
             stamp: (row, mapping, options) => stampImportedRow(api.store, caller, row, mapping, options),
+            ids: idsOf(api),
           });
+          // The import writes onto mappings where they are and logs nothing for it: the properties of a table that
+          // existed, the managed flags, and the columns and facts that the rows of a component table bring.
+          mappingsChangedInPlace(api.store);
           addStepMessages(api, plugins);
           writeJob(api, { jobId, archive, log, progress: 100 });
         },
@@ -2378,11 +2385,11 @@ export function install(api) {
   api.recordHooks.add('afterWrite', (c, mapping, { operation, id }) => {
     if (operation === 'create' || operation === 'update') joinSolution(api, c, mapping.logicalName, id);
   });
-  store.rowDeleted = (table, id) => {
+  bindOrganizationHook(api, 'rowDeleted', (table, id) => {
     leaveSolutionsAsRow(api, table, id);
     forgetSourceSecurity(store.state, table, id);
     dropUnpublished(store.state, table, id);
-  };
+  });
   installSolutionDelete(api);
   installSolutionMessages(api, {
     readArchive,

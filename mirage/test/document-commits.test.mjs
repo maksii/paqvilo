@@ -46,7 +46,7 @@ for (const first of ['frame', 'cdp']) {
       cdp.emit('Page.frameNavigated', { frame: { id: 'frame', loaderId: 'second' } });
       assert.deepEqual(commits, [{ frame, token }], 'a ready document can immediately be retired');
     } finally {
-      dispose();
+      await dispose();
     }
   });
 }
@@ -119,7 +119,7 @@ for (const initial of ['', 'current-loader']) {
       assert.deepEqual(commits, [{ frame, token }]);
     } finally {
       baseline.resolve({ frameTree: { frame: { id: 'child', loaderId: 'initial' } } });
-      dispose();
+      await dispose();
     }
   });
 }

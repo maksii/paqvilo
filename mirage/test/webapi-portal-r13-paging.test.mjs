@@ -45,7 +45,6 @@ async function jarSite(t, observed = {}) {
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       observed: { ...BASE_OBSERVED, ...observed },
       initial: {

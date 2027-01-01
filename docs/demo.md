@@ -12,6 +12,16 @@ The command creates `paqvilo-example/`, selects a free port and opens the browse
 browser or press **Ctrl+C** to stop. Rerunning preserves source edits and restores the sample dataset. The
 [demo project README](../examples/project/README.md) describes its files and the simulated Microsoft Entra sign-in.
 
+## Work alongside ten editors
+
+Open **Tweaks → Data presets** and apply **Team account workspace**. This restores the sample rows and adds ten
+editors. In **Tweaks → Scenes**, start **Busy office**. Ten contacts create accounts together and add phone numbers
+over 40 seconds. Refresh the account list to follow their changes. You can also start, track and stop
+[scenes](../mirage/docs/scenes.md) from **Data → Scenes** in the local administration page.
+
+If your existing demo predates Scenes, it keeps its original pack. Use a fresh folder for the new examples with
+`npx --no-install paqvilo mirage demo --dir ./scene-demo`.
+
 ## Prefer VS Code tasks
 
 In an empty folder opened in VS Code (**File > Open Folder**), run once in **Terminal > New Terminal**:
@@ -79,9 +89,9 @@ These are sample scenarios, not every Power Pages feature; [coverage](coverage.m
   the operation from **Extended** and compare; **Use source default** restores it. See
   [operation modes](../mirage/docs/operations.md) before enabling exported code.
 - **Plug-ins.** The same catalogue lists the plug-in steps. The sample pack supplies their local handlers, which is
-  why the compiled assembly does not run until you choose **Execute trusted original CLR assembly** for a step
-  (.NET Framework on Windows, the .NET 10 SDK or later on macOS and Linux). See the
-  [plug-in guide](../mirage/docs/dataverse-plugins.md).
+  why the compiled assembly does not run until you choose **Execute trusted original CLR assembly** for a step.
+  Windows defaults to .NET Framework. The [modern host](../mirage/docs/dataverse-plugins.md#choosing-the-plug-in-host)
+  needs the .NET 10 SDK or later on Windows, macOS and Linux.
 - **Empty state.** In `/_sim/`, open **Data > Plugins & presets**, apply **Empty account workspace**, refresh,
   then apply **Populated account workspace** to restore.
 

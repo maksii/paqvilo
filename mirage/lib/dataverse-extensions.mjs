@@ -1,5 +1,5 @@
 // Extensions installed into the Dataverse API when it starts. An entry is
-// { name, install(api), reset?(api), seedMappings?(api), describe?(api) }:
+// { name, install(api), close?(api), reset?(api), seedMappings?(api), describe?(api) }:
 // install runs once per API before the first request, reset runs on every reseed before security is re-seeded.
 // reset must use api.store directly: reseed runs inside the server's change queue, where api.change would wait on itself.
 // seedMappings adds again what install and reset write into api.store.state.mappings: an import of the Solutions (a reload,
@@ -19,7 +19,12 @@ import {
   reset as resetPredefined,
   describe as describePredefined,
 } from './dataverse-predefined.mjs';
-import { install as installAudit, reset as resetAudit, describe as describeAudit } from './dataverse-audit.mjs';
+import {
+  install as installAudit,
+  close as closeAudit,
+  reset as resetAudit,
+  describe as describeAudit,
+} from './dataverse-audit.mjs';
 import {
   install as installMetadataTables,
   reset as resetMetadataTables,
@@ -54,6 +59,7 @@ import {
 } from './dataverse-solutions.mjs';
 import {
   install as installSecurityMessages,
+  close as closeSecurityMessages,
   reset as resetSecurityMessages,
   describe as describeSecurityMessages,
 } from './dataverse-security-messages.mjs';
@@ -183,7 +189,7 @@ export const EXTENSIONS = [
   // The sharepointdocument rows of those locations (reads only).
   sharepointDocumentTable,
   { name: 'dataverse-predefined', install: installPredefined, reset: resetPredefined, describe: describePredefined },
-  { name: 'dataverse-audit', install: installAudit, reset: resetAudit, describe: describeAudit },
+  { name: 'dataverse-audit', install: installAudit, close: closeAudit, reset: resetAudit, describe: describeAudit },
   {
     name: 'dataverse-metadata-tables',
     install: installMetadataTables,
@@ -224,6 +230,7 @@ export const EXTENSIONS = [
   {
     name: 'dataverse-security-messages',
     install: installSecurityMessages,
+    close: closeSecurityMessages,
     reset: resetSecurityMessages,
     describe: describeSecurityMessages,
   },

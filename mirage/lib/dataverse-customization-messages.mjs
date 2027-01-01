@@ -11,12 +11,12 @@
 // ValidateUnpublished (mobileofflineprofile), IsComponentCustomizable and SubstituteForAttribute/SubstituteForComponent are here
 // too, with assumed answers. RemoveActiveCustomization* live in dataverse-solution-messages.mjs.
 import { DataError } from './data-error.mjs';
-import { randomUUID } from 'node:crypto';
 import { contextUrl, decodeEscapes, parseDataverseRoute, parsePrefer } from './dataverse-odata.mjs';
 import { privilegeName } from './dataverse-security.mjs';
-import { zipOf } from './dataverse-solutions.mjs';
+import { zipOf } from './zip-writer.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
 import { metadataCacheMiss, unsupportedTable } from './dataverse-operation-signatures.mjs';
+import { idsOf } from './runtime-clock.mjs';
 
 // SubstitutionResult and its enum: declared once, with SubstituteForAttribute (SubstituteForComponent reuses them).
 const SUBSTITUTION_TYPES = `<ComplexType Name="SubstitutionResult"><Property Name="Message" Type="Edm.String" Unicode="false" /><Property Name="Status" Type="mscrm.SubstitutionStatus" /></ComplexType>
@@ -234,7 +234,7 @@ function operations(api) {
             mapping: savedMapping,
           });
           const copy = {
-            userqueryid: randomUUID(),
+            userqueryid: idsOf(api).uuid(),
             ownerid: { id: userId, logical_name: 'systemuser', name: user.fullname ?? '' },
             owninguser: userId,
             owningbusinessunit: user.businessunitid ?? null,

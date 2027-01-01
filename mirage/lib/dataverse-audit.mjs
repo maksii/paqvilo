@@ -7,11 +7,12 @@ import { organizationSetting } from './platform-settings.mjs';
 // afterWrite hook for N:N association.
 import { stampMs, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
-import { parseEntityReference } from './data.mjs';
+import { parseEntityReference } from './entity-reference.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { columnsOf } from './dataverse-files.mjs';
 import { relationshipsOf } from './dataverse-standard.mjs';
+import { bindStoreHook } from './store-hooks.mjs';
 
 // Enums from the Auditing (Audit) table reference: Operation 1-5 and the Action option set (0-125).
 const OPERATION = { create: 1, update: 2, delete: 3, access: 4 };
@@ -85,20 +86,29 @@ const schemaOf = (api) => (typeof api.schema === 'function' ? api.schema() : api
 
 // Organization.IsAuditEnabled gates everything; a table and its columns are audited when their flags say so.
 const auditingOn = (store) => flag(organizationSetting(store, 'IsAuditEnabled'));
+// A Solution mapping's logical name is its key in state.mappings. Resolve only existing mappings:
+// an audit must never infer a table from a missing name.
+const mappingOf = (store, entity) =>
+  Object.hasOwn(store.state.mappings, entity) ? store.resolveMapping(entity, { readOnly: true }) : null;
 function tableAudited(api, mapping) {
   const table = schemaOf(api)?.tables?.[mapping.logicalName];
   return flag(mapping.dataverseMetadata?.IsAuditEnabled ?? table?.isAuditEnabled);
 }
-// The flag comes from dataverseMetadata, columnMetadata or the field itself; absent everywhere means audited.
-function columnAudited(mapping, column) {
-  const field = columnsOf(mapping)[column];
+// Imported mappings omit provenance, including columnMetadata. Consult the Solution for its column flags.
+function columnAudited(field, attribute) {
   const declared =
-    field.dataverseMetadata?.IsAuditEnabled ?? field.columnMetadata?.isAuditEnabled ?? field.IsAuditEnabled;
+    field.dataverseMetadata?.IsAuditEnabled ??
+    field.columnMetadata?.isAuditEnabled ??
+    field.IsAuditEnabled ??
+    attribute?.isAuditEnabled;
   return declared === undefined ? true : flag(declared);
 }
-const auditable = (api, mapping) =>
-  mapping.logicalName !== 'audit' && auditingOn(api.store) && tableAudited(api, mapping);
-const auditedColumns = (mapping) => Object.keys(columnsOf(mapping)).filter((column) => columnAudited(mapping, column));
+const auditable = (api, mapping) => mapping.logicalName !== 'audit' && tableAudited(api, mapping);
+function auditedColumns(api, mapping) {
+  const attributes = schemaOf(api)?.tables?.[mapping.logicalName]?.attributes;
+  const fields = columnsOf(mapping);
+  return Object.keys(fields).filter((column) => columnAudited(fields[column], attributes?.[column]));
+}
 // ColumnNumber is not in the exports; the field's position in the mapping stands in for it.
 const columnNumber = (mapping, column) => Object.keys(columnsOf(mapping)).indexOf(column) + 1;
 const LOOKUP_TYPES = new Set(['lookup', 'owner', 'customer']);
@@ -140,6 +150,15 @@ async function appendLater(api, entries) {
   }
 }
 
+// Association and share rows can precede every record event. Keep the shared id off the persisted events.
+const transactionIds = new WeakMap();
+function currentTransactionId(api) {
+  const commit = api.store.commitIdentity();
+  if (!commit) return (api.ids ?? systemIds).uuid();
+  if (!transactionIds.has(commit)) transactionIds.set(commit, (api.ids ?? systemIds).uuid());
+  return transactionIds.get(commit);
+}
+
 function auditRow(api, { entity, id, operation, action, mask = null, identity, transactionId }) {
   return {
     auditid: (api.ids ?? systemIds).uuid(),
@@ -150,15 +169,15 @@ function auditRow(api, { entity, id, operation, action, mask = null, identity, t
     attributemask: mask,
     ...actorFields(api.store, identity),
     createdon: new Date(stampMs(api.store, api.clock)).toISOString(),
-    transactionid: transactionId ?? (api.ids ?? systemIds).uuid(),
+    transactionid: transactionId ?? currentTransactionId(api),
   };
 }
 
 // Committed events: one audit row per changed record. Updates without an audited change write nothing.
 function eventEntries(api, event, transactionId) {
-  const mapping = api.store.state.mappings[event.entity];
+  const mapping = mappingOf(api.store, event.entity);
   if (!mapping || !auditable(api, mapping) || !OPERATION[event.operation]) return [];
-  const audited = auditedColumns(mapping);
+  const audited = auditedColumns(api, mapping);
   // Assumption: create rows list every non-null audited column in attributemask.
   let changed = [];
   if (event.operation === 'create') changed = audited.filter((column) => plain(event.row[column]) !== null);
@@ -193,8 +212,9 @@ function eventEntries(api, event, transactionId) {
 }
 
 // One transaction id per committed change set (a fresh id each time, so restarts cannot collide).
-function onCommitted(api, events) {
-  const transactionId = (api.ids ?? systemIds).uuid();
+function onCommitted(api, events, sharedId) {
+  if (!auditingOn(api.store)) return;
+  const transactionId = sharedId ?? (api.ids ?? systemIds).uuid();
   const entries = events.flatMap((event) => eventEntries(api, event, transactionId));
   if (entries.length) void appendLater(api, entries);
 }
@@ -236,7 +256,7 @@ async function afterWrite(api, c, mapping, info) {
     let action = null;
     if (operation === 'associate') action = ACTION.associate;
     else if (operation === 'disassociate') action = ACTION.disassociate;
-    if (!action || !auditable(api, mapping)) return;
+    if (!action || !auditingOn(api.store) || !auditable(api, mapping)) return;
     // Assumption: an association is recorded as Operation Update.
     const row = auditRow(api, {
       entity: mapping.logicalName,
@@ -259,7 +279,8 @@ export async function writeAudit(
   { entity, id, action, operation = OPERATION.update, mask = null, identity, detail = null },
 ) {
   try {
-    const mapping = api.store.state.mappings[entity];
+    if (!auditingOn(api.store)) return;
+    const mapping = mappingOf(api.store, entity);
     if (!mapping || !auditable(api, mapping)) return;
     const row = auditRow(api, { entity, id, operation, action, mask, identity });
     await writeEntries(api.store, [{ row, detail }], { nested: true });
@@ -312,7 +333,7 @@ function lookupAnnotations(store, mapping, column, value) {
     ([navigation, rel]) => rel?.many === false && (rel.from ?? navigation) === column,
   );
   const holds = (rel) => {
-    const target = store.state.mappings[rel.entity];
+    const target = mappingOf(store, rel.entity);
     return target && store.tableRows(target.logicalName).some((row) => lower(row[target.idColumn]) === lower(value));
   };
   const logical = value.logical_name;
@@ -386,7 +407,7 @@ function detailOf(api, user, row) {
     return { '@odata.type': RELATIONSHIP_DETAIL, RelationshipName: stored?.relationship ?? null };
   }
   if (!stored) return { '@odata.type': BASE_DETAIL };
-  const mapping = api.store.state.mappings[row.objecttypecode];
+  const mapping = mappingOf(api.store, row.objecttypecode);
   return attributeDetail(api, user, mapping, stored, plain(row.objectid));
 }
 
@@ -809,10 +830,27 @@ export function reset(api) {
   return api.store.transact(() => seed(api.store));
 }
 
+const subscriptions = new WeakMap();
+const auditOwner = Symbol('audit owner');
+
+export function close(api) {
+  subscriptions.get(api)?.();
+  subscriptions.delete(api);
+}
+
 export function install(api) {
+  close(api);
   const { store } = api;
   seed(store);
-  store.addCommittedEvents((events) => onCommitted(api, events));
+  // During a restart both APIs may be listening, but only the newest active one writes the shared audit table.
+  const unsubscribe = store.addCommittedEvents((events, { commitIdentity }) => {
+    if (store[auditOwner] === api) onCommitted(api, events, transactionIds.get(commitIdentity));
+  });
+  const release = bindStoreHook(store, auditOwner, api);
+  subscriptions.set(api, () => {
+    unsubscribe();
+    release();
+  });
   api.recordHooks.add('beforeWrite', beforeWrite);
   api.recordHooks.add('afterWrite', (c, mapping, info) => afterWrite(api, c, mapping, info));
   for (const op of operations(api)) api.registry.register(op);

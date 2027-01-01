@@ -23,7 +23,6 @@ test('the portal implicit grant token is dated by the organization clock', async
   const clock = fixedClock(START);
   const sim = await createSimulator({
     sourceDir: dir,
-    stateFile: path.join(dir, 'state.json'),
     port: 0,
     watch: false,
     clock,

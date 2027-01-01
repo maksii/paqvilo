@@ -305,6 +305,21 @@ function reportFor(cfg) {
   };
 }
 
+function loopbackLaunchOptions(options, origin) {
+  return {
+    ...options,
+    proxy: { server: origin, bypass: '127.0.0.1,localhost' },
+    args: [
+      ...options.args,
+      '--disable-background-networking',
+      '--disable-component-update',
+      '--disable-sync',
+      '--disable-domain-reliability',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
+    ],
+  };
+}
+
 function assertCopyIsolation(work) {
   const copied = path.join(work, 'source');
   assert.ok(fs.existsSync(path.join(copied, '.git')), 'verify creates its own fresh Git baseline');
@@ -328,18 +343,7 @@ for (const layout of ['classic', 'enhanced'])
       chromium.launchPersistentContext = async function (profileDir, options) {
         temporaryWork = path.dirname(profileDir);
         assertCopyIsolation(temporaryWork);
-        opened = await launch.call(this, profileDir, {
-          ...options,
-          proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-          args: [
-            ...options.args,
-            '--disable-background-networking',
-            '--disable-component-update',
-            '--disable-sync',
-            '--disable-domain-reliability',
-            '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-          ],
-        });
+        opened = await launch.call(this, profileDir, loopbackLaunchOptions(options, fx.cfg.origin));
         if (uncommittedInline) {
           const close = opened.close.bind(opened);
           opened.close = async (...args) => {
@@ -509,18 +513,7 @@ for (const [name, trail, gated] of [
     const launch = chromium.launchPersistentContext;
     chromium.launchPersistentContext = async function (profileDir, options) {
       assertCopyIsolation(path.dirname(profileDir));
-      const context = await launch.call(this, profileDir, {
-        ...options,
-        proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-        args: [
-          ...options.args,
-          '--disable-background-networking',
-          '--disable-component-update',
-          '--disable-sync',
-          '--disable-domain-reliability',
-          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-        ],
-      });
+      const context = await launch.call(this, profileDir, loopbackLaunchOptions(options, fx.cfg.origin));
       const page = context.pages()[0];
       if (trail === 'body') {
         const reading = Promise.withResolvers();
@@ -571,7 +564,8 @@ for (const [name, trail, gated] of [
         };
         const later = (listener) => (request) => {
           if (trail !== 'commit') setTimeout(() => listener(request), trail);
-          else if (mainDocument(request)) committed().then(() => listener(request));
+          // An event listener cannot wait: the request event is delivered once the document has committed.
+          else if (mainDocument(request)) void committed().then(() => listener(request));
           else listener(request);
         };
         page.on = (type, listener) => on(type, type === 'request' ? later(listener) : listener);
@@ -816,18 +810,7 @@ test('verify reads the after-edit diagnostics once the document reloaded for the
   const launch = chromium.launchPersistentContext;
   chromium.launchPersistentContext = async function (profileDir, options) {
     temporaryWork = path.dirname(profileDir);
-    return launch.call(this, profileDir, {
-      ...options,
-      proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-      args: [
-        ...options.args,
-        '--disable-background-networking',
-        '--disable-component-update',
-        '--disable-sync',
-        '--disable-domain-reliability',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-      ],
-    });
+    return launch.call(this, profileDir, loopbackLaunchOptions(options, fx.cfg.origin));
   };
   const phases = [];
   const log = console.log;
@@ -880,20 +863,22 @@ test('verify waits for the recorded inline replacement when the edited script al
     markerRead.resolve();
   });
   const fx = await fixture(t, 'classic');
+  // The font's Git check can split the earlier web file edits from the page CSS save. Verify checks
+  // that CSS before it reads the JS marker, so only hold a reload that already includes the CSS.
+  const refreshAsync = OverlaySession.prototype.refreshAsync;
+  OverlaySession.prototype.refreshAsync = async function (files, options) {
+    const result = await refreshAsync.call(this, files, options);
+    if (!armed && files.some((file) => file.endsWith('.webpage.custom_css.css'))) {
+      armed = true;
+      // A page CSS save alone swaps styles in place. Save the web script to trigger a real reload.
+      const script = path.join(this.cfg.sourceDir, 'web-files/app.js');
+      if (!files.includes(script)) fs.appendFileSync(script, '\n');
+    }
+    return result;
+  };
   const launch = chromium.launchPersistentContext;
   chromium.launchPersistentContext = async function (profileDir, options) {
-    const context = await launch.call(this, profileDir, {
-      ...options,
-      proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-      args: [
-        ...options.args,
-        '--disable-background-networking',
-        '--disable-component-update',
-        '--disable-sync',
-        '--disable-domain-reliability',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-      ],
-    });
+    const context = await launch.call(this, profileDir, loopbackLaunchOptions(options, fx.cfg.origin));
     const page = context.pages()[0];
     const goto = page.goto.bind(page);
     const evaluate = page.evaluate.bind(page);
@@ -928,19 +913,19 @@ test('verify waits for the recorded inline replacement when the edited script al
         onPhase: (phase) => {
           if (phase === 'edits-saved') editsSaved.resolve();
           if (phase !== 'inline-script-edits') return undefined;
-          armed = true;
           return firstReload.promise;
         },
       },
     );
   } finally {
+    OverlaySession.prototype.refreshAsync = refreshAsync;
     chromium.launchPersistentContext = launch;
     console.log = log;
   }
   const { report } = reportFor(fx.cfg);
   assert.equal(markerBeforeReplacement, true, 'the edited page script ran before its replacement was recorded');
   assert.ok(reloads >= 2, 'the inline script edits were applied by a later reload');
-  for (const prefix of ['page custom JS', 'basic-form-js', 'advanced-form-step-js', 'list-js']) {
+  for (const prefix of ['page custom CSS', 'page custom JS', 'basic-form-js', 'advanced-form-step-js', 'list-js']) {
     const check = report.checks.find((entry) => entry.name.startsWith(prefix));
     assert.ok(check, `missing coverage: ${prefix}`);
     assert.deepEqual({ ok: check.ok, detail: check.detail }, { ok: true, detail: 'replaced inline block' }, prefix);
@@ -996,18 +981,7 @@ test('verify asks whether the page is still online only after the refresh for it
   };
   const launch = chromium.launchPersistentContext;
   chromium.launchPersistentContext = async function (profileDir, options) {
-    const context = await launch.call(this, profileDir, {
-      ...options,
-      proxy: { server: fx.cfg.origin, bypass: '127.0.0.1,localhost' },
-      args: [
-        ...options.args,
-        '--disable-background-networking',
-        '--disable-component-update',
-        '--disable-sync',
-        '--disable-domain-reliability',
-        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost',
-      ],
-    });
+    const context = await launch.call(this, profileDir, loopbackLaunchOptions(options, fx.cfg.origin));
     const page = context.pages()[0];
     const goto = page.goto.bind(page);
     // the watcher reloads with waitUntil 'commit' and returns once the new document has committed

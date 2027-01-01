@@ -20,6 +20,7 @@ const original = {
 
 async function host(t, standalone = false, elastic = false) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'admin-record-'));
+  ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   await fs.writeFile(
     path.join(directory, 'Home.webpage.yml'),
     'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
@@ -241,8 +242,10 @@ test('lookup bindings and default status changes protect the stored fields they 
   const a = await edit();
   const changed = { ownerid: 'another', statuscode: 8 };
   assert.equal((await mutate('PATCH', changed)).status(), 200);
-  await submit(page, { ...a, 'ownerid@odata.bind': null, statecode: 1, notes: 'Keep' });
   const saved = await read();
+  assert.equal(saved.versionnumber, 1);
+  await submit(page, { ...a, 'ownerid@odata.bind': null, statecode: 1, notes: 'Keep' });
+  assert.deepEqual(await read(), saved);
   assert.equal(saved.ownerid, changed.ownerid);
   assert.equal(saved.statuscode, changed.statuscode);
   assert.match(await page.locator('#editor-error').innerText(), /Changed elsewhere: ownerid, statuscode\./);
@@ -252,7 +255,7 @@ test('lookup bindings and default status changes protect the stored fields they 
   await page.locator('#record-use-saved').click();
   await submit(page);
   await expectClosed(page);
-  assert.deepEqual(await read(), { ...saved, notes: 'Keep' });
+  assert.deepEqual(await read(), { ...saved, notes: 'Keep', versionnumber: saved.versionnumber + 1 });
 });
 
 test('elastic records edit, compare and delete the selected partition even with identical IDs and values', async (t) => {

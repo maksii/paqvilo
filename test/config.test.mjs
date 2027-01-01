@@ -3,7 +3,8 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadConfig, loadCatalogue, loadDevTargets, resolveMirageConfig } from '../lense/config.mjs';
+import { loadConfig, loadCatalogue, resolveMirageConfig } from '../lense/config.mjs';
+import { loadDevTargets } from '../lense/dev-targets.mjs';
 import { setEnvLine, rememberSelection } from '../lense/commands/use.mjs';
 import { resolveCatalogue } from '../lense/api.mjs';
 import { pickSiteAndEnv } from '../lense/prompt.mjs';
@@ -373,6 +374,7 @@ test('diagnostic switches in the shell are not taken for settings', async () => 
 test('tool variables read by scripts, Mirage and Code Apps are not settings, and typos are still rejected', async () => {
   const toolVariables = {
     PAQVILO_XRM_SDK: 'C:/example/Microsoft.Xrm.Sdk.dll',
+    PAQVILO_CLR_RUNTIME: 'dotnet',
     PAQVILO_PAC_EXECUTABLE: 'pac',
     PAQVILO_GIT_EXECUTABLE: 'git',
     PAQVILO_TOOL_CACHE: 'cache',
@@ -1010,6 +1012,16 @@ test('resolved catalogue reports effective paths and shell, env, local and catal
   assert.equal(resolved.sites[0].provenance.sourceDir, '.env');
   resolved = await resolveCatalogue({ config }, { PAQVILO_REPO: root });
   assert.equal(resolved.provenance.sourceRoot, 'shell');
+});
+
+test('an explicit catalogue does not probe an unrelated working directory or share mutable site settings', (t) => {
+  const cwd = path.join(dir, 'unused');
+  const lookups = t.mock.method(fs.realpathSync, 'native');
+  const first = loadCatalogue({ config, cwd }, {});
+  first.sites.alpha.environments.dev.url = 'https://changed.example.test';
+  const second = loadCatalogue({ config, cwd }, {});
+  assert.equal(second.sites.alpha.environments.dev.url, 'https://alpha-dev.example.com');
+  assert.ok(!lookups.mock.calls.some(({ arguments: [file] }) => file === cwd));
 });
 
 test('a --config path typed in another letter case names the catalogue as its folder stores it', (t) => {

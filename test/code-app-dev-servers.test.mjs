@@ -997,6 +997,43 @@ test('the POSIX stop treats an ended process group as stopped and rethrows other
   );
 });
 
+// @test-kind security: the stop signals the group of the child's number, and the group of 1 is every process of the user.
+test('the stop refuses a number no started process has before it signals a group or ends a tree', async () => {
+  const signalled = [];
+  const timers = graceTimers();
+  // Injected on both systems: a stop that does not refuse reaches these recorders, never a process.
+  const recorders = {
+    kill: (pid, signal) => signalled.push([pid, signal]),
+    killTree: (pid) => {
+      signalled.push([pid, 'tree']);
+      return 0;
+    },
+    members: async () => [],
+    schedule: timers.schedule,
+  };
+  for (const platform of ['linux', 'darwin', 'win32'])
+    for (const pid of [1, 0, -1, -4321, 1.5, '4321', Number.NaN, Infinity, 2 ** 53]) {
+      const child = { pid, exitCode: null, signalCode: null };
+      await assert.rejects(
+        stopCodeAppDevServer(child, Promise.resolve(), { ...recorders, platform }),
+        { name: 'TypeError', message: /Refusing to stop pid/ },
+        `${platform} ${String(pid)}`,
+      );
+    }
+  assert.deepEqual(signalled, []);
+  assert.deepEqual(timers.delays, [], 'no wait is started for a refused number');
+  // A child that never started has no number: it is waited for and nothing is signalled.
+  for (const platform of ['linux', 'win32'])
+    await stopCodeAppDevServer({ pid: undefined, exitCode: null, signalCode: null }, Promise.resolve(), {
+      ...recorders,
+      platform,
+    });
+  assert.deepEqual(signalled, []);
+  // The smallest number a started process can have is still stopped.
+  await stopCodeAppDevServer({ pid: 2 }, Promise.resolve(), { ...recorders, platform: 'linux' });
+  assert.deepEqual(signalled, [[-2, 'SIGTERM']]);
+});
+
 // @test-kind contract: the Windows stop asks the injected tree killer for the child's pid, then waits for its close.
 test('the Windows stop ends the child tree through the injected killer and waits for its close', async () => {
   const killed = [];

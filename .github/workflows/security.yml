@@ -8,6 +8,7 @@ on:
       - main
       - 0.9.9
       - 1.0.0
+      - 1.0.1
   schedule:
     - cron: 19 6 * * 1
   workflow_dispatch: null
@@ -28,7 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          # The scope is decided from commits and file names: every commit and tree of the history, and no file
+          # content beyond the checked-out commit. Git fetches the few files it reads of another commit on demand.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - id: scope
         run: node .github/scripts/change-scope.mjs
@@ -46,12 +50,66 @@ jobs:
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
-  codeql:
-    name: CodeQL (${{ matrix.language }})
+  # The JavaScript analysis is memory-bound on a hosted runner, so its queries run as two jobs, each with the memory
+  # of its own runner and its own database of the same checkout: the queries listed in
+  # .github/codeql/javascript-listed.yml in one job and every other query of the suite in the other
+  # (javascript-remaining.yml). Neither job uploads. The job "CodeQL (javascript-typescript)" below uploads the results
+  # of both as the one analysis of its category.
+  codeql-javascript:
+    name: CodeQL JavaScript (${{ matrix.queries }} queries)
     needs: changes
     if: needs.changes.outputs.codeql == 'true'
     runs-on: ubuntu-26.04
-    # The JavaScript analysis takes up to an hour on a large change; a stopped scan would block the pull request.
+    # The JavaScript queries are the longest part of the workflow; a stopped scan would block the pull request.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # Read only: the action reads its feature settings and reports its status, and uploads nothing.
+      security-events: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        queries:
+          - listed
+          - remaining
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+          # No cache of extracted files: an analysis saves a new one of several hundred megabytes, which pushes the
+          # caches the test lanes restore out of the repository's cache, and extraction is a small part of the scan.
+          trap-caching: false
+          # Both files leave out the test code that .github/codeql/javascript.yml lists and select the job's queries.
+          config-file: ./.github/codeql/javascript-${{ matrix.queries }}.yml
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          category: /language:javascript-typescript
+          # A part of the analysis is never uploaded as the analysis, also not when this job fails.
+          upload: never
+          # The database upload needs write access, which this job does not have.
+          upload-database: false
+          # The results as the action would upload them: for a pull request, limited to the lines it changes.
+          post-processed-sarif-path: ${{ runner.temp }}/codeql-upload
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: codeql-javascript-${{ matrix.queries }}
+          path: ${{ runner.temp }}/codeql-upload/upload.sarif
+          if-no-files-found: error
+          retention-days: 1
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    needs:
+      - changes
+      - codeql-javascript
+    # Also after a failed JavaScript query job: the other languages are still analysed, and the JavaScript leg fails.
+    if: ${{ !cancelled() && needs.changes.outputs.codeql == 'true' }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     permissions:
       contents: read
@@ -65,14 +123,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # Every language but JavaScript is analysed here.
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: matrix.language != 'javascript-typescript'
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-extended
+          trap-caching: false
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: matrix.language != 'javascript-typescript'
         with:
           category: /language:${{ matrix.language }}
+          wait-for-processing: true
+      # The JavaScript leg uploads what the two query jobs found as one analysis, under the category and from the job
+      # that code scanning knows this configuration by. Nothing is uploaded unless both jobs completed.
+      - name: Require both JavaScript query jobs
+        if: matrix.language == 'javascript-typescript'
+        env:
+          QUERY_JOBS: ${{ needs.codeql-javascript.result }}
+        run: |
+          node -e "const result=process.env.QUERY_JOBS;if(result!=='success'){console.log('::error::The JavaScript query jobs ended with '+result+', so there is no complete analysis to upload.');process.exit(1)}"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: matrix.language == 'javascript-typescript'
+        with:
+          pattern: codeql-javascript-*
+          path: ${{ runner.temp }}/codeql-javascript
+      - name: Merge the results of the JavaScript query jobs
+        if: matrix.language == 'javascript-typescript'
+        env:
+          PARTS: ${{ runner.temp }}/codeql-javascript
+          MERGED: ${{ runner.temp }}/codeql-merged/javascript.sarif
+        run: >-
+          node .github/scripts/codeql-merge-sarif.mjs
+          --category /language:javascript-typescript
+          --queries .github/codeql/javascript-listed.yml
+          --listed "$PARTS/codeql-javascript-listed/upload.sarif"
+          --remaining "$PARTS/codeql-javascript-remaining/upload.sarif"
+          --output "$MERGED"
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        if: matrix.language == 'javascript-typescript'
+        with:
+          sarif_file: ${{ runner.temp }}/codeql-merged/javascript.sarif
+          category: /language:javascript-typescript
           wait-for-processing: true
   gate:
     name: Security gate
@@ -80,6 +173,7 @@ jobs:
     needs:
       - changes
       - dependency-review
+      - codeql-javascript
       - codeql
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -93,10 +187,11 @@ jobs:
           RUNTIME: ${{ needs.changes.outputs.codeql }}
           DEPENDENCIES: ${{ needs.changes.outputs.dependencies }}
           REVIEW: ${{ needs.dependency-review.result }}
+          JAVASCRIPT: ${{ needs.codeql-javascript.result }}
           CODEQL: ${{ needs.codeql.result }}
           EVENT: ${{ github.event_name }}
         run: |
-          node -e "const e=process.env;const want=(required,result)=>result===(required?'success':'skipped');if(e.SCOPE_RESULT!=='success'||!want(e.RUNTIME==='true',e.CODEQL)||!want(e.EVENT==='pull_request'&&e.DEPENDENCIES==='true',e.REVIEW))process.exit(1)"
+          node -e "const e=process.env;const want=(required,result)=>result===(required?'success':'skipped');if(e.SCOPE_RESULT!=='success'||!want(e.RUNTIME==='true',e.JAVASCRIPT)||!want(e.RUNTIME==='true',e.CODEQL)||!want(e.EVENT==='pull_request'&&e.DEPENDENCIES==='true',e.REVIEW))process.exit(1)"
       - name: Require no open CodeQL findings
         if: needs.changes.outputs.codeql == 'true'
         env:

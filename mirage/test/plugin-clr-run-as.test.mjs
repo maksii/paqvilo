@@ -162,6 +162,7 @@ test('the nested operation of a plug-in SDK call is initiated by the service use
 });
 
 // @test-kind parity: native recorder corpus sdkSurface and readNested (native-r2): asynchronous jobs queued by a run-as SDK write report that user as UserId and InitiatingUserId; Guid.Empty keeps the caller
+// @parity-evidence: native recorder corpus sdkSurface and readNested (native-r2), as the tag names; the test waits for its three writes before it reads what they queued (no existing assertion changed)
 test('an asynchronous step queued by a run-as SDK write runs as that user', async (t) => {
   const { store, id, create } = await organization(t);
   const step = {
@@ -193,9 +194,9 @@ test('an asynchronous step queued by a run-as SDK write runs as that user', asyn
   ownedFixture(t).add(() => backend.close());
   const system = store.tableRows('systemuser').find((row) => row.fullname === 'SYSTEM').systemuserid;
   // Each write commits on its own, queueing its asynchronous step.
-  store.transact(() => create(null, 'queued as system'));
-  store.transact(() => create(id('Invented admin'), 'queued as admin'));
-  store.transact(() => create(EMPTY, 'queued as step user'));
+  await store.transact(() => create(null, 'queued as system'));
+  await store.transact(() => create(id('Invented admin'), 'queued as admin'));
+  await store.transact(() => create(EMPTY, 'queued as step user'));
   // A write by the request's admin whose run-as user is SYSTEM: its job still initiates as SYSTEM (the committed event
   // keeps the run-as user; the request's identity alone would report the admin).
   await store.withOperationContext(

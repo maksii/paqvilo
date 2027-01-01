@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { recordedStamp } from '../../lense/file-cache.mjs';
 import { everyFile } from './source-changes.mjs';
 
@@ -16,6 +17,24 @@ function stampOf(file) {
 // Longer texts are hashed again: for those the bytes cost more than the call, and keeping them would hold the export twice.
 const KEPT_TEXT_LENGTH = 1024;
 
+// A file name that a file system finds under no other spelling than its letter case: printable ASCII, without the sign
+// of a short name (~) or a stream (:), without a wildcard or a separator, and not ending in a dot or a space, which
+// Windows drops. A device name (NUL, COM1) exists in every folder of Windows.
+const OTHER_SPELLING = /[^\x20-\x7e]|[~:*?"<>|/\\]|(?:[. ]$)/;
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$) *(?:\.|$)/i;
+const NOT_ASCII = /[^\x20-\x7e]/;
+const plainName = (name) => name !== '' && !OTHER_SPELLING.test(name) && !DEVICE_NAME.test(name);
+
+/** The names in `folder` in lower case; null when it cannot be listed or a name in it is not ASCII. */
+function namesIn(folder) {
+  try {
+    const names = fs.readdirSync(folder);
+    return names.some((name) => NOT_ASCII.test(name)) ? null : new Set(names.map((name) => name.toLowerCase()));
+  } catch {
+    return null;
+  }
+}
+
 /** What one index build derived from each file, and the files it opened. */
 class SourceIndexPass {
   #known;
@@ -23,6 +42,8 @@ class SourceIndexPass {
   #hashes = new Map();
   #identities = new Map();
   #absent = new Set();
+  // The names in each folder this build asked about; null once the build has ended.
+  #folders = new Map();
   #finish;
   #changes;
   opened = 0;
@@ -54,9 +75,33 @@ class SourceIndexPass {
 
   /** Whether there is no such file. Most records lack most sidecars; while the listing is valid none can appear. */
   absent(file) {
-    if (!(this.#known.absent.has(file) && this.#changes.stillAbsent(file)) && fs.existsSync(file)) return false;
+    if (
+      !(this.#known.absent.has(file) && this.#changes.stillAbsent(file)) &&
+      !this.#unlisted(file) &&
+      fs.existsSync(file)
+    )
+      return false;
     this.#absent.add(file);
     return true;
+  }
+
+  /**
+   * Whether the folder of `file`, listed once for this build, proves that there is no such file. A record asks for
+   * several sidecars beside it and has nearly none. Only a plain name in a folder of ASCII names is answered from the
+   * listing, and only as absent: there no file system finds the file under a name that differs by more than its
+   * letter case. Every other file is looked up as before, also one the listing holds.
+   */
+  #unlisted(file) {
+    if (!this.#folders) return false;
+    const folder = path.dirname(file),
+      name = path.basename(file);
+    if (!plainName(name)) return false;
+    let names = this.#folders.get(folder);
+    if (names === undefined) {
+      names = namesIn(folder);
+      this.#folders.set(folder, names);
+    }
+    return names !== null && !names.has(name.toLowerCase());
   }
 
   #entry(file) {
@@ -96,6 +141,8 @@ class SourceIndexPass {
       identities: this.#identities,
       absent: this.#absent,
     };
+    // A listing answers for this build only: what asks later looks at the disk.
+    this.#folders = null;
     this.#finish(kept, this.opened);
   }
 }

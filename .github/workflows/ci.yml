@@ -8,6 +8,7 @@ on:
       - main
       - 0.9.9
       - 1.0.0
+      - 1.0.1
     types:
       - opened
       - synchronize
@@ -62,8 +63,14 @@ jobs:
       site: ${{ steps.scope.outputs.site }}
       full: ${{ steps.scope.outputs.full }}
       sdk: ${{ steps.scope.outputs.sdk }}
-      units: ${{ steps.scope.outputs.units }}
+      units_linux: ${{ steps.scope.outputs.units_linux }}
+      units_windows: ${{ steps.scope.outputs.units_windows }}
       browsers: ${{ steps.scope.outputs.browsers }}
+      # Whether this run saves the caches it restores. A cache saved by a pull request run serves that pull request
+      # alone, so a pull request run only restores. The pull request of a release line (a branch of this repository
+      # among the pull request branches above) saves as well: its keys are not on `main` before it merges, a pull
+      # request run cannot read what the push runs of its branch saved, and it is one ref for each open release line.
+      cache_saves: ${{ github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && contains(fromJSON('["0.9.9", "1.0.0", "1.0.1"]'), github.head_ref)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -142,9 +149,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-workflows.mjs --provision
-      # Saved as soon as provisioning verified them, so a run whose checks fail still keeps them for the next run.
+      # Saved as soon as provisioning verified them, so a run whose checks fail still keeps them for the next run, by
+      # the runs that save caches (the scope job's `cache_saves`).
       - name: Save the pinned workflow tool archives
-        if: needs.changes.outputs.quality == 'true' && steps.tools-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/tools/*/*.tar.gz') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && needs.changes.outputs.quality == 'true' && steps.tools-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/tools/*/*.tar.gz') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/tools/*/*.tar.gz
@@ -183,10 +191,13 @@ jobs:
     name: Unit tests (Node 26, ${{ matrix.suite }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }})
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    env:
+      # Nobody waits for a push run: there every Mirage unit file starts in a process of its own.
+      PAQ_TEST_GROUPS: ${{ github.event_name == 'push' && 'off' || '' }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.units) }}
+        include: ${{ fromJSON(needs.changes.outputs.units_linux) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -236,15 +247,49 @@ jobs:
           key: ecosystem-fixtures-${{ runner.os }}-${{ steps.fixtures.outputs.ecosystem_key }}
       - name: Prepare the selected suite
         run: npm run ci:prepare -- --suite ${{ matrix.suite }} --unit ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
-      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run.
+      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run, by
+      # the runs that save caches.
       - name: Save the pinned ecosystem fixture archives
-        if: steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/ci/ecosystem/*.tar.gz
           key: ecosystem-fixtures-${{ runner.os }}-${{ steps.fixtures.outputs.ecosystem_key }}
+      # The checkout's plug-in compile cache holds each compiler output under the hash of its compiler, sources and
+      # references, so an entry of another run serves only the same build. A lane restores the newest cache of its own
+      # files, else of another lane of this system.
+      - name: Restore the plug-in compile cache
+        id: compile-cache
+        if: matrix.suite != 'lense'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-
+          restore-keys: |
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-
+      # A test file is a Node process of its own that compiles the modules it imports again. With one compile cache for
+      # the job, in the runner's temporary folder, each process reads what an earlier one compiled.
+      - name: Share compiled modules between the test processes
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/paqvilo-compile-cache" >> "$GITHUB_ENV"
       - name: Verify the selected suite
         run: npm run ci:verify -- --suite ${{ matrix.suite }} --unit --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+      # A run that saves caches saves this one also after a failed test: an entry is published whole or not at all. A
+      # restored cache holds the entries of earlier sources too, so those built more than thirty days ago are dropped
+      # first; a lane that still needs one builds it again.
+      - name: Drop old entries of the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' }}
+        run: |-
+          if [ -d .paqvilo/cache/compile ]; then
+            /usr/bin/find .paqvilo/cache/compile -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + || echo "Old entries stay."
+          fi
+      # The key ends with the hash of the entries, so a cache is saved only when they differ from the restored ones.
+      - name: Save the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' && hashFiles('.paqvilo/cache/compile/*/compile-cache.json') != '' && !endsWith(steps.compile-cache.outputs.cache-matched-key, hashFiles('.paqvilo/cache/compile/*/compile-cache.json')) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-${{ hashFiles('.paqvilo/cache/compile/*/compile-cache.json') }}
   browser:
     needs: changes
     if: needs.changes.outputs.runtime == 'true'
@@ -291,7 +336,8 @@ jobs:
         id: playwright
         run: node -e "require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT,'version='+require('./package.json').dependencies['playwright-core']+'\n')"
       - name: Restore matching Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: chromium-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
@@ -312,22 +358,64 @@ jobs:
         with:
           path: .paqvilo/ci/sdk-reference/sdk.zip
           key: sdk-reference-${{ runner.os }}-${{ steps.fixtures.outputs.sdk_reference_key }}
+      # The work drive of a hosted Windows runner is faster than the system drive that holds TEMP. Tests rely on TEMP
+      # being an 8.3 short alias of a different real path, so TEMP moves only to a folder that has such an alias.
+      - name: Move TEMP to the work drive
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try {
+            $target = Join-Path $env:RUNNER_TEMP 'paqvilo-runner-temporary'
+            $volume = [IO.Path]::GetPathRoot($target).TrimEnd('\')
+            if ($volume -ieq [IO.Path]::GetPathRoot($env:TEMP).TrimEnd('\')) {
+              Write-Output "TEMP stays at ${env:TEMP}: it is on the work drive already."
+            } else {
+              # A folder gets a short name only when it is created after its volume allows them.
+              fsutil 8dot3name set $volume 0 | Out-Null
+              New-Item -ItemType Directory -Force -Path $target | Out-Null
+              $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($target).ShortPath
+              if ($short -and $short -ine $target -and (Test-Path -LiteralPath $short -PathType Container)) {
+                Add-Content -LiteralPath $env:GITHUB_ENV -Value "TEMP=$short", "TMP=$short"
+                Write-Output "TEMP moves to $short ($target)."
+              } else {
+                Write-Output "TEMP stays at ${env:TEMP}: $volume gives no 8.3 alias."
+              }
+            }
+          } catch {
+            Write-Output "TEMP stays at ${env:TEMP}: $_"
+          }
+          exit 0
       - name: Prepare the selected suite
         run: npm run ci:prepare -- --suite ${{ matrix.suite }} --browser ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
-      # Saved as soon as preparation verified it, so a run whose tests fail still keeps it for the next run.
+      # Preparation installs Chromium on a miss; a run that saves caches then saves it.
+      - name: Save matching Chromium
+        if: needs.changes.outputs.cache_saves == 'true' && steps.chromium-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      # Saved as soon as preparation verified it, so a run whose tests fail still keeps it for the next run, by the
+      # runs that save caches.
       - name: Save the pinned CLR SDK reference archive
-        if: steps.fixtures.outputs.sdk_reference == 'true' && steps.sdk-reference-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/sdk-reference/sdk.zip') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && steps.fixtures.outputs.sdk_reference == 'true' && steps.sdk-reference-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/sdk-reference/sdk.zip') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/ci/sdk-reference/sdk.zip
           key: sdk-reference-${{ runner.os }}-${{ steps.fixtures.outputs.sdk_reference_key }}
+      # A test file is a Node process of its own that compiles the modules it imports again. With one compile cache for
+      # the job, in the runner's temporary folder, each process reads what an earlier one compiled. The Linux lanes
+      # only: the Windows lanes run without it.
+      - name: Share compiled modules between the test processes
+        if: runner.os != 'Windows'
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/paqvilo-compile-cache" >> "$GITHUB_ENV"
       - name: Verify the selected suite
         run: npm run ci:verify -- --suite ${{ matrix.suite }} --browser --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
       - name: Collect only synthetic evidence
         if: always()
         run: node scripts/collect-evidence.mjs
+      # The collector always writes its manifest beside the folders of evidence; a lane that wrote none uploads nothing.
       - name: Preserve synthetic browser evidence
-        if: always()
+        if: always() && hashFiles('.paqvilo/ci-evidence-*/*/*') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: browser-evidence-${{ matrix.suite }}-${{ strategy.job-index }}
@@ -370,6 +458,10 @@ jobs:
         env:
           LENSE_ENGINE: ${{ matrix.engine }}
         run: node node_modules/playwright-core/cli.js install "$LENSE_ENGINE"
+      # A test file is a Node process of its own that compiles the modules it imports again. With one compile cache for
+      # the job, in the runner's temporary folder, each process reads what an earlier one compiled.
+      - name: Share compiled modules between the test processes
+        run: echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/paqvilo-compile-cache" >> "$GITHUB_ENV"
       - name: Test Lense rendering
         env:
           LENSE_ENGINE: ${{ matrix.engine }}
@@ -383,7 +475,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.changes.outputs.units) }}
+        include: ${{ fromJSON(needs.changes.outputs.units_windows) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -419,15 +511,10 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with:
           global-json-file: global.json
-      - name: Install Python for the required SDK client
-        if: matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/')) && needs.changes.outputs.sdk == 'true'
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.15'
       # The code that decides which fixtures preparation downloads names the caches this lane restores.
       - name: Select the fixture archives this lane prepares
         id: fixtures
-        run: node scripts/ci.mjs fixtures --suite ${{ matrix.suite }} --unit ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }} ${{ matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/')) && needs.changes.outputs.sdk == 'true' && '--sdk' || '' }}
+        run: node scripts/ci.mjs fixtures --suite ${{ matrix.suite }} --unit ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
       # Preparation re-verifies a restored archive by its pinned digest before it extracts it.
       - name: Restore the pinned ecosystem fixture archives
         id: ecosystem-cache
@@ -443,42 +530,80 @@ jobs:
         with:
           path: .paqvilo/ci/sdk-reference/sdk.zip
           key: sdk-reference-${{ runner.os }}-${{ steps.fixtures.outputs.sdk_reference_key }}
-      # The complete SDK gate runs once for every applicable PR, beside the first Mirage shard.
+      # The work drive of a hosted Windows runner is faster than the system drive that holds TEMP. Tests rely on TEMP
+      # being an 8.3 short alias of a different real path, so TEMP moves only to a folder that has such an alias.
+      - name: Move TEMP to the work drive
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try {
+            $target = Join-Path $env:RUNNER_TEMP 'paqvilo-runner-temporary'
+            $volume = [IO.Path]::GetPathRoot($target).TrimEnd('\')
+            if ($volume -ieq [IO.Path]::GetPathRoot($env:TEMP).TrimEnd('\')) {
+              Write-Output "TEMP stays at ${env:TEMP}: it is on the work drive already."
+            } else {
+              # A folder gets a short name only when it is created after its volume allows them.
+              fsutil 8dot3name set $volume 0 | Out-Null
+              New-Item -ItemType Directory -Force -Path $target | Out-Null
+              $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($target).ShortPath
+              if ($short -and $short -ine $target -and (Test-Path -LiteralPath $short -PathType Container)) {
+                Add-Content -LiteralPath $env:GITHUB_ENV -Value "TEMP=$short", "TMP=$short"
+                Write-Output "TEMP moves to $short ($target)."
+              } else {
+                Write-Output "TEMP stays at ${env:TEMP}: $volume gives no 8.3 alias."
+              }
+            }
+          } catch {
+            Write-Output "TEMP stays at ${env:TEMP}: $_"
+          }
+          exit 0
       - name: Prepare the selected suite
-        run: npm run ci:prepare -- --suite ${{ matrix.suite }} --unit ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }} ${{ matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/')) && needs.changes.outputs.sdk == 'true' && '--sdk' || '' }}
-      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run.
+        run: npm run ci:prepare -- --suite ${{ matrix.suite }} --unit ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
+      # Saved as soon as preparation verified them, so a run whose tests fail still keeps them for the next run, by
+      # the runs that save caches.
       - name: Save the pinned ecosystem fixture archives
-        if: steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && steps.fixtures.outputs.ecosystem == 'true' && steps.ecosystem-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/ecosystem/*.tar.gz') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/ci/ecosystem/*.tar.gz
           key: ecosystem-fixtures-${{ runner.os }}-${{ steps.fixtures.outputs.ecosystem_key }}
       - name: Save the pinned CLR SDK reference archive
-        if: steps.fixtures.outputs.sdk_reference == 'true' && steps.sdk-reference-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/sdk-reference/sdk.zip') != ''
+        if: needs.changes.outputs.cache_saves == 'true' && steps.fixtures.outputs.sdk_reference == 'true' && steps.sdk-reference-cache.outputs.cache-hit != 'true' && hashFiles('.paqvilo/ci/sdk-reference/sdk.zip') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .paqvilo/ci/sdk-reference/sdk.zip
           key: sdk-reference-${{ runner.os }}-${{ steps.fixtures.outputs.sdk_reference_key }}
+      # The checkout's plug-in compile cache holds each compiler output under the hash of its compiler, sources and
+      # references, so an entry of another run serves only the same build. A lane restores the newest cache of its own
+      # files, else of another lane of this system.
+      - name: Restore the plug-in compile cache
+        id: compile-cache
+        if: matrix.suite != 'lense'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-
+          restore-keys: |
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-
+            plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-
       - name: Verify the selected suite
         run: npm run ci:verify -- --suite ${{ matrix.suite }} --unit --prepared ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }}
-      # ServiceClient drops the port from its URL, so its gate binds loopback port 80. The hosted Windows image's kernel
-      # HTTP service holds that port; stop it there only. A self-hosted runner must leave port 80 free itself.
-      - name: Release port 80 for the ServiceClient gate
-        if: matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/')) && needs.changes.outputs.sdk == 'true' && runner.environment == 'github-hosted'
-        shell: pwsh
-        run: |
-          Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue |
-            Select-Object LocalAddress, OwningProcess | Format-Table -AutoSize | Out-String | Write-Output
-          $http = Get-Service -Name HTTP -ErrorAction Stop
-          if ($http.Status -ne 'Stopped') {
-            net stop http /y
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $held = Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue
-          if ($held) { $held | Format-Table -AutoSize | Out-String | Write-Output; throw 'Port 80 is still held.' }
-      - name: Verify the full Windows SDK clients and storage volume
-        if: matrix.suite == 'mirage' && (!matrix.shard || startsWith(matrix.shard, '1/')) && needs.changes.outputs.sdk == 'true'
-        run: node scripts/ci.mjs sdk
+      # A run that saves caches saves this one also after a failed test: an entry is published whole or not at all. A
+      # restored cache holds the entries of earlier sources too, so those built more than thirty days ago are dropped
+      # first; a lane that still needs one builds it again.
+      - name: Drop old entries of the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' }}
+        run: |-
+          if [ -d .paqvilo/cache/compile ]; then
+            /usr/bin/find .paqvilo/cache/compile -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + || echo "Old entries stay."
+          fi
+      # The key ends with the hash of the entries, so a cache is saved only when they differ from the restored ones.
+      - name: Save the plug-in compile cache
+        if: ${{ !cancelled() && needs.changes.outputs.cache_saves == 'true' && matrix.suite != 'lense' && hashFiles('.paqvilo/cache/compile/*/compile-cache.json') != '' && !endsWith(steps.compile-cache.outputs.cache-matched-key, hashFiles('.paqvilo/cache/compile/*/compile-cache.json')) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .paqvilo/cache/compile
+          key: plugin-compile-${{ runner.os }}-${{ hashFiles('global.json') }}-unit-${{ matrix.suite }}-${{ matrix.shard || 'all' }}-${{ hashFiles('.paqvilo/cache/compile/*/compile-cache.json') }}
   sdk-linux:
     needs: changes
     if: needs.changes.outputs.sdk == 'true'
@@ -517,6 +642,98 @@ jobs:
         run: npm run ci:sdk:prepare
       - name: Verify every SDK client and storage volume
         run: npm run ci:sdk
+  # The complete SDK gate runs once for every applicable PR on each platform, in a job of its own.
+  sdk-windows:
+    needs: changes
+    if: needs.changes.outputs.sdk == 'true'
+    name: Windows SDK clients and storage volume
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned npm version
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --global npm@12.2.3 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = "12.2.3"
+      - name: Restore npm cache with the pinned npm version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          cache: npm
+          cache-dependency-path: |
+            paqvilo-lock.json
+            mirage/package-lock.json
+      - name: Stamp preview package metadata
+        if: inputs.package_version != ''
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version }}
+        run: node scripts/release-version.mjs stamp
+      - name: Disable Git auto-maintenance
+        run: |-
+          git config --global maintenance.auto false
+          git config --global gc.auto 0
+      - name: Install the pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+      - name: Install Python for the required SDK client
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.15'
+      # The work drive of a hosted Windows runner is faster than the system drive that holds TEMP. Tests rely on TEMP
+      # being an 8.3 short alias of a different real path, so TEMP moves only to a folder that has such an alias.
+      - name: Move TEMP to the work drive
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try {
+            $target = Join-Path $env:RUNNER_TEMP 'paqvilo-runner-temporary'
+            $volume = [IO.Path]::GetPathRoot($target).TrimEnd('\')
+            if ($volume -ieq [IO.Path]::GetPathRoot($env:TEMP).TrimEnd('\')) {
+              Write-Output "TEMP stays at ${env:TEMP}: it is on the work drive already."
+            } else {
+              # A folder gets a short name only when it is created after its volume allows them.
+              fsutil 8dot3name set $volume 0 | Out-Null
+              New-Item -ItemType Directory -Force -Path $target | Out-Null
+              $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($target).ShortPath
+              if ($short -and $short -ine $target -and (Test-Path -LiteralPath $short -PathType Container)) {
+                Add-Content -LiteralPath $env:GITHUB_ENV -Value "TEMP=$short", "TMP=$short"
+                Write-Output "TEMP moves to $short ($target)."
+              } else {
+                Write-Output "TEMP stays at ${env:TEMP}: $volume gives no 8.3 alias."
+              }
+            }
+          } catch {
+            Write-Output "TEMP stays at ${env:TEMP}: $_"
+          }
+          exit 0
+      # The gates read the toolkit, Mirage and the pinned SDK clients only: no test fixture archive.
+      - name: Prepare every pinned SDK client
+        run: npm run ci:sdk:prepare
+      # ServiceClient drops the port from its URL, so its gate binds loopback port 80. The hosted Windows image's kernel
+      # HTTP service holds that port; stop it there only. A self-hosted runner must leave port 80 free itself.
+      - name: Release port 80 for the ServiceClient gate
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue |
+            Select-Object LocalAddress, OwningProcess | Format-Table -AutoSize | Out-String | Write-Output
+          $http = Get-Service -Name HTTP -ErrorAction Stop
+          if ($http.Status -ne 'Stopped') {
+            net stop http /y
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $held = Get-NetTCPConnection -LocalPort 80 -State Listen -ErrorAction SilentlyContinue
+          if ($held) { $held | Format-Table -AutoSize | Out-String | Write-Output; throw 'Port 80 is still held.' }
+      - name: Verify the full Windows SDK clients and storage volume
+        run: node scripts/ci.mjs sdk
   package:
     needs: changes
     if: needs.changes.outputs.smoke == 'true'
@@ -578,6 +795,7 @@ jobs:
       - lense-rendering
       - windows
       - sdk-linux
+      - sdk-windows
       - package
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -597,5 +815,6 @@ jobs:
           RENDERING: ${{ needs.lense-rendering.result }}
           WINDOWS: ${{ needs.windows.result }}
           SDK: ${{ needs.sdk-linux.result }}
+          SDK_WINDOWS: ${{ needs.sdk-windows.result }}
           SMOKE: ${{ needs.package.result }}
-        run: node -e "const e=process.env; const want=(required,result)=>result===(required?'success':'skipped'); if(e.SCOPE_RESULT!=='success'||!want(e.QUALITY==='true'||e.PACKAGE==='true',e.CHECKS)||[e.TESTS,e.BROWSER,e.WINDOWS].some(r=>!want(e.RUNTIME==='true',r))||!want(e.LENSE_REQUIRED==='true',e.RENDERING)||!want(e.SDK_REQUIRED==='true',e.SDK)||!want(e.SMOKE_REQUIRED==='true',e.SMOKE))process.exit(1)"
+        run: node -e "const e=process.env; const want=(required,result)=>result===(required?'success':'skipped'); if(e.SCOPE_RESULT!=='success'||!want(e.QUALITY==='true'||e.PACKAGE==='true',e.CHECKS)||[e.TESTS,e.BROWSER,e.WINDOWS].some(r=>!want(e.RUNTIME==='true',r))||!want(e.LENSE_REQUIRED==='true',e.RENDERING)||[e.SDK,e.SDK_WINDOWS].some(r=>!want(e.SDK_REQUIRED==='true',r))||!want(e.SMOKE_REQUIRED==='true',e.SMOKE))process.exit(1)"

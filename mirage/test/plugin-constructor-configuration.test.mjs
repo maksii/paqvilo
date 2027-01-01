@@ -4,12 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  parsePluginDocument,
-  importSolutionPlugins,
-  resolvePluginSourceFiles,
-  pluginCatalogue,
-} from '../lib/exported-plugins.mjs';
+import { parsePluginDocument } from '../lib/solution-plugin-document.mjs';
+import { importSolutionPlugins, resolvePluginSourceFiles } from '../lib/solution-plugin-metadata.mjs';
+import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import {
   solutionPluginRows,
   solutionPluginExtension,
@@ -24,7 +21,7 @@ import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
 import { createPreparedClrRuntimePreparer } from './fixtures/prepared-clr-runtimes.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { SolutionFileCache, shareSolutionParses } from '../lib/solution-cache.mjs';
-import { zipOf } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import { settleFileTimes } from './support/file-times.mjs';
 
 const id = (n) => '10000000-0000-4000-8000-' + String(n).padStart(12, '0');

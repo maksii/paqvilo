@@ -6,11 +6,14 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { runAcceptance } from '../acceptance-api.mjs';
 import { createSimulator } from '../server.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
-import { ACCEPTANCE_HANG_GUARD_MS, loopbackServer } from './shared-browser.mjs';
+import { ACCEPTANCE_HANG_GUARD_MS, loopbackServer, sharedBrowser } from './shared-browser.mjs';
+
+// The runs share the file's browser, each in a context of its own that runAcceptance opens and closes; a run without
+// `browser` keeps the browser runAcceptance launches itself.
+const shared = sharedBrowser({ headless: true });
 
 const QUICK = '/_portal/quickform-template-path/32eeeaff-0aad-4dc4-badf-10c44e08a015';
 const VIEW =
@@ -142,6 +145,7 @@ test('quick-view address parts stay hidden with Bootstrap 3 and Bootstrap 5', as
     });
     const frame = '#publisher-view';
     const result = await runAcceptance({
+      browser: shared.browser,
       localUrl: app.url,
       outputDir: path.join(fixture, 'evidence'),
       timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -173,6 +177,7 @@ test('the exported basic form keeps passing after the actual simulator quick vie
   const publisher = { action: 'value', frame: '#publisher-view', selector: '#name', value: 'Sample Publisher' };
   try {
     const result = await runAcceptance({
+      browser: shared.browser,
       localUrl: app.url,
       outputDir: path.join(directory, 'evidence'),
       timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -348,6 +353,7 @@ test('acceptance qualifies a committed streaming quick view when its replacement
   ownedFixture(t).remove(() => fs.rm(outputDir, { recursive: true, force: true }));
   const { origin: localUrl } = await serveBooks(t);
   const result = await runAcceptance({
+    browser: shared.browser,
     localUrl,
     outputDir,
     timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -398,6 +404,7 @@ test('acceptance retains both loader IDs for a committed quick-view replacement 
   ownedFixture(t).remove(() => fs.rm(outputDir, { recursive: true, force: true }));
   const { origin: localUrl } = await serveBooks(t);
   const result = await runAcceptance({
+    browser: shared.browser,
     localUrl,
     outputDir,
     timeout: ACCEPTANCE_HANG_GUARD_MS,
@@ -487,7 +494,8 @@ test('a reissued quick-view URL keeps its replacement proof when the browser rea
   ownedFixture(t).remove(() => fs.rm(outputDir, { recursive: true, force: true }));
   const { origin: localUrl } = await serveBooks(t);
   // The browser takes each DevTools session's wallTime of a document request on its own. A browser process that loses the
-  // processor between two sessions gives the runner's session a later time than Playwright's: 50 ms here.
+  // processor between two sessions gives the runner's session a later time than Playwright's: 50 ms here. The run
+  // keeps the browser runAcceptance launches itself, whose transport this test delays.
   const { launch } = chromium;
   let skewed = 0;
   t.mock.method(chromium, 'launch', async (...args) => {
@@ -534,11 +542,7 @@ test('a quick view frame with a date-time control loads the date-time script and
     pressFields: [{ name: 'name' }, { name: 'founded', type: 'datetime-local', label: 'Founded' }],
     press: { founded: '2022-07-17T18:22:00Z' },
   });
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext({ timezoneId: 'UTC' });
-  ownedFixture(t).add(() => context.close());
-  const page = await context.newPage();
+  const page = await shared.page(t, { timezoneId: 'UTC' });
   const view = `entityid=${pressid}&entityname=press&entityprimarykeyname=pressid&formname=Publisher%20details&controlid=publisher-view`;
   const response = await page.goto(`${app.url}${QUICK}?${view}`);
   assert.equal(response.status(), 200);

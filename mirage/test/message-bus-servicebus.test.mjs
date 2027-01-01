@@ -15,7 +15,7 @@ import {
   serviceBusEmulatorDescriptor,
   serviceBusEmulatorPreflight,
 } from '../lib/message-bus.mjs';
-import { providerRequirements } from '../lib/organization-host.mjs';
+import { providerRequirements } from '../lib/organization-providers.mjs';
 import { startFakeBroker } from '../testing/amqp-fake-broker.mjs';
 import { decodeMessage } from '../lib/amqp-client.mjs';
 
@@ -441,7 +441,8 @@ test('a broker that accepts the socket and never answers ends the probe at the i
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { relay, rows } = await probeThroughRelay(t, { silent: true });
   let settled = false;
-  rows.then(() => {
+  // Only notes that the probe has ended; the test awaits `rows` itself below.
+  void rows.then(() => {
     settled = true;
   });
   await once(relay.events, 'client-data');

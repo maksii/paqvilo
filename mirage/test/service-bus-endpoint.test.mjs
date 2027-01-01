@@ -14,6 +14,7 @@ import {
   uuid,
 } from '../lib/amqp-client.mjs';
 import { createServiceBusEmulatorBus } from '../lib/message-bus.mjs';
+import { fixedClock } from '../lib/runtime-clock.mjs';
 import { ENTITY_STATE } from '../lib/service-bus-endpoint.mjs';
 import { ownedClose } from '../testing/owned-fixture.mjs';
 import { amqpConnection, busToken, SAS_TOKEN_TYPE, startEndpoints } from './support/azure-endpoints.mjs';
@@ -28,13 +29,13 @@ const MESSAGING = {
 const ACCEPTED = described(CODE.accepted, []);
 const message = (body, properties = []) => encodeMessage({ properties, body: Buffer.from(body) });
 const text = (delivery) => delivery.body.toString('utf8');
-async function open(t) {
-  const fixture = await startEndpoints(t, { providers: { messaging: MESSAGING } });
+async function open(t, options) {
+  const fixture = await startEndpoints(t, { providers: { messaging: MESSAGING }, ...options });
   const url = new URL(fixture.serviceBus.Endpoint);
   return { ...fixture, port: Number(url.port), key: fixture.serviceBus.SharedAccessKey };
 }
-async function signedIn(t) {
-  const fixture = await open(t);
+async function signedIn(t, options) {
+  const fixture = await open(t, options);
   const response = Buffer.from(`\0RootManageSharedAccessKey\0${fixture.key}`);
   return { ...fixture, amqp: await amqpConnection(t, { port: fixture.port, mechanism: 'PLAIN', response }) };
 }
@@ -58,7 +59,9 @@ test('a message sent to a topic with To reaches the matching subscription', asyn
 
 // @test-kind observation: delivery tags, annotations, header counts and settlement answers recorded from Azure Service Bus with its .NET client on 2026-12-22.
 test('deliveries carry the service annotations and each outcome is confirmed', async (t) => {
-  const { amqp, broker } = await signedIn(t);
+  // The broker reads the time of the store: the test moves it, from now on.
+  const clock = fixedClock(Date.now());
+  const { amqp, broker } = await signedIn(t, { clock });
   const sender = await amqp.link('orders', { role: 'sender' });
   await sender.send(message('a'));
   const receiver = await amqp.link('orders');
@@ -99,7 +102,7 @@ test('deliveries carry the service annotations and each outcome is confirmed', a
   brief.grant(1);
   await broker.publish('short', { body: 'late' });
   const late = await brief.receive();
-  await new Promise((resolve) => setTimeout(resolve, 1100)); // the lock of one second runs out on the wall clock
+  clock.advance(1000); // the lock of one second has run out
   const refused = await brief.settle(late.id, ACCEPTED);
   assert.equal(refused.descriptor, CODE.rejected);
   assert.equal(refused.value[0].value[0], 'com.microsoft:message-lock-lost');

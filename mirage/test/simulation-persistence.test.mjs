@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { readStateFile, StateStorage } from '../lib/state-storage.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { QUEUE_MESSAGE_TABLE, QUEUE_RULE_TABLE } from '../lib/service-state.mjs';
 import { globalMetadataVersion } from '../lib/metadata-version.mjs';
@@ -23,7 +24,7 @@ const initial = () => ({
   tables: { item: [] },
   settings: { permissionMode: 'permissive' },
 });
-async function workspace(t, level, { io, files, seed = initial() } = {}) {
+async function workspace(t, level, { io, files, seed = initial(), data } = {}) {
   // Persistence refuses declared files below a symbolic link (lib/transactional-files.mjs), and a runner's temporary
   // directory may be one (a symlinked TMPDIR, macOS /var): start from its real path.
   const directory = await fs.realpath(await fs.mkdtemp(path.join(tmpdir(), 'paqvilo-pack-data-')));
@@ -40,12 +41,15 @@ async function workspace(t, level, { io, files, seed = initial() } = {}) {
     await fs.writeFile(
       path.join(directory, file.file),
       JSON.stringify(
-        {
-          records: [{ itemid: id, name: 'Original', sibling: 'retained' }],
-          schema: {},
-          newTables: {},
-          unrelated: { keep: true },
-        },
+        Array.isArray(data)
+          ? data
+          : {
+              records: [{ itemid: id, name: 'Original', sibling: 'retained' }],
+              schema: {},
+              newTables: {},
+              unrelated: { keep: true },
+              ...data,
+            },
         null,
         2,
       ),
@@ -74,6 +78,93 @@ async function workspace(t, level, { io, files, seed = initial() } = {}) {
     dataFile: path.join(directory, definition[0].file),
   };
 }
+
+test('checkpoint reads are detached without a second whole-state copy, while caller seeds stay isolated', async (t) => {
+  const { directory, pack } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  const seed = initial();
+  const load = async (level) => {
+    const adapter = await createSimulationPersistence({ settings: { level }, stateFile, packs: [pack] });
+    return adapter.load(seed);
+  };
+  const first = await load('simulation');
+  first.settings.permissionMode = 'enforce';
+  assert.equal(seed.settings.permissionMode, 'permissive');
+  assert.deepEqual(seed.tables.item, []);
+  await fs.writeFile(stateFile, JSON.stringify({ ...seed, settings: { saved: { value: 'Original' } } }));
+  const memory = await load('dry-run');
+  memory.settings.permissionMode = 'enforce';
+  assert.equal(seed.settings.permissionMode, 'permissive');
+
+  const copies = t.mock.method(globalThis, 'structuredClone');
+  const restored = await load('simulation');
+  restored.settings.saved.value = 'Changed';
+  restored.tables.item[0].name = 'Changed';
+  const next = await load('simulation');
+  assert.equal(next.settings.saved.value, 'Original');
+  assert.equal(next.tables.item[0].name, 'Original');
+  assert.equal(copies.mock.calls.filter(({ arguments: [value] }) => value?.settings?.saved).length, 0);
+});
+
+test('simulation compares against the checkpoint it loaded, even if the file changes immediately after parsing', async (t) => {
+  const { directory } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  const external = JSON.stringify({ ...initial(), settings: { saved: 'external' } });
+  const load = StateStorage.prototype.load;
+  t.mock.method(StateStorage.prototype, 'load', async function (options) {
+    const state = await load.call(this, options);
+    if (this.file === stateFile) await fs.writeFile(stateFile, external);
+    return state;
+  });
+  for (const journalThresholdBytes of [0, 1024 * 1024]) {
+    await fs.rm(stateFile, { force: true });
+    await new StateStorage(stateFile, { journalThresholdBytes }).prepareCheckpoint(stateFile, initial());
+    const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+    const restored = await adapter.load(initial());
+    assert.equal(restored.settings.permissionMode, 'permissive');
+    adapter.activate(restored);
+    restored.settings.saved = 'stale write';
+    await assert.rejects(adapter.save(restored), { code: 'PackDataConflict' });
+    assert.equal(await fs.readFile(stateFile, 'utf8'), external);
+  }
+  // A recovered journal needs its tail read separately. Refuse the replacement before returning that state.
+  await fs.rm(stateFile);
+  await new StateStorage(stateFile, { journalThresholdBytes: 0 }).prepareCheckpoint(stateFile, initial());
+  await fs.appendFile(stateFile, '{"op":"begin"}\n{"op":');
+  const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+  await assert.rejects(adapter.load(initial()), { code: 'StateConflict' });
+  assert.equal(await fs.readFile(stateFile, 'utf8'), external);
+});
+
+test('simulation can save a recovered journal using the exact file digest including its incomplete tail', async (t) => {
+  const { directory } = await workspace(t, 'dry-run');
+  const stateFile = path.join(directory, 'checkpoint.json');
+  await new StateStorage(stateFile, { journalThresholdBytes: 0 }).prepareCheckpoint(stateFile, initial());
+  await fs.appendFile(stateFile, '{"op":"begin"}\n{"op":');
+  const adapter = await createSimulationPersistence({ settings: { level: 'simulation' }, stateFile });
+  const restored = await adapter.load(initial());
+  adapter.activate(restored);
+  restored.settings.saved = 'after recovery';
+  await adapter.save(restored);
+  assert.equal((await readStateFile(stateFile)).settings.saved, 'after recovery');
+});
+
+test('a root DATA array is replaced without cloning the discarded rows', async (t) => {
+  const { store, dataFile, open } = await workspace(t, 'simulation', {
+    files: [{ file: 'data.json', tables: { item: { path: [], idColumn: 'itemid' } } }],
+    data: [{ itemid: id, name: 'Original' }],
+  });
+  const copies = t.mock.method(globalThis, 'structuredClone');
+  await store.update('item', id, { name: 'Updated' });
+  const discarded = copies.mock.calls.filter(
+    ({ arguments: [value] }) => Array.isArray(value) && value[0]?.name === 'Original',
+  );
+  assert.equal(discarded.length, 0);
+  copies.mock.restore();
+  const saved = JSON.parse(await fs.readFile(dataFile, 'utf8'));
+  assert.equal(saved[0].name, 'Updated');
+  assert.deepEqual((await open()).tableRows('item'), saved);
+});
 
 test('dry run edits records in memory, refuses schema, and never reads or writes a saved runtime', async (t) => {
   const { store, open, directory, dataFile, stateFile } = await workspace(t, 'dry-run');
@@ -655,4 +746,97 @@ test('a replacement whose schema only has another order of members is no schema 
   const changed = store.snapshot();
   changed.mappings.item.fields.name.type = 'memo';
   await assert.rejects(store.replaceState(changed), { code: 'SimulationSchemaDisabled', status: 403 });
+});
+
+test('reapplying unchanged operation definitions preserves legacy and stored versions without permitting schema edits', async (t) => {
+  const seed = initial();
+  seed.rowVersion = 41;
+  const definitions = {
+    customapi: [{ customapiid: id, uniquename: 'invented_Operation', versionnumber: 40 }],
+    customapirequestparameter: [{ customapirequestparameterid: id, customapiid: id, type: 10 }],
+    customapiresponseproperty: [{ customapiresponsepropertyid: id, customapiid: id, type: 10, versionnumber: 41 }],
+  };
+  Object.assign(seed.tables, structuredClone(definitions));
+  const files = [{ file: 'data.json', tables: { item: { path: ['records'], idColumn: 'itemid' } } }];
+  const { store, open } = await workspace(t, 'simulation', { seed, files });
+  const apply = (tables) => store.applyPreset('same', { generatedPresets: { same: { tables } } });
+  const submitted = structuredClone(definitions);
+  submitted.customapi[0] = { uniquename: 'invented_Operation', customapiid: id };
+  submitted.customapirequestparameter[0] = { type: 10, customapiid: id, customapirequestparameterid: id };
+  submitted.customapiresponseproperty[0].versionnumber = null;
+  await apply(submitted);
+  await store.transact(() => {
+    for (const table of Object.keys(definitions)) {
+      const row = store.state.tables[table][0];
+      store.state.tables[table][0] = Object.fromEntries(Object.entries(row).reverse());
+    }
+  });
+  assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 0);
+  const reopened = await open();
+  for (const [table, rows] of Object.entries(definitions)) {
+    assert.deepEqual(store.state.tables[table], rows);
+    assert.deepEqual(reopened.state.tables[table], rows);
+    const changed = structuredClone(submitted);
+    changed[table][0].name = 'Changed';
+    await assert.rejects(apply(changed), { code: 'SimulationSchemaDisabled' });
+  }
+});
+
+for (const table of ['flowrun', 'x_measurement'])
+  test(`partial DATA schema keeps partition identity for ${table} on load, write and restart`, async (t) => {
+    const fixed = table === 'flowrun';
+    const idColumn = `${table}id`;
+    const partial = { entitySet: table + 's', idColumn, nameColumn: 'name', fields: { name: { type: 'text' } } };
+    if (!fixed) partial.dataverseMetadata = { TableType: 'Elastic' };
+    const schema = { mappings: { [table]: partial } };
+    const rows = ['West', 'west'].map((partitionid) => ({ [idColumn]: id, partitionid, name: partitionid }));
+    const location = fixed
+      ? { tables: { [table]: { path: ['records'], idColumn } } }
+      : { newTablesPath: ['newTables'] };
+    const files = [{ file: 'data.json', schemaPath: ['schema'], ...location }];
+    const data = fixed ? { schema, records: rows } : { schema, newTables: { [table]: rows } };
+    const { store, open, dataFile } = await workspace(t, 'simulation', { files, data });
+    assert.equal(store.resolveMapping(table).tableType, 'Elastic');
+    assert.deepEqual(
+      store.state.tables[table].map((row) => row.versionnumber),
+      [1, 2],
+    );
+    await store.update(table, id, { name: 'changed' }, { admin: true }, { partitionId: 'west' });
+    assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 1);
+    const saved = JSON.parse(await fs.readFile(dataFile, 'utf8'));
+    assert.deepEqual(saved.schema, schema);
+    const records = fixed ? saved.records : saved.newTables[table];
+    assert.deepEqual(
+      records.map((row) => [row.name, row.versionnumber]),
+      [
+        ['West', 1],
+        ['changed', 3],
+      ],
+    );
+    // A file without versions reuses the previous versions by partition even after the rows move.
+    records.reverse();
+    for (const row of records) delete row.versionnumber;
+    await fs.writeFile(dataFile, JSON.stringify(saved));
+    const restarted = await open();
+    assert.deepEqual(
+      restarted.state.tables[table].map((row) => row.versionnumber),
+      [3, 1],
+    );
+    saved.schema.mappings[table].tableType = 'Standard';
+    await fs.writeFile(dataFile, JSON.stringify(saved));
+    await assert.rejects(open(), /duplicate record identity/);
+  });
+
+test('declared DATA can load partitions before the organization seeds its standard mappings', async (t) => {
+  const files = [{ file: 'data.json', tables: { flowrun: { path: ['records'], idColumn: 'flowrunid' } } }];
+  const records = ['West', 'west'].map((partitionid) => ({ flowrunid: id, partitionid }));
+  records.push({ flowrunid: '22222222-2222-4222-8222-222222222222', partitionid: 'West' });
+  const { store, open } = await workspace(t, 'simulation', { files, data: { records } });
+  assert.equal(store.state.tables.flowrun.length, 3);
+  await store.update('flowrun', id, { name: 'changed' }, { admin: true }, { partitionId: 'west' });
+  assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 1);
+  assert.deepEqual(
+    (await open()).state.tables.flowrun.map((row) => row.name),
+    [undefined, 'changed', undefined],
+  );
 });

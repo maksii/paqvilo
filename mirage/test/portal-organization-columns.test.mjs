@@ -41,8 +41,11 @@ async function folder(t) {
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   return dir;
 }
-/** A portal without Web API settings over the invented Solution. handler runs after an account is created. */
-async function site(t, dir, { handler, enabled = true } = {}) {
+/**
+ * A portal without Web API settings over the invented Solution. handler runs after an account is created. `restarts`
+ * keeps the state in dir/state.json, for the test that starts the portal again over it.
+ */
+async function site(t, dir, { handler, enabled = true, restarts = false } = {}) {
   inventedSecret(t, SECRET);
   const hook = `paqvilo.test.portal-organization-columns.${path.basename(dir)}`;
   globalThis[Symbol.for(hook)] = handler ?? (() => {});
@@ -69,6 +72,7 @@ async function site(t, dir, { handler, enabled = true } = {}) {
           ],
         }
       : { enabled },
+    ...(restarts ? { stateFile: path.join(dir, 'state.json') } : {}),
   });
   ownedFixture(t).add(() => app.close());
   const authorization = enabled ? `Bearer ${await tokenFor(app.dataverse, APP, SECRET)}` : null;
@@ -141,7 +145,7 @@ for (const enabled of [true, false])
 
 test('a reload and a restart follow the columns of the Solution', async (t) => {
   const dir = await folder(t);
-  const { app, send, upload } = await site(t, dir);
+  const { app, send, upload } = await site(t, dir, { restarts: true });
   await create(send);
   assert.equal((await upload('contoso_scan', Buffer.from('x'), 'scan.txt')).status, 400);
   await fs.writeFile(
@@ -155,7 +159,7 @@ test('a reload and a restart follow the columns of the Solution', async (t) => {
   await app.close();
 
   // The next start reads the export without the column again; the stored columns follow it.
-  const again = await site(t, dir);
+  const again = await site(t, dir, { restarts: true });
   const fields = again.app.store.state.mappings.contoso_internal.fieldMetadata;
   assert.deepEqual(Object.keys(fields).sort(), columns.map(([name]) => name).sort());
   assert.equal((await again.send('GET', `contoso_internals(${ROW})?$select=contoso_name`)).status, 200);

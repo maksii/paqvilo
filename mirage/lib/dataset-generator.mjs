@@ -3,7 +3,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { assertDatasetAlternateKeys } from './alternate-key-values.mjs';
 import { createHash } from 'node:crypto';
-import { tableFields } from './solution-schema.mjs';
+import { tableFields } from './solution-fields.mjs';
 import { scaffoldId } from './scaffold-data.mjs';
 import { guidKey, parseDateValue, isDateOnlyField } from './dataverse-values.mjs';
 import { requiredArgument } from './required-argument.mjs';

@@ -10,7 +10,8 @@ import { validateDataverseMetadataDocument } from '../lib/dataverse-metadata-doc
 import { signedInDataverse } from './support/signed-in-dataverse.mjs';
 
 const APP = '10000000-0000-4000-8000-0000000000c7';
-const SECRET = `PAQVILO_REGRESSIONS_ORGANIZATION_SECRET_${process.pid}`;
+// Not a PAQVILO_ name: it is set for the whole file, and the toolkit refuses unknown PAQVILO_ settings in a spawned CLI.
+const SECRET = `PAQ_TEST_REGRESSIONS_ORGANIZATION_SECRET_${process.pid}`;
 const ORG = '20000000-0000-4000-8000-0000000000c7';
 const DOCUMENT =
   '<?xml version="1.0" encoding="utf-8"?><edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">' +

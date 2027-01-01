@@ -1,4 +1,4 @@
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 
 // A calculated or rollup column's exported definition (<table>-<column>.xaml) is one XAML document. After a Solution import
 // the platform serves it as the FormulaDefinition byte for byte: the exported text, pretty-printed with CRLF line ends and

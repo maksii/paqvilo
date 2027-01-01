@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../api.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { writeFixtureFiles } from './support/pcf-fixture-files.mjs';
 
 async function json(response, status = 200) {
   const text = await response.text();
@@ -26,18 +27,13 @@ test('standalone environment routes edit local overrides and report deployment p
     'environmentvariabledefinitions/x_apikey/environmentvariabledefinition.xml':
       '<environmentvariabledefinition schemaname="x_apikey"><displayname default="Api key"/><type>100000005</type></environmentvariabledefinition>',
   };
-  for (const [relative, content] of Object.entries(files)) {
-    const file = path.join(solution, relative);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, content);
-  }
+  await writeFixtureFiles(solution, files);
   const sim = await createSimulator({
     runtime: { kind: 'dataverse-api' },
     solutionRoots: [solution],
     projectRoot: root,
     port: 0,
     watch: false,
-    stateFile: path.join(root, 'state.json'),
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   });
   ownedFixture(t).add(() => sim.close());

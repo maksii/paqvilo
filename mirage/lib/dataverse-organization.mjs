@@ -1,5 +1,4 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
-import { randomUUID } from 'node:crypto';
 import {
   createPrincipals,
   ensureSecurityModel,
@@ -12,12 +11,11 @@ import { apiRelationships, applyCustomColumns, restoreApiRelationships } from '.
 import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
-import { createChangeLog } from './dataverse-changes.mjs';
+import { bindOrganizationHook, releaseOrganizationHooks } from './store-hooks.mjs';
+import { createChangeLog, maxRowVersion } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
-import { pagedRecordsOf } from './record-tables.mjs';
 import { completeMembershipMappings } from './site-tables.mjs';
-import { untrackedEntries } from './state-tracking.mjs';
 import { identityOf } from './object-identity.mjs';
 import { createOperationRegistry } from './dataverse-operations.mjs';
 import { createServiceProtection } from './dataverse-limits.mjs';
@@ -31,51 +29,10 @@ import { clockFunction, realNow, storeScheduler, systemClock, systemIds, tokenNo
 import { collectPackExport } from './pack-exports.mjs';
 import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
 import { createCounters } from './runtime-counters.mjs';
-import {
-  QUEUE_MESSAGE_MAPPING,
-  QUEUE_MESSAGE_TABLE,
-  QUEUE_SEQUENCE_MAPPING,
-  QUEUE_SEQUENCE_TABLE,
-} from './message-bus.mjs';
-import {
-  QUEUE_RULE_MAPPING,
-  QUEUE_RULE_TABLE,
-  QUEUE_SESSION_MAPPING,
-  QUEUE_SESSION_TABLE,
-} from './message-bus-sessions.mjs';
-import { OUTBOX_MAPPING, OUTBOX_TABLE } from './outbox.mjs';
-import { FLOW_RUN_TABLE } from './flow-runs.mjs';
+import { composeInternalTables, isPrivateTable } from './organization-tables.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
-// The organization's internal tables (the one registration seam): table -> its own mapping, or null for a standard table
-// whose mapping the standard metadata supplies. The organization composes them in its startup transaction, before any
-// simulation level captures the schema, so the first message, outbox capture or flow run writes rows, never the schema.
-// Async operations (asyncoperation) are a seeded security-model table already.
-const INTERNAL_TABLE_MAPPINGS = Object.freeze({
-  [QUEUE_MESSAGE_TABLE]: QUEUE_MESSAGE_MAPPING,
-  [QUEUE_SEQUENCE_TABLE]: QUEUE_SEQUENCE_MAPPING,
-  [QUEUE_SESSION_TABLE]: QUEUE_SESSION_MAPPING,
-  [QUEUE_RULE_TABLE]: QUEUE_RULE_MAPPING,
-  [OUTBOX_TABLE]: OUTBOX_MAPPING,
-  [FLOW_RUN_TABLE]: null,
-});
-/** The internal table names, for the persistence layer (runtime-owned rows at every simulation level). */
-export const INTERNAL_TABLES = Object.freeze(Object.keys(INTERNAL_TABLE_MAPPINGS));
-function composeInternalTables(store) {
-  for (const [table, mapping] of Object.entries(INTERNAL_TABLE_MAPPINGS)) {
-    if (mapping) store.state.mappings[table] ??= structuredClone(mapping);
-    store.state.tables[table] ??= [];
-  }
-}
 const DATAVERSE_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse');
-// The origin of the organization's SOAP endpoints: a Dataverse host <name>.<region>.dynamics.com serves them on
-// <name>.api.<region>.dynamics.com (live operations-functions RetrieveCurrentOrganization.success); any other origin
-// serves them itself.
-export function organizationServiceOrigin(origin) {
-  const match = /^(https:\/\/[^./]+)\.((?!api\.)[^/]+\.dynamics\.com)$/i.exec(String(origin));
-  return match ? `${match[1]}.api.${match[2]}` : origin;
-}
-
 export const dataverseOrganizationId = (settings) =>
   (settings.organizationId ?? uuidV5(DATAVERSE_NAMESPACE, `${settings.uniqueName}:organization`)).toLowerCase();
 function seedRegistrations(store, settings, ids, clock) {
@@ -118,7 +75,7 @@ function seedRegistrations(store, settings, ids, clock) {
     const existing = entry.secrets.find((item) => verifySecret(secret, item));
     // A three-character hint would disclose a short local fixture credential, including on a reseed.
     const hint = secret.length > 3 ? secret.slice(0, 3) : null;
-    if (!existing) entry.secrets.push({ id: randomUUID(), ...hashSecret(secret), hint, expiresOn: null });
+    if (!existing) entry.secrets.push({ id: store.ids.uuid(), ...hashSecret(secret), hint, expiresOn: null });
     else if (existing.hint === secret) existing.hint = null;
   }
 }
@@ -201,22 +158,6 @@ function extensionDiagnostics(forward) {
   return sink;
 }
 
-function maxRowVersion(state) {
-  let max = 0;
-  for (const [, rows] of untrackedEntries(state.tables ?? {})) {
-    const stored = pagedRecordsOf(rows);
-    if (stored) {
-      max = Math.max(max, stored.maximumVersion());
-      continue;
-    }
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const version = Number(row?.versionnumber);
-      if (Number.isSafeInteger(version) && version > max) max = version;
-    }
-  }
-  return max;
-}
-
 // A table that the Solutions no longer define is the platform's again. Takes the mappings their removal left out of the
 // state while the platform seeds its own. Answers what ends that: a table the platform has none for gets its mapping back.
 function setRemovedMappingsAside(state) {
@@ -236,13 +177,13 @@ function setRemovedMappingsAside(state) {
 }
 
 export async function createOrganizationRuntime(options) {
-  let organization;
+  const lifetime = {};
   try {
     // All registration/security/extension seeders join this private startup
     // transaction. Otherwise each installer clones and checkpoints the complete
     // business dataset, even during an unchanged-state restart. No listener is
     // published until this commits; failed composition restores the old state.
-    const compose = async () => (organization = await composeOrganizationRuntime(options));
+    const compose = () => composeOrganizationRuntime(options, lifetime);
     const composed = options.initializing
       ? await options.store.initialize(compose, { deferSave: options.deferSave })
       : await options.store.transact(compose, { isolated: true, cloneResult: false, skipSaveIfUnchanged: true });
@@ -251,47 +192,43 @@ export async function createOrganizationRuntime(options) {
     if (options.resume !== false) composed.resume();
     return composed;
   } catch (error) {
-    if (organization) await organization.close().catch(() => {});
-    else {
-      const pending = pendingSchedulers.get(options.store);
-      pendingSchedulers.delete(options.store);
-      if (pending) releaseOrganizationScheduler(pending);
-    }
+    await lifetime.close?.().catch(() => {});
     throw error;
   }
 }
 
 // Schedulers an organization opened, with the number of open organizations using each (composeOrganizationRuntime).
 const organizationSchedulers = new WeakMap();
-// Schedulers opened by a composition that has not returned yet (store → scheduler), released if that composition throws.
-const pendingSchedulers = new WeakMap();
 const releaseOrganizationScheduler = (scheduler) => {
   const users = organizationSchedulers.get(scheduler) - 1;
   organizationSchedulers.set(scheduler, users);
   if (!users) scheduler.close();
 };
 
-async function composeOrganizationRuntime({
-  store,
-  settings,
-  change = (fn) => fn(),
-  schema = () => null,
-  metadataFields = () => undefined,
-  metadataSnapshot,
-  reloadSources = async () => {},
-  readMetadata = (fn) => fn(),
-  sourcesKey = null,
-  clock: clockOption,
-  ids: idsOption,
-  scheduler: schedulerOption,
-  records = null,
-  log = () => {},
-  extensions = EXTENSIONS,
-  providers = null,
-  packs = [],
-  secrets = undefined,
-  diagnostic = () => {},
-}) {
+async function composeOrganizationRuntime(
+  {
+    store,
+    settings,
+    change = (fn) => fn(),
+    schema = () => null,
+    metadataFields = () => undefined,
+    metadataSnapshot,
+    reloadSources = async () => {},
+    readMetadata = (fn) => fn(),
+    sourcesKey = null,
+    clock: clockOption,
+    ids: idsOption,
+    scheduler: schedulerOption,
+    records = null,
+    log = () => {},
+    extensions = EXTENSIONS,
+    providers = null,
+    packs = [],
+    secrets = undefined,
+    diagnostic = () => {},
+  },
+  lifetime,
+) {
   // One clock, id and scheduler source (runtime-clock.mjs) for the store and the API: an option replaces the store's default,
   // otherwise the store's own drives the API too.
   const { clock, tokenClock, elapsedClock, ids, scheduler, ownsScheduler } = configureOrganizationRuntime(
@@ -300,6 +237,27 @@ async function composeOrganizationRuntime({
     idsOption,
     schedulerOption,
   );
+  // One idempotent cleanup per attempt, from the first acquired resource through commit and resume.
+  const installed = [];
+  let releaseEpoch;
+  let changes, recordHandlers, api, closed;
+  const close = () =>
+    (closed ??= (async () => {
+      const results = await Promise.allSettled(
+        installed.map((extension) => Promise.resolve().then(() => extension.close?.(api))),
+      );
+      try {
+        await recordHandlers?.close?.();
+      } finally {
+        releaseEpoch?.();
+        if (api) releaseOrganizationHooks(api);
+        changes?.close();
+        if (ownsScheduler) releaseOrganizationScheduler(scheduler);
+      }
+      const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
+      if (failures.length) throw new AggregateError(failures, 'Organization extension cleanup failed.');
+    })());
+  lifetime.close = close;
   // Standard table columns under the Solution's own fields; the records and TDS layers both read this.
   const solutionFields = metadataFields;
   metadataFields = (logical) => fieldsWithStandard(store, logical, solutionFields(logical));
@@ -369,14 +327,9 @@ async function composeOrganizationRuntime({
     schema,
     // Private provider rows are composed before metadata capture, but are not organization entities.
     // Keep standard internal tables (the null registrations) visible through their normal metadata.
-    mappings: () =>
-      Object.fromEntries(
-        Object.entries(store.state.mappings).filter(
-          ([name]) => !(Object.hasOwn(INTERNAL_TABLE_MAPPINGS, name) && INTERNAL_TABLE_MAPPINGS[name]),
-        ),
-      ),
+    mappings: () => Object.fromEntries(Object.entries(store.state.mappings).filter(([name]) => !isPrivateTable(name))),
     mapping: (logical) => {
-      if (Object.hasOwn(INTERNAL_TABLE_MAPPINGS, logical) && INTERNAL_TABLE_MAPPINGS[logical]) return null;
+      if (isPrivateTable(logical)) return null;
       return Object.hasOwn(store.state.mappings, logical) ? store.state.mappings[logical] : null;
     },
     virtualTables: () => store.virtualTables?.() ?? {},
@@ -392,11 +345,11 @@ async function composeOrganizationRuntime({
     settled: () => !store.transactionPending(),
   });
   // One change log per API: the record handlers read it, a rolled-back changeset rewinds it and a reset expires its tokens.
-  const changes = createChangeLog(store, { clock });
+  changes = createChangeLog(store, { clock });
   const { createRecordHandlers, createRecordHooks } = await import('./dataverse-records.mjs');
   const recordHooks = createRecordHooks();
   // fieldSecurity is read per request: the fls extension sets api.fieldSecurity when it installs, after the handlers exist.
-  const recordHandlers =
+  recordHandlers =
     records ??
     createRecordHandlers({
       store,
@@ -418,7 +371,7 @@ async function composeOrganizationRuntime({
   // Shared by the HTTP router and the TDS endpoint, so both admit requests against the same windows. They count in the
   // time that passes on the computer: a client waits out its Retry-After there, also while the server time stands still.
   const limits = createServiceProtection({ ...settings.serviceProtection, clock: elapsedClock });
-  const api = {
+  api = {
     store,
     change: recordChange,
     registry: operations,
@@ -503,30 +456,14 @@ async function composeOrganizationRuntime({
   <ReturnType Type="mscrm.RetrieveEntityResponse" Nullable="false" />
 </Function>`,
   );
-  // The organization's own table definitions (dataverseMetadataDocument.entityDefinitions) answer RetrieveAllEntities while
-  // the organization is at the document's metadata version and the filter asks for no collection: each in the member order
-  // of the function's answer, its collections empty (live operations-functions RetrieveAllEntities.success).
-  const suppliedEntities = (filters) => {
-    const current = currentMetadataDocument(api.metadataDocument, metadata.etag());
-    const [own] = metadata.entities();
-    if (!current?.entityDefinitions || !own) return null;
-    const template = metadata.httpEntityResponse(own.LogicalName, filters)?.EntityMetadata;
-    if (!template || Object.values(template).some((value) => Array.isArray(value) && value.length)) return null;
-    return current.entityDefinitions.map((definition) =>
-      Object.fromEntries(
-        Object.entries(template).map(([name, value]) => [name, Array.isArray(value) ? [] : (definition[name] ?? null)]),
-      ),
-    );
-  };
   metadataFunction(
     'RetrieveAllEntities',
     (p) => ({
       Timestamp: String(globalMetadataVersion(store)),
-      EntityMetadata:
-        suppliedEntities(p.EntityFilters ?? null) ??
-        metadata
-          .entities()
-          .map((e) => metadata.httpEntityResponse(e.LogicalName, p.EntityFilters ?? null).EntityMetadata),
+      EntityMetadata: metadata.retrieveAllEntities(p.EntityFilters ?? null, {
+        http: true,
+        entityDefinitions: currentMetadataDocument(api.metadataDocument, metadata.etag())?.entityDefinitions,
+      }),
     }),
     `<ComplexType Name="RetrieveAllEntitiesResponse"><Property Name="EntityMetadata" Type="Collection(mscrm.ComplexEntityMetadata)" /><Property Name="Timestamp" Type="Edm.String" /></ComplexType>
 <Function Name="RetrieveAllEntities"><Parameter Name="EntityFilters" Type="Edm.Int32" /><Parameter Name="RetrieveAsIfPublished" Type="Edm.Boolean" /><ReturnType Type="mscrm.RetrieveAllEntitiesResponse" Nullable="false" /></Function>`,
@@ -544,22 +481,6 @@ async function composeOrganizationRuntime({
   <ReturnType Type="mscrm.RetrieveAttributeResponse" Nullable="false" />
 </Function>`,
   );
-  const installed = [];
-  let closed;
-  const close = () =>
-    (closed ??= (async () => {
-      const results = await Promise.allSettled(
-        installed.map((extension) => Promise.resolve().then(() => extension.close?.(api))),
-      );
-      try {
-        await recordHandlers.close?.();
-      } finally {
-        changes.close();
-        if (ownsScheduler) releaseOrganizationScheduler(scheduler);
-      }
-      const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason);
-      if (failures.length) throw new AggregateError(failures, 'Organization extension cleanup failed.');
-    })());
   // What the organization and its extensions add to the mappings that an import of the Solutions replaced or removed.
   // `state` can be a state that is not in force yet.
   const seedMappings = (state) => {
@@ -601,21 +522,24 @@ async function composeOrganizationRuntime({
   // principal context (dataverse-principal-context.mjs), every other caller through the host query scope
   // (dataverse-conditions.mjs runWithQueryResolvers); the module then reports its query operators at behaviour.
   if (api.hierarchy?.resolve) {
-    store.hierarchyResolver = (table, id, mode, trees) => api.hierarchy.resolve(table, id, mode, trees);
+    bindOrganizationHook(api, 'hierarchyResolver', (table, id, mode, trees) =>
+      api.hierarchy.resolve(table, id, mode, trees),
+    );
     api.hierarchyQueryWired = true;
   }
   // Plug-in SDK values type the platform columns a Solution export omits (createdon, transactioncurrencyid,
   // exchangerate, <money>_base) from the organization's attribute metadata.
-  store.platformFields = (logical) => metadata.recordFields(logical, { includeNonOData: true });
+  bindOrganizationHook(api, 'platformFields', (logical) => metadata.recordFields(logical, { includeNonOData: true }));
   // The options of a global choice only a Solution source declares.
-  store.platformOptions = (name) =>
+  bindOrganizationHook(api, 'platformOptions', (name) =>
     metadata.globalOptionSet(name)?.Options?.map((option) => ({
       value: option.Value,
       label: option.Label?.UserLocalizedLabel?.Label,
-    }));
+    })),
+  );
   // The platform's error texts name a table's object type code (data.mjs restrictedDeleteError); the store has no
   // metadata of its own, so the organization's metadata service answers it.
-  store.objectTypeCode = (logical) => metadata.objectTypeCode(logical);
+  bindOrganizationHook(api, 'objectTypeCode', (logical) => metadata.objectTypeCode(logical));
   // The organization's row-version counter starts above every stored row version, so the first write through the pipeline
   // (nextRowVersion) never stamps a row with a version at or below the one it carries (a seeded or restored state).
   // The change log goes on from there: a delete that finds the counter moved since the log began takes no version of its own,
@@ -624,7 +548,7 @@ async function composeOrganizationRuntime({
   store.state.rowVersion = Math.max(Number(store.state.rowVersion ?? 0), maxRowVersion(store.state));
   changes.rewind?.(store.state.rowVersion);
   metadata.captureObservedVersion();
-  bindGlobalMetadataEpoch(store, () =>
+  releaseEpoch = bindGlobalMetadataEpoch(store, () =>
     store.observed?.webApiGlobalMetadataVersion == null ? undefined : metadata.etag().slice(1, -1),
   );
   const seedAgain = async () => {
@@ -646,7 +570,6 @@ async function composeOrganizationRuntime({
     await store.flushCommittedEvents?.();
     changes.reset();
   };
-  pendingSchedulers.delete(store);
 
   return {
     api,
@@ -736,7 +659,6 @@ function configureOrganizationRuntime(store, clockOption, idsOption, schedulerOp
   const ownsScheduler = organizationSchedulers.has(scheduler);
   if (ownsScheduler) {
     organizationSchedulers.set(scheduler, organizationSchedulers.get(scheduler) + 1);
-    pendingSchedulers.set(store, scheduler);
   }
   return { clock, tokenClock, elapsedClock, ids, scheduler, ownsScheduler };
 }

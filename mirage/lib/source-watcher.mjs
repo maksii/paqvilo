@@ -2,8 +2,7 @@ import { watch } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import chokidar from 'chokidar';
-import { watchFiles, watchPaths } from '../../lense/watch-files.mjs';
+import { chokidarWatch, watchFiles, watchPaths } from '../../lense/watch-files.mjs';
 import { isAbsent } from '../../lense/watch-links.mjs';
 import { watchReplacedRoots } from './replaced-roots.mjs';
 
@@ -117,7 +116,7 @@ function watchWindowsSources(roots, options, watchFolder) {
     if (closed || fallback) return;
     for (const notification of pending.values()) clearTimeout(notification.timer);
     pending.clear();
-    fallback = chokidar.watch(roots, options);
+    fallback = chokidarWatch(roots, options);
     for (const event of ['ready', 'error', 'all'])
       fallback.on(event, (...args) => {
         if (!closed) events.emit(event, ...args);

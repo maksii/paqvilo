@@ -3,7 +3,7 @@
  * (`--expectations`). Both files are JSON or YAML lists.
  */
 import fs from 'node:fs/promises';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { FETCH_ERROR_CODE } from './liquid-fetch-finding.mjs';
 import { INVOCATION_FAILED, isReadLimit } from './permission-limit.mjs';
 

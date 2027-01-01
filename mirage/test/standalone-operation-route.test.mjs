@@ -113,7 +113,13 @@ test('the standalone host records a refused Dataverse token request as a DATAVER
     }),
   });
   assert.match(await refused.text(), /AADSTS700016/);
-  const { diagnostics } = await (await fetch(sim.url + '/_sim/api/diagnostics')).json();
+  const finding = sim
+    .state()
+    .diagnostics.find((item) => item.message === 'dataverse token refused: unknown application');
+  assert.ok(finding);
+  finding.message = 'edited locally';
+  const { diagnostics, byCode } = await (await fetch(sim.url + '/_sim/api/diagnostics')).json();
   const logged = diagnostics.filter((item) => item.code === 'DATAVERSE_API').map((item) => item.message);
+  assert.equal(byCode.DATAVERSE_API, logged.length);
   assert.ok(logged.includes('dataverse token refused: unknown application'), JSON.stringify(logged));
 });

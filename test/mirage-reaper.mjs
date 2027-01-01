@@ -7,9 +7,11 @@ import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { miragePaths, stopOwnedSessions, isAlive } from '../lense/commands/mirage.mjs';
-import { endLeftoverGroups } from '../lense/child-groups.mjs';
-import { endRecordedWindowsProcess } from '../lense/process-identity.mjs';
+import { endRecordedWindowsProcess, isAlive } from '../lense/process-identity.mjs';
+
+// A reaper runs beside every workspace and almost always ends with nothing to do: the commands that stop runtimes
+// are loaded when there is something to stop, not when it starts.
+const stopping = () => Promise.all([import('../lense/commands/mirage.mjs'), import('../lense/child-groups.mjs')]);
 
 const OWNERSHIP = path.join('.paqvilo', 'mirage', 'sessions.json');
 const SERVICES = path.join('mirage', 'children');
@@ -37,6 +39,7 @@ export async function stopRecordedRuntimes(directory) {
     if (error.code === 'ENOENT') return left;
     throw error;
   }
+  const [{ miragePaths, stopOwnedSessions }, { endLeftoverGroups }] = await stopping();
   for (const relative of entries.filter((entry) => entry.endsWith(OWNERSHIP))) {
     const file = path.join(directory, relative);
     const paths = miragePaths({ stateDir: path.dirname(path.dirname(file)) });

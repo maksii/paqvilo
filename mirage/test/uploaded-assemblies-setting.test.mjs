@@ -112,7 +112,7 @@ test('uploadedAssemblies takes clr or placeholder only', async () => {
 
 // Preflight reads the export only, so an assembly image that declares the step's type stands in for compiled bytes.
 test('offline preflight reports the default mode the uploadedAssemblies setting chose', async (t) => {
-  const { preflight } = await import('../lib/capability-report.mjs');
+  const { preflight } = await import('../lib/preflight.mjs');
   const fixture = await pluginFixture(t);
   await fixture.app.close();
   await disableSteps(fixture.solution, 4, 11);

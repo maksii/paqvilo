@@ -1,5 +1,5 @@
 // .NET Framework assemblies that modern .NET does not ship, or ships only as stubs, built from Paqvilo's own source and
-// placed beside the plug-in host on macOS and Linux, so an original .NET Framework plug-in that uses them runs as it does in
+// placed beside the modern .NET plug-in host, so an original .NET Framework plug-in that uses them runs as it does in
 // the Dataverse sandbox. The runtime binds a plug-in's reference by assembly name and version, not by signature; the host's
 // dependency manifest (clr-dotnet.mjs) lists each compatible assembly with its version, so one above the shared framework's
 // facade (System.Web) is chosen over it, and one named like a package assembly (ProtectedData) replaces the package's copy.
@@ -21,7 +21,8 @@ const COMPILE_GUARD_MS = 600_000;
 export const CLR_COMPAT_ASSEMBLIES = Object.freeze([
   'System.Web.Extensions',
   'System.Web',
-  'System.Security.Cryptography.ProtectedData',
+  // Windows uses the Microsoft package and the operating system's DPAPI.
+  ...(process.platform === 'win32' ? [] : ['System.Security.Cryptography.ProtectedData']),
   'System.Security',
 ]);
 

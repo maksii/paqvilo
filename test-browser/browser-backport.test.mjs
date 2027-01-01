@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
@@ -204,6 +205,82 @@ test('a navigation in a test arms no timeout timer', async (t) => {
   release();
   assert.deepEqual(armed, [], 'no Playwright timeout timer is armed');
   assert.equal((await navigation).status(), 200);
+});
+
+test('a browser that ends, with what it leaves behind, takes no process of another browser of the same test', async (t) => {
+  const launch = async () => {
+    const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+    ownedFixture(t).add(() => browser.close());
+    return browser;
+  };
+  const kept = await launch();
+  const ending = await launch();
+  // The page of the browser that stays has a frame of another site, which has a process of its own where the browser
+  // keeps sites apart (Edge does, the headless shell does not).
+  const page = await kept.newPage();
+  await page.route('http://kept.test/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<button onclick="this.textContent = \'pressed\'">press</button><iframe src="http://frame.test/"></iframe>',
+    }),
+  );
+  await page.route('http://frame.test/', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<button onclick="this.textContent = \'pressed\'">press</button>',
+    }),
+  );
+  await page.goto('http://kept.test/');
+  const inner = page.frameLocator('iframe').getByRole('button');
+  await inner.waitFor();
+  await (await ending.newPage()).goto('about:blank');
+  const processes = async (browser) => {
+    const session = await browser.newBrowserCDPSession();
+    const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+    await session.detach();
+    // The browser, its pages' processes and the graphics process last as long as the browser and its pages do; a
+    // service process may end by itself when it has nothing to do.
+    return processInfo
+      .filter(({ type }) => ['browser', 'renderer', 'GPU'].includes(type))
+      .map(({ type, id }) => `${type} ${id}`)
+      .sort();
+  };
+  const running = (entry) => {
+    try {
+      return process.kill(Number(entry.split(' ').at(-1)), 0);
+    } catch {
+      return false;
+    }
+  };
+  const before = await processes(kept);
+  assert.ok(
+    before.some((entry) => entry.startsWith('renderer ')),
+    before.join(', '),
+  );
+  // The other browser ends without notice, as after a crash: it closes none of its children. The test process is told
+  // of the exit, and of the end of the browser's output once no child holds it any more: on Windows that is when the
+  // exit sweep has ended those that stayed.
+  const browserProcess = chromium._connection.toImpl(ending).options.browserProcess.process;
+  const closed = once(browserProcess, 'close');
+  browserProcess.kill('SIGKILL');
+  await closed;
+  assert.deepEqual(
+    before.filter((entry) => !running(entry)),
+    [],
+    'every process of the browser that stays is running',
+  );
+  const after = await processes(kept);
+  assert.deepEqual(
+    before.filter((entry) => !after.includes(entry)),
+    [],
+    'and the browser still counts each of them as its own',
+  );
+  // It is usable as before: a press reaches the page and the frame of the other site, and a new page opens.
+  await page.getByRole('button').click();
+  await inner.click();
+  assert.deepEqual([await page.getByRole('button').textContent(), await inner.textContent()], ['pressed', 'pressed']);
+  const second = await kept.newPage();
+  assert.equal(await second.evaluate(() => 1 + 1), 2);
 });
 
 test('the bootstrap removes the default timeouts in a child process', async () => {

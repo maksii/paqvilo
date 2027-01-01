@@ -206,7 +206,6 @@ test('a running portal keeps RelationshipDefinitions, GlobalOptionSetDefinitions
     t,
     await createSimulator({
       sourceDir: dir,
-      stateFile: path.join(dir, 'state.json'),
       watch: false,
       observed: {
         webApiEntityDefinitions: 'answered',

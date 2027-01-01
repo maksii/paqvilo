@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
+import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { makeTemporaryDirectory, assertTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 import { passFileTimes } from './file-times.mjs';
 
@@ -77,15 +78,17 @@ export async function writeSite(t, extra = {}) {
   // `tasks` are added to the state the start composed: an `initial` state would replace the exported permissions.
   const start = async (name, { tasks = [], ...options } = {}) => {
     passFileTimes(dir);
-    const app = await createSimulator({
-      sourceDir: path.join(dir, 'portal'),
-      solutionRoots: [path.join(dir, 'solution')],
-      projectRoot: dir,
-      stateFile: path.join(dir, name, 'state.json'),
-      port: 0,
-      watch: false,
-      ...options,
-    });
+    const app = await createSimulator(
+      withTestSigningKey({
+        sourceDir: path.join(dir, 'portal'),
+        solutionRoots: [path.join(dir, 'solution')],
+        projectRoot: dir,
+        stateFile: path.join(dir, name, 'state.json'),
+        port: 0,
+        watch: false,
+        ...options,
+      }),
+    );
     owner.add(() => app.close());
     if (tasks.length)
       await app.store.transact(() => {
@@ -102,13 +105,11 @@ export const reloadStatus = async (app) =>
 
 /** Runs `edit` and answers the last reload once the watcher has reported it and no reload is pending. */
 export async function editAndSettle(app, edit) {
-  const before = (await json(app, '/_sim/api/status')).revision;
+  const before = await app.sourcesSettled();
   await edit();
-  for (;;) {
-    const { revision, reloading, pendingReload } = await json(app, '/_sim/api/status');
-    if (revision > before && !reloading && !pendingReload) return reloadStatus(app);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  // A reload pass that ended after the edit, and nothing that the watcher reported is left to read.
+  await app.sourcesSettled({ after: before.reloads });
+  return reloadStatus(app);
 }
 
 // Ids, tokens, times and the process's own addresses differ between two runtimes on the same sources.

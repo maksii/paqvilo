@@ -3,11 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
 import { createSimulator } from '../server.mjs';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { profileFixture } from '../test/fixtures/deployment-profiles.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const { loaders } = JSON.parse(
   await fs.readFile(new URL('fixtures/application-insights-loaders.json', import.meta.url), 'utf8'),
@@ -41,11 +42,9 @@ async function openPages(t, pages) {
     localResources: [{ standIn: 'telemetry' }],
   });
   fixture.onCleanup(() => app.close());
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
   const opened = await Promise.all(
     Object.keys(pages).map(async (name) => {
-      const page = await browser.newPage();
+      const page = await browser.page(t);
       const problems = [];
       await page.route('**/*', (route) => {
         const url = new URL(route.request().url());

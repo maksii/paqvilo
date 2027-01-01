@@ -3,12 +3,17 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { writeFixtureFiles } from '../test/support/pcf-fixture-files.mjs';
+import { sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the test file that imports this fixture; every page gets a context of its own.
+const browser = sharedBrowser({ headless: true });
+
+/** A page in a fresh context of the file's browser; the context closes with the test. */
+export const browserPage = (t, contextOptions) => browser.page(t, contextOptions);
 
 export const RADIO_CLASS = '{67FAC785-CD58-4F9F-ABB3-4B7DDC6ED5ED}';
 export const DROPDOWN_CLASS = '{3EF39988-22BB-4F0B-BBBE-64B5A3748AEE}';
@@ -247,13 +252,11 @@ export const localEditorState = (mappings, tables) => ({
   },
 });
 
-/** Launches a browser the test closes, signs a context in to `app` as the Editor and opens a page. */
+/** Opens a page in a fresh context the test closes, signed in to `app` as the Editor. */
 export async function editorPage(t, app, contextOptions = {}) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext(contextOptions);
-  await signInContext(context, app, 'editor', { roles: ['Editor'] });
-  return context.newPage();
+  const page = await browser.page(t, contextOptions);
+  await signInContext(page.context(), app, 'editor', { roles: ['Editor'] });
+  return page;
 }
 
 /** Starts the simulator over the files, signs a browser context in and opens a page that records page errors. */

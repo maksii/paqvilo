@@ -1,5 +1,4 @@
-import { portalField } from './importer.mjs';
-import { formMetadataApplies } from './portal-field.mjs';
+import { formMetadataApplies, portalField } from './portal-field.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 

@@ -10,7 +10,8 @@ import { requireMetadataPrivilege } from './dataverse-metadata-relationships.mjs
 import { createMetadataService } from './dataverse-metadata.mjs';
 import { handleMetadataPublish, handleMetadataWrite, activateKey } from './dataverse-metadata-tables.mjs';
 import { keepKeyFacts, keepTableLabel } from './dataverse-custom-columns.mjs';
-import { zipOf } from './dataverse-solutions.mjs';
+import { mappingsChangedInPlace } from './metadata-version.mjs';
+import { zipOf } from './zip-writer.mjs';
 import { readSolutionAssetEntries, SolutionArchiveError } from './dataverse-solution-assets.mjs';
 import { relativeLink } from './dataverse-function-references.mjs';
 import { metadataCacheMiss } from './dataverse-operation-signatures.mjs';
@@ -71,7 +72,7 @@ function eligibilityTableOf(api, name) {
   }
 }
 const PLATFORM_LOOKUP = { mapping: 'Platform', lazy: true };
-const writeState = (api, fn) => api.change(() => api.store.transact(fn));
+const writeState = (api, fn) => api.change(() => api.store.transact(fn, { tracked: true }));
 
 // ---- Reference checks
 // Intersect tables take no relationships. Elastic tables take no N:N relationship.
@@ -113,13 +114,14 @@ function autoNumberOf(api, c) {
 
 // ---- Languages
 // The base language is the organization language. Language packs are not installable through the API, so the installed
-// list is the base language plus settings.languagePacks. Provisioned and deprovisioned are kept in state.dataverse.languages.
+// list is the base language, the setting dataverse.languagePacks and what state.dataverse.languages holds as installed.
+// Provisioned and deprovisioned are kept in state.dataverse.languages.
 function languagesOf(api) {
   const saved = api.store.state.dataverse?.languages ?? {};
   const base = baseOf(api);
   return {
     base,
-    installed: [...new Set([base, ...(saved.installed ?? api.settings?.languagePacks ?? [])].map(Number))],
+    installed: [...new Set([base, ...(api.settings?.languagePacks ?? []), ...(saved.installed ?? [])].map(Number))],
     provisioned: saved.provisioned ?? [],
     deprovisioned: saved.deprovisioned ?? [],
   };
@@ -299,6 +301,7 @@ async function importRows(api, rows) {
         const labels = (mapping.dataverseMetadata.labels ??= {});
         labels[row.Property] = { ...labels[row.Property], [lcid]: text };
         keepTableLabel(api.store.state, row.Name, row.Property, { [lcid]: text });
+        mappingsChangedInPlace(api.store); // the mapping changed where it is and no metadata write is logged
       } else if (row.ObjectType === 'field') {
         dv.locLabels ??= {};
         dv.locLabels[row.Name] = { ...dv.locLabels[row.Name], [lcid]: text };
@@ -854,13 +857,15 @@ function operations(api) {
   }
 
   async function deactivateKey(c) {
-    const { mapping, found } = keyFor(c);
-    if ((found.indexStatus ?? 'Active') !== 'Active')
+    if ((keyFor(c).found.indexStatus ?? 'Active') !== 'Active')
       throw fail('Deactivate entity key is only supported for Active EntityKey.', 400, 'InvalidRequest', '0x8009050B');
     await writeState(api, () => {
+      // Read again here: the transaction backs up the mappings it takes, and one taken before it began is not among them.
+      const { mapping, found } = keyFor(c);
       found.indexStatus = 'Failed';
       found.deactivated = true;
       keepKeyFacts(api.store.state, mapping.logicalName, found);
+      mappingsChangedInPlace(api.store); // the key changed where it is and no metadata write is logged
     });
     return noContent();
   }

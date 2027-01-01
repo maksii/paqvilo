@@ -3,10 +3,14 @@
 // @test-kind contract: Paqvilo's own metadata writes feed its own audit and file-size seams; no native capture is cited
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
+import { applySolutionData, importSolutionData } from '../lib/solution-data.mjs';
+import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 
 const APP = '55555555-5555-4555-8555-000000000017';
 const CRM = 'Microsoft.Dynamics.CRM.';
@@ -52,10 +56,13 @@ function importedState() {
   return state;
 }
 
-async function start(t) {
+async function start(t, solution) {
   const variable = `PAQ_FIX17_SECRET_${process.pid}`;
   process.env[variable] = 'invented-secret';
-  const store = await new DataStore({ state: importedState() }).init();
+  const state = solution
+    ? applySolutionData(emptyState(), solution, { webApiTables: Object.keys(solution.mappings) })
+    : importedState();
+  const store = await new DataStore({ state }).init();
   const settings = dataverseSettings({
     enabled: true,
     tds: { enabled: false },
@@ -63,7 +70,7 @@ async function start(t) {
       { appId: APP, displayName: 'Invented', secretEnvironmentVariable: variable, roles: ['System Administrator'] },
     ],
   });
-  const api = await startDataverseApi({ store, settings, log: () => {} });
+  const api = await startDataverseApi({ store, settings, schema: () => solution?.schema ?? null, log: () => {} });
   ownedFixture(t).add(async () => {
     delete process.env[variable];
     await api.close();
@@ -225,6 +232,45 @@ test('audit reads and writes work on a Solution-imported table that has fieldMet
   );
   assert.equal(unknown.status, 400);
   assert.equal(unknown.json.error.message, 'Invalid Attribute Specified');
+});
+
+test('Solution audit flags govern creates, changes, deletes and the typed values in record history', async (t) => {
+  const directory = await makeTemporaryDirectory(join(tmpdir(), 'audit-solution-'));
+  ownedFixture(t).remove(() => removeFixtureDirectory(directory));
+  const file = join(directory, 'tables.xml');
+  const table = (name, enabled) => `<Entity><Name>${name}</Name><EntityInfo><entity Name="${name}">
+    <EntitySetName>${name}s</EntitySetName><IsAuditEnabled>${enabled}</IsAuditEnabled><attributes>
+      <attribute><Type>primarykey</Type><LogicalName>${name}id</LogicalName></attribute>
+      <attribute><Type>nvarchar</Type><LogicalName>fx_name</LogicalName><IsAuditEnabled>1</IsAuditEnabled><DisplayMask>PrimaryName</DisplayMask></attribute>
+      <attribute><Type>nvarchar</Type><LogicalName>fx_note</LogicalName><IsAuditEnabled>0</IsAuditEnabled></attribute>
+    </attributes></entity></EntityInfo></Entity>`;
+  await writeFile(file, `<Entities>${table('fx_item', 1)}${table('fx_other', 0)}</Entities>`);
+  const { request, created, flush } = await start(t, await importSolutionData([file]));
+  const definition = await request('GET', "EntityDefinitions(LogicalName='fx_item')?$select=IsAuditEnabled");
+  assert.equal(definition.json.IsAuditEnabled.Value, true);
+  created(await request('POST', 'fx_others', { fx_name: 'ignored' }));
+  const id = created(await request('POST', 'fx_items', { fx_name: 'before' }));
+  const path = `fx_items(${id})`;
+  assert.equal((await request('PATCH', path, { fx_name: 'after', fx_note: 'ignored' })).status, 204);
+  await flush();
+  const target = encodeURIComponent(JSON.stringify({ '@odata.id': path }));
+  const history = await request('GET', `RetrieveRecordChangeHistory(Target=@t)?@t=${target}`);
+  assert.equal(history.status, 200, JSON.stringify(history.json));
+  const [change, creation] = history.json.AuditDetailCollection.AuditDetails;
+  assert.deepEqual(change?.OldValue, { '@odata.type': `#${CRM}fx_item`, fx_name: 'before' });
+  assert.deepEqual(change.NewValue, { '@odata.type': `#${CRM}fx_item`, fx_name: 'after' });
+  assert.equal(creation.NewValue.fx_name, 'before');
+  assert.equal((await request('DELETE', path)).status, 204);
+  await flush();
+  const audits = await request('GET', 'audits?$select=action,_objectid_value&$orderby=action');
+  assert.deepEqual(
+    audits.json.value.map((row) => [row.action, row._objectid_value]),
+    [
+      [1, id],
+      [2, id],
+      [3, id],
+    ],
+  );
 });
 
 test('DeleteRecordChangeHistory takes the typed entity reference as well as @odata.id', async (t) => {

@@ -61,6 +61,7 @@ const TOP_KEYS = [
   'currencyCode',
   'currencySymbol',
   'localeId',
+  'languagePacks',
   'tds',
   'gitRemoteDirectory',
   'maxUploadSessions',
@@ -143,6 +144,17 @@ function integer(value, label, fallback, min, max) {
   if (!Number.isInteger(value) || value < min || value > max)
     throw new Error(`${label} must be an integer from ${min} to ${max}`);
   return value;
+}
+
+// The LCIDs of installed language packs: an array of different integers. Undefined stays undefined.
+function lcids(value, label) {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error(`${label} must be an array of language codes (LCIDs)`);
+  for (const [at, lcid] of value.entries())
+    if (!Number.isInteger(lcid) || lcid < 1 || lcid > 65535)
+      throw new Error(`${label}[${at}] must be an integer from 1 to 65535`);
+  if (new Set(value).size !== value.length) throw new Error(`${label} must not repeat a language code`);
+  return [...value];
 }
 
 function boolean(value, label, fallback) {
@@ -593,6 +605,10 @@ export function dataverseSettings(value, label = 'dataverse') {
     currencyCode: text(input.currencyCode, `${label}.currencyCode`, 'USD', /^[A-Z]{3}$/),
     currencySymbol: text(input.currencySymbol, `${label}.currencySymbol`, '$'),
     localeId: integer(input.localeId, `${label}.localeId`, 1033, 1, 65535),
+    // The language packs installed beside the base language (dataverse-metadata-messages.mjs); present only when configured.
+    ...(input.languagePacks === undefined
+      ? {}
+      : { languagePacks: lcids(input.languagePacks, `${label}.languagePacks`) }),
     tds: tds(input.tds, `${label}.tds`),
     // A local directory standing in for the Git remote of source control (dataverse-addon-git.mjs); resolved by server.mjs.
     gitRemoteDirectory: optionalText(input.gitRemoteDirectory, `${label}.gitRemoteDirectory`),

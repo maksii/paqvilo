@@ -206,6 +206,77 @@ function checkFixture(fixture, ...args) {
   });
 }
 
+test('only changes touching parity tags need diff hunks', () => {
+  const file = 'a.test.mjs';
+  const ordinary = "// @test-kind tooling: parity checker\ntest('checker', () => {});";
+  let requests = 0;
+  const run = (before, after) =>
+    check({
+      files: [file],
+      newText: byPath({ [file]: after }),
+      oldText: byPath({ [file]: before }),
+      diffOf: () => {
+        requests++;
+        return '@@ -1,2 +1,2 @@\n';
+      },
+    });
+  assert.deepEqual(run(ordinary, ordinary.replace('checker', 'checker CLI')), []);
+  assert.equal(requests, 0);
+  assert.match(run(parityFile, ordinary)[0], /parity test/);
+  assert.match(run(ordinary, parityFile)[0], /new parity tag/);
+  assert.equal(requests, 2);
+});
+
+test('Git snapshots isolate literal paths, multibyte contents, deleted tests and staged proof', (t) => {
+  const fixture = createFixture();
+  t.after(fixture.cleanup);
+  const parity = '[a].test.mjs';
+  const removed = 'retired test.test.mjs';
+  const added = process.platform === 'win32' ? 'β new.test.mjs' : 'β new\nfile.test.mjs';
+  fixture.write(parity, parityFile);
+  fixture.write(removed, parityFile);
+  fixture.write('a.test.mjs', parityFile);
+  fixture.commit();
+  fixture.write(parity, parityFile.replace("'none'", "'新'").replace('model(), 3', 'model(), 4'));
+  fixture.write('a.test.mjs', parityFile + '\n// @parity-evidence: invented evidence for a different file\n');
+  fixture.write(added, "test('not tagged', () => {});");
+  fs.unlinkSync(fixture.file(removed));
+  fixture.git('add', '-A');
+  fixture.write(parity, parityFile);
+  fixture.write(added, '// @test-kind tooling: working copy replacement');
+  const staged = checkFixture(fixture, '--staged');
+  // The commit hook executes from its staged snapshot below the root of the checkout.
+  const snapshot = '.paqvilo/hooks/staged';
+  const checker = 'scripts/check-test-tags.mjs';
+  fixture.write(`${snapshot}/${checker}`, fs.readFileSync(new URL(`../${checker}`, import.meta.url)));
+  for (const dir of ['lense', 'mirage'])
+    fs.symlinkSync(
+      fileURLToPath(new URL(`../${dir}`, import.meta.url)),
+      fixture.file(`${snapshot}/${dir}`),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+  fixture.git('config', 'diff.relative', 'true');
+  fixture.git('config', 'diff.interHunkContext', '100');
+  const hook = spawnSync(process.execPath, [checker, '--staged'], {
+    cwd: fixture.file(snapshot),
+    env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  fixture.git('config', 'color.ui', 'always');
+  fixture.git('-c', 'user.name=test', '-c', 'user.email=test@localhost', 'commit', '-q', '-m', 'snapshot');
+  const committed = checkFixture(fixture, '--base', 'HEAD~1');
+  assert.equal(staged.status, 1, staged.stderr);
+  assert.equal(hook.status, 1, hook.stderr);
+  assert.equal(committed.status, 1, committed.stderr);
+  assert.equal(staged.stderr, hook.stderr);
+  assert.equal(staged.stderr, committed.stderr);
+  assert.ok(staged.stderr.includes(`${parity}: changes 1 line(s) of a parity test (old lines 4)`), staged.stderr);
+  assert.ok(staged.stderr.includes(`${removed}: changes 5 line(s) of a parity test`), staged.stderr);
+  assert.ok(staged.stderr.includes(`${added}: line 1: test has no @test-kind`), staged.stderr);
+  assert.match(staged.stderr, /3 test-kind problem/);
+});
+
 test('an unchanged malformed legacy list still blocks the CLI with an actionable error', (t) => {
   const fixture = createFixture();
   t.after(fixture.cleanup);
@@ -798,7 +869,11 @@ test('every file a package test script selects is checked as a test file', () =>
   ];
   const selected = packages.flatMap((manifest) => {
     const script = JSON.parse(fs.readFileSync(repoFile(manifest), 'utf8')).scripts.test;
-    const patterns = script.split(/\s+/).filter((token) => /\.[cm]?js$/.test(token));
+    // The word after `node` runs the files (`--test`, or the script that puts them in groups): it selects none.
+    const patterns = script
+      .split(/\s+/)
+      .slice(2)
+      .filter((token) => /\.[cm]?js$/.test(token));
     const directory = path.posix.dirname(manifest);
     return patterns.flatMap((pattern) =>
       fs

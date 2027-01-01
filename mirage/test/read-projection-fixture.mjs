@@ -5,6 +5,7 @@ import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
+import { testSigningKey } from './support/signed-in-dataverse.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { randomUUID } from 'node:crypto';
@@ -55,7 +56,14 @@ export async function readFixture(t, { mappings = {}, tables = {}, settings: ext
   };
   const extensions = [...EXTENSIONS, spy];
   const organization = await createOrganizationRuntime({ store, settings, extensions });
-  const server = await startDataverseApi({ store, settings, log: () => {}, extensions, organization });
+  const server = await startDataverseApi({
+    store,
+    settings,
+    log: () => {},
+    extensions,
+    organization,
+    signingKey: testSigningKey(),
+  });
   ownedFixture(t).add(async () => {
     await server.close();
     await organization.close();

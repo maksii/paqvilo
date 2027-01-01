@@ -119,6 +119,9 @@ const KINDS = Object.freeze([
   'custom-api',
   'secret',
   'http-out',
+  'servicebus',
+  'eventhub',
+  'eventgrid',
   'webhook',
   'job',
   'workflow',
@@ -146,6 +149,9 @@ const KIND_WORDS = {
   'custom-api': 'custom API',
   secret: 'secret read',
   'http-out': 'outbound call',
+  servicebus: 'Service Bus send',
+  eventhub: 'Event Hubs capture',
+  eventgrid: 'Event Grid capture',
   'flow-run': 'flow run',
   'flow-action': 'flow action',
   connector: 'connector call',
@@ -169,6 +175,7 @@ export const MODULES = Object.freeze([
   'webhooks',
   'native',
   'customapi',
+  'messaging',
 ]);
 /** The origin hosts the runtime's trace `host` filter accepts (status.traceHosts, lib/trace-store.mjs TRACE_HOSTS). */
 const hostsOf = (ctx) => {
@@ -645,31 +652,20 @@ function filtersOf(params) {
 }
 
 // ---- What the host serves
-/** True when the host serves the /_sim/api route `route` (status.routes), else whether a Power Pages host does. */
-function served(ctx, route) {
-  const state = ctx.state?.() ?? {};
-  const routes = state.status?.routes ?? state.routes;
-  if (Array.isArray(routes))
-    return routes.some((item) => {
-      const path = String(item).replace(/^\/_{1,2}sim\/api/, '');
-      return route === path || route.startsWith(`${path}/`) || route.startsWith(`${path}?`);
-    });
-  return ctx.capabilities?.()?.powerPages !== false;
-}
 /** true / false when the host publishes its event channels; null when it does not say. */
 const channelServed = (ctx, channel) => {
   const channels = ctx.eventChannels?.();
   return Array.isArray(channels) ? channels.includes(channel) : null;
 };
-const auditServed = (ctx) => served(ctx, '/audit');
-const logServed = (ctx) => channelServed(ctx, 'logs') ?? served(ctx, '/logs');
+const auditServed = (ctx) => ctx.hasRoute('/audit');
+const logServed = (ctx) => channelServed(ctx, 'logs') ?? ctx.hasRoute('/logs');
 /** The tabs this host serves, in order. */
 export function tabsFor(ctx) {
   return TABS.filter(
     ([id]) =>
       (id !== 'log' || logServed(ctx)) &&
-      (id !== 'findings' || served(ctx, '/diagnostics')) &&
-      (id !== 'pages' || served(ctx, '/render-sources')),
+      (id !== 'findings' || ctx.hasRoute('/diagnostics')) &&
+      (id !== 'pages' || ctx.hasRoute('/render-sources')),
   );
 }
 const tabOf = (ctx, d) => (tabsFor(ctx).some(([id]) => id === d.tab) ? d.tab : 'activities');
@@ -694,7 +690,7 @@ function wanted(ctx, d) {
   if (tab === 'log') parts.set('logs', `${d.type}|${d.logHistory.at(-1) ?? ''}`);
   if (
     (tab === 'findings' || (tab === 'activities' && d.list?.total === 0 && !filtered(d))) &&
-    served(ctx, '/diagnostics')
+    ctx.hasRoute('/diagnostics')
   )
     parts.set('findings', 'findings');
   if (tab === 'pages') parts.set('pages', 'pages');
@@ -728,7 +724,7 @@ function addTraceParts(ctx, d, parts) {
   // Refresh and Live may add spans to the same trace. Resolve the new tree once it arrives.
   if (
     d.detail === 'rendered' &&
-    served(ctx, '/render-sources') &&
+    ctx.hasRoute('/render-sources') &&
     d.tree?.trace?.traceId === d.traceId &&
     !refreshing(d, 'tree')
   )
@@ -939,7 +935,7 @@ const FETCHERS = {
     const traceId = d.traceId;
     const [logs, findings] = await Promise.all([
       logServed(ctx) ? get(ctx, `/logs?${new URLSearchParams({ traceId, limit: String(LOG_WINDOW) })}`, signal) : null,
-      served(ctx, '/diagnostics') ? get(ctx, `/diagnostics?${new URLSearchParams({ traceId })}`, signal) : null,
+      ctx.hasRoute('/diagnostics') ? get(ctx, `/diagnostics?${new URLSearchParams({ traceId })}`, signal) : null,
     ]);
     return { logs, findings };
   },
@@ -1458,7 +1454,7 @@ function emptyGuide(ctx, d) {
     portal
       ? `<li><a href="${e(portal)}" target="_blank" rel="noopener">Open the portal ↗</a></li>`
       : '<li>Call this runtime’s Web API or open one of its apps.</li>',
-    served(ctx, '/personas') ? '<li><a href="#access">Sign in as a test person ↗</a></li>' : '',
+    ctx.hasRoute('/personas') ? '<li><a href="#access">Sign in as a test person ↗</a></li>' : '',
     `<li>Activity appears here${d.live ? ' live' : ': select Live to follow it, or Refresh'}.</li>`,
   ].join('');
   return (
@@ -1567,7 +1563,7 @@ function activityListTable(ctx, d, list) {
               `<button type="button" class="ui-link-button ui-trace-root" id="activity-open-${e(item.traceId)}" data-activity-open="${e(item.traceId)}" aria-keyshortcuts="ArrowUp ArrowDown" title="${e(name)}" aria-label="Open activity ${e(name)}">${kit.badge(item.root?.kind ?? '—', 'info')} <span class="ui-trace-name">${e(name)}</span></button>` +
               `<span class="ui-help ui-trace-origin">${whoLink(d, item.root?.actor, item.root?.session)}${item.root?.origin?.host ? ' · ' + e(item.root.origin.host) : ''}</span>` +
               rowError(item, item.facts.root) +
-              `<label class="ui-activity-pick"><input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(name)}"> Compare</label>`
+              `<label class="ui-activity-pick checkbox-label"><input type="checkbox" id="activity-pick-${e(item.traceId)}" data-activity-pick="${e(item.traceId)}"${d.picked.includes(item.traceId) ? ' checked' : ''} aria-label="Compare activity ${e(name)}"> Compare</label>`
             );
           },
         },
@@ -2142,10 +2138,20 @@ function logLines(d, lines, { openLinks = true } = {}) {
 /** How often a finding that is listed once occurred, and since when; its item shows the latest time. */
 const occurrences = (item) =>
   item.lastTime && item.count > 1 ? ` <span class="ui-help">×${e(item.count)}, first ${when(item.time)}</span>` : '';
+// The page can use several queries from a shared template. Keep the route and the source together.
+function findingLocation(item) {
+  const page = item.path || item.page;
+  const query = typeof item.variable === 'string' && item.variable ? `query ${item.variable}` : '';
+  const template = typeof item.template === 'string' && item.template ? `template ${item.template}` : '';
+  const line = Number.isInteger(item.line) && item.line > 0 ? item.line : null;
+  const source = item.file && line ? `${item.file}:${line}` : item.file;
+  return [page, query, template, source, !source && line && `line ${line}`].filter(Boolean).join(' · ');
+}
+
 function findingItems(d, items, { openLinks = true } = {}) {
   return `<ul class="ui-finding-list">${items
     .map((item) => {
-      const where = item.path || item.page || item.file;
+      const where = findingLocation(item);
       const route = pageRoute(item.path);
       const cause = chooseLazy(
         item.traceId,
@@ -2476,7 +2482,7 @@ const detailTabs = (ctx, d, tree) => {
   // The count is what the tab lists: the trace lines of the steps and, once loaded, the log lines and findings.
   const loadedLines = loaded ? (tab.lines ?? []).length + (tab.findings ?? []).length : 0;
   const logCount = loaded || tab.traces.length ? ` (${tab.traces.length + loadedLines})` : '';
-  return DETAIL_TABS.filter(([id]) => id !== 'log' || logServed(ctx) || served(ctx, '/diagnostics')).map(
+  return DETAIL_TABS.filter(([id]) => id !== 'log' || logServed(ctx) || ctx.hasRoute('/diagnostics')).map(
     ([id, label]) => ({
       id,
       label: chooseLazy(
@@ -2792,8 +2798,6 @@ function logPanel(ctx, d) {
   const folded = !d.showFindings && d.type !== 'diagnostic';
   const lines = folded ? all.filter((line) => line.type !== 'diagnostic') : all;
   const pager = ctx.pager('activity-log');
-  // A log reads in longer pages than a table: 50 lines unless the reader chose another size.
-  if (!d.logPaged) pager.size = d.logPaged = kit.PAGE_SIZES.at(-1);
   const columns = [
     { label: 'Time', sortKey: 'time', sortValue: (line) => line.sequence, render: (line) => when(line.time) },
     {
@@ -3370,7 +3374,7 @@ function copyAction(ctx, d, what) {
 /** What Export downloads, behind an (i); a host without the bundle route gets the activity-only text. */
 function exportHelp(ctx) {
   const fields = helpEntry(ctx, ID).fields ?? {};
-  const text = served(ctx, '/activity') ? fields.exportFormat : fields.exportFormatActivities;
+  const text = ctx.hasRoute('/activity') ? fields.exportFormat : fields.exportFormatActivities;
   return text ? kit.info({ id: 'activity-export-format-help', label: 'About Export', text }) : '';
 }
 /** "How this works" for the chrome's (i) after the breadcrumb: `activity.about`, else the view's own help. */
@@ -3398,7 +3402,7 @@ function tabNote(ctx, d) {
 }
 /** The export link of the current filters: the bundle (N1 /activity/export) or the activities alone. */
 function exportLink(ctx, d) {
-  const bundle = served(ctx, '/activity');
+  const bundle = ctx.hasRoute('/activity');
   const format = !bundle && d.exportFormat.startsWith('bundle') ? 'ndjson' : d.exportFormat;
   const query = sortQuery(d, traceQuery(d));
   if (format.startsWith('bundle')) {
@@ -3412,7 +3416,7 @@ function exportLink(ctx, d) {
 
 const TOOLS = 'activity-tools';
 function toolsMenu(ctx, d) {
-  const formats = EXPORT_FORMATS.filter(([value]) => served(ctx, '/activity') || !value.startsWith('bundle'));
+  const formats = EXPORT_FORMATS.filter(([value]) => ctx.hasRoute('/activity') || !value.startsWith('bundle'));
   const selected = formats.some(([value]) => value === d.exportFormat) ? d.exportFormat : formats[0][0];
   const activities = tabOf(ctx, d) === 'activities';
   const audit = activities && auditMode(ctx, d);

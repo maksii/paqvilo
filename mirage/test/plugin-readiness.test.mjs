@@ -3,10 +3,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createSimulator } from '../api.mjs';
 import { bootstrapReport, resolveReportInputs } from '../bootstrap-report.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
-import { buildPreflightReport, preflight, preflightExitCode } from '../lib/capability-report.mjs';
+import { buildPreflightReport, preflightExitCode } from '../lib/capability-report.mjs';
+import { preflight } from '../lib/preflight.mjs';
 import { pluginReadinessRequirements } from '../lib/plugin-readiness.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { boundedCommand } from '../../test/helpers/bounded-command.mjs';
@@ -22,9 +24,10 @@ const image = () =>
     typeRefs: ['System.Object', 'Microsoft.Xrm.Sdk.IPlugin'],
     typeDefs: [{ full: `${NAME}.Validate`, base: 'System.Object', interfaces: ['Microsoft.Xrm.Sdk.IPlugin'] }],
   });
-// Hides every dotnet executable from the process, like a machine without a .NET SDK.
+// Select the SDK host even on Windows and hide every dotnet executable, like a machine without a .NET SDK.
 const NO_DOTNET = `import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+process.env.PAQVILO_CLR_RUNTIME = 'dotnet';
 const stat = fs.statSync;
 fs.statSync = (file, ...rest) => {
   if (/[\\\\/]dotnet(\\.exe)?$/.test(String(file))) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
@@ -62,43 +65,41 @@ async function command(...args) {
   return { status, stdout };
 }
 
-test(
-  'the public command reports a missing .NET SDK for clr steps and not for placeholders',
-  { skip: process.platform === 'win32' && 'Windows runs the .NET Framework host' },
-  async (t) => {
-    const { dir, project } = await fixture(t);
-    const preload = path.join(dir, 'no-dotnet.mjs');
-    await fs.writeFile(preload, NO_DOTNET);
-    const run = (file, ...args) =>
-      boundedCommand(t, process.execPath, [
-        '--import',
-        preload,
-        path.join(import.meta.dirname, '../../bin/paqvilo.mjs'),
-        'mirage',
-        'preflight',
-        '--project',
-        file,
-        ...args,
-      ]);
-    const clr = await project('clr.project.json');
-    const plain = await run(clr);
-    assert.equal(plain.status, 0, plain.stderr);
-    assert.match(plain.stdout, / {2}missing toolchain:dotnet-sdk - 1 plug-in operation runs .*\.NET 10 SDK/);
-    assert.match(plain.stdout, /uploadedAssemblies: placeholder/);
-    const strict = await run(clr, '--strict', '--json');
-    assert.equal(strict.status, 1, strict.stderr);
-    assert.equal(JSON.parse(strict.stdout).requirements.find((row) => row.id === TOOLCHAIN).blocking, true);
-    // The setting for all uploaded assemblies, and the default mode of this one step.
-    for (const [name, settings] of Object.entries({
-      placeholder: { uploadedAssemblies: 'placeholder' },
-      operations: { operations: { [STEP]: { mode: 'placeholder' } } },
-    })) {
-      const idle = await run(await project(`${name}.project.json`, settings));
-      assert.equal(idle.status, 0, idle.stderr);
-      assert.doesNotMatch(idle.stdout, /toolchain/, name);
-    }
-  },
-);
+test('the public command reports a missing .NET SDK for clr steps and not for placeholders', async (t) => {
+  const { dir, project } = await fixture(t);
+  const preload = path.join(dir, 'no-dotnet.mjs');
+  await fs.writeFile(preload, NO_DOTNET);
+  const run = (file, ...args) =>
+    boundedCommand(t, process.execPath, [
+      '--import',
+      pathToFileURL(preload).href,
+      path.join(import.meta.dirname, '../../bin/paqvilo.mjs'),
+      'mirage',
+      'preflight',
+      '--project',
+      file,
+      ...args,
+    ]);
+  const clr = await project('clr.project.json');
+  const plain = await run(clr);
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.match(plain.stdout, / {2}missing toolchain:dotnet-sdk - 1 plug-in operation runs .*\.NET 10 SDK/);
+  assert.match(plain.stdout, /DOTNET_ROOT/);
+  assert.doesNotMatch(plain.stdout, /\.NET Framework/);
+  assert.match(plain.stdout, /uploadedAssemblies: placeholder/);
+  const strict = await run(clr, '--strict', '--json');
+  assert.equal(strict.status, 1, strict.stderr);
+  assert.equal(JSON.parse(strict.stdout).requirements.find((row) => row.id === TOOLCHAIN).blocking, true);
+  // The setting for all uploaded assemblies, and the default mode of this one step.
+  for (const [name, settings] of Object.entries({
+    placeholder: { uploadedAssemblies: 'placeholder' },
+    operations: { operations: { [STEP]: { mode: 'placeholder' } } },
+  })) {
+    const idle = await run(await project(`${name}.project.json`, settings));
+    assert.equal(idle.status, 0, idle.stderr);
+    assert.doesNotMatch(idle.stdout, /toolchain/, name);
+  }
+});
 
 test('the toolchain row needs an operation that runs in the CLR and a compiler that exists', async (t) => {
   const { dir } = await fixture(t);
@@ -111,6 +112,9 @@ test('the toolchain row needs an operation that runs in the CLR and a compiler t
     [TOOLCHAIN],
   );
   assert.deepEqual(rows([step], missingCompiler), [TOOLCHAIN]);
+  const [framework] = pluginReadinessRequirements([step], [], { toolchain: missingCompiler });
+  assert.match(framework.message, /\.NET Framework/);
+  assert.doesNotMatch(framework.message, /\.NET 10 SDK/);
   assert.deepEqual(
     rows([step], () => ({ kind: 'dotnet', launcher: 'dotnet', compiler: 'dotnet' })),
     [],

@@ -11,6 +11,8 @@ import { unknownNameError } from '../lense/cli-contract.mjs';
 import { workspace } from './helpers/mirage-in-process.mjs';
 import { contosoCatalogue, smallPortal } from './helpers/small-portal.mjs';
 
+// These commands are refused, and the tests read the refusal: they run in the CLI host of this file (`hosted`,
+// helpers/cli-host.mjs). test/cli-host.test.mjs holds the host to a process of its own for every family of commands.
 const twoProfiles = contosoCatalogue({
   profiles: { 'team-a': { preset: 'empty-local' }, 'team-b': { preset: 'open-sandbox' } },
 });
@@ -20,7 +22,7 @@ const refused = (result, message) => {
 };
 
 test('an unknown startup profile lists the profiles of the site', async (t) => {
-  const { run } = smallPortal(t, { catalogue: twoProfiles });
+  const { hosted: run } = smallPortal(t, { catalogue: twoProfiles });
   const target = ['--site', 'contoso', '--port', '0', '--profile'];
   const [serve, start] = await Promise.all([
     run('mirage', 'serve', ...target, 'team'),
@@ -35,7 +37,7 @@ test('an unknown startup profile lists the profiles of the site', async (t) => {
 });
 
 test('an unknown portal lists the portals of the project in every command that selects one', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('project.yml', {
     version: 2,
     defaultPortal: 'main',
@@ -65,7 +67,7 @@ test('an unknown portal lists the portals of the project in every command that s
 });
 
 test('a mistyped command, action or option of every command family names the closest one', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const cases = [
     [['lnse', 'list'], 'Closest command: lense.', 'lense'],
     [['lense', 'lst'], 'Closest command: list.', 'list'],
@@ -104,7 +106,7 @@ test('a mistyped command, action or option of every command family names the clo
 });
 
 test('the suggested option is one the command accepts', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const [use, doctor] = await Promise.all([run('lense', 'use', '--al'), run('lense', 'doctor', '--al')]);
   assert.doesNotMatch(use.stderr, /Closest option/);
   assert.match(doctor.stderr, /Unknown option '--al'\. Closest option: --all\. Run with --help/);
@@ -119,7 +121,7 @@ test('a name is suggested only when it is at most two edits and half of the word
 });
 
 test('a refused catalogue or project setting and broken YAML name the file', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   const site = (mirage) => ({ sites: { contoso: { ...contosoCatalogue().sites.contoso, mirage } } });
   write('type.yml', site({ port: 'abc' }));
   write('nested/broken.yml', 'sites:\n  contoso: [\n');
@@ -146,7 +148,7 @@ test('a refused catalogue or project setting and broken YAML name the file', asy
 });
 
 test('a data command names the state file it cannot read, never quoting it', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('bad.json', '{"tables": {invented-secret');
   const result = await run('mirage', 'data', 'scaffold', '--site', 'contoso', '--state', 'bad.json');
   assert.equal(result.status, 1);
@@ -157,7 +159,7 @@ test('a data command names the state file it cannot read, never quoting it', asy
 });
 
 test('a port in use names the port, --port 0 and whoami', async (t) => {
-  const { run } = smallPortal(t);
+  const { hosted: run } = smallPortal(t);
   const holder = net.createServer().listen(0, '127.0.0.1');
   ownedFixture(t).add(() => new Promise((resolve) => holder.close(resolve)));
   await once(holder, 'listening');
@@ -215,7 +217,7 @@ test(
 );
 
 test('invalid JSON given to dataverse names the option, file and position, never the content', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('manifest.json', '{\n  "invented-private": x\n}');
   write('cut.json', '{\n"a":');
   const [text, json] = await Promise.all([
@@ -237,7 +239,7 @@ test('invalid JSON given to dataverse names the option, file and position, never
 });
 
 test('a plain value of a Secret environment variable is refused with the file or layer that holds it', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   const definition = 'environmentvariabledefinitions/x_secret/environmentvariabledefinition.xml';
   for (const [solution, value] of [
     ['literal', '<defaultvalue>invented-plain-value</defaultvalue>'],
@@ -294,7 +296,7 @@ const names = (result, ...parts) => {
 };
 
 test('an unknown site lists the sites in static analysis, shell capture and project catalogues', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('inherit.yml', {
     version: 2,
     catalogue: './paqvilo.config.yml',
@@ -323,7 +325,7 @@ test('an unknown site lists the sites in static analysis, shell capture and proj
 });
 
 test('a broken personal project file is named once', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('api.yml', { version: 2, runtime: { kind: 'dataverse-api' }, solutions: [] });
   write('api.local.json', 'port: 8799\n');
   const result = await run('mirage', 'inspect', '--project', 'api.yml');
@@ -332,7 +334,7 @@ test('a broken personal project file is named once', async (t) => {
 });
 
 test('a session discovery file that cannot be used names --session, the file and how to list sessions', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('broken.json', '{"token": invented-secret');
   write('other.json', { schemaVersion: 1 });
   const status = (session) => run('lense', 'agent', 'status', '--session', session, '--json');
@@ -345,7 +347,7 @@ test('a session discovery file that cannot be used names --session, the file and
 });
 
 test('a missing input file names its option and path in analyze, model-driven and data commands', async (t) => {
-  const { run, write, file } = smallPortal(t);
+  const { hosted: run, write, file } = smallPortal(t);
   write('project.yml', { version: 2, portals: [{ id: 'main', path: './portal' }], solutions: [] });
   write('unreadable.yml', 'version: [');
   const target = ['lense', 'model-driven', 'inspect', '--url', 'https://contoso.example.test'];

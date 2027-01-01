@@ -8,7 +8,7 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { install as installRegistration } from '../lib/dataverse-plugin-registration.mjs';
-import { serviceEndpointDelivery, webhookDelivery } from '../lib/dataverse-webhooks.mjs';
+import { serviceEndpointDelivery } from '../lib/dataverse-webhooks.mjs';
 import { createLocalMessageBus, messagingSettings } from '../lib/message-bus.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
 import { wireRegisteredSteps } from './support/service-endpoint-pipeline.mjs';
@@ -121,7 +121,7 @@ async function world(
     settings: messagingSettings({ endpoints }),
     organizationUri: 'https://invented.example.test',
   };
-  const webhooks = withBus ? serviceEndpointDelivery(store, { messaging }) : webhookDelivery(store);
+  const webhooks = serviceEndpointDelivery(store, withBus ? { messaging } : undefined);
   const runner = wireRegisteredSteps(store, webhooks, diagnostic);
   ownedFixture(t).add(async () => {
     await runner.close();
@@ -336,9 +336,12 @@ test('an Event Hubs mapping captures a JSON execution context', async (t) => {
     fields: { messageformat: 2 },
     endpoints: hubMapping,
   });
+  store.traces = createTraceStore();
   await create(store);
   await runner.drain();
   assert.equal(job().statuscode, 30);
+  const [send] = store.traces.spans({ kind: 'eventhub', module: 'messaging' }).items;
+  assert.equal(send.attributes.channel, 'hub');
   const [message] = bus.peek('event-hub/widgets');
   assert.equal(message.contentType, 'application/json');
   assert.equal(message.messageId, `${message.body.OperationId}:${STEP}`);
@@ -360,7 +363,8 @@ test('an awaited synchronous step traces the event envelope and no endpoint cred
   await traces.run(request, () => create(store));
   request.end();
   const { spans } = traces.tree(request.traceId);
-  const send = spans.find((span) => span.kind === 'webhook');
+  const send = spans.find((span) => span.kind === 'eventgrid');
+  assert.equal(send.module, 'messaging');
   assert.equal(send.attributes.transport, 'eventgrid');
   assert.equal(send.attributes.external, false);
   assert.equal(send.input.contentType, 'application/json');
@@ -390,38 +394,44 @@ test('an XML event registration cannot publish to a JSON capture', async (t) => 
 test('TriggerServiceEndpointCheck accepts mapped queues and compatible local event captures', async () => {
   const store = await new DataStore({ state: emptyState() }).init();
   const bus = createLocalMessageBus({ store });
-  const action = (providers) => {
+  const action = async (providers) => {
     const ops = [];
-    installRegistration({
+    await installRegistration({
       store: new DataStore({ state: emptyState() }),
       recordHooks: { add() {} },
       registry: { register: (op) => ops.push(op) },
       principals: {},
-      settings: {},
+      // The registration seed makes its ids from the organization id.
+      settings: { organizationId: '6f1d7c1e-2b3a-4c5d-8e9f-0a1b2c3d4e5f' },
       providers,
     });
     const op = ops.find((item) => item.name === 'TriggerServiceEndpointCheck');
     return (row) => op.handle({ target: { id: 'row', row }, body: {}, user: { systemuserid: 'x' } });
   };
-  const probe = action({
+  const probe = await action({
     messaging: { bus, settings: messagingSettings({ endpoints: { [ENDPOINT]: 'local/x-queue' } }) },
   });
   for (const contract of [2, 5, 6])
     assert.deepEqual(await probe({ serviceendpointid: ENDPOINT, contract }), { status: 204 }, `contract ${contract}`);
+  // Each refusal is the check's own, named by its text: another failed request is a 400 too.
+  const refusedFor = (text) => (error) => error.status === 400 && error.message.includes(text);
   await assert.rejects(
     probe({ serviceendpointid: '77777777-7777-4777-8777-777777777700', contract: 2 }),
-    (error) => error.status === 400,
+    refusedFor('has no providers.messaging.endpoints mapping'),
   );
-  await assert.rejects(probe({ serviceendpointid: ENDPOINT, contract: 7 }), (error) => error.status === 400);
   await assert.rejects(
-    action({ messaging: null })({ serviceendpointid: ENDPOINT, contract: 2 }),
-    (error) => error.status === 400,
+    probe({ serviceendpointid: ENDPOINT, contract: 7 }),
+    refusedFor('endpoint contract 7 is not supported without local/event-hub/<name>'),
+  );
+  await assert.rejects(
+    (await action({ messaging: null }))({ serviceendpointid: ENDPOINT, contract: 2 }),
+    refusedFor('endpoint contract 2 requires a messaging provider'),
   );
   assert.equal(bus.peek('x-queue').length, 0, 'the check sends nothing');
   const grid = { serviceendpointid: ENDPOINT, contract: 9, schematype: 2 };
   const hub = { serviceendpointid: ENDPOINT, contract: 7, messageformat: 2 };
-  const gridProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: gridMapping }) } });
-  const hubProbe = action({ messaging: { bus, settings: messagingSettings({ endpoints: hubMapping }) } });
+  const gridProbe = await action({ messaging: { bus, settings: messagingSettings({ endpoints: gridMapping }) } });
+  const hubProbe = await action({ messaging: { bus, settings: messagingSettings({ endpoints: hubMapping }) } });
   assert.deepEqual(await gridProbe(grid), { status: 204 });
   assert.deepEqual(await hubProbe(hub), { status: 204 });
   await assert.rejects(gridProbe(hub), /contract 7 is not supported/);
@@ -432,7 +442,9 @@ test('TriggerServiceEndpointCheck accepts mapped queues and compatible local eve
     send: () => assert.fail('no external send'),
     descriptor: { kind: 'servicebus-emulator' },
   };
-  const refused = action({ messaging: { bus: external, settings: messagingSettings({ endpoints: gridMapping }) } });
+  const refused = await action({
+    messaging: { bus: external, settings: messagingSettings({ endpoints: gridMapping }) },
+  });
   await assert.rejects(refused(grid), /contract 9 is not supported/);
   assert.deepEqual(bus.peek('event-grid/widgets'), []);
   assert.deepEqual(bus.peek('event-hub/widgets'), []);

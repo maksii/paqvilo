@@ -245,6 +245,49 @@ test('a bridge that ignores the request to end is killed after the hang guard ex
   assert.deepEqual(order, ['exit-emitted', 'closed'], 'close settles only after the exit');
 });
 
+test('an error signalling a running bridge leaves close waiting for its exit and the next guard armed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = fakeChild();
+  const client = startMcpServer({ command: 'unused', spawnProcess: () => child });
+  child.emit('spawn');
+  let closed = false;
+  const closing = client.close().then(() => {
+    closed = true;
+  });
+  const refused = Object.assign(new Error('Invented signal refusal'), { code: 'EPERM', syscall: 'kill' });
+  for (const [index, signal] of [undefined, 'SIGKILL'].entries()) {
+    t.mock.timers.tick(60_000);
+    assert.equal(child.kills.length, index + 1);
+    assert.equal(child.kills.at(-1), signal);
+    child.emit('error', refused);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false);
+  }
+  child.emit('exit', 0, null);
+  await closing;
+  assert.deepEqual(child.kills, [undefined, 'SIGKILL']);
+});
+
+test('a close requested again while ending bridge input shares its promise and guard', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const child = fakeChild();
+  const client = startMcpServer({ command: 'unused', spawnProcess: () => child });
+  let nested;
+  const end = child.stdin.end;
+  child.stdin.end = (...args) => {
+    const result = end(...args);
+    if (child.stdinEnds === 1) nested = client.close();
+    return result;
+  };
+  const closing = client.close();
+  child.emit('exit', 0, null);
+  await Promise.all([closing, nested]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(child.kills, []);
+  assert.equal(child.stdinEnds, 1);
+  assert.equal(nested, closing);
+});
+
 test('close resolves at once for a child that already exited', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const child = fakeChild();

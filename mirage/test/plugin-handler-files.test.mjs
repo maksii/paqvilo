@@ -73,7 +73,8 @@ export default { id: 'contoso-files', name: 'Contoso files', description: 'Handl
       users: [{ objectId: READER, domainname: 'basic@example.test', fullname: 'Basic Contoso', roles: ['Basic User'] }],
     },
     ...(providers ? { providers } : {}),
-    ...(persistence ? { persistence } : {}),
+    // The test of what a save leaves reads the state file; the other simulators keep their state in memory.
+    ...(persistence ? { persistence, stateFile: path.join(dir, 'state.json') } : {}),
     initial: {
       version: 1,
       mappings: {

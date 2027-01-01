@@ -5,13 +5,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
 import { signInContext } from '../testing/session.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { widgetFormFiles, widgetFormState, CONTACT } from '../test/support/widget-form.mjs';
-import { accountListAccess } from './shared-browser.mjs';
+import { accountListAccess, sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 const require = createRequire(import.meta.url);
 const SITE = '7e2b3c4d-1e2f-4a5b-8c6d-7e8f9a0b1c5f';
@@ -59,9 +60,7 @@ async function openSite(t, { files, initial }) {
   await fs.writeFile(path.join(dir, 'jquery.min.js'), jquery);
   const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
   ownedFixture(t).add(() => app.close());
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
-  const context = await browser.newContext();
+  const context = await browser.context(t);
   await signInContext(context, app, CONTACT, { roles: ['Member'] });
   const page = await context.newPage();
   await page.route('**/*', (route) => (route.request().url().startsWith(app.url) ? route.continue() : route.abort()));

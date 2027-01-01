@@ -54,6 +54,7 @@ test('an unknown rule or operation of a companion names the service, the key and
     ).team;
     const started = createSimulator({
       sourceDir: portal,
+      projectRoot: dir,
       solutionRoots: [solution],
       initial: structuredClone(seeded),
       port: 0,

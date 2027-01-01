@@ -340,13 +340,13 @@ export const utcOffset = (at = new Date()) => {
   const minutes = -at.getTimezoneOffset();
   return `UTC${minutes < 0 ? '−' : '+'}${pad(Math.floor(Math.abs(minutes) / 60))}:${pad(Math.abs(minutes) % 60)}`;
 };
-/** A `<time>` showing `clock(value)`; its tooltip holds the local date and time and the UTC instant. */
-export const time = (value) => {
+/** A `<time>` showing the local clock, optionally with its date; its tooltip holds the local date and time and the UTC instant. */
+export const time = (value, { date = false } = {}) => {
   const at = dateOf(value);
   if (!at) return '—';
   const local = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${clock(at)}`;
   const title = `${local} ${utcOffset(at)} · ${at.toISOString()}`;
-  return `<time class="ui-mono" datetime="${e(at.toISOString())}" title="${e(title)}">${e(clock(at))}</time>`;
+  return `<time class="ui-mono" datetime="${e(at.toISOString())}" title="${e(title)}">${e(date ? local : clock(at))}</time>`;
 };
 /** The one line that names the zone of every time on a page. */
 export const timeZoneNote = () => `Times are local (${utcOffset()}); hover a time for its date and UTC.`;
@@ -543,17 +543,23 @@ export function filterItems(items, columns, filters) {
 export function sortItems(items, columns, sort) {
   const column = sort && columns.find((item) => item.sortKey === sort.key);
   if (!column) return items;
-  const value = column.sortValue ?? ((item) => item?.[column.sortKey]);
+  const rows = [...items];
+  if (rows.length < 2) return rows;
   const dir = sort.order === 'desc' ? -1 : 1;
   const collator = new Intl.Collator(undefined, { numeric: true });
-  return [...items].sort((a, b) => {
-    const x = value(a),
-      y = value(b);
+  const compare = (x, y) => {
     if (x === y) return 0;
     if (x === null || x === undefined || x === '') return 1;
     if (y === null || y === undefined || y === '') return -1;
     return (typeof x === 'number' && typeof y === 'number' ? x - y : collator.compare(String(x), String(y))) * dir;
-  });
+  };
+  const value = column.sortValue;
+  if (!value) return rows.sort((a, b) => compare(a?.[column.sortKey], b?.[column.sortKey]));
+  // A sort key can render a whole cell. Compute it once per row, outside the comparator.
+  return rows
+    .map((item) => ({ item, key: value(item) }))
+    .sort((a, b) => compare(a.key, b.key))
+    .map(({ item }) => item);
 }
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
 function separateTags(text) {

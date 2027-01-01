@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { jsonErrorLocation } from './json-diagnostics.mjs';
 import { isPagesModule, loadPagesModule } from './pages-profile-module.mjs';
 

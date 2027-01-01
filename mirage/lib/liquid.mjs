@@ -2,9 +2,9 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { debugMarkup, debugScript, exportFieldFile } from './source-debug.mjs';
+import { debugMarkup, debugScript, exportFieldFile, sourceDebuggingOfNow } from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
-import { fetchErrorFinding, renderedNode } from './liquid-fetch-finding.mjs';
+import { fetchErrorFinding, renderedNode, sourcePlace } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
 //
 // The engine (liquid-engine.mjs) reproduces DotLiquid at SyntaxCompatibility.DotLiquid20,
@@ -15,7 +15,8 @@ import { FetchRenderCache } from './fetch-render-cache.mjs';
 // manifest), web template resolution (active web templates by name, then the embedded
 // runtime templates) and the page shell. Behaviour: mirage/docs/liquid-parity.md.
 import { parseFragment } from 'parse5';
-import { normalizePortalPath, portalField, pageTemplateKind, pageTemplateInactive } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
+import { portalField } from './portal-field.mjs';
 import { metaFilterOptionGroups } from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import {
@@ -27,7 +28,14 @@ import {
 } from './permission-limit.mjs';
 import { multiChoiceText } from './webapi-format.mjs';
 import { canPreviewUnpublished, pageRuleMatcher, visitorAccess } from './page-access.mjs';
-import { portalPagesById, portalRecordsOfKind, webTemplateLookup } from './portal-records.mjs';
+import {
+  nameKey,
+  portalPagesById,
+  portalRecordsOfKind,
+  pageTemplateInactive,
+  pageTemplateKind,
+  webTemplateLookup,
+} from './portal-records.mjs';
 import { enhancedArticlePageError, enhancedContentAccessLevels } from './content-access-levels.mjs';
 import { exportedPageFor, languageRoute, siteSetting, servicePages } from './redirects.mjs';
 import { reconcileFooterLogos } from './footer-capture.mjs';
@@ -89,7 +97,9 @@ import {
 } from './liquid-dotnet.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { hasWebFileSource, webFileBytes } from './web-file-source.mjs';
-import { CMS_VIEW_TEMPLATES, EMBEDDED_TEMPLATES } from './liquid-builtins.mjs';
+import { CMS_VIEW_TEMPLATES } from './liquid-builtins.mjs';
+import { runtimeTemplateFallback } from './runtime-templates.mjs';
+import { contentStylesheetFiles, emptyBootstrapFiles } from './page-stylesheets.mjs';
 import { createAdsDrop, createPollsDrop } from './liquid-community.mjs';
 import { serverLogicFallback } from './liquid-service-observations.mjs';
 import { resxCulture } from './liquid-resx.mjs';
@@ -161,54 +171,9 @@ export function renderShellResource(value, kind, { localOnly = false } = {}) {
   return `<script src="${htmlEscape(source)}"${typeof value === 'object' && value.defer ? ' defer' : ''}${typeof value === 'object' && value.async ? ' async' : ''}${typeAttribute()}></script>`;
 }
 
-// ---- Template resolution
-/**
- * Local adapters for runtime templates whose native implementation is a platform control:
- * entity lists render through the shared component renderer. The embedded poll and ad templates
- * render placement placeholders that the ad and poll services fill (mirage_poll, mirage_ad).
- */
-const ADAPTER_TEMPLATES = {
-  entity_list: '{% entitylist key:key %}{% endentitylist %}',
-};
-/** Display names of managed web templates that PAC exports may contain without source. */
-const MANAGED_DISPLAY_NAMES = {
-  'page copy': 'page_copy',
-  'page header': 'page_header',
-  snippet: 'snippet',
-  breadcrumbs: 'breadcrumbs',
-  'layout 1 column': 'layout_1_column',
-  'layout 2 column wide left': 'layout_2_column_wide_left',
-  'layout 2 column wide right': 'layout_2_column_wide_right',
-  'layout 3 column wide middle': 'layout_3_column_wide_middle',
-  'side navigation': 'side_navigation',
-  'child link list group': 'child_link_list_group',
-  'weblink list group': 'weblink_list_group',
-  'top navigation': 'top_navigation',
-  search: 'search',
-  poll: 'poll',
-  ad: 'ad',
-};
-/**
- * Managed web templates whose output on the live platform differs from the embedded Adxstudio
- * template: the local contract nests the editable wrapper inside div.page-copy.
- * lib/observed-pagecopy-layout.mjs records explicitly captured structures.
- */
-const MANAGED_SOURCES = {
-  page_copy: "<div class=\"page-copy\">{% editable page 'adx_copy' type: 'html', liquid: true %}</div>",
-};
 const OBSERVED_PAGE_COPY_PREFIX =
   '<div class="page-copy"><div class="xrm-editable-html xrm-attribute"><div class="xrm-attribute-value">';
 const OBSERVED_PAGE_COPY_SUFFIX = '</div></div></div>';
-const builtinSource = (name) => {
-  if (Object.hasOwn(EMBEDDED_TEMPLATES, name)) return EMBEDDED_TEMPLATES[name];
-  if (Object.hasOwn(ADAPTER_TEMPLATES, name)) return ADAPTER_TEMPLATES[name];
-  return undefined;
-};
-const nameKey = (value) =>
-  String(value ?? '')
-    .trim()
-    .toLowerCase();
-const managedSource = (managed) => MANAGED_SOURCES[managed] ?? builtinSource(managed);
 // ---- Render provenance of platform-generated markup (render-provenance.mjs platform intervals)
 /** A built-in (embedded runtime) template: its elements are generated by the template of that name. */
 const builtinTemplatePlatform = (name) => ({
@@ -484,31 +449,6 @@ export function platformDocumentTags({ portal, index = null, part, sourceRefIds 
     return loads ? resource(tag) : own(tag);
   };
 }
-/**
- * The runtime template body an include name selects when no exported source supplies one, with the
- * same rules as loadTemplateSource below: an exported `record` without source uses the managed
- * template of its display name (or of its exact embedded name); without a record, the embedded or
- * adapter template of that exact name, else the managed template of the display name. Null when
- * the exported record has its own source or the runtime has no template of that name. Static
- * inspection (page-resources.mjs) reads this so both sides share one list of built-in templates.
- */
-export function runtimeTemplateFallback(name, record = null) {
-  if (name == null) return null;
-  const text = String(name);
-  if (record) {
-    if (typeof record.source === 'string' && record.source.trim()) return null;
-    const managed = MANAGED_DISPLAY_NAMES[nameKey(text)] ?? (builtinSource(text) === undefined ? undefined : text);
-    return managed && builtinSource(managed) !== undefined
-      ? { name: managed, source: managedSource(managed), origin: 'empty-export' }
-      : null;
-  }
-  if (builtinSource(text) !== undefined) return { name: text, source: builtinSource(text), origin: 'embedded' };
-  const managed = MANAGED_DISPLAY_NAMES[nameKey(text)];
-  return managed && builtinSource(managed) !== undefined
-    ? { name: managed, source: managedSource(managed), origin: 'managed-display-name' }
-    : null;
-}
-
 function debugTemplate(source, sourceRef, target) {
   if (['customjavascript', 'customcss', '$content'].includes(sourceRef?.fieldPath?.at(-1)))
     return { text: source, sourceRef };
@@ -534,6 +474,49 @@ function debugTemplate(source, sourceRef, target) {
   }
   offsets.push({ start: parsed, end: parsed + source.length - original, sourceStart: original });
   return { text, sourceRef: { ...sourceRef, offsetMap: offsets, renderedText: text } };
+}
+// A site map holds a node for every page of the site, and a render reads the copy of few of them. Annotating a copy with
+// a script (debugTemplate) parses its markup and reads its export, so a node other than the current page and its
+// breadcrumbs is annotated when its `adx_copy` is first read, and is an ordinary object from then on. Nothing is kept
+// between renders: `annotated` belongs to one node of one render context.
+const pendingPageCopies = new WeakMap(); // a page node, or a copy of one -> () => { text, sourceRef }
+/** Makes `adx_copy` of `object` the annotated copy at its first read; `own` gives the member its source, as a node has. */
+function deferPageCopy(object, annotated, own) {
+  const settle = (value) => {
+    const { sourceRef } = annotated();
+    pendingPageCopies.delete(object);
+    Object.defineProperty(object, 'adx_copy', { value, writable: true, enumerable: true, configurable: true });
+    if (own) setObjectSource(object, ['adx_copy'], sourceRef);
+  };
+  pendingPageCopies.set(object, annotated);
+  Object.defineProperty(object, 'adx_copy', {
+    enumerable: true,
+    configurable: true,
+    get() {
+      const { text } = annotated();
+      settle(text);
+      return text;
+    },
+    set: settle,
+  });
+}
+/**
+ * `{ ...node, ...members }` for a page node. An object spread reads every member; a copy of a node whose copy was not
+ * read yet (its entity, a site marker) stays unread and shares the node's annotation.
+ */
+function copyPageNode(node, members) {
+  const annotated = pendingPageCopies.get(node);
+  if (!annotated) return { ...node, ...members };
+  const copy = {};
+  // The order of a spread: the enumerable names, then the enumerable symbols.
+  for (const key of Object.keys(node)) {
+    if (key === 'adx_copy') deferPageCopy(copy, annotated, false);
+    else if (key === '__proto__') Object.defineProperty(copy, key, { ...Object.getOwnPropertyDescriptor(node, key) });
+    else copy[key] = node[key];
+  }
+  for (const key of Object.getOwnPropertySymbols(node))
+    if (Object.prototype.propertyIsEnumerable.call(node, key)) copy[key] = node[key];
+  return Object.assign(copy, members);
 }
 const debugTarget = (ref, field, value) => {
   if (!ref?.file) return null;
@@ -561,10 +544,10 @@ export function choiceColumnsOf(metadata, entity) {
  * A multi-select column stored as an array reads as its comma text, the form its string-stored row reads;
  * Liquid would otherwise join the items unseparated. Other values are returned unchanged.
  */
-function choiceText(value, multiSelect) {
+function choiceText(value, key, multiSelect) {
   if (
-    !multiSelect ||
     !Array.isArray(value) ||
+    !multiSelect(key) ||
     !value.every((item) => typeof item === 'number' || typeof item === 'string')
   )
     return value;
@@ -572,7 +555,7 @@ function choiceText(value, multiSelect) {
 }
 /** A row with each multi-select column read as its comma text (see choiceText). */
 export function choiceTextRow(row, multiSelect) {
-  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, multiSelect(key))]));
+  const out = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, choiceText(value, key, multiSelect)]));
   recordTables.set(out, { table: multiSelect.table, id: row.id });
   return out;
 }
@@ -591,9 +574,10 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
  * date-only format, as the Web API writes it) is a DateTime at midnight in Liquid too: a hosted template rendered such
  * columns as "1/1/2026 12:00:00 AM".
  */
-function liquidValue(value, dateTime = false) {
-  if (typeof value === 'string' && ISO_DATETIME.test(value)) return parseNetDate(value) ?? value;
-  if (dateTime && typeof value === 'string' && DATE_ONLY.test(value))
+function liquidValue(value, key, columns) {
+  if (typeof value !== 'string') return value;
+  if (ISO_DATETIME.test(value)) return parseNetDate(value) ?? value;
+  if (value.length === 10 && DATE_ONLY.test(value) && columns?.dateTime?.(key))
     return parseNetDate(`${value}T00:00:00Z`) ?? value;
   return value;
 }
@@ -608,7 +592,7 @@ export function liquidRecord(record, properties = ENTITY_PROPERTIES, { multiSele
     const descriptor = Object.getOwnPropertyDescriptor(record, key);
     // Hidden members such as the store's non-enumerable primary id stay hidden from JSON.
     if ('value' in descriptor)
-      descriptor.value = liquidValue(choiceText(descriptor.value, multiSelect(key)), multiSelect.dateTime?.(key));
+      descriptor.value = liquidValue(choiceText(descriptor.value, key, multiSelect), key, multiSelect);
     Object.defineProperty(out, key, descriptor);
   }
   // EntityDrop: Dataverse attribute names are exact; drop properties are not.
@@ -1139,11 +1123,14 @@ async function evaluateAttributes(markup, context) {
   for (const { key, value } of tagAttributes(markup).values()) args[key] = await context.resolve(value);
   return args;
 }
-function fetchDiagnostics(context, value) {
+function fetchDiagnostics(context, value, query) {
   const diagnostics = value?.permissionQuery?.diagnostics ?? [unreportedFinding(value)].filter(Boolean);
   for (const diagnostic of diagnostics)
     context.diagnostic(diagnostic.code, diagnostic.message, {
       ...diagnostic,
+      ...(query && diagnostic.code === 'LIQUID_FETCH_INFERRED_TABLE'
+        ? { variable: query.variable, ...sourcePlace(query.rendered) }
+        : {}),
       path: context.engine.portalHost.request(context)?.path,
     });
 }
@@ -1165,7 +1152,8 @@ async function shownRead(kind, read) {
   }
 }
 /** Runs the query of a tag. Without a table permission that grants Read the result is empty, not an error. */
-async function runFetchXml({ xml, host, context, right }) {
+async function runFetchXml(query) {
+  const { xml, host, context, right } = query;
   context.state.fetchCache ??= new FetchRenderCache();
   const options = {
     right,
@@ -1182,7 +1170,7 @@ async function runFetchXml({ xml, host, context, right }) {
     if (isInfrastructureError(error) || Number(error?.status) !== 403) throw error;
     return { entities: [], permission_granted: false, global_permission_granted: false };
   }
-  fetchDiagnostics(context, result);
+  fetchDiagnostics(context, result, query);
   return result;
 }
 /** `results` of a query: the members of its EntityCollection. */
@@ -1980,78 +1968,6 @@ export function metafilterGroupsFor(source, query) {
   }
 }
 
-/**
- * The active web files bootstrap.min.css without content that a Bootstrap 5 site links all the same; their address
- * answers 404, so the page loads no Bootstrap (recorded 2026-12-24, two runs). Not recorded: a Bootstrap 3 site, which
- * links the platform's stylesheet here, and any other web file without content.
- */
-export function emptyBootstrapFiles(portal) {
-  if (!portal.webFilesWithoutContent?.length || bootstrapVariant(portal.settings) !== 'BootstrapV5') return [];
-  return portal.webFilesWithoutContent.filter(
-    (file) => /\/bootstrap\.min\.css$/i.test(file.url) && !portal.webFiles.some((other) => other.url === file.url),
-  );
-}
-
-/**
- * The stylesheets the platform layout links for a page (Adxstudio StyleExtensions.ContentStyles): web files whose
- * partial URL ends with ".css" and whose parent is the page or one of its ancestors, root first, then by display
- * order. bootstrap.min.css takes its own slot: the Head/Bootstrap snippet when it exists (bootstrapSnippet), else the
- * web file of that name when observed.bootstrapStylesheet (default: the home page has one) selects it (bootstrapFile).
- * A bootstrap.min.css without content counts too on a Bootstrap 5 site (emptyBootstrapFiles).
- * The platform keeps record (creation) order, which exports do not carry; locally the order is deterministic: page
- * path root first, then display order, then name. The snippet is the one of `languageId`, as every snippet of the page.
- * Shared by the renderer and source inspection.
- */
-export function contentStylesheetFiles(portal, page, languageId = null) {
-  const path = [];
-  const visited = new Set();
-  for (
-    let current = page;
-    current && !visited.has(current.id);
-    current = (portal.pages ?? []).find((p) => p.id === current.parentId)
-  ) {
-    visited.add(current.id);
-    path.push(String(current.id).toLowerCase());
-  }
-  const parentOf = (file) => {
-    const parent = portalField(file.metadata ?? {}, 'parentpageid');
-    return String((parent && typeof parent === 'object' ? parent.id : parent) ?? '')
-      .replace(/[{}]/g, '')
-      .toLowerCase();
-  };
-  const isBootstrap = (entry) => entry.partial.toLowerCase() === 'bootstrap.min.css';
-  const styles = [...(portal.webFiles ?? []), ...emptyBootstrapFiles(portal)]
-    .map((file, index) => ({
-      file,
-      index,
-      offset: path.indexOf(parentOf(file)),
-      partial: String(portalField(file.metadata ?? {}, 'partialurl') ?? '').replace(/^\/+/, ''),
-      order: Number(portalField(file.metadata ?? {}, 'displayorder') ?? 0) || 0,
-      name: String(file.name ?? ''),
-    }))
-    .filter((entry) => entry.offset >= 0 && entry.partial.endsWith('.css'))
-    .sort((a, b) => {
-      const difference = b.offset - a.offset || a.order - b.order;
-      if (difference) return difference;
-      if (a.name < b.name) return -1;
-      if (a.name > b.name) return 1;
-      return a.index - b.index;
-    });
-  const bootstrapSnippet = localizedSnippet(portal, 'Head/Bootstrap', languageId);
-  // A per-site observed.bootstrapStylesheet selects the platform stylesheet or exported web file.
-  // The default is the web file when the home page has one.
-  const homeHasBootstrap = styles.some((entry) => entry.offset === path.length - 1 && isBootstrap(entry));
-  const bootstrapMode = portal.observed?.bootstrapStylesheet ?? (homeHasBootstrap ? 'web-file' : 'platform');
-  // Otherwise the platform's own stylesheet (platformBootstrapPath) applies; it belongs to the platform bundle
-  // slot (lib/platform-manifest.mjs), which serves captured or local bytes, so this slot is empty.
-  const bootstrapFile = bootstrapMode === 'web-file' ? (styles.find(isBootstrap)?.file ?? null) : null;
-  return {
-    bootstrapSnippet: bootstrapSnippet ?? null,
-    bootstrapFile: bootstrapSnippet != null ? null : bootstrapFile,
-    content: styles.filter((entry) => !isBootstrap(entry)).map((entry) => entry.file),
-  };
-}
-
 const emptyBootstrapFinding = (file) => ({
   code: 'BOOTSTRAP_WEB_FILE_EMPTY',
   severity: 'warning',
@@ -2074,6 +1990,18 @@ const ENHANCED_REWRITE_PAGES = new Set([
   'pages/blank.aspx',
   'pages/search.aspx',
 ]);
+
+/**
+ * A shortcut without a title of its own shows its target's
+ * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
+ * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
+ */
+function shortcutTitle(shortcut, nodes, pagesById) {
+  if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
+  const imported = pagesById.get(shortcut.targetPageId)?.title;
+  const shown = nodes.get(shortcut.targetPageId)?.title;
+  return shown && shown !== imported ? shown : shortcut.title;
+}
 
 /** Render exported templates with Power Pages tags and request-local data/identity. */
 export function createPortalRenderer(
@@ -2158,13 +2086,6 @@ export function createPortalRenderer(
   // The language an anonymous request for "/" selects (null without languages).
   const firstRequestLanguage = () =>
     requestLanguage(new URL('/', 'http://localhost'), { user: null }).selected?.id ?? null;
-  // The runtime template that stands in for an exported template record without source text, or undefined.
-  const managedFor = (name, record) => {
-    if (typeof record?.source === 'string' && record.source.trim()) return undefined;
-    const managed =
-      MANAGED_DISPLAY_NAMES[nameKey(name)] ?? (builtinSource(String(name)) !== undefined ? String(name) : undefined);
-    return managed && builtinSource(managed) !== undefined ? managed : undefined;
-  };
   // Read again when a render starts (liquidContextFor), so an include costs one lookup however many templates there are.
   let findTemplate = webTemplateLookup(portal);
   /** EntityFileSystem (active web templates by name) then EmbeddedResourceFileSystem. */
@@ -2182,33 +2103,20 @@ export function createPortalRenderer(
       return source;
     };
     const record = findTemplate(name);
-    if (record) {
-      if (typeof record.source === 'string' && record.source.trim()) return record.source;
-      const managed = managedFor(name, record);
-      if (managed) {
-        context?.diagnostic(
-          'liquid-managed-template-source',
-          `Web template '${name}' has no exported source; the runtime template '${managed}' is used.`,
-          { template: String(name) },
-        );
-        // The export holds the record but not its text: what the runtime template writes is generated by the include
-        // tag that asks for it, as a served page shows it (no exported text of the record can name it).
-        return runtime('builtin', managedSource(managed), managed, { generatedByInclude: true });
-      }
-      return record.source ?? '';
-    }
-    if (name != null && builtinSource(String(name)) !== undefined)
-      return runtime('builtin', builtinSource(String(name)), String(name));
-    // Sites are provisioned with the managed display-name templates; exports can omit them.
-    const managed = MANAGED_DISPLAY_NAMES[nameKey(name)];
-    if (managed && builtinSource(managed) !== undefined) {
+    const fallback = runtimeTemplateFallback(name, record);
+    if (fallback) {
+      const { origin, source, name: builtin } = fallback;
+      if (origin === 'embedded') return runtime('builtin', source, builtin);
+      const empty = origin === 'empty-export';
       context?.diagnostic(
         'liquid-managed-template-source',
-        `Web template '${name}' is not in the export; the runtime template '${managed}' is used.`,
+        `Web template '${name}' ${empty ? 'has no exported source' : 'is not in the export'}; the runtime template '${builtin}' is used.`,
         { template: String(name) },
       );
-      return runtime('builtin', managedSource(managed), managed);
+      // An empty exported record supplies no markup: the include generates the runtime template's elements.
+      return runtime('builtin', source, builtin, empty ? { generatedByInclude: true } : null);
     }
+    if (record) return record.source ?? '';
     context?.diagnostic('liquid-template-not-found', `Template "${name}" not found.`, {
       template: name == null ? null : String(name),
     });
@@ -2333,7 +2241,7 @@ export function createPortalRenderer(
   engine.templateSourceRef = (name, context) => {
     const record = findTemplate(name);
     // A record without source text renders the runtime template in its place: that text is no exported source.
-    return record && !managedFor(name, record)
+    return record && !runtimeTemplateFallback(name, record)
       ? sourceIndex(context?.environments?.[0]?.get('__language')?.id).source(record.metadata, 'source')
       : null;
   };
@@ -2706,17 +2614,34 @@ export function createPortalRenderer(
 
   // `readable` tells whether the visitor may read a page: a reference to another one has no name. What a hosted site prints
   // there is not recorded.
-  function pageEntityReference(id, logicalName, readable) {
-    const lower = String(id).toLowerCase();
-    let name;
-    if (logicalName === 'adx_webpage') {
-      const target = pageById(lower);
-      name = target && readable(target) ? target.name : null;
-    } else if (logicalName === 'adx_entityform') name = portal.forms?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_entitylist') name = portal.lists?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_webform') name = portal.advancedForms?.find((f) => f.id === lower)?.name;
-    else if (logicalName === 'adx_pagetemplate') name = portal.pageTemplates?.find((t) => t.id === lower)?.name;
-    return { id: lower, logical_name: logicalName, name: name ?? null, is_entity_reference: true };
+  function pageEntityReferences(readable) {
+    // Every sitemap node resolves its references. Index only the collections used by this render, first match wins.
+    const indexes = new Map();
+    const componentName = (records, id) => {
+      if (!records) return null;
+      let byId = indexes.get(records);
+      if (!byId) {
+        byId = new Map();
+        for (const record of records) {
+          const key = record.id;
+          if (!byId.has(key)) byId.set(key, record);
+        }
+        indexes.set(records, byId);
+      }
+      return byId.get(id)?.name;
+    };
+    return (id, logicalName) => {
+      const lower = String(id).toLowerCase();
+      let name;
+      if (logicalName === 'adx_webpage') {
+        const target = pageById(lower);
+        name = target && readable(target) ? target.name : null;
+      } else if (logicalName === 'adx_entityform') name = componentName(portal.forms, lower);
+      else if (logicalName === 'adx_entitylist') name = componentName(portal.lists, lower);
+      else if (logicalName === 'adx_webform') name = componentName(portal.advancedForms, lower);
+      else if (logicalName === 'adx_pagetemplate') name = componentName(portal.pageTemplates, lower);
+      return { id: lower, logical_name: logicalName, name: name ?? null, is_entity_reference: true };
+    };
   }
 
   function addPageAttributePrefixes(attributes) {
@@ -2728,35 +2653,31 @@ export function createPortalRenderer(
           if (!(`${prefix}${key}` in attributes)) attributes[`${prefix}${key}`] = attributes[key];
   }
 
-  /**
-   * A shortcut without a title of its own shows its target's
-   * (https://learn.microsoft.com/power-pages/configure/place-child-nodes#manage-shortcuts). The importer resolved it in
-   * the import language: a target page translated for this request gives its own title. `nodes` are the request's pages.
-   */
-  function shortcutTitle(shortcut, nodes) {
-    if (!shortcut.metadata || portalField(shortcut.metadata, 'title')) return shortcut.title;
-    const imported = portalPagesById(portal).get(shortcut.targetPageId)?.title;
-    const shown = nodes.get(shortcut.targetPageId)?.title;
-    return shown && shown !== imported ? shown : shortcut.title;
-  }
-
-  function decoratePageNode(base, isCurrent, languageId, readable) {
-    const p = localizedPortalPage(base, languageId);
+  // The attributes of a page from its metadata: a reference for a column that names a record, under each prefix.
+  function pageAttributes(metadata, pageEntityReference) {
     const attributes = {};
-    for (const [key, value] of Object.entries(p.metadata ?? {})) {
+    for (const [key, value] of Object.entries(metadata ?? {})) {
       if (key.startsWith('_')) continue;
       const target = ENTITY_REFERENCE_FIELDS[key];
-      attributes[key] =
-        target && typeof value === 'string' ? pageEntityReference(value, target, readable) : liquidValue(value);
+      attributes[key] = target && typeof value === 'string' ? pageEntityReference(value, target) : liquidValue(value);
     }
     addPageAttributePrefixes(attributes);
+    return attributes;
+  }
+
+  // `deferred`: a node of the site map annotates a copy with a script when it is first read (deferPageCopy).
+  function decoratePageNode(base, isCurrent, languageId, pageEntityReference, deferred = false) {
+    const p = localizedPortalPage(base, languageId);
+    const attributes = pageAttributes(p.metadata, pageEntityReference);
     const copy = sourceIndex(languageId).source(p.metadata, 'copy');
     // A code site's landing page as the copy (lib/code-site.mjs codeSiteUploadPages) is the compiled build's bytes, as
     // the platform serves them: its scripts get no source debugging annotation.
     const landingCopy = Boolean(copy?.file) && copy.file === portal.codeSite?.entryFile;
     // Only a copy with a script is annotated; the file of any other copy is not looked for.
     const scripted = !landingCopy && /<script\b/i.test(String(p.html ?? ''));
-    const debuggedCopy = debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
+    const annotate = () => debugTemplate(p.html, copy, scripted ? exportFieldFile(p.metadata, 'copy.html') : null);
+    const later = deferred && scripted ? sourceDebuggingOfNow() : null;
+    const debuggedCopy = later ? null : annotate();
     const node = {
       ...attributes,
       ...p,
@@ -2766,14 +2687,17 @@ export function createPortalRenderer(
       adx_webpageid: p.id,
       adx_name: p.name,
       adx_title: ownPageTitle(p),
-      adx_copy: debuggedCopy.text,
+      adx_copy: debuggedCopy?.text,
       adx_summary: p.summary,
       adx_entityform: p.formId ? pageEntityReference(p.formId, 'adx_entityform') : null,
       adx_entitylist: p.listId ? pageEntityReference(p.listId, 'adx_entitylist') : null,
       adx_webform: p.advancedFormId ? pageEntityReference(p.advancedFormId, 'adx_webform') : null,
     };
     setObjectSource(node, ['html', 'mspp_copy', 'copy'], copy);
-    setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
+    if (later) {
+      let annotated;
+      deferPageCopy(node, () => (annotated ??= later(annotate)), true);
+    } else setObjectSource(node, ['adx_copy'], debuggedCopy.sourceRef);
     setObjectSource(node, ['title', 'adx_title'], sourceIndex(languageId).source(p.metadata, 'title'));
     setRecordSources(node, [recordRef(p.metadata?.id ?? p.id, languageId)]);
     Object.defineProperty(node, LIQUID_PROPERTIES, { value: PAGE_PROPERTIES });
@@ -2839,15 +2763,18 @@ export function createPortalRenderer(
     // One decision per page for the whole render: navigation, breadcrumbs, web links and editing rights share them.
     const access = visitorAccess(portal, identity, accessOptions);
     const readable = (target) => access.target(target).allowed;
-    const decorate = (base, isCurrent = false) => decoratePageNode(base, isCurrent, languageId, readable);
+    const reference = pageEntityReferences(readable);
+    const decorate = (base, isCurrent = false, deferred = false) =>
+      decoratePageNode(base, isCurrent, languageId, reference, deferred);
     const current = decorate(page, true);
     current.breadcrumbs = [];
-    let parent = portal.pages.find((p) => p.id === page.parentId);
+    const pagesById = portalPagesById(portal);
+    let parent = pagesById.get(page.parentId);
     const seen = new Set();
     while (parent && !seen.has(parent.id)) {
       seen.add(parent.id);
       current.breadcrumbs.unshift(decorate(parent));
-      parent = portal.pages.find((p) => p.id === parent.parentId);
+      parent = pagesById.get(parent.parentId);
     }
     const pathAndQuery = requestUrl.pathname + requestUrl.search;
     const website = createWebsiteContext(language, escapeDataString(pathAndQuery));
@@ -2857,7 +2784,7 @@ export function createPortalRenderer(
       now: extra.now ?? new Date(clock()),
       page: current,
       website,
-      user: user ? liquidRecord(user, undefined, { multiSelect: choiceColumns('contact') }) : null,
+      user: null,
       snippets: null,
       settings: new SettingsDrop(portal.settings, (name) => {
         const record = portalRecordsOfKind(portal, 'sitesetting').find((item) => nameKey(item.name) === nameKey(name));
@@ -2931,7 +2858,6 @@ export function createPortalRenderer(
     // The way up from a page ends below the nearest ancestor that the visitor may not read: the pages above it are missing
     // too, Home included (recorded 2026-12-24 for page and for the nodes of the site map, with a draft and with a
     // restricted page, two runs each).
-    const pagesById = portalPagesById(portal);
     const readablePage = (id) => {
       const found = pagesById.get(id);
       return found && readable(found) ? found : null;
@@ -2942,11 +2868,11 @@ export function createPortalRenderer(
     const visible = (p) =>
       !portalField(localizedPortalPage(p, languageId).metadata ?? {}, 'hiddenfromsitemap', false) && readable(p);
     const pagesByParent = Map.groupBy(portal.pages, (p) => p.parentId);
-    const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p)]));
+    const nodes = new Map(portal.pages.map((p) => [p.id, decorate(p, false, true)]));
     for (const p of portal.pages) {
       const node = nodes.get(p.id);
       node.parent = nodes.get(readablePage(p.parentId)?.id) ?? null;
-      node.entity = { ...node, id: p.id, logical_name: 'adx_webpage' };
+      node.entity = copyPageNode(node, { id: p.id, logical_name: 'adx_webpage' });
       node.children = (pagesByParent.get(p.id) ?? []).filter(visible).map((c) => nodes.get(c.id));
     }
     // Shortcuts are sitemap children whose URLs point to existing pages/files;
@@ -2955,7 +2881,7 @@ export function createPortalRenderer(
       const parentNode = nodes.get(shortcut.parentId);
       if (!parentNode || !shortcut.url || !access.shortcut(shortcut).allowed) continue;
       // Shortcut names are internal metadata; sitemap navigation exposes Title.
-      const title = shortcutTitle(shortcut, nodes);
+      const title = shortcutTitle(shortcut, nodes, pagesById);
       const child = {
         ...shortcut,
         name: title,
@@ -3025,7 +2951,7 @@ export function createPortalRenderer(
       missing: nodes.get(services.notFound?.id),
     });
     const sitemapMarker = (target) => {
-      if (target?.id) return { ...nodes.get(target.id), url: target.url };
+      if (target?.id) return copyPageNode(nodes.get(target.id), { url: target.url });
       if (target?.url) return { url: target.url };
       return null;
     };
@@ -3271,7 +3197,7 @@ export function createPortalRenderer(
   async function renderPage(url, extra = {}) {
     // A language code that starts the path selects the language and is not part of the page URL.
     const target = requestLanguage(new URL(url, extra.origin ?? 'http://localhost'), extra);
-    // A page bound to an inactive page template is not found (importer.mjs pageTemplateInactive).
+    // A page bound to an inactive page template is not found (portal-records.mjs pageTemplateInactive).
     const found = portal.pages.find(
       (p) =>
         normalizePortalPath(p.url) === normalizePortalPath(target.path) &&

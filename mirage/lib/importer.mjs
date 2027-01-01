@@ -10,13 +10,15 @@ import {
   isEnhancedSiteMetadataSource,
 } from '../../lense/portal-model.mjs';
 import { COMPONENT_KINDS as TYPES, COMPONENT_TYPE_OF_KIND } from './portal-component-types.mjs';
-import { portalField as field } from './portal-field.mjs';
+import { portalField as field, portalRecordId as id } from './portal-field.mjs';
+import { pageSnippetRank } from './page-snippets.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 import { assertSingleEnhancedSite, enhancedPortalRecords, enhancedSiteLookup } from './portal-solution.mjs';
 import { child, childText, parseSolutionXml } from './solution-xml.mjs';
 import { codeSiteUploadPages, readCodeSite } from './code-site.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import YAML from 'yaml';
+import YAML from '../../lense/yaml-lazy.mjs';
 import { duplicateYamlDiagnostics } from '../../lense/yaml-diagnostics.mjs';
 import { releaseOutputAtExit } from '../../lense/child-output.mjs';
 import { execFile } from 'node:child_process';
@@ -117,12 +119,6 @@ export async function chooseRecordCopy(copies, { commitTime = committedAt } = {}
 
 export { COMPONENT_KINDS } from './portal-component-types.mjs';
 export const DATA_MODELS = Object.freeze(['standard', 'enhanced']);
-export { decodeXml } from './xml-text.mjs';
-const id = (value) => (value == null ? null : String(idValue(value)).replace(/[{}]/g, '').toLowerCase());
-const idValue = (value) => {
-  if (typeof value !== 'object') return value;
-  return value.id ?? value.value ?? '';
-};
 const componentIdField = (kind) => {
   if (kind === 'basicform') return 'entityformid';
   if (kind === 'advancedform') return 'webformid';
@@ -137,25 +133,6 @@ const active = (r) => Number(field(r, 'statecode', 0)) !== 1;
 // Shortcut target columns in the documented priority order, and the target kinds Mirage does not host.
 const SHORTCUT_TARGET_FIELDS = ['externalurl', 'webpageid', 'surveyid', 'webfileid', 'eventid', 'forumid'];
 const SHORTCUT_UNSUPPORTED_TARGETS = Object.freeze({ surveyid: 'survey', eventid: 'event', forumid: 'forum' });
-// A malformed escape keeps the raw path, so one bad partial URL neither stops an import nor a page request.
-const decodePortalPath = (pathname) => {
-  try {
-    return decodeURIComponent(pathname);
-  } catch {
-    return pathname;
-  }
-};
-export const normalizePortalPath = (value) => {
-  // A portal path never names a host: a leading "//" is a doubled slash, not an authority.
-  const url = new URL(String(value || '/').replace(/^\/{2,}/, '/'), 'http://localhost');
-  return (
-    decodePortalPath(url.pathname)
-      .replace(/\/{2,}/g, '/')
-      .replace(/\/$/, '')
-      .toLowerCase() || '/'
-  );
-};
-
 const IO_CONCURRENCY = 32;
 // Listing a folder and resolving a path hold no file open between turns of the event loop.
 const LOOKUP_CONCURRENCY = 1024;
@@ -1412,7 +1389,7 @@ function effectiveProfileChanges(changes, profile) {
     if (Array.isArray(value)) values = value;
     else if (value == null) values = [];
     else values = [value];
-    return values.map(id).filter(Boolean);
+    return values.map((item) => id(item)).filter(Boolean);
   };
   // The special web roles are identified by their Authenticated/Anonymous Users Role
   // flags. An export without an active flagged role falls back to the documented default
@@ -1730,83 +1707,4 @@ function effectiveProfileChanges(changes, profile) {
   };
 }
 
-export { field as portalField };
-
-/**
- * Order of preference between content snippets that share a name: a snippet in the selected
- * language, else one without a language (Content Snippet Language left blank), else one in the
- * site's default language, else any other. Higher ranks sort later and win, because the
- * importer keeps the last value per name; equal ranks keep export order. Microsoft Learn
- * ("Customize content by using content snippets", "Enable multiple-language website support")
- * documents the snippet language column but states no fallback order; this order is a
- * deterministic local model, not native evidence.
- */
-export function snippetLanguageRank(languageId, defaultLanguageId = null) {
-  const selected = id(languageId),
-    fallback = id(defaultLanguageId);
-  return (record) => {
-    const language = id(field(record, 'contentsnippetlanguageid'));
-    if (selected && language === selected) return 3;
-    if (!language) return 2;
-    if (fallback && language === fallback) return 1;
-    return 0;
-  };
-}
-
-/**
- * Order of preference on a page in `languageId`: a snippet in that language, else the one the site's default language
- * shows (snippetLanguageRank for that language). A local model as well: no hosted page has settled the order.
- */
-export function pageSnippetRank(languageId, defaultLanguageId) {
-  const selected = id(languageId),
-    rank = snippetLanguageRank(defaultLanguageId, defaultLanguageId);
-  return (record) => (selected && id(field(record, 'contentsnippetlanguageid')) === selected ? 4 : rank(record));
-}
-
-const websiteDefaultLanguage = (records) =>
-  field(records.find((record) => record.kind === 'website') ?? {}, 'defaultlanguage');
-
-/** Shared effective snippet identity: per name the record of the highest rank. */
-export function effectiveSnippetRecords(
-  records,
-  languageId,
-  defaultLanguageId = websiteDefaultLanguage(records),
-  rank = snippetLanguageRank(languageId, defaultLanguageId),
-) {
-  const winners = new Map(),
-    exact = new Map();
-  const rows = records
-    .filter((record) => record.kind === 'contentsnippet' && Number(field(record, 'statecode', 0)) !== 1)
-    .sort((a, b) => rank(a) - rank(b));
-  const names = (record) => [String(record.name), record._originalName ?? String(record.name)];
-  for (const record of rows) for (const name of names(record)) exact.set(name, record);
-  for (const name of rows.toSorted((a, b) => rank(b) - rank(a)).flatMap(names))
-    if (!winners.has(name.toLowerCase())) winners.set(name.toLowerCase(), exact.get(name));
-  // Names that differ only in case are one snippet: a record in a selected language (rank 3 and above) wins before the
-  // exact spelling of a lower one.
-  const resolve = (name) => {
-    const same = exact.get(String(name)),
-      best = winners.get(String(name).toLowerCase());
-    return same && (rank(best) < 3 || rank(same) === rank(best)) ? same : best;
-  };
-  Object.defineProperty(winners, 'resolve', { value: resolve });
-  Object.defineProperty(winners, 'records', { value: () => [...new Set(exact.values())] });
-  return winners;
-}
-
-/** Whether a page (or its language copy) is bound to an inactive page template: such a page is not found. */
-export function pageTemplateInactive(portal, page) {
-  const templateId = page?.pageTemplateId;
-  return Boolean(templateId) && (portal?.inactivePageTemplates ?? []).some((template) => template.id === templateId);
-}
-
-/** Explicit page-template choices select the active source even when both references exist. */
-export function pageTemplateKind(template) {
-  const value = field(template?.metadata ?? {}, 'type');
-  if (Number(value) === 756150000) return 'rewrite';
-  if (Number(value) === 756150001) return 'web-template';
-  // Older or partial exports omit the choice; infer the source from the references.
-  if (template?.webTemplateId) return 'web-template';
-  if (template?.rewriteUrl) return 'rewrite';
-  return null;
-}
+export { field as portalField, normalizePortalPath };

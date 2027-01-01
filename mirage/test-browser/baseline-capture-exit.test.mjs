@@ -180,7 +180,8 @@ test('aborting an owned capture process drains its pipes before removing output'
     signal: controller.signal,
   });
   let closed = false;
-  child.closed.then(() => {
+  // Only notes the close for the removal below; the test waits for `child.done`.
+  void child.closed.then(() => {
     closed = true;
   });
   ownedFixture(t).remove(() => assert.ok(closed, 'Output removal must follow owned process close'));

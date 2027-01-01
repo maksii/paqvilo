@@ -1,7 +1,7 @@
 // The server time of all organizations of a tenant (docs: toolkit-integration.md, several organizations behind one
 // authority). Each is a process with a clock of its own, and an organization checks the authority's tokens with its own
 // clock, so one command moves them all. `--site` names one organization and changes only that one.
-import { connect } from './operations-command.mjs';
+import { connect } from './runtime-command.mjs';
 
 const ALL = new Set(['set', 'shift', 'freeze', 'resume', 'advance', 'apply', 'reset']);
 
@@ -39,8 +39,7 @@ async function members({ sites, authority }, selection) {
   return { running, stopped: found.filter(({ client }) => !client).map(({ site }) => site) };
 }
 
-const sameTime = (a, b) =>
-  a.frozen === b.frozen && (a.frozen ? a.server === b.server : Math.abs(a.offsetMs - b.offsetMs) < 1000);
+const sameTime = (a, b) => a.frozen === b.frozen && (a.frozen ? a.server === b.server : a.offsetMs === b.offsetMs);
 /** The request that gives a runtime exactly the time that `status` shows. */
 const following = ({ frozen, server, offsetMs }, dryRun) => ({
   action: 'set',

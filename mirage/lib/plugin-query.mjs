@@ -1,5 +1,6 @@
 import { DataError } from './data-error.mjs';
-import { FETCHXML_TYPED_NULL_INEQUALITY_KINDS } from './dataverse-conditions.mjs';
+import { sdkValueToRecord, unsupportedSdk } from './plugin-sdk-values.mjs';
+import { CRM_FUNCTIONS, FETCHXML_TYPED_NULL_INEQUALITY_KINDS } from './dataverse-conditions.mjs';
 import { fieldKind } from './dataverse-values.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric, decimalParts } from './exact-numeric.mjs';
@@ -405,6 +406,134 @@ export function odataToSdkQuery(entity, params = {}, store, { nullsMatch = false
     linkEntities: orderLinks,
     pageInfo: { count: 0, pageNumber: 0, pagingCookie: null, returnTotalRecordCount: false },
   };
+}
+
+// Project simple SDK queries back to OData for reads without the typed FetchXML adapter.
+function sdkQueryName(value) {
+  if (typeof value !== 'string' || !/^[a-z]\w*$/i.test(value)) unsupportedSdk('Unsupported SDK query column.');
+  return value;
+}
+
+function sdkQueryLiteral(value) {
+  value = sdkValueToRecord(value);
+  if (value === null) return 'null';
+  if (isExactNumeric(value)) return value.value;
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  if (typeof value === 'string') return "'" + value.replaceAll("'", "''") + "'";
+  unsupportedSdk('Unsupported SDK query value.');
+}
+
+function simpleSdkCondition(c, attribute, values) {
+  const ops = { Equal: 'eq', NotEqual: 'ne', GreaterThan: 'gt', GreaterEqual: 'ge', LessThan: 'lt', LessEqual: 'le' };
+  if (ops[c.operatorName] && values.length === 1)
+    return `${attribute} ${ops[c.operatorName]} ${c.compareColumns ? sdkQueryName(values[0]) : sdkQueryLiteral(values[0])}`;
+  return setSdkCondition(c, attribute, values);
+}
+
+function setSdkCondition(c, attribute, values) {
+  if (['Null', 'NotNull'].includes(c.operatorName) && !values.length)
+    return `${attribute} ${c.operatorName === 'Null' ? 'eq' : 'ne'} null`;
+  if (['In', 'NotIn'].includes(c.operatorName) && values.length)
+    return (
+      '(' +
+      values
+        .map((v) => `${attribute} ${c.operatorName === 'In' ? 'eq' : 'ne'} ${sdkQueryLiteral(v)}`)
+        .join(c.operatorName === 'In' ? ' or ' : ' and ') +
+      ')'
+    );
+  return undefined;
+}
+
+function supportedLikePattern(inner) {
+  return !['%', '_', '['].some((character) => inner.replace(/\[\[\]|\[%\]|\[_\]/g, '').includes(character));
+}
+
+function likePredicate(leading, trailing, attribute, decoded) {
+  if (leading && trailing) return `contains(${attribute},${sdkQueryLiteral(decoded)})`;
+  if (leading) return `endswith(${attribute},${sdkQueryLiteral(decoded)})`;
+  if (trailing) return `startswith(${attribute},${sdkQueryLiteral(decoded)})`;
+  return `${attribute} eq ${sdkQueryLiteral(decoded)}`;
+}
+
+function likeSdkCondition(c, attribute, values) {
+  if (['Like', 'NotLike'].includes(c.operatorName) && values.length === 1 && typeof values[0] === 'string') {
+    const value = values[0];
+    const leading = value.startsWith('%'),
+      trailing = value.endsWith('%');
+    const inner = value.slice(leading ? 1 : 0, trailing ? -1 : value.length);
+    const decoded = inner.replace(/\[\[\]|\[%\]|\[_\]/g, (match) => ({ '[[]': '[', '[%]': '%', '[_]': '_' })[match]);
+    if (supportedLikePattern(inner)) {
+      const predicate = likePredicate(leading, trailing, attribute, decoded);
+      return c.operatorName === 'NotLike' ? `not (${predicate})` : predicate;
+    }
+  }
+  return undefined;
+}
+
+function functionSdkCondition(c, attribute, values) {
+  const fn = CRM_FUNCTIONS[c.operatorName];
+  if (!fn) return undefined;
+  const parameters = [`PropertyName=${sdkQueryLiteral(attribute)}`];
+  if (fn.values === 'list') parameters.push(`PropertyValues=[${values.map(sdkQueryLiteral).join(',')}]`);
+  else if (fn.values === 'pair' && values.length === 2)
+    parameters.push(`PropertyValue1=${sdkQueryLiteral(values[0])}`, `PropertyValue2=${sdkQueryLiteral(values[1])}`);
+  else if (fn.values === 'one' && values.length === 1) parameters.push(`PropertyValue=${sdkQueryLiteral(values[0])}`);
+  else if (fn.values !== 'none' || values.length) unsupportedSdk('Unsupported SDK condition values.');
+  return `Microsoft.Dynamics.CRM.${c.operatorName}(${parameters.join(',')})`;
+}
+
+function sdkCondition(c) {
+  if (c.entityName) unsupportedSdk('SDK alias conditions require a configured mock.');
+  const attribute = sdkQueryName(c.attributeName),
+    values = c.values ?? [];
+  const simple = simpleSdkCondition(c, attribute, values);
+  if (simple !== undefined) return simple;
+  if (
+    ['BeginsWith', 'DoesNotBeginWith', 'EndsWith', 'DoesNotEndWith'].includes(c.operatorName) &&
+    values.length === 1
+  ) {
+    const predicate = `${c.operatorName.includes('Begin') ? 'startswith' : 'endswith'}(${attribute},${sdkQueryLiteral(values[0])})`;
+    return c.operatorName.startsWith('DoesNot') ? `not (${predicate})` : predicate;
+  }
+  const like = likeSdkCondition(c, attribute, values);
+  if (like !== undefined) return like;
+  const fn = functionSdkCondition(c, attribute, values);
+  if (fn !== undefined) return fn;
+  unsupportedSdk('Unsupported SDK condition operator: ' + c.operatorName);
+}
+
+function sdkFilter(f) {
+  if (f.anyAllFilterLinkEntity) unsupportedSdk('Collection criteria require the typed FetchXML execution adapter.');
+  if (!['And', 'Or'].includes(f.operatorName ?? 'And')) unsupportedSdk('Unsupported SDK filter operator.');
+  return [...(f.conditions ?? []).map(sdkCondition), ...(f.filters ?? []).map(sdkFilter).filter(Boolean)]
+    .map((v) => '(' + v + ')')
+    .join(f.operatorName === 'Or' ? ' or ' : ' and ');
+}
+
+function sdkOrderParameter(order) {
+  return sdkQueryName(order.attributeName) + (order.descending ? ' desc' : ' asc');
+}
+
+export function sdkQueryParameters(query) {
+  if (query.pageInfo?.returnTotalRecordCount === true)
+    unsupportedSdk('SDK total counts require the Fetch/QueryExpression execution adapter.');
+  if (query.linkEntities?.length)
+    unsupportedSdk('Linked QueryExpression requires the typed FetchXML execution adapter.');
+  const params = {};
+  if (query.distinct || query.pageInfo?.pageNumber > 1 || query.pageInfo?.pagingCookie)
+    unsupportedSdk('SDK distinct/continuation requires an explicit adapter.');
+  if (query.orders?.length) params.$orderby = query.orders.map(sdkOrderParameter).join(',');
+  if (query.$type === 'QueryByAttribute') {
+    if (query.attributes?.length !== query.values?.length) unsupportedSdk('SDK attribute query length mismatch.');
+    params.$filter = (query.attributes ?? [])
+      .map((attributeName, i) => sdkCondition({ attributeName, operatorName: 'Equal', values: [query.values[i]] }))
+      .join(' and ');
+  } else params.$filter = sdkFilter(query.criteria ?? {});
+  if (query.topCount != null) params.$top = query.topCount;
+  else if (query.pageInfo?.count > 0) params.$top = query.pageInfo.count;
+  if (!query.columnSet?.allColumns && query.columnSet?.columns?.length)
+    params.$select = query.columnSet.columns.map(sdkQueryName).join(',');
+  return params;
 }
 
 export function sameSdkQuery(left, right) {

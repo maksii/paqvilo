@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DataError } from './data-error.mjs';
 import { stampMs, systemClock } from './runtime-clock.mjs';
 import { contextUrl, parseDataverseRoute } from './dataverse-odata.mjs';
-import { uuidV5 } from './dataverse-security.mjs';
+import { uuidV5 } from './uuid-v5.mjs';
 import { BULK_DUPLICATE_TYPE } from './dataverse-async.mjs';
 import { fetchQueryJson } from './dataverse-misc-messages.mjs';
 import { fromBulkDeleteJson } from './dataverse-soap-query.mjs';

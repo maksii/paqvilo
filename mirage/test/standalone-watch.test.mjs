@@ -7,20 +7,13 @@ import path from 'node:path';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { passFileTimes } from './support/file-times.mjs';
+import { onlySentinelReloads } from './support/source-sentinel.mjs';
 import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 
 const ID = '11111111-1111-4111-8111-111111111111';
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-// No event reports an ignored change, so proving that no reload happened needs a quiet window. The standalone
-// watcher reloads 200 ms (write stability) + 100 ms (poll) + 100 ms (debounce) after an event; 700 ms covers it
-// with margin. On a slower host a missed reload makes this pass weakly, never fail spuriously; the positive reload
-// observed afterwards proves the watcher was live.
-const NO_RELOAD_WINDOW_MS = 700;
-// The runtime announces no reload event, so the reloaded state is read until it shows. The pause only paces the
-// reads; a reload that never comes is ended by the runner's --test-timeout, not by a deadline of this test.
-async function eventually(fn) {
-  while (!(await fn())) await pause(50);
-}
+// No event reports an ignored change. That the outputs start no reload is proven by the edits of the authored XML that
+// follow them (support/source-sentinel.mjs): every one of them is read by one reload pass, alone. No wait is timed; a
+// reload that never comes is ended by the runner's --test-timeout, not by a deadline of this test.
 for (const level of [null, 'simulation'])
   // Hang guard only: it starts a simulator and drives it through its reloads; on a loaded slow host that is slow, not hung.
   test(
@@ -62,6 +55,7 @@ for (const level of [null, 'simulation'])
       ownedFixture(t).add(() => sim.close());
       // The root itself is a selected Solution. Runtime checkpoint/cache and pack DATA
       // therefore sit below the watch root and must not be mistaken for authored XML.
+      let at = await sim.sourcesSettled();
       await sim.store.update('x_item', ID, { x_name: 'Saved record' }, { admin: true });
       const revision = sim.store.revision;
       for (const relative of ['bin/generated.xml', 'obj/compiled.json', 'Entities/x_item/bin/build.xml']) {
@@ -69,21 +63,32 @@ for (const level of [null, 'simulation'])
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, '<generated/>');
       }
-      await pause(NO_RELOAD_WINDOW_MS);
       assert.equal(sim.store.revision, revision, 'Runtime outputs must not cause source reload/save loops.');
       assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Saved record');
+      // The outputs are below the watched Solution root, as the authored XML is: one watch reports both.
       const entityFile = path.join(root, 'Entities/x_item/Entity.xml');
-      await fs.writeFile(
+      const edited = (label) =>
+        files['Entities/x_item/Entity.xml'].replace('description="Before"', `description="${label}"`);
+      const singular = async () => (await (await fetch(sim.url + '/_apps/api')).json()).tables.x_item.singular;
+      at = await onlySentinelReloads(
+        sim,
+        at,
         entityFile,
-        files['Entities/x_item/Entity.xml'].replace('description="Before"', 'description="After source edit"'),
+        edited('After source edit'),
+        'Runtime outputs must not cause source reload/save loops.',
       );
-      await eventually(async () => {
-        const response = await fetch(sim.url + '/_apps/api');
-        return (await response.json()).tables.x_item.singular === 'After source edit';
-      });
-      const reloaded = sim.store.revision;
-      await pause(NO_RELOAD_WINDOW_MS);
-      assert.equal(sim.store.revision, reloaded, 'The reload checkpoint must not trigger another reload.');
+      assert.equal(await singular(), 'After source edit');
+      // The reload wrote its checkpoint: the store's revision is another, and the saved row is kept.
+      assert.notEqual(sim.store.revision, revision);
+      at = await onlySentinelReloads(
+        sim,
+        at,
+        entityFile,
+        edited('After another source edit'),
+        'The reload checkpoint must not trigger another reload.',
+      );
+      await onlySentinelReloads(sim, at, entityFile, edited('After one more edit'), 'Nor does a late notice of it.');
+      assert.equal(await singular(), 'After one more edit');
       assert.equal(sim.store.tableRows('x_item')[0].x_name, 'Saved record');
     },
   );

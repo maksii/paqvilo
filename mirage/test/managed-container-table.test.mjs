@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
-import { solutionImportJob, zipOf } from '../lib/dataverse-solutions.mjs';
+import { solutionImportJob } from '../lib/dataverse-solutions.mjs';
+import { zipOf } from '../lib/zip-writer.mjs';
 import {
   IN_CONTOSO,
   TABLE,
@@ -234,12 +235,12 @@ test('the own table stays with its rows when a managed Solution source that name
     [1, undefined],
     [null, 'red'],
   ]) {
-    const before = await organization(t);
+    const before = await organization(t, [], { stateFile: true });
     await before.call('POST', 'EntityDefinitions', TABLE);
     await before.call('POST', COLUMNS, text('xx_color'));
     await before.call('POST', 'xx_boxes', { xx_name: 'One', xx_color: 'red' });
     await before.sim.close();
-    const org = await organization(t, [withTableRoot(zip, behavior)], { dir: before.dir });
+    const org = await organization(t, [withTableRoot(zip, behavior)], { dir: before.dir, stateFile: true });
     const rows = async () =>
       (await org.call('GET', 'xx_boxes', undefined, 200)).value.map((row) => [row.xx_name, row.xx_color]);
     assert.deepEqual(await rows(), [['One', 'red']]);

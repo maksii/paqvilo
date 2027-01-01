@@ -1,7 +1,7 @@
 import { DataError } from './data-error.mjs';
 import { createHash } from 'node:crypto';
 import { validatePlatformOverrides } from './platform-settings.mjs';
-import { validatePortalOverrides } from './portal-overrides.mjs';
+import { validatePortalOverrides } from './portal-override-validation.mjs';
 import { cloneStateData } from './state-clone.mjs';
 const fail = (message) => {
   throw new DataError(message, 400, 'InvalidExperimentPreset');

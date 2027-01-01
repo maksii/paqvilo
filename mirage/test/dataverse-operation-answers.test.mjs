@@ -10,7 +10,7 @@ import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { featureControlSettings } from '../lib/dataverse-addon-featurecontrol.mjs';
 import { metadataComponentId } from '../lib/dataverse-metadata.mjs';
-import { organizationServiceOrigin } from '../lib/dataverse-organization.mjs';
+import { organizationServiceOrigin } from '../lib/dataverse-url.mjs';
 import { completeMetadataItem } from '../lib/dataverse-metadata-shape.mjs';
 
 const APP_ID = '77777777-7777-4777-8777-777777777777';

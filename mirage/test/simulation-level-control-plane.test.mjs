@@ -75,8 +75,12 @@ test(
     assert.equal(profile.status, 200, profile.body);
     assert.equal(sim.store.state.simulator.deploymentProfilePin?.profile, 'test');
 
+    const packApi = (tables) => tables.customapi.find((row) => row.customapiid === PACK_API);
+    const before = structuredClone(packApi(sim.store.state.tables));
+    assert.ok(before.versionnumber > 0);
     const preset = await call('POST', '/presets/busy/apply', {});
     assert.equal(preset.status, 200, preset.body);
+    assert.deepEqual(packApi(sim.store.state.tables), before);
     const apis = sim.store
       .tableRows('customapi')
       .map((row) => row.uniquename)
@@ -88,6 +92,7 @@ test(
       'business rows go to the DATA file',
     );
     const state = await readStateFile(fixture.stateFile);
+    assert.deepEqual(packApi(state.tables), before);
     assert.equal(
       state.simulator.operations[`cloud-flow:${FLOW}`].activation,
       'local-enabled',

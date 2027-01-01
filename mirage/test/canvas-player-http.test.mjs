@@ -58,7 +58,6 @@ async function pcfSimulator(t) {
   }
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
-    stateFile: path.join(root, 'state.json'),
     solutionRoots: [path.join(root, 'solution')],
     projectRoot: root,
     port: 0,

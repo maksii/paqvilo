@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LiveBridge, normalizeLiveRecord, validateLivePath } from '../lib/live.mjs';
 import { AssetCache } from '../lib/asset-cache.mjs';
-import { parseFetchXml } from '../lib/data.mjs';
+import { parseFetchXml } from '../lib/fetchxml-engine.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const origin = 'https://portal.example.test';

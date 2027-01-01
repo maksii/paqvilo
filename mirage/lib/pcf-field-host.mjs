@@ -52,7 +52,7 @@ const ATTRIBUTE_TYPE_CODES = {
   primarykey: 'Uniqueidentifier',
   entityname: 'EntityName',
 };
-// Without an exported Dataverse type the native control kind (platform.mjs nativeControlKind) names the column type.
+// Without an exported Dataverse type the native control kind (native-form-fields.mjs nativeControlKind) names the column type.
 const CONTROL_TYPE_CODES = {
   text: 'String',
   email: 'String',

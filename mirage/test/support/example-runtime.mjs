@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import YAML from 'yaml';
+import YAML from '../../../test/helpers/yaml.mjs';
 import { importPortal } from '../../lib/importer.mjs';
 import { importSolutionMetadata } from '../../lib/solution-metadata.mjs';
 import { importSolutionData } from '../../lib/solution-data.mjs';

@@ -504,12 +504,17 @@ function heldDocumentPage() {
     url: () => 'https://invented.invalid/main.aspx',
     goto: (_url, { timeout }) =>
       new Promise((resolve, reject) => {
-        page.arrive = resolve;
-        if (timeout)
-          setTimeout(
-            () => reject(Object.assign(new Error(`Timeout ${timeout}ms exceeded.`), { name: 'TimeoutError' })),
-            timeout,
-          );
+        // A navigation that settles disarms its timeout, as Playwright's does: an armed one keeps the process alive.
+        const timer = timeout
+          ? setTimeout(
+              () => reject(Object.assign(new Error(`Timeout ${timeout}ms exceeded.`), { name: 'TimeoutError' })),
+              timeout,
+            )
+          : null;
+        page.arrive = (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        };
       }),
   };
   return page;

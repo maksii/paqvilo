@@ -345,3 +345,50 @@ test('a tracked cookie names a row its version does not single out, and a plain 
   // A number no server wrote names no row.
   for (const last of ['9'.repeat(21), '9'.repeat(400)]) assert.equal(decodeTrackedToken(cookie(last)).row, undefined);
 });
+
+test('a tracked page distinguishes case-sensitive partitions with the same key and version', async (t) => {
+  const sim = await start(t, {});
+  const names = ['west', 'WEST', 'West', 'west ', 'é', 'e', 'none', 'empty'];
+  for (const x_name of names) {
+    const partitionid = x_name === 'none' ? null : x_name === 'empty' ? '' : x_name;
+    sim.store.state.tables.x_part.push({ x_partid: id(1), x_name, partitionid, versionnumber: 7 });
+  }
+  for (const size of [1, 2, 4, [3, 1, 2]]) {
+    const { pages } = await client(sim, 'x_part').first(size);
+    assert.equal(pages.flat().length, names.length, `size ${size}`);
+    assert.deepEqual(new Set(pages.flat()), new Set(names), `size ${size}`);
+  }
+});
+
+test('elastic delta pages observe the same cap as the first tracked collection', async (t) => {
+  const sim = await start(t, {});
+  const reader = client(sim, 'x_part');
+  const { delta } = await reader.first(900);
+  await sim.store.transact(() => {
+    for (let n = 1; n <= 501; n++)
+      sim.store.createRecord('x_part', { x_partid: id(n), partitionid: 'p', x_name: 'r' + n }, { admin: true });
+  });
+  const result = await reader.delta(delta, 900);
+  assert.deepEqual(
+    result.pages.map((page) => page.length),
+    [500, 1],
+  );
+  assert.equal(new Set(result.pages.flat()).size, 501);
+});
+
+test('direct upserts of a legacy elastic row assign new versions tracked only in that partition', async (t) => {
+  const sim = await start(t, { seeded: 1 });
+  const { store } = sim;
+  store.state.tables.x_part.push({ x_partid: id(1), x_name: 'other', partitionid: 'q' });
+  const reader = client(sim, 'x_part');
+  let { delta } = await reader.first(1);
+  for (const x_name of ['replaced', 'again']) {
+    const next = store.state.rowVersion + 1;
+    const { row } = await store.upsert('x_part', id(1), { x_name, partitionid: 'p' }, { admin: true });
+    assert.equal(row.versionnumber, next);
+    assert.equal(store.state.tables.x_part[1].versionnumber, undefined);
+    const read = await reader.delta(delta, 1);
+    assert.deepEqual(read.pages, [[x_name]]);
+    delta = read.delta;
+  }
+});

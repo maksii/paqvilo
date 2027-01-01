@@ -14,7 +14,7 @@ const lowerId = (value) =>
     .toLowerCase();
 
 test('_sim environment variable PUT keeps exactly one value row per definition across re-seeding', async (t) => {
-  const { dir, portal, solution } = await environmentVariableFixture(t, 'pp-sim-envput-');
+  const { portal, solution } = await environmentVariableFixture(t, 'pp-sim-envput-');
   // A definition with no environmentvariablevalues.json: the Solution has no value row to seed.
   const variable = path.join(solution, 'environmentvariabledefinitions', 'sample_NoValue');
   await fs.mkdir(variable, { recursive: true });
@@ -24,7 +24,6 @@ test('_sim environment variable PUT keeps exactly one value row per definition a
   );
   const app = await createSimulator({
     sourceDir: portal,
-    stateFile: path.join(dir, 'state', 'state.json'),
     watch: false,
     solutionRoots: [solution],
   });

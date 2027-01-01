@@ -639,7 +639,7 @@ function equalVariables(left, right, clock) {
   return safeTypeInsensitiveEqual(left, right, { clock });
 }
 // Each operator takes the engine clock third: time-only strings convert to a date on its day.
-export const OPERATORS = {
+const OPERATORS = {
   '==': (l, r, clock) => equalVariables(l, r, clock),
   '!=': (l, r, clock) => !equalVariables(l, r, clock),
   '<>': (l, r, clock) => !equalVariables(l, r, clock),
@@ -1154,7 +1154,7 @@ export async function renderAll(nodes, context, out) {
     }
   }
 }
-export class Document extends Block {
+class Document extends Block {
   constructor(engine, tokens) {
     super();
     this.engine = engine;
@@ -1833,7 +1833,7 @@ function findBlocks(node, blocks = []) {
 }
 
 // ---- Template and engine
-export class Template {
+class Template {
   constructor(engine, root, source, sourceRef = null) {
     this.engine = engine;
     this.root = root;

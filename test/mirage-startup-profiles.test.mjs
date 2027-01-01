@@ -4,6 +4,8 @@ import test from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { workspace } from './mirage-stop-workspace.mjs';
+import { devSetupOptions } from '../lense/commands/dev.mjs';
+import { startSetupServer } from '../lense/setup/server.mjs';
 import { mirageCommandConfiguration } from '../lense/commands/mirage.mjs';
 import { parseSetting, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../mirage/lib/config-keys.mjs';
 import { readStateFile } from '../mirage/lib/state-storage.mjs';
@@ -39,6 +41,32 @@ const team = (name) => ({
   deploymentProfile: 'development',
   environmentVariables: { sample_Team: name },
   dataverse: { enabled: false },
+});
+
+test('browser-facing Setup keeps the Mirage startup profile and listener but never a browser profile', async (t) => {
+  const { directory, defaults } = await workspace(t);
+  const config = path.join(directory, 'team.json');
+  const mirage = { profiles: { 'no.workers': { companionServices: [] } } };
+  const site = { source: 'portal', environments: { dev: 'https://test.invalid' }, mirage };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: defaults, sites: { portal: site } }));
+  const args = { config, site: 'portal', profile: 'no.workers', 'dataverse-port': '0', portals: 'selected' };
+  const cfg = await mirageCommandConfiguration(args, 'dev', { env: {} });
+  const dev = { ...cfg, mirage: true };
+  const server = await startSetupServer(devSetupOptions(dev, args));
+  try {
+    const status = await (await fetch(new URL('api/status', server.url))).json();
+    assert.match(
+      status.runtime.restartCommand,
+      /mirage dev .*--profile no\.workers --dataverse-port 0 --portals selected/,
+    );
+  } finally {
+    await server.close();
+  }
+  const project = path.join(directory, 'project.yml');
+  const linked = { ...dev, mirageConfig: { ...cfg.mirageConfig, project } };
+  assert.equal(devSetupOptions(linked, { ...args, config: undefined, project }).config, config);
+  assert.equal(devSetupOptions(dev, { ...args, profile: 'browser' }).startupProfileName, undefined);
+  assert.equal(devSetupOptions({ ...cfg, mirage: false }, args).startupProfileName, undefined);
 });
 
 test('team launches focus persona and navigation and add slices to a shared checkpoint', async (t) => {
@@ -92,6 +120,22 @@ test('team launches focus persona and navigation and add slices to a shared chec
     stateFile ??= started.stateFile;
     assert.equal(started.stateFile, stateFile);
     assert.equal(started.runtime.startupPreset.profile, profile);
+    const setup = async () => (await (await fetch(new URL('/_setup/api/status', started.adminUrl))).json()).runtime;
+    assert.ok(
+      (await setup()).restartCommand.includes('--profile ' + profile + ' --dataverse-enabled --dataverse-port 0'),
+    );
+    if (profile === 'team-b') {
+      const original = await fs.readFile(config, 'utf8');
+      const changed = JSON.parse(original);
+      delete changed.sites.portal.mirage.profiles[profile];
+      await fs.writeFile(config, JSON.stringify(changed));
+      const removed = await setup();
+      assert.equal(removed.restartRequired, true);
+      assert.equal(removed.restartCommand, null);
+      const status = await (await fetch(new URL('/_sim/api/status', started.adminUrl))).json();
+      assert.deepEqual(status.running.configuration, { changed: true, settings: [], loadable: false });
+      await fs.writeFile(config, original);
+    }
     assert.equal(started.runtime.startupPreset.mode, 'bootstrap');
     assert.equal(started.runtime.startupPreset.defaultPersona, name);
     assert.equal(started.runtime.startupPreset.startPath, '/' + name + '/');

@@ -5,10 +5,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { DataStore } from '../lib/data.mjs';
-import { prepareClrRuntime, dispatchSdkCall } from '../lib/plugin-clr.mjs';
+import { closeClrHostPool, prepareClrRuntime, dispatchSdkCall } from '../lib/plugin-clr.mjs';
 import { pluginCatalogue, runPluginPhase } from '../lib/exported-plugins.mjs';
 import { CLR_SKIP, clrSdk, compileClr } from './fixtures/clr-sdk.mjs';
-import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { install as installCustomApis } from '../lib/dataverse-customapi.mjs';
 import { createOperationRegistry } from '../lib/dataverse-operations.mjs';
 import { pluginInvocationParent } from '../lib/plugin-execution-lifetime.mjs';
@@ -260,7 +260,7 @@ test(
   { skip: CLR_SKIP },
   async (t) => {
     const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-sdk-tag-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
+    ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true, maxRetries: 5 }));
     const sdk = clrSdk(),
       source = path.join(root, 'Tag.cs'),
       assembly = path.join(root, 'Tag.dll');
@@ -288,6 +288,7 @@ test(
         sdkRoot: path.dirname(sdk),
         sdkAssembly: path.basename(sdk),
         cacheRoot: path.join(root, 'cache'),
+        persistentHost: true,
         serviceProfile: profile,
         context: { initiatingUserId: user, organizationId: user, businessUnitId: user },
       };
@@ -300,6 +301,10 @@ test(
           typeName: 'Invented.' + type,
         }),
       );
+    // One host for each type runs its steps; they end before their folder goes.
+    ownedFixture(t).add(() => {
+      for (const runtime of runtimeByType.values()) closeClrHostPool({ runtime });
+    });
     let index = 0;
     const step = (entity, message, stage, type) => ({
         id: '30000000-0000-0000-0000-' + String(++index).padStart(12, '0'),

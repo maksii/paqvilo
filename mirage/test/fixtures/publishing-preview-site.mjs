@@ -51,7 +51,7 @@ export async function publishingPreviewSite(t) {
     settings: { permissionMode: 'enforce' },
     simulator: { mode: 'local', pageMode: 'local', identity: { roles: [] }, live: { origin: null }, endpoints: [] },
   };
-  const app = await createSimulator({ sourceDir: dir, stateFile: path.join(dir, 'state.json'), initial, watch: false });
+  const app = await createSimulator({ sourceDir: dir, projectRoot: dir, initial, watch: false });
   ownedFixture(t).add(() => app.close());
   return { app, dir };
 }

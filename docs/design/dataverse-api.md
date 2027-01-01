@@ -26,9 +26,12 @@ origin:
   defaults, so portal writes are unaffected.
 - **Secrets never reach disk or logs in plain form.** Client secrets come from named environment variables or are
   generated and shown once; client secrets and user passwords are stored as salted scrypt hashes (`hashSecret`; a salted
-  SHA-256 hash already in a state file is verified, never written). Tokens, authorization codes and refresh tokens live
-  in memory only, so tokens from an earlier process fail verification and SDKs re-acquire them. The request log records
-  method, path, status, timing, caller IDs and trace ids, never `Authorization` or bodies.
+  SHA-256 hash already in a state file is verified, never written). A secret that scrypt accepted for a stored record is
+  remembered in memory as a keyed digest (`verified-secrets.mjs`), so a client that sends its secret with every token
+  request pays for scrypt once; a wrong secret pays every time, and so does the first check of a record this process did
+  not write. Tokens, authorization codes and refresh tokens live in memory only, so tokens from an earlier process fail
+  verification and SDKs re-acquire them. The request log records method, path, status, timing, caller IDs and trace ids,
+  never `Authorization` or bodies.
 - **Security principals are ordinary rows** (`organization`, `businessunit`, `systemuser`, `team`, `role`, `privilege`
   and their intersect tables) with user-configured mappings, so a Solution re-import never drops them. Default
   identifiers are deterministic (`uuidV5` from the organization id), so fixtures can quote them.

@@ -1,14 +1,16 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { addDatasetPermissions, isDatasetPermission } from './dataset-permissions.mjs';
+import { addDatasetPermissions, isDatasetPermission, portalWebsiteId } from './dataset-permissions.mjs';
 import { configuredRules } from './permission-source.mjs';
 import { applyLocalRoles } from './local-permission-roles.mjs';
-import { portalField } from './importer.mjs';
+import { portalField } from './portal-field.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
-import { guidKey } from './dataverse-values.mjs';
+import { guidKey, lookupColumnValue } from './dataverse-values.mjs';
 import { standardRelationship } from './dataverse-standard.mjs';
 import { contactRoleAssignments } from './site-tables.mjs';
+import { COMPONENT_KINDS } from './portal-component-types.mjs';
+import { readRecordValues } from './record-tables.mjs';
 import { grantsRight } from './permission-query.mjs';
 import { accessBelowInactive, besideOthers, missingParentReason } from './inactive-parent.mjs';
 import {
@@ -56,10 +58,8 @@ export function portalWebRoles(portal) {
 }
 
 export function membershipsForRoles(portal, personas) {
-  const roles = portalWebRoles(portal),
-    byName = new Map(roles.map((role) => [role.name, role.id]));
-  for (const role of roles)
-    if (roles.filter((candidate) => candidate.name === role.name).length > 1) byName.set(role.name, null);
+  const byName = new Map();
+  for (const { name, id } of portalWebRoles(portal)) byName.set(name, byName.has(name) ? null : id);
   const memberships = [];
   for (const persona of personas)
     for (const name of persona.roles ?? []) {
@@ -84,7 +84,27 @@ const contactsById = (state) =>
 const isId = (value, key) =>
   typeof value === 'string' && value.length === key.length ? value.toLowerCase() === key : id(value) === key;
 
-function membershipModel(
+// Memberships are organization-wide. Only an explicit link to a different website explains
+// an unexported role. These rows never supply roles or grants to the selected portal.
+function otherWebsiteRoles(portal, state) {
+  const site = portalWebsiteId(portal);
+  const other = new Set();
+  if (!site) return other;
+  const enhanced = portal.format === 'enhanced';
+  const table = enhanced ? 'powerpagecomponent' : 'adx_webrole';
+  const website = enhanced ? 'powerpagesite' : 'adx_website';
+  for (const row of readRecordValues(state.tables?.[table] ?? [])) {
+    if (enhanced && COMPONENT_KINDS[scalar(row.powerpagecomponenttype)] !== 'webrole') continue;
+    const lookup = lookupColumnValue(row, website + 'id');
+    if (lookup?.logical_name && lookup.logical_name !== website) continue;
+    const owner = id(scalar(lookup));
+    const role = id(row[table + 'id']);
+    if (role && owner && owner !== site) other.add(role);
+  }
+  return other;
+}
+
+export function membershipModel(
   portal,
   state,
   { contacts = contactsById(state), assignments = contactRoleAssignments(portal, state) } = {},
@@ -94,35 +114,36 @@ function membershipModel(
   const memberships = [],
     diagnostics = [],
     seen = new Set();
+  const membershipsByContact = new Map();
+  let otherRoles;
+  const belongsElsewhere = (roleId) => {
+    otherRoles ??= otherWebsiteRoles(portal, state);
+    return otherRoles.has(roleId);
+  };
   for (const assignment of assignments) {
     const contactId = id(assignment.contactId),
       roleId = id(assignment.roleId),
       key = contactId + ':' + roleId;
-    if (
-      !contacts.has(contactId) ||
-      Number(scalar(contacts.get(contactId)?.statecode) ?? 0) !== 0 ||
-      !roles.has(roleId)
-    ) {
+    const active = contacts.has(contactId) && Number(scalar(contacts.get(contactId)?.statecode) ?? 0) === 0;
+    if (!active || !roles.has(roleId)) {
+      if (active && belongsElsewhere(roleId)) continue;
       diagnostics.push({
         code: 'PERSONA_MEMBERSHIP_UNRESOLVED',
         contactId,
         roleId,
-        message:
-          !contacts.has(contactId) || Number(scalar(contacts.get(contactId)?.statecode) ?? 0) !== 0
-            ? 'Assigned contact does not exist or is inactive in local data.'
-            : 'Assigned web role does not exist in the selected portal export.',
+        message: active
+          ? 'Assigned web role does not exist in the selected portal export.'
+          : 'Assigned contact does not exist or is inactive in local data.',
       });
       continue;
     }
     if (!seen.has(key)) {
+      const assigned = membershipsByContact.get(contactId) ?? [];
+      assigned.push(roleId);
+      membershipsByContact.set(contactId, assigned);
       memberships.push({ contactId, roleId });
       seen.add(key);
     }
-  }
-  const membershipsByContact = new Map();
-  for (const assignment of memberships) {
-    if (!membershipsByContact.has(assignment.contactId)) membershipsByContact.set(assignment.contactId, []);
-    membershipsByContact.get(assignment.contactId).push(assignment.roleId);
   }
   return { webRoles, roles, contacts, memberships, membershipsByContact, diagnostics };
 }
@@ -134,7 +155,7 @@ export function resolvePortalIdentity(portal, state, selected = state.simulator?
     contactId = id(selected.contactId ?? selected.id),
     contact = model.contacts.get(contactId);
   if (selected.roleSource !== 'memberships') return overridePortalIdentity(selected, model);
-  return membershipPortalIdentity(portal, state, model, contactId, contact);
+  return membershipPortalIdentity(state, model, contactId, contact);
 }
 
 /**
@@ -164,7 +185,7 @@ function overridePortalIdentity(selected, model) {
   return { ...override, roleSource: 'override', roles, roleIds, diagnostics: [] };
 }
 
-function membershipPortalIdentity(portal, state, model, contactId, contact) {
+function membershipDetails(model, contactId, contact) {
   const authenticated = Boolean(contact && Number(scalar(contact.statecode) ?? 0) === 0);
   const roleIds = new Set(
     model.webRoles.filter((role) => (authenticated ? role.authenticated : role.anonymous)).map((role) => role.id),
@@ -175,6 +196,14 @@ function membershipPortalIdentity(portal, state, model, contactId, contact) {
     parent?.logical_name ?? contact?.['_parentcustomerid_value@Microsoft.Dynamics.CRM.lookuplogicalname'];
   const accountId = authenticated && (!parentType || parentType === 'account') ? id(scalar(parent)) || null : null;
   const roles = [...roleIds].map((roleId) => model.roles.get(roleId)?.name).filter(Boolean);
+  const name = authenticated
+    ? (contact.fullname ?? [contact.firstname, contact.lastname].filter(Boolean).join(' ')) || contactId
+    : 'Anonymous';
+  return { authenticated, accountId, name, roles, roleIds };
+}
+
+function membershipPortalIdentity(state, model, contactId, contact) {
+  const { authenticated, accountId, name, roles, roleIds } = membershipDetails(model, contactId, contact);
   // Web roles of the persona's parent account are reported, not applied (platform-changes.mjs accountWebRoleIds).
   const accountRoles = accountId
     ? accountWebRoleIds(state, accountId).filter((roleId) => model.roles.has(roleId) && !roleIds.has(roleId))
@@ -183,9 +212,7 @@ function membershipPortalIdentity(portal, state, model, contactId, contact) {
     id: authenticated ? contactId : null,
     contactId: authenticated ? contactId : null,
     accountId,
-    name: authenticated
-      ? (contact.fullname ?? [contact.firstname, contact.lastname].filter(Boolean).join(' ')) || contactId
-      : 'Anonymous',
+    name,
     fullname: authenticated ? (contact.fullname ?? '') : null,
     roles,
     roleIds: [...roleIds],
@@ -218,14 +245,24 @@ function membershipPortalIdentity(portal, state, model, contactId, contact) {
   };
 }
 
-function exportedPermissions(portal, { includeInactive = false } = {}) {
-  const byRole = new Map(portalWebRoles(portal).map((role) => [role.id, role.name]));
+function membershipPersonas(model) {
+  return Array.from(model.contacts, ([contactId, contact]) => {
+    const { authenticated, accountId, name, roles, roleIds } = membershipDetails(model, contactId, contact);
+    return { contactId, name, accountId, roles, roleIds: [...roleIds], active: Boolean(authenticated && contactId) };
+  });
+}
+
+/** The administration views need current memberships and personas, not a new permission tree. */
+export function personaModel(portal, state) {
+  const model = membershipModel(portal, state);
+  const { webRoles, memberships, diagnostics } = model;
+  return { webRoles, memberships, diagnostics, personas: membershipPersonas(model) };
+}
+
+function exportedPermissions(portal, webRoles) {
+  const byRole = new Map(webRoles.map((role) => [role.id, role.name]));
   return (portal.records ?? [])
-    .filter(
-      (record) =>
-        record.kind === 'tablepermission' &&
-        (includeInactive || Number(scalar(portalField(record, 'statecode', 0))) !== 1),
-    )
+    .filter((record) => record.kind === 'tablepermission')
     .map((record) => {
       const roleValues = portalField(record, 'entitypermission_webrole', []) ?? [];
       const roleIds = (Array.isArray(roleValues) ? roleValues : [roleValues]).map((value) =>
@@ -405,6 +442,27 @@ const inheritedColumnDefaults = (portal) =>
         'The optional All Column Permissions setting is empty. Unspecified columns retain table-level operations; explicit child-column restrictions and Web API enabled fields still apply.',
     }));
 
+// Repeated source links can produce duplicate paths in a site's generated filter. Keep the original
+// permission semantics: only a capture can establish which privileges the site's mapped role holds.
+function repeatedReadLinks(permissions, byId, diagnostics) {
+  const repeated = [];
+  for (const rule of permissions) {
+    if (rule.enabled === false || rule.scope !== 'parent' || !grantsRight(rule, 'read')) continue;
+    const parent = byId.get(id(rule.parentPermissionId));
+    const roleIds = rule.ownRoleIds?.filter((roleId) => parent?.roleIds?.includes(roleId));
+    if (roleIds?.length) repeated.push({ id: rule.id, entity: rule.entity, roleIds });
+  }
+  if (repeated.length)
+    diagnostics.push({
+      code: 'PERMISSION_REPEATED_WEB_ROLE_LINKS',
+      severity: 'warning',
+      repeated,
+      message:
+        `${repeated.length} child Read permission(s) explicitly link a web role also held by the parent permission. ` +
+        'Check the mapped role for duplicate record filter paths and missing Read privileges. Record any confirmed differences in observed.enhancedReadGrants.',
+    });
+}
+
 export function buildPermissionModel(
   portal = requiredArgument('buildPermissionModel(portal, state)', 'a portal (the importPortal result)'),
   state = requiredArgument('buildPermissionModel(portal, state)', 'a runtime state'),
@@ -427,26 +485,28 @@ export function buildPermissionModel(
   if (!['configured', 'exported', 'combined'].includes(source)) throw new Error('Unknown permissionSource.');
   const identityModel = membershipModel(portal, state),
     configured = clone(configuredRules(state).filter((rule) => !isDatasetPermission(rule))),
-    exported = exportedPermissions(portal);
+    exported = exportedPermissions(portal, identityModel.webRoles);
   const existing = new Map(configured.filter((rule) => rule.imported).map((rule) => [id(rule.id), rule]));
   const permissions =
     source === 'configured'
       ? configured
-      : exported.map((rule) => {
-          const merged = { ...existing.get(rule.id), ...rule };
-          // Recompile source grants rather than retaining a previous runtime
-          // failure reason after metadata/role associations were repaired.
-          forgetClosing(merged);
-          delete merged.ownRoleIds;
-          delete merged.unresolvedRoleIds;
-          delete merged.inheritedRoles;
-          // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
-          // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
-          // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
-          delete merged.observedUnlinkedParent;
-          delete merged.withoutWebRole;
-          return merged;
-        });
+      : exported
+          .filter((rule) => rule.enabled)
+          .map((rule) => {
+            const merged = { ...existing.get(rule.id), ...rule };
+            // Recompile source grants rather than retaining a previous runtime
+            // failure reason after metadata/role associations were repaired.
+            forgetClosing(merged);
+            delete merged.ownRoleIds;
+            delete merged.unresolvedRoleIds;
+            delete merged.inheritedRoles;
+            // The scope comes from the export: a stored unlinked-parent replay marker would turn a permission the source
+            // now exports with another scope back into Parent scope (dec17-portal r9-spare-norel-ab-1797675539190: the
+            // restored Global permission read as Parent scope after a restart on the state of the Parent-scope phase).
+            delete merged.observedUnlinkedParent;
+            delete merged.withoutWebRole;
+            return merged;
+          });
   if (source === 'combined')
     permissions.push(
       ...configured
@@ -459,7 +519,7 @@ export function buildPermissionModel(
   // Compile only the opted-in slice grants for this website. The ordinary local rules still obey permissionSource.
   addDatasetPermissions(permissions, portal, state, shared);
   const byId = new Map(permissions.map((rule) => [id(rule.id), rule])),
-    sourceDefinitions = new Map(exportedPermissions(portal, { includeInactive: true }).map((rule) => [rule.id, rule])),
+    sourceDefinitions = new Map(exported.map((rule) => [rule.id, rule])),
     inactiveSourceParents = new Map(
       [...sourceDefinitions.values()].filter((rule) => rule.enabled === false).map((rule) => [rule.id, rule]),
     ),
@@ -871,6 +931,7 @@ export function buildPermissionModel(
     visited.add(key);
   }
   for (const rule of permissions) compile(rule);
+  if (enhancedAuthorization) repeatedReadLinks(permissions, byId, diagnostics);
   // Only now is it known which of the other permissions are open.
   const anonymousRoleIds = new Set(identityModel.webRoles.filter((role) => role.anonymous).map((role) => role.id));
   for (const [rule, { effect, finding }] of belowInactive)
@@ -894,32 +955,13 @@ export function buildPermissionModel(
     ...(rule.disabledReasons?.length > 1 ? { disabledReasons: rule.disabledReasons } : {}),
     provenance: rule.provenance ?? (rule.imported ? { type: 'portal-export' } : { type: 'local-configuration' }),
   }));
-  const personas = [...identityModel.contacts].map(([contactId]) => {
-    const effective = resolvePortalIdentity(
-      portal,
-      state,
-      {
-        contactId,
-        roleSource: 'memberships',
-      },
-      identityModel,
-    );
-    return {
-      contactId,
-      name: effective.name,
-      accountId: effective.accountId,
-      roles: effective.roles,
-      roleIds: effective.roleIds,
-      active: Boolean(effective.contactId),
-    };
-  });
   return {
     source,
     permissions,
     tree,
     webRoles: identityModel.webRoles,
     memberships: identityModel.memberships,
-    personas,
+    personas: membershipPersonas(identityModel),
     diagnostics,
     settings: { associationPermissions: associationMode(source, state, permissions) },
   };

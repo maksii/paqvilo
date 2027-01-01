@@ -1,6 +1,7 @@
 // One invented organization with a row-triggered cloud flow, whose rows are written through its local Web API.
 import { DataStore, emptyState } from '../../lib/data.mjs';
 import { startDataverseApi } from '../../lib/dataverse-api.mjs';
+import { testSigningKey } from './signed-in-dataverse.mjs';
 import { createOrganizationRuntime } from '../../lib/dataverse-organization.mjs';
 import { dataverseSettings } from '../../lib/dataverse-settings.mjs';
 import { createHostFlowRuns } from '../../lib/flow-runs.mjs';
@@ -129,7 +130,7 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
     identities: () => identities,
   });
   ownedFixture(t).add(() => backend.close());
-  const transport = await startDataverseApi({ organization });
+  const transport = await startDataverseApi({ organization, signingKey: testSigningKey() });
   ownedFixture(t).add(() => transport.close());
   const token = await fetch(transport.authority + '/oauth2/v2.0/token', {
     method: 'POST',

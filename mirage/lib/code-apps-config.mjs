@@ -1,11 +1,10 @@
 import fs from 'node:fs';
-import http from 'node:http';
+import http, { dns } from './node-builtins.mjs';
 import https from 'node:https';
-import dns from 'node:dns';
 import net from 'node:net';
 import path from 'node:path';
 import { isLoopbackUrl } from './loopback-url.mjs';
-import { registerSettingParser } from './config-keys.mjs';
+import { registerSettingParser } from './setting-parser-registry.mjs';
 import { codeAppLocalUrl, codeAppSettings } from './code-app-settings.mjs';
 import { OUTBOX_OPERATIONS, SEND_ONLY_CONNECTORS } from './connector-outbox.mjs';
 
@@ -76,7 +75,11 @@ function requestAddress(connect, url, { address, servername, headers, init }) {
  * name for SNI and certificate checks). Redirects are reported with their status and never followed. `lookup` and `connect`
  * are injectable for tests.
  */
-export async function pinnedLocalFetch(text, init = {}, { lookup = dns.promises.lookup, connect = connectLocal } = {}) {
+export async function pinnedLocalFetch(
+  text,
+  init = {},
+  { lookup = dns().promises.lookup, connect = connectLocal } = {},
+) {
   if (!isLoopbackUrl(text)) throw new Error('Local app URL is not loopback.');
   const url = new URL(text);
   const { addresses, servername } = await pinnedAddresses(url, lookup);

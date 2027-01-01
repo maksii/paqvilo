@@ -371,6 +371,7 @@ test('a journaled row commit retains the business row without persisting the tem
     t,
     await createSimulator({
       sourceDir: portal,
+      projectRoot: dir,
       solutionRoots: [solution],
       stateFile,
       port: 0,
@@ -536,7 +537,7 @@ test('a failed companion detach revokes previously acquired readers and keeps th
 });
 
 test('a companion with automatic local credentials owns only its selected operations until teardown', async (t) => {
-  const { app: initial, dir, portal, solution } = await pluginFixture(t);
+  const { app: initial, dir, portal, solution } = await pluginFixture(t, { stateFile: true });
   const stateFile = path.join(dir, 'state.json');
   const key = 'plugin-step:' + pluginId(3),
     other = 'plugin-step:' + pluginId(4);
@@ -559,6 +560,7 @@ test('a companion with automatic local credentials owns only its selected operat
     t,
     await createSimulator({
       sourceDir: portal,
+      projectRoot: dir,
       solutionRoots: [solution],
       stateFile,
       port: 0,

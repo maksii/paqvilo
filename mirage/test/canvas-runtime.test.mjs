@@ -6,7 +6,7 @@
 // @test-kind contract: Paqvilo's own headless Canvas runtime behaviour, including the form and session semantics it documents.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stringify } from 'yaml';
+import { stringify } from '../../test/helpers/yaml.mjs';
 import { createPowerFxEvaluator } from '../lib/canvas-power-fx.mjs';
 import {
   CANVAS_ACTIONS,

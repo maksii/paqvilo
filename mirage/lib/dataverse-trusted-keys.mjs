@@ -3,7 +3,7 @@
 // nothing in a token (iss, jku, x5u) can name another one.
 import { createPublicKey, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import http from 'node:http';
+import http from './node-builtins.mjs';
 import path from 'node:path';
 import { TOKEN_TIME_HEADER, watchAuthorityTime } from './authority-time.mjs';
 import { DataError } from './data-error.mjs';

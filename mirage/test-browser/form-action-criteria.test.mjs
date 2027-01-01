@@ -1,19 +1,17 @@
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs: a criterion without a row hides Delete and Deactivate, a bare filter hides nothing, and both buttons post to their service, which answers 204
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
-import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { CONTACT, ORDER, fetchOf, named, startOrderForm } from '../test/fixtures/form-action-criteria.mjs';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { signInContext } from '../testing/session.mjs';
-import { openPortalPage } from './shared-browser.mjs';
+import { openPortalPage, sharedBrowser } from './shared-browser.mjs';
+
+// One browser for the file; every test gets a context of its own.
+const browser = sharedBrowser({ headless: true });
 
 async function formPages(t) {
-  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
-  ownedFixture(t).add(() => browser.close());
   return async (criterion, options) => {
     const app = await startOrderForm(t, criterion, options);
-    const context = await browser.newContext();
+    const context = await browser.context(t);
     await signInContext(context, app, CONTACT, { roles: ['Editor'] });
     const page = await context.newPage();
     await openPortalPage(page, `${app.url}/?id=${ORDER}`);

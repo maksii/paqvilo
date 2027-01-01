@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { tempDirSync } from './fixture.mjs';
 import { analyzeProject, analysisRules } from '../lense/analysis/index.mjs';
-import { cachedRequestReads } from '../lense/analysis/output-cache-rules.mjs';
+import { analyzeOutputCache, cachedRequestReads } from '../lense/analysis/output-cache-rules.mjs';
 
 const SITE_ID = '11111111-1111-1111-1111-111111111111';
 const HEADER_ID = '22222222-2222-2222-2222-222222222222';
@@ -54,6 +54,47 @@ function cacheFindings(root) {
 }
 
 const located = (findings) => findings.map(({ file, line }) => `${file.split('/').pop()}:${line}`);
+
+// @test-kind contract: the cache rule resolves embedded sources before sidecars and scans a catalogue at most once
+test('template lookup keeps the first matching unit and skips disabled catalogues', () => {
+  const records = [
+    { kind: 'website', fields: { id: SITE_ID, headerwebtemplateid: HEADER_ID, footerwebtemplateid: FOOTER_ID } },
+    { kind: 'webtemplate', file: 'Header.yml', fields: { id: HEADER_ID, name: 'Header' } },
+    { kind: 'webtemplate', file: 'Footer.yaml', fields: { id: FOOTER_ID, name: 'Footer' } },
+  ];
+  let reads = 0;
+  const unit = (file, field) => ({
+    get file() {
+      reads++;
+      return file;
+    },
+    text: '{{ page.title }}',
+    field,
+  });
+  const header = unit('Header.yml', 'source');
+  const footer = unit('Footer.source.html');
+  const units = [
+    ...Array.from({ length: 100 }, (_, i) => unit('Other' + i + '.js')),
+    unit('Header.source.html'),
+    header,
+    unit('Header.yml', 'source'),
+    unit('Footer.yaml', 'description'),
+    unit('footer.source.html'),
+    footer,
+    unit('Footer.source.html'),
+  ];
+  const findings = [];
+  const run = () => analyzeOutputCache(records, units, [], (_rule, source) => findings.push(source));
+  run();
+  assert.equal(reads, 0);
+  for (const section of ['Header', 'Footer'])
+    records.push({ kind: 'sitesetting', fields: { name: section + '/OutputCache/Enabled', value: 'true' } });
+  run();
+  assert.equal(reads, units.length);
+  assert.equal(findings.length, 2);
+  assert.equal(findings[0], header);
+  assert.equal(findings[1], footer);
+});
 
 test('the rule is registered in the Power Pages domain with its documentation', () => {
   const rule = analysisRules.find((item) => item.id === 'PP-CACHE-001');

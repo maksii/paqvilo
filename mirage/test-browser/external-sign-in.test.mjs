@@ -101,7 +101,7 @@ const state = {
   },
 };
 
-async function portal(t, settings, header) {
+async function portal(t, settings, header, contentPolicyDefaults) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-external-browser-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   for (const [name, body] of Object.entries(files(settings, header))) {
@@ -110,6 +110,7 @@ async function portal(t, settings, header) {
   }
   const app = await createSimulator({
     sourceDir: directory,
+    contentPolicyDefaults,
     stateFile: path.join(directory, 'state.json'),
     watch: false,
     initial: structuredClone(state),
@@ -368,4 +369,43 @@ test('SAML 2.0 and WS-Federation providers sign in and out from the platform sig
   assert.equal(await tab.locator('#sign-in').count(), 1);
   await signIn('Partner STS', '/wsfederation-sts/wsfed');
   assert.deepEqual(errors, []);
+});
+
+// @test-kind security+contract: confined forms can complete local sign-in and cannot post to another listener
+test('a confined sign-in form can redirect only to its own local identity provider', async (t) => {
+  const settings = [
+    ['Authentication/Registration/AzureADLoginEnabled', 'true'],
+    ['Authentication/Registration/ExternalLoginEnabled', 'true'],
+    ['Authentication/OpenIdConnect/AzureAD/Caption', 'Sign In'],
+  ];
+  const { app, idp, tab } = await portal(t, settings, Sample_HEADER, { confinePortalPages: true });
+  const response = await tab.goto(app.url + '/SignIn?ReturnUrl=/members/');
+  const policy = response.headers()['content-security-policy'].split('; ');
+  assert.ok(policy.includes(`form-action 'self' ${idp}`), policy.join('; '));
+  assert.ok(policy.includes("connect-src 'self'"));
+  await Promise.all([
+    tab.waitForURL((url) => url.origin === idp),
+    tab.locator("form[action*='ExternalLogin'] button[name=provider]").click(),
+  ]);
+  await Promise.all([
+    tab.waitForURL(app.url + '/members/'),
+    tab.getByRole('button', { name: 'Continue as Alex Local' }).click(),
+  ]);
+  assert.equal(await tab.locator('#user').innerText(), 'Alex Local');
+  // A different loopback listener must stay out of reach, even the administration console.
+  const violation = await tab.evaluate(
+    (target) =>
+      new Promise((resolve) => {
+        document.addEventListener('securitypolicyviolation', (event) => {
+          if (event.violatedDirective === 'form-action') resolve(event.blockedURI);
+        });
+        const form = document.createElement('form');
+        form.method = 'post';
+        form.action = target;
+        document.body.append(form);
+        form.submit();
+      }),
+    app.adminOrigin,
+  );
+  assert.equal(new URL(violation).origin, app.adminOrigin);
 });

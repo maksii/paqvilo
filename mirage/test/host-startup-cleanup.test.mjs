@@ -1,11 +1,12 @@
-// @test-kind contract: a Power Pages runtime whose startup fails after host composition closes the providers and owned resources it composed, and reports the startup failure.
+// @test-kind contract: portal and standalone runtimes close the providers and resources they compose, including after startup failure.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
-import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
+import { createPackRegistries, expressionOperator, runWithPackRegistries } from '../lib/extensions.mjs';
+import { ownedClose, ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 // A pack whose storage provider owns a resource; each close is recorded (or fails, when failClose is set).
 function storagePack(calls, { failClose = false } = {}) {
@@ -100,6 +101,73 @@ function listingStoragePack(calls) {
   return pack;
 }
 
+async function standaloneOptions(t, pack) {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'host-standalone-cleanup-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'Other'));
+  await fs.writeFile(
+    path.join(root, 'Other', 'Solution.xml'),
+    '<ImportExportXml><SolutionManifest><UniqueName>Invented</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
+  );
+  return {
+    projectRoot: root,
+    solutionRoots: [root],
+    runtime: { kind: 'dataverse-api' },
+    simulation: { level: 'dry-run' },
+    dataverse: { enabled: true, tls: false, tds: { enabled: false } },
+    port: 0,
+    watch: false,
+    providers: { storage: { s1: { kind: 'pack:fx-pack/blob' } }, routes: { annotations: 's1' } },
+    packs: [pack],
+  };
+}
+
+test('invalid Code Apps settings do not strand a standalone provider before state restore', async (t) => {
+  const calls = [];
+  const pack = listingStoragePack(calls);
+  const blob = pack.storageProviders.blob;
+  pack.storageProviders.blob = (context) => {
+    calls.push('created');
+    return blob(context);
+  };
+  const options = await standaloneOptions(t, pack);
+  await assert.rejects(createSimulator({ ...options, codeApps: {} }), /codeApps must be an array/);
+  assert.deepEqual(calls, [], 'settings are checked before opening providers');
+  const sim = await createSimulator(options);
+  ownedFixture(t).add(() => sim.close());
+  await sim.close();
+  assert.deepEqual(calls, ['created', 'provider closed', 'owned resource closed']);
+});
+
+test('concurrent standalone closes share one attempt and a retry closes only the failed resource', async (t) => {
+  const calls = [];
+  const pack = listingStoragePack(calls);
+  const blob = pack.storageProviders.blob;
+  pack.storageProviders.blob = (context) => {
+    const provider = blob(context);
+    let first = true;
+    return {
+      ...provider,
+      close() {
+        provider.close();
+        if (first) {
+          first = false;
+          throw new Error('Invented transient close failure');
+        }
+      },
+    };
+  };
+  const sim = await createSimulator(await standaloneOptions(t, pack));
+  ownedFixture(t).add(() => sim.close());
+  const first = sim.close();
+  assert.equal(sim.close(), first);
+  await assert.rejects(first, (error) => messagesOf(error).includes('Invented transient close failure'));
+  assert.deepEqual(calls, ['provider closed', 'owned resource closed']);
+  await Promise.all([sim.close(), sim.close()]);
+  await sim.close();
+  assert.deepEqual(calls, ['provider closed', 'owned resource closed', 'provider closed']);
+});
+
 test('a startup that fails after the listener opens closes the listener and the composed providers', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'host-startup-cleanup-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -130,7 +198,7 @@ test('a startup that fails after the listener opens closes the listener and the 
 });
 
 // A started runtime over a website with one home page, closed and cleaned up when the test ends.
-async function startHomeSimulator(t) {
+async function startHomeSimulator(t, options = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'host-startup-cleanup-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, 'website.yml'), 'adx_websiteid: site\nadx_name: Invented');
@@ -138,9 +206,69 @@ async function startHomeSimulator(t) {
     path.join(dir, 'Home.webpage.yml'),
     'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true',
   );
-  const sim = await createSimulator({ sourceDir: dir, port: 0, watch: false });
+  const sim = await createSimulator({ sourceDir: dir, port: 0, watch: false, ...options });
   ownedFixture(t).add(() => sim.close());
   return sim;
+}
+
+for (const host of ['portal', 'standalone', 'failed portal startup']) {
+  test(host + ' runs provider checks and cleanup in their own pack scope', async (t) => {
+    const caller = createPackRegistries([{ id: 'caller', expressionOperators: { cleanupScope: () => 'caller' } }]);
+    const pack = listingStoragePack([]);
+    pack.expressionOperators = { cleanupScope: () => 'host' };
+    const seen = [],
+      checks = [];
+    let refuseSettle = false;
+    const close = () => {
+      seen.push(expressionOperator('cleanupScope')());
+    };
+    const blob = pack.storageProviders.blob;
+    pack.storageProviders.blob = (context) => {
+      context.own({ close });
+      return {
+        ...blob(context),
+        preflight() {
+          checks.push(['preflight', expressionOperator('cleanupScope')()]);
+          return { ready: true };
+        },
+        async settle() {
+          await Promise.resolve();
+          checks.push(['settle', expressionOperator('cleanupScope')()]);
+          if (refuseSettle) throw new Error('Invented settle refusal');
+        },
+        close,
+      };
+    };
+    await runWithPackRegistries(caller, async () => {
+      if (host === 'failed portal startup') {
+        await assert.rejects(failingStartup(t, { packs: [pack] }), /no-such-preset/);
+      } else {
+        const sim =
+          host === 'portal'
+            ? await startHomeSimulator(t, {
+                providers: { storage: { s1: { kind: 'pack:fx-pack/blob' } }, routes: { annotations: 's1' } },
+                packs: [pack],
+              })
+            : ownedClose(t, await createSimulator(await standaloneOptions(t, pack)));
+        await assert.rejects(sim.preflight({ typo: true }), /typo/);
+        await sim.preflight();
+        refuseSettle = true;
+        await assert.rejects(sim.settle(), { code: 'PROVIDER_SETTLE_FAILED', message: /Invented settle refusal/ });
+        refuseSettle = false;
+        await sim.settle();
+        assert.equal(expressionOperator('cleanupScope')(), 'caller');
+        await sim.close();
+        assert.deepEqual(checks, [
+          ['preflight', 'host'],
+          ['settle', 'host'],
+          ['settle', 'host'],
+          ['settle', 'host'],
+        ]);
+      }
+      assert.equal(expressionOperator('cleanupScope')(), 'caller');
+    });
+    assert.deepEqual(seen, ['host', 'host']);
+  });
 }
 
 test('a listener error after start-up is recorded as a diagnostic and does not end the runtime', async (t) => {

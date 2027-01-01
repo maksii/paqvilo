@@ -5,16 +5,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { ENV_SETTINGS, readEnvSettings } from '../lense/config.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../mirage/testing/owned-fixture.mjs';
-import { classifyChanges, createChangeClassifier } from '../.github/scripts/change-scope.mjs';
+import { ciLanes, classifyChanges, createChangeClassifier } from '../.github/scripts/change-scope.mjs';
 import { acquireCiWorkspaceLease } from '../scripts/ci-workspace-lease.mjs';
 import {
   GUIDE_TESTS,
+  WORKFLOW_ENVIRONMENT,
   changedTests,
   localBrowserChannels,
+  mirageUnitExtraCommands,
+  packageTests,
   runSteps,
   runnerTemporaryDirectory,
+  shardFiles,
+  stepEnvironment,
+  stepLogTail,
   unpushedFiles,
   validationRepeat,
   validationSteps,
@@ -22,17 +30,89 @@ import {
 } from '../scripts/ci.mjs';
 import {
   CODEQL_BUNDLE,
+  CODEQL_QUERY_SPLIT,
+  codeqlConfig,
   codeqlLanguages,
   dismissedKeys,
   securitySuite,
   undismissedResults,
 } from '../scripts/codeql.mjs';
+import { groupsOff } from '../scripts/test-groups.mjs';
 
 const classifyCheckout = createChangeClassifier();
-const local = {};
+// Plans compared here must not depend on this machine's free memory: the scan budget is asserted in ci-receipts.
+const local = { PAQ_CI_OVERLAP_CODEQL: '0' };
 const steps = (scope, suites, options = {}, platform = 'win32') =>
   validationSteps(scope, suites, { env: local, ...options }, platform);
 const labels = (list) => list.map((step) => step.label);
+
+test('parallel full validation distributes the files of every long lane once and keeps all other commands', () => {
+  const scope = classifyChanges([], { full: true });
+  const suites = ['mirage', 'lense', 'examples'];
+  const whole = steps(scope, suites);
+  const parallel = steps(scope, suites, { jobs: 5 });
+  const lanes = [];
+  for (const suite of ['mirage', 'lense'])
+    for (const [kind, channels] of [
+      ['unit', [null]],
+      ['browser', ['chromium', 'msedge']],
+    ])
+      for (const channel of channels) {
+        const label = [suite, kind, ...(channel === 'msedge' ? [channel] : [])].join(' ');
+        lanes.push({ suite, kind, channel, label });
+      }
+  const split = (label) =>
+    parallel.filter(
+      ({ label: step }) => step.startsWith(label + ' ') && /^\d+\/\d+$/.test(step.slice(label.length + 1)),
+    );
+  const unsplit = (plan) =>
+    plan.filter((step) => !lanes.some(({ label }) => step.label === label || split(label).includes(step)));
+  assert.deepEqual(unsplit(parallel), unsplit(whole), 'every other step is the same and in the same order');
+  for (const { suite, kind, channel, label } of lanes) {
+    const expected = ciLanes(kind, [suite], 'local').map((lane) => `${label} ${lane.shard}`);
+    assert.ok(expected.length > 1, `${label} is split locally`);
+    const shards = split(label);
+    assert.deepEqual(labels(shards), expected);
+    const [lane] = whole.filter((step) => step.label === label);
+    const directory = suite === 'mirage' ? 'mirage' : '';
+    const { files, deal } = packageTests(directory, kind === 'unit' ? 'test' : 'test:browser');
+    const partitions = shards.map(({ commands, ...step }) => {
+      assert.equal(commands.length, 1);
+      const [command] = commands;
+      // A shard is its whole lane's command with a shard, under the same environment and process budget.
+      const { commands: wholeCommands, ...wholeStep } = lane;
+      assert.deepEqual({ ...step, label }, wholeStep);
+      assert.deepEqual({ ...command, args: command.args.slice(0, -4) }, wholeCommands[0]);
+      assert.equal(command.coverage, kind === 'unit' ? true : undefined);
+      assert.equal(command.env.PAQ_CI_BROWSER, channel ?? 'chromium');
+      assert.equal(command.args.at(-4), '--shard');
+      // The shard is handed its share of the one list this run dealt, so it does not list the files again.
+      assert.equal(command.args.at(-2), '--shard-files');
+      assert.equal(command.args.at(-1), shardFiles(files, command.args.at(-3), deal).join(','));
+      // Windows limits a command line to 32,767 characters.
+      const line = [process.execPath, ...command.args].reduce((total, word) => total + word.length + 3, 0);
+      assert.ok(line <= 32767, `${label} ${command.args.at(-3)}: ${line} characters`);
+      return command.args.at(-3);
+    });
+    assert.deepEqual(partitions.flatMap((part) => shardFiles(files, part, deal)).sort(), files, label);
+    assert.deepEqual(
+      shards.flatMap(({ commands: [command] }) => command.args.at(-1).split(',')).sort(),
+      files,
+      `${label}: every file is handed to one shard`,
+    );
+    if (suite === 'mirage' && kind === 'unit')
+      assert.deepEqual(partitions.flatMap(mirageUnitExtraCommands), mirageUnitExtraCommands());
+  }
+  assert.deepEqual(steps(scope, suites, { jobs: 2 }), whole);
+  assert.deepEqual(steps(scope, suites, { jobs: 3 }), whole);
+  const changed = [path.posix.join('mirage', packageTests('mirage', 'test').files[0].replaceAll('\\', '/'))];
+  const repeated = steps(scope, suites, { jobs: 5, changed, repeat: 2 });
+  assert.equal(repeated.find((step) => step.label === 'mirage unit').commands.length, 3);
+  assert.deepEqual(
+    steps(scope, suites, { jobs: 5, env: { GITHUB_ACTIONS: 'true' } }),
+    steps(scope, suites, { env: { GITHUB_ACTIONS: 'true' } }),
+  );
+});
 
 test('local fixture budgets account for the actual file concurrency without multiplying the CPU pool', async () => {
   const { fixtureSlots } = await import('../scripts/ci.mjs');
@@ -132,9 +212,13 @@ test('local unit lanes run under Node coverage as the hosted SonarQube lanes do;
   assert.equal(JSON.stringify(ci).includes('NODE_V8_COVERAGE'), false, 'hosted CI lanes keep the plain mode');
 });
 
-test('a coverage command gets its own directory under the run folder, never the caller value, removed on failure', async (t) => {
+test('a coverage command gets its own directory in the temporary folder of the run, outside the checkout, never the caller value, removed on failure', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-ci-coverage-'));
   ownedFixture(t).remove(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  // The temporary folder of the run: os.tmpdir() of the validation process, on local Windows runnerTemporaryDirectory.
+  const temporary = path.join(directory, 'runner-temporary');
+  const checkout = path.join(directory, 'checkout');
+  for (const folder of [temporary, checkout]) fs.mkdirSync(folder);
   const record = path.join(directory, 'record.mjs');
   fs.writeFileSync(
     record,
@@ -147,7 +231,7 @@ test('a coverage command gets its own directory under the run folder, never the 
     if (inherited === undefined) delete process.env.NODE_V8_COVERAGE;
     else process.env.NODE_V8_COVERAGE = inherited;
   });
-  const logs = path.join(directory, 'run', 'logs');
+  const logs = path.join(checkout, 'run', 'logs');
   await assert.rejects(
     runSteps(
       [
@@ -161,7 +245,7 @@ test('a coverage command gets its own directory under the run folder, never the 
         { label: 'plain', commands: [[record, '0']] },
       ],
       1,
-      { cwd: directory, logs },
+      { cwd: checkout, logs, temporary },
     ),
     /Validation failed: unit\./,
   );
@@ -172,37 +256,64 @@ test('a coverage command gets its own directory under the run folder, never the 
     .map((line) => line.split('|'));
   assert.equal(seen.length, 3);
   for (const [value, existed] of seen.slice(0, 2)) {
-    assert.equal(path.dirname(value), path.join(directory, 'run'), 'inside the run folder');
+    assert.equal(path.dirname(value), temporary, 'in the temporary folder, not in the checkout');
+    assert.match(path.basename(value), /^paqvilo-v8-coverage-[0-9a-f]{12}-[A-Za-z0-9]{6}$/, 'named for its checkout');
     assert.equal(existed, 'true', 'the directory exists while the command runs');
     assert.equal(fs.existsSync(value), false, 'and is gone when it ends, also after a failure');
   }
   assert.notEqual(seen[0][0], seen[1][0], 'each command has a directory of its own');
   assert.deepEqual(seen[2], [caller, 'false'], 'a plain command is left as the caller started it');
-  assert.deepEqual(fs.readdirSync(path.join(directory, 'run')), []);
+  assert.deepEqual(fs.readdirSync(temporary), []);
+  const written = fs.readdirSync(checkout, { recursive: true }).filter((name) => name.includes('v8-coverage'));
+  assert.deepEqual(written, [], 'the checkout holds no coverage data');
 });
 
-test('a coverage run first removes the coverage directories earlier runs left behind, and nothing else', async (t) => {
+test('a coverage run first removes the coverage directories earlier runs of its checkout left behind, and nothing else', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-ci-coverage-leftover-'));
   ownedFixture(t).remove(() => fs.promises.rm(directory, { recursive: true, force: true }));
-  const earlier = path.join(directory, '.paqvilo', 'ci', 'runs', 'run-1-interrupted');
+  const temporary = path.join(directory, 'runner-temporary');
+  const checkout = path.join(directory, 'checkout');
+  // Checkouts share the temporary folder: the directory of another checkout's run, and an entry of something else.
+  const other = path.join(temporary, 'paqvilo-v8-coverage-000000000000-AbCdEf');
+  for (const folder of [checkout, other, path.join(temporary, 'v8-coverage-notes')])
+    fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(other, 'coverage-1.json'), '{}');
+  // Where earlier versions wrote coverage: inside a run folder of the checkout.
+  const earlier = path.join(checkout, '.paqvilo', 'ci', 'runs', 'run-1-AbCdEf');
   fs.mkdirSync(path.join(earlier, 'v8-coverage-left'), { recursive: true });
   fs.writeFileSync(path.join(earlier, 'v8-coverage-left', 'coverage-1.json'), '{}');
   fs.mkdirSync(path.join(earlier, 'logs'));
   fs.writeFileSync(path.join(earlier, 'logs', 'unit.log'), 'evidence');
-  // Only the process that holds the checkout's lease removes leftovers, so the runs are made as that owner.
+  const lane = [{ label: 'unit', commands: [{ args: ['-e', ''], coverage: true }] }];
+  // An interrupted run leaves its directory: here one whose removal fails.
+  const left = [];
+  const interrupted = (target) => {
+    left.push(target);
+    throw Object.assign(new Error('Invented interruption'), { code: 'EBUSY' });
+  };
+  // A run that does not hold the checkout's lease removes nothing that earlier runs left.
+  await runSteps(lane, 1, { cwd: checkout, temporary, removeDirectory: interrupted });
+  assert.deepEqual(left.map(path.dirname), [temporary], 'one leftover, in the temporary folder');
+  await runSteps(lane, 1, { cwd: checkout, temporary });
+  assert.equal(fs.existsSync(left[0]), true, 'a run without the lease leaves the leftover');
+  assert.equal(fs.existsSync(path.join(earlier, 'v8-coverage-left')), true);
+  // Only the process that holds the checkout's lease removes leftovers, so the next runs are made as that owner.
   const environment = {};
-  const release = await acquireCiWorkspaceLease(directory, environment);
+  const release = await acquireCiWorkspaceLease(checkout, environment);
   try {
-    await runSteps([{ label: 'plain', commands: [['-e', '']] }], 1, { cwd: directory, environment });
-    assert.equal(fs.existsSync(path.join(earlier, 'v8-coverage-left')), true, 'a run without coverage leaves them');
-    await runSteps([{ label: 'unit', commands: [{ args: ['-e', ''], coverage: true }] }], 1, {
-      cwd: directory,
-      environment,
-    });
+    await runSteps([{ label: 'plain', commands: [['-e', '']] }], 1, { cwd: checkout, temporary, environment });
+    assert.equal(fs.existsSync(left[0]), true, 'a run without coverage leaves them');
+    await runSteps(lane, 1, { cwd: checkout, temporary, environment });
   } finally {
     await release();
   }
-  assert.deepEqual(fs.readdirSync(earlier), ['logs'], 'the leftover is gone, the earlier logs stay');
+  assert.deepEqual(
+    fs.readdirSync(temporary).sort(),
+    [path.basename(other), 'v8-coverage-notes'],
+    'the leftover of this checkout is gone; the other checkout and other entries stay',
+  );
+  assert.equal(fs.readFileSync(path.join(other, 'coverage-1.json'), 'utf8'), '{}');
+  assert.deepEqual(fs.readdirSync(earlier), ['logs'], 'the coverage data in the run folder is gone, its logs stay');
   assert.equal(fs.readFileSync(path.join(earlier, 'logs', 'unit.log'), 'utf8'), 'evidence');
 });
 
@@ -215,17 +326,111 @@ test('a coverage directory that cannot be removed is left to the next run and do
     throw Object.assign(new Error('Invented busy directory'), { code: 'EBUSY' });
   };
   const lane = [{ label: 'unit', commands: [{ args: ['-e', ''], coverage: true }] }];
+  const temporary = path.join(directory, 'runner-temporary');
+  fs.mkdirSync(temporary);
   const environment = {};
   const release = await acquireCiWorkspaceLease(directory, environment);
   try {
-    await runSteps(lane, 1, { cwd: directory, removeDirectory: busy, environment });
+    await runSteps(lane, 1, { cwd: directory, temporary, removeDirectory: busy, environment });
     assert.equal(attempts.length, 1);
     assert.equal(fs.existsSync(attempts[0]), true, 'the directory stays for the next run');
-    await runSteps(lane, 1, { cwd: directory, environment });
+    await runSteps(lane, 1, { cwd: directory, temporary, environment });
     assert.equal(fs.existsSync(attempts[0]), false, 'the next coverage run removes it');
   } finally {
     await release();
   }
+});
+
+test('Linux and macOS test lanes without coverage share one Node compile cache per run, outside the checkout, removed when the run ends', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-ci-compiled-'));
+  ownedFixture(t).remove(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  const temporary = path.join(directory, 'runner-temporary');
+  const checkout = path.join(directory, 'checkout');
+  for (const folder of [temporary, path.join(checkout, 'scripts')]) fs.mkdirSync(folder, { recursive: true });
+  // The lanes of the real plan start `scripts/ci.mjs verify` in the checkout: here a stand-in that records what it got.
+  const seenFile = path.join(directory, 'seen.jsonl');
+  fs.writeFileSync(
+    path.join(checkout, 'scripts', 'ci.mjs'),
+    `import fs from 'node:fs'; const value = process.env.NODE_COMPILE_CACHE ?? ''; fs.appendFileSync(${JSON.stringify(seenFile)}, JSON.stringify({ kind: process.argv[5], value, existed: Boolean(value) && fs.existsSync(value) }) + String.fromCharCode(10));`,
+  );
+  const plan = steps(classifyChanges([], { full: true }), ['lense'], {}, 'linux').filter((step) =>
+    ['lense unit', 'lense browser'].includes(step.label),
+  );
+  assert.deepEqual(labels(plan), ['lense unit', 'lense browser']);
+  assert.deepEqual(
+    plan.map((step) => step.commands.map((command) => [command.args.slice(0, 2).join(' '), Boolean(command.coverage)])),
+    [[['scripts/ci.mjs verify', true]], [['scripts/ci.mjs verify', false]]],
+    'the unit lane collects coverage, the browser lane does not',
+  );
+  const caller = path.join(directory, 'caller-cache');
+  const inherited = process.env.NODE_COMPILE_CACHE;
+  process.env.NODE_COMPILE_CACHE = caller;
+  t.after(() => {
+    if (inherited === undefined) delete process.env.NODE_COMPILE_CACHE;
+    else process.env.NODE_COMPILE_CACHE = inherited;
+  });
+  const seen = async (options) => {
+    fs.rmSync(seenFile, { force: true });
+    await runSteps(plan, 1, { cwd: checkout, temporary, environment: {}, platform: 'linux', ...options });
+    const lines = fs.readFileSync(seenFile, 'utf8').trim().split('\n');
+    return Object.fromEntries(lines.map((line) => JSON.parse(line)).map((entry) => [entry.kind, entry]));
+  };
+  const shared = await seen();
+  assert.equal(shared['--unit'].value, caller, 'a lane that collects coverage is left as the caller started it');
+  const { value, existed } = shared['--browser'];
+  assert.equal(path.dirname(value), temporary, 'in the temporary folder, not in the checkout');
+  assert.match(path.basename(value), /^paqvilo-compile-cache-[0-9a-f]{12}-[A-Za-z0-9]{6}$/, 'named for its checkout');
+  assert.equal(existed, true, 'the folder exists while the lane runs');
+  assert.deepEqual(fs.readdirSync(temporary), [], 'and is gone when the run ends, with what the lane wrote into it');
+  const written = fs.readdirSync(checkout, { recursive: true }).filter((name) => name.includes('compile-cache'));
+  assert.deepEqual(written, [], 'the checkout holds no compile cache');
+  // No folder on Windows, in a hosted job (its workflow sets one), or when the caller chose one or disabled the cache.
+  for (const options of [
+    { platform: 'win32' },
+    { environment: { GITHUB_ACTIONS: 'true' } },
+    { environment: { NODE_COMPILE_CACHE: caller } },
+    { environment: { NODE_DISABLE_COMPILE_CACHE: '1' } },
+  ]) {
+    assert.equal((await seen(options))['--browser'].value, caller, JSON.stringify(options));
+    assert.deepEqual(fs.readdirSync(temporary), [], JSON.stringify(options));
+  }
+  // A lane process that outlives its run writes the folder again: the next run that holds the lease removes it.
+  const left = path.join(temporary, path.basename(value).slice(0, -6) + 'AbCdEf');
+  const other = path.join(temporary, 'paqvilo-compile-cache-000000000000-AbCdEf');
+  for (const folder of [left, other]) fs.mkdirSync(folder);
+  await seen();
+  assert.equal(fs.existsSync(left), true, 'a run without the lease leaves the leftover');
+  const environment = {};
+  const release = await acquireCiWorkspaceLease(checkout, environment);
+  try {
+    await seen({ environment });
+  } finally {
+    await release();
+  }
+  assert.deepEqual(fs.readdirSync(temporary), [path.basename(other)], 'another checkout keeps its folder');
+});
+
+test('hosted Linux and macOS test jobs share one Node compile cache per job in the runner temporary folder; Windows and coverage jobs have none', () => {
+  const workflow = (name) =>
+    YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+  const ci = workflow('ci');
+  const sharing = 'echo "NODE_COMPILE_CACHE=$RUNNER_TEMP/paqvilo-compile-cache" >> "$GITHUB_ENV"';
+  const sharedBefore = (job, tests) => {
+    const { steps: list } = ci.jobs[job];
+    const at = list.findIndex((step) => step.run === sharing);
+    const testing = list.findIndex((step) => step.run?.startsWith(tests));
+    assert.ok(at >= 0 && testing > at, `${job} shares the cache before its tests`);
+    assert.equal(list.filter((step) => step.run?.includes('NODE_COMPILE_CACHE')).length, 1, job);
+    return list[at];
+  };
+  assert.equal(sharedBefore('test', 'npm run ci:verify -- ').if, undefined);
+  assert.equal(ci.jobs.test['runs-on'], 'ubuntu-26.04');
+  assert.equal(sharedBefore('browser', 'npm run ci:verify -- ').if, "runner.os != 'Windows'");
+  assert.equal(sharedBefore('lense-rendering', 'npm run "test:lense:').if, undefined);
+  assert.equal(ci.jobs['lense-rendering']['runs-on'], 'macos-26');
+  const others = Object.entries(ci.jobs).filter(([name]) => !['test', 'browser', 'lense-rendering'].includes(name));
+  for (const [name, job] of [...others, ...Object.entries(workflow('sonarqube').jobs)])
+    assert.equal(JSON.stringify(job).includes('NODE_COMPILE_CACHE'), false, `${name} runs without a compile cache`);
 });
 
 test('explicit local source validation runs CodeQL first and hosted Security still scans documentation PRs', () => {
@@ -291,6 +496,36 @@ test('the package smoke starts from an empty npm cache, as a hosted runner would
   );
 });
 
+test('Windows npm cache aliases cannot redirect smoke cleanup or subsequent installs', async (t) => {
+  const cwd = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-ci-cache-'));
+  ownedFixture(t).remove(() => fs.promises.rm(cwd, { recursive: true, force: true }));
+  const caller = path.join(cwd, 'caller');
+  const cache = path.join(cwd, 'smoke');
+  fs.mkdirSync(caller);
+  fs.mkdirSync(cache);
+  const smoke = steps({ smoke: true }, []).find((step) => step.label === 'package smoke');
+  const [flag, cleanup, target] = smoke.commands[0];
+  const env = { NPM_CONFIG_CACHE: caller, Npm_Config_Cache: caller, npm_config_cache: cache };
+  const probe = `require('node:assert/strict').deepEqual(
+    Object.keys(process.env).filter(key => key.toLowerCase() === 'npm_config_cache'), ['npm_config_cache'])`;
+  const commands = [
+    [flag, probe],
+    [flag, cleanup, cache],
+  ];
+  await runSteps([{ label: smoke.label, env, commands }], 1, { cwd });
+  assert.equal(target, smoke.env.npm_config_cache);
+  assert.equal(fs.existsSync(cache), false);
+  const refused = spawnSync(process.execPath, [flag, cleanup, cache], {
+    cwd,
+    env: { npm_config_cache: caller },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /Unexpected smoke cache/);
+  assert.ok(fs.existsSync(caller));
+});
+
 test('changed test files rerun after their own lane with the package flags, and only when changed', () => {
   const changed = ['test/local-validation-parity.test.mjs', 'mirage/test/temp-directory.test.mjs', 'docs/faq.md'];
   assert.deepEqual(changedTests(changed, 0, 'lense'), []);
@@ -347,6 +582,33 @@ test('a Windows PowerShell child runs without the caller PSModulePath, whatever 
   assert.deepEqual(windowsPowerShellEnvironment({ PATH: 'p', PSModulePath: 'x', psmodulepath: 'y' }), { PATH: 'p' });
 });
 
+// @test-kind tooling: a full run has every script the commit hook selects as a step, so its receipt can answer the hook
+test('a full local run runs every script of the commit hook, each under the scope the hook selects it by', () => {
+  const quality = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    .scripts.quality.split('&&')
+    .map((part) => part.trim().replace(/^npm run /, ''));
+  assert.ok(quality.length > 1 && quality.every((script) => /^[\w:]+$/.test(script)));
+  const full = classifyChanges([], { full: true });
+  const plan = steps(full, []);
+  // The hook selects `quality`, `release:check` and `site:build` by these scope flags (preCommitScripts).
+  for (const [flag, scripts] of [
+    ['quality', quality],
+    ['package', ['release:check']],
+    ['site', ['site:build']],
+  ]) {
+    assert.equal(full[flag], true, flag);
+    const without = labels(steps({ ...full, [flag]: false }, []));
+    for (const script of scripts) {
+      const step = plan.find(({ label }) => label === script);
+      assert.deepEqual(
+        step?.commands.map((command) => command.at(-1)),
+        [script],
+      );
+      assert.equal(without.includes(script), false, `${script} follows ${flag}`);
+    }
+  }
+});
+
 test('the changed-test repeat count is configured like the job count', () => {
   assert.equal(validationRepeat({}, null), 2);
   assert.equal(validationRepeat({}, '0'), 0);
@@ -369,6 +631,130 @@ test(
     if (temporary !== physical) assert.match(path.basename(temporary), /~\d$/);
   },
 );
+
+test('a local step runs under the workflow-level environment of the hosted jobs', () => {
+  const workflowEnvironment = (name) =>
+    YAML.parse(fs.readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')).env ?? {};
+  // The lanes of ci.yml are the ones a local run mirrors: every key of its workflow-level env, with its value.
+  const hosted = workflowEnvironment('ci.yml');
+  assert.ok(Object.keys(hosted).length, 'ci.yml has a workflow-level env');
+  assert.deepEqual({ ...WORKFLOW_ENVIRONMENT }, hosted);
+  // The SonarQube lanes run the same unit tests: a workflow-level value there may not differ from the local one.
+  for (const [key, value] of Object.entries(workflowEnvironment('sonarqube.yml')))
+    assert.equal(WORKFLOW_ENVIRONMENT[key], value, `sonarqube.yml sets ${key}`);
+
+  const caller = {
+    Path: process.env.PATH ?? process.env.Path,
+    SystemRoot: process.env.SystemRoot,
+    force_color: '0',
+    Npm_Config_Fund: 'true',
+    NO_COLOR: '1',
+    NODE_DISABLE_COLORS: '1',
+    KEPT: 'caller',
+  };
+  const local = stepEnvironment({ PAQ_TEST_PROCESS_SLOTS: '1' }, { PAQ_CI_BROWSER: 'chromium' }, caller);
+  for (const [key, value] of Object.entries(hosted)) assert.equal(local[key], value, key);
+  // Windows passes only the first spelling of a key, and Node warns when colours are forced and refused at once.
+  assert.deepEqual(
+    Object.keys(local)
+      .filter((key) => /^(?:force_color|npm_config_fund|no_color|node_disable_colors)$/i.test(key))
+      .sort(),
+    Object.keys(hosted).sort(),
+  );
+  assert.deepEqual(
+    { KEPT: local.KEPT, slots: local.PAQ_TEST_PROCESS_SLOTS, browser: local.PAQ_CI_BROWSER },
+    { KEPT: 'caller', slots: '1', browser: 'chromium' },
+  );
+  // A step or a command may still decide for itself.
+  assert.equal(stepEnvironment({ FORCE_COLOR: '0' }, {}, caller).FORCE_COLOR, '0');
+  assert.equal(stepEnvironment({}, { NPM_CONFIG_FUND: 'true' }, caller).NPM_CONFIG_FUND, 'true');
+  assert.equal(stepEnvironment({}, { NO_COLOR: '1' }, caller).NO_COLOR, '1');
+  // A hosted job has the environment its workflow gives it, and nothing is added or removed.
+  const job = { GITHUB_ACTIONS: 'true', NO_COLOR: '1', force_color: '0' };
+  assert.deepEqual(stepEnvironment({ STEP: 's' }, { COMMAND: 'c' }, job), { ...job, STEP: 's', COMMAND: 'c' });
+
+  // What the environment changes: a number printed to a pipe is coloured, and nothing is written beside it.
+  const printed = spawnSync(process.execPath, ['-e', 'console.log(5)'], {
+    env: local,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.deepEqual([printed.stdout, printed.stderr], ['\u001b[33m5\u001b[39m\n', '']);
+
+  // The tail of a failed step's log keeps its colours only where this process's output shows them.
+  const log = `${'line\n'.repeat(250)}\u001b[31m✖ failed\u001b[39m\n`;
+  assert.equal(stepLogTail(log, true).split('\n').length, 200);
+  assert.ok(stepLogTail(log, true).endsWith('\u001b[31m✖ failed\u001b[39m\n'));
+  assert.ok(stepLogTail(log, false).endsWith('line\n✖ failed\n'));
+});
+
+// The toolkit refuses a PAQVILO_ variable that is neither a setting nor a tool variable, in every CLI a test starts.
+test('no workflow gives a job a PAQVILO_ variable that the toolkit refuses, on a push run either', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-workflow-env-'));
+  ownedFixture(t).remove(() => fs.promises.rm(directory, { recursive: true, force: true }));
+  const refuses = (name) =>
+    name.startsWith('PAQVILO_') &&
+    !Object.hasOwn(ENV_SETTINGS, name) &&
+    Object.hasOwn(readEnvSettings(directory, { [name]: 'x' }).values, name);
+  assert.equal(refuses('PAQVILO_TEST_GROUPS'), true, 'the check sees a name outside the known ones');
+  assert.equal(refuses('PAQVILO_BROWSER'), false);
+
+  const workflows = new URL('../.github/workflows/', import.meta.url);
+  const refused = [];
+  const look = (where, env) => {
+    for (const name of Object.keys(env ?? {})) if (refuses(name)) refused.push(`${where}: ${name}`);
+  };
+  let unitJob;
+  for (const file of fs.readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+    const workflow = YAML.parse(fs.readFileSync(new URL(file, workflows), 'utf8'));
+    look(file, workflow.env);
+    for (const [id, job] of Object.entries(workflow.jobs ?? {})) {
+      look(`${file} ${id}`, job.env);
+      for (const [index, step] of (job.steps ?? []).entries()) look(`${file} ${id} step ${index + 1}`, step.env);
+    }
+    if (file === 'ci.yml') unitJob = { ...workflow.env, ...workflow.jobs.test.env };
+  }
+  assert.deepEqual(refused, []);
+  // A script of a step can set a variable too (a line for GITHUB_ENV, an assignment): every such name, wherever a file
+  // under .github writes it, is one the toolkit takes.
+  const named = new Set();
+  const folder = fileURLToPath(new URL('../.github/', import.meta.url));
+  for (const entry of fs.readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+    for (const [name] of text.matchAll(/\bPAQVILO_\w+/g)) named.add(name);
+  }
+  assert.ok(named.has('PAQVILO_BROWSER'), 'the names of the workflow folder are read');
+  assert.deepEqual([...named].filter(refuses), []);
+
+  // The unit job as a push run has it: a value is a literal, or chosen by the event in this one form.
+  const onPush = (value) => {
+    const chosen = /^\$\{\{ github\.event_name == 'push' && '([^']+)' \|\| '[^']*' \}\}$/.exec(String(value));
+    if (chosen) return chosen[1];
+    assert.doesNotMatch(String(value), /\$\{\{/, 'an expression of the unit job that this test does not evaluate');
+    return String(value);
+  };
+  const env = { ...process.env };
+  for (const [name, value] of Object.entries(unitJob)) env[name] = onPush(value);
+  assert.equal(groupsOff(env), true, 'the unit job of a push run turns the groups off');
+
+  // What every test that starts the CLI depends on: a command reads its catalogue under that environment.
+  const config = path.join(directory, 'catalogue.json');
+  const source = path.join(directory, 'portal');
+  fs.mkdirSync(path.join(source, 'web-pages'), { recursive: true });
+  fs.writeFileSync(
+    config,
+    JSON.stringify({ sites: { invented: { source, environments: { dev: 'https://invented.example.test' } } } }),
+  );
+  const cli = fileURLToPath(new URL('../bin/paqvilo.mjs', import.meta.url));
+  const listed = spawnSync(process.execPath, [cli, 'lense', 'list', '--config', config, '--json'], {
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(listed.status, 0, listed.stdout + listed.stderr);
+  assert.match(listed.stdout, /"invented"/);
+});
 
 test('a step command may carry its own environment and working directory', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paq-ci-command-'));
@@ -394,12 +780,33 @@ test('a step command may carry its own environment and working directory', async
 
 test('the local CodeQL bundle and suites follow the pinned Security workflow action', () => {
   const security = YAML.parse(fs.readFileSync(new URL('../.github/workflows/security.yml', import.meta.url), 'utf8'));
-  const steps = security.jobs.codeql.steps.filter((step) => step.uses?.startsWith('github/codeql-action/'));
-  assert.ok(steps.length >= 2);
+  const actionSteps = (job) =>
+    security.jobs[job].steps.filter((step) => step.uses?.startsWith('github/codeql-action/'));
+  const steps = [...actionSteps('codeql'), ...actionSteps('codeql-javascript')];
+  assert.equal(steps.length, 5, 'init and analyze of both jobs, and the upload of the merged JavaScript results');
   // A Dependabot bump of the action changes its bundle; update CODEQL_BUNDLE from its src/defaults.json.
   for (const step of steps) assert.equal(step.uses.split('@')[1], CODEQL_BUNDLE.action, step.uses);
-  assert.equal(steps.find((step) => step.uses.includes('/init@')).with.queries, 'security-extended');
+  const inits = steps.filter((step) => step.uses.includes('/init@')).map((step) => step.with);
+  for (const init of inits) assert.equal(init.queries, 'security-extended');
+  // Only the JavaScript analysis has a configuration file. The local scan passes the CLI the file itself and runs
+  // the suite in one analysis; the workflow's two query jobs each pass that file with the query filter of the job
+  // added, and together run the same queries, each once (test/codeql-query-split.test.mjs).
+  assert.deepEqual(
+    inits.map((init) => init['config-file']),
+    [undefined, './.github/codeql/javascript-${{ matrix.queries }}.yml'],
+  );
+  assert.deepEqual(Object.keys(CODEQL_QUERY_SPLIT), codeqlLanguages().filter(codeqlConfig));
+  const configuration = (file) => YAML.parse(fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'));
+  const local = configuration(codeqlConfig('javascript-typescript'));
+  assert.deepEqual(Object.keys(local), ['paths-ignore']);
+  for (const [queries, file] of Object.entries(CODEQL_QUERY_SPLIT['javascript-typescript'])) {
+    assert.equal(file, `.github/codeql/javascript-${queries}.yml`);
+    const { 'query-filters': filters, ...hosted } = configuration(file);
+    assert.ok(Array.isArray(filters), file);
+    assert.deepEqual(hosted, local, `${file} is the local configuration with a query filter`);
+  }
   assert.deepEqual(codeqlLanguages(), ['actions', 'csharp', 'javascript-typescript']);
+  assert.deepEqual(codeqlLanguages().filter(codeqlConfig), ['javascript-typescript']);
   assert.equal(
     securitySuite('javascript-typescript'),
     'codeql/javascript-queries:codeql-suites/javascript-security-extended.qls',

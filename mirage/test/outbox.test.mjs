@@ -1,7 +1,9 @@
+// @test-kind contract: the local outbox captures and retains simulated messages and attachments.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
-import { createOutbox, outboxDescriptor, waitForOutbox, OUTBOX_TABLE } from '../lib/outbox.mjs';
+import { createOutbox, outboxDescriptor, waitForOutbox } from '../lib/outbox.mjs';
+import { OUTBOX_TABLE } from '../lib/organization-tables.mjs';
 
 function fixedClock(start = Date.parse('2026-01-01T00:00:00Z')) {
   let t = start;

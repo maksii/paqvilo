@@ -58,6 +58,10 @@ test('an abort ends the browsers a stage launched, a detached one included', asy
   fixture.remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 5 }));
   const script = path.join(directory, 'stage.mjs');
   await fs.writeFile(script, STAGE);
+  // Playwright keeps the profile and the artifacts of a browser it launches in the temporary directory and removes
+  // them when that browser closes. The stage is ended instead, so its temporary directory is the fixture's.
+  const temporary = path.join(directory, 'temporary');
+  await fs.mkdir(temporary);
   const portal = await stagePortal(t);
   void portal.started.then((pids) =>
     fixture.add(() => {
@@ -70,6 +74,7 @@ test('an abort ends the browsers a stage launched, a detached one included', asy
     command: process.execPath,
     args: [script, import.meta.resolve('playwright-core'), launching, portal.origin, path.join(directory, 'profile')],
     timeoutMs: ACCEPTANCE_HANG_GUARD_MS,
+    env: { ...process.env, TEMP: temporary, TMP: temporary, TMPDIR: temporary },
     signal: controller.signal,
   });
   const refused = assert.rejects(stage, { message: 'the run was cancelled' });

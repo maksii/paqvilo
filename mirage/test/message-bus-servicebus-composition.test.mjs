@@ -1,5 +1,5 @@
 // @test-kind contract: the organization host composes Paqvilo's core servicebus-emulator bus from its provider settings and options.
-// Composition of a servicebus-emulator entry (organization-host.mjs composeProviders): core instantiates the AMQP bus without a
+// Composition of a servicebus-emulator entry (organization-providers.mjs composeProviders): core instantiates the AMQP bus without a
 // pack, a mapped service endpoint message reaches the broker, preflight probes it, and the host closes it.
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import test from 'node:test';
@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import net from 'node:net';
 import { DataStore, emptyState } from '../lib/data.mjs';
-import { composeProviders, closeProviders, providerRequirements } from '../lib/organization-host.mjs';
+import { composeProviders, closeProviders, providerRequirements } from '../lib/organization-providers.mjs';
 import { messagingOf, serviceEndpointTarget } from '../lib/dataverse-webhooks.mjs';
 import { startFakeBroker } from '../testing/amqp-fake-broker.mjs';
 import '../lib/provider-modules.mjs';

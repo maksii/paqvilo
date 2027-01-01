@@ -301,6 +301,13 @@ test('every setting has a sample', () => {
   assert.deepEqual(Object.keys(SETTING_SAMPLES).sort(), Object.keys(MIRAGE_SETTINGS).sort());
 });
 
+test('enhanced Read observations cannot conflict for the same role and privilege', () => {
+  const grant = { webRoleId: 'aaaaaaaa-1111-4111-8111-111111111111', privilege: 'prvReadAccount', state: 'missing' };
+  const duplicate = { webRoleId: grant.webRoleId.toUpperCase(), privilege: 'prvreadaccount', state: 'granted' };
+  assert.throws(() => observedConfig({ enhancedReadGrants: [grant, duplicate] }), /repeats a web role/);
+  assert.throws(() => observedConfig({ enhancedReadGrants: Array(5001).fill(grant) }), /at most 5000/);
+});
+
 for (const [key, samples] of Object.entries(SETTING_SAMPLES))
   test(`${key}: the schema knows the keys and the values that the parser accepts`, () => {
     const document = catalogueKeys().includes(key) ? catalogue : project;
@@ -361,6 +368,18 @@ test('the schemas refuse what the parsers refuse by a fixed pattern or list', ()
   const guid = '11111111-1111-4111-8111-111111111111';
   // Setting, how a value stands in it, values that both accept and values that both refuse.
   const cases = [
+    [
+      'observed',
+      (privilege) => ({ enhancedReadGrants: [{ webRoleId: guid, privilege, state: 'missing' }] }),
+      ['prvReadAccount', 'prvReadx_item'],
+      ['prvWriteAccount', 'prvRead', '*', 'prvReadx item'],
+    ],
+    [
+      'observed',
+      (state) => ({ enhancedReadGrants: [{ webRoleId: guid, privilege: 'prvReadAccount', state }] }),
+      ['missing', 'granted', 'invalid-filter'],
+      ['denied', 'unknown'],
+    ],
     ['companionServices', (logFile) => service({ logFile }), ['a.log', 'logs/My out.LOG', 'a\\b.log', true]],
     [
       'companionServices',

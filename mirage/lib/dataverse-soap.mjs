@@ -2,7 +2,7 @@
 // the message; the seven body operations other clients send are accepted too. Each message becomes Web API calls on
 // api.records.handle and its result is encoded back. A DataError is a fault whose ErrorCode is the signed inner code.
 // Bearer checks and the HTTP socket belong to the router, which passes the resolved user, caller and identity.
-import { organizationServiceOrigin } from './dataverse-organization.mjs';
+import { organizationServiceOrigin } from './dataverse-url.mjs';
 import { DataError } from './data-error.mjs';
 import { bypassStepIds as parseBypassStepIds } from './plugin-bypass.mjs';
 import { assertPluginMessageAdmission } from './plugin-message-admission.mjs';
@@ -22,6 +22,7 @@ const SOAP_UNPIPELINED = new Set([
 import { xmlEscapeAttribute } from './fetchxml-engine.mjs';
 import {
   NS,
+  SOAP_VALUE_TYPES,
   decodeValue,
   encodeValue,
   envelope,
@@ -1810,6 +1811,11 @@ function plainOf(s, value) {
 function queryJson(s, value) {
   if (Array.isArray(value)) return value.map((item) => queryJson(s, item));
   if (value === null || typeof value !== 'object') return value;
+  // ConditionExpression.Values is a list of CLR objects. Bare scalars are ignored by QueryExpressionToFetchXml.
+  if (SOAP_VALUE_TYPES[value.type]) return { Type: SOAP_VALUE_TYPES[value.type], Value: value.value };
+  if (value.type === 'EntityReference') return { Type: 'System.Guid', Value: value.id };
+  if (value.type === 'OptionSetValue') return { Type: 'System.Int32', Value: value.value };
+  if (value.type === 'Money') return { Type: 'System.Decimal', Value: value.value };
   if (value.type && value.type !== 'ColumnSet') return plainOf(s, value);
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [key[0].toUpperCase() + key.slice(1), queryJson(s, item)]),

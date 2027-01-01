@@ -224,7 +224,9 @@ test('a pending document of a frame whose parent document was replaced no longer
 test('a page turn that never answers ends unsettled at the timeout', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   let result;
-  awaitNetworkQuiet(() => [], { timeout: 1000, poll: 10, roundTrip: () => new Promise(() => {}) }).then(
+  // The mocked clock is advanced below while the wait is pending, so the wait cannot be awaited here: its result is
+  // noted, and the assertion fails when none arrived.
+  void awaitNetworkQuiet(() => [], { timeout: 1000, poll: 10, roundTrip: () => new Promise(() => {}) }).then(
     (value) => (result = value),
   );
   for (let i = 0; i < 200 && result === undefined; i++) {

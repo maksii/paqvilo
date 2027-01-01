@@ -6,6 +6,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../mirage/lib/browser-launch.mjs';
+import { createPageClock } from '../mirage/lib/page-clock.mjs';
 import { createFixture, SITE } from '../test/fixture.mjs';
 import { fakeBrowser } from '../test/fake-browser.mjs';
 import { OverlaySession } from '../lense/session.mjs';
@@ -262,6 +263,71 @@ test('removing the session silences a panel whose host the page removed', async 
   assert.deepEqual(await page.evaluate(() => window.liveTimers()), []);
 });
 
+test('a session flow delivered after switching portals cannot navigate the new page', async (t) => {
+  const page = await portalPage(t);
+  const started = await page.evaluate(runSessionFlow, { origin: 'http://127.0.0.1:8123', navigate: '#signed-out' });
+  assert.match(String(started), /left the portal/);
+  assert.deepEqual(await page.evaluate(() => window.liveTimers()), []);
+});
+
+test('a sign-out uses the real request deadline even when Mirage freezes the page clock', async (t) => {
+  const request = Promise.withResolvers();
+  const page = await portalPage(t, (name, route) => {
+    if (name === 'tweaks')
+      return {
+        ok: true,
+        personas: [],
+        presets: [],
+        scenarios: [],
+        tables: [],
+        session: { supported: true, signedIn: true, contactId: 'alex' },
+      };
+    if (name === 'signout') request.resolve(Number(route.request().headers()['x-paqvilo-deadline']));
+    return null;
+  });
+  const at = Date.now() + 86_400_000;
+  const clock = createPageClock({ settings: { pages: 'server' } }, { state: () => ({ frozen: true, at }) });
+  await page.context().addInitScript({ content: clock.script() });
+  await page.reload();
+  assert.equal(await page.evaluate(() => Date.now()), at);
+  const runtime = { active: true, version: 1, loading: false, mode: 'local-runtime', status: {} };
+  await draw(page, {
+    ...base,
+    token: 'frozen-clock',
+    mirageMode: true,
+    mirage: runtime,
+    inspection: runtime,
+    ui: { open: true, tab: 'tweaks' },
+  });
+  await page.locator('#paqvilo-panel [data-act="signout"]').click();
+  const deadline = await request.promise;
+  assert.ok(deadline > Date.now() && deadline < at, 'the request is due on the browser clock');
+  assert.equal(await page.evaluate(runSessionFlow, { deadline, navigate: '#signed-out' }), true);
+  const hash = await page.evaluate((deadline) => {
+    performance.now = () => deadline + 1 - performance.timeOrigin;
+    window.runHeldTimers();
+    return location.hash;
+  }, deadline);
+  assert.equal(hash, '');
+  assert.match(String(await page.evaluate(runSessionFlow, { deadline, navigate: '#too-late' })), /timed out/);
+});
+
+test('a deferred scenario flow is cancelled only by its own retirement', async (t) => {
+  const page = await portalPage(t);
+  const flow = { scope: 'scenario', navigate: '#signed-out' };
+  const finish = () =>
+    page.evaluate(() => {
+      window.runHeldTimers();
+      return location.hash;
+    });
+  assert.equal(await page.evaluate(runSessionFlow, flow), true);
+  await page.evaluate(removePanelUi, { token: 'other' });
+  assert.equal(await finish(), '#signed-out');
+  assert.equal(await page.evaluate(runSessionFlow, { ...flow, navigate: '#cancelled' }), true);
+  await page.evaluate(removePanelUi, { token: 'scenario' });
+  assert.equal(await finish(), '#signed-out');
+});
+
 test('a session flow whose session is removed before its deferred step neither submits nor navigates', async (t) => {
   const token = { asked: Promise.withResolvers(), release: Promise.withResolvers() };
   t.after(() => token.release.resolve());
@@ -294,6 +360,8 @@ test('a session flow whose session is removed before its deferred step neither s
   assert.equal(await signIn, true);
   assert.deepEqual(await page.evaluate(() => window.liveTimers()), [50], 'the form submission is deferred');
   assert.deepEqual(await outcome(), [0, ''], 'the stopped session submits no sign-in form');
+
+  assert.equal(await page.locator('form').count(), 0, 'the cancelled login leaves no hidden form in the portal');
 
   // Sign-out: the session stops before the deferred navigation (a fragment here, so it would show at once).
   assert.equal(await page.evaluate(runSessionFlow, { navigate: '#signed-out' }), true);

@@ -5,9 +5,8 @@
 // Guesses: status values of flowsession and flowrun, the error codes of the rejected cases, and the response detail not in $metadata.
 // ponytail: RunDesktopFlow completes on the next tick with the pack's result; no machine, no timeout and no run queue.
 // ponytail: flow plug-ins, machines and connector metadata have no store behind them: pack handler or featureNotEnabled only.
-import { randomUUID } from 'node:crypto';
 import { DataError } from './data-error.mjs';
-import { stampMs } from './runtime-clock.mjs';
+import { idsOf, stampMs } from './runtime-clock.mjs';
 import {
   argsOf,
   declarePackAnswered,
@@ -21,7 +20,8 @@ import {
   userTokenMissing,
 } from './dataverse-addon-common.mjs';
 import { idKey as key } from './dataverse-message-context.mjs';
-import { defaultSchedule, runJob, stageJob } from './dataverse-async.mjs';
+import { defaultSchedule } from './dataverse-async.mjs';
+import { runJob, stageJob } from './committed-work.mjs';
 import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { tracedFetch } from './trace-hosts.mjs';
 
@@ -545,7 +545,7 @@ function operations(api) {
     const source = boundRow(c, logical);
     authorize(c, logical, 'read', source);
     authorize(c, logical, 'create');
-    const id = randomUUID();
+    const id = idsOf(api).uuid();
     const name = argsOf(c)[nameField] ?? null;
     const copy = Object.fromEntries(Object.entries(source).filter(([column]) => !STAMPED_COLUMNS.has(column)));
     const files = await api.records.filesOfRowInternal(logical, source[`${logical}id`]);
@@ -558,7 +558,7 @@ function operations(api) {
 
   // RunDesktopFlow: a session row (Running), then the pack's handler on a later tick, then Succeeded (4) or Failed (8).
   // registerAddon would answer the pack's raw result, so RunDesktopFlow is registered by runDesktopFlow below.
-  // Tracing: the run is a job span (dataverse-async.mjs runJob) staged by the RunDesktopFlow request, with the pack's result
+  // Tracing: the run is a job span (committed-work.mjs runJob) staged by the RunDesktopFlow request, with the pack's result
   // as output (or its failure) and the callback as an http-out span.
   const runSession = async (c, packed, workflow, sessionId, span = null) => {
     const args = argsOf(c);
@@ -674,7 +674,7 @@ function operations(api) {
       const machine = boundRow(c, 'flowmachine');
       authorize(c, 'flowmachine', 'write', machine);
       authorize(c, 'flowmachinegroup', 'create');
-      const groupId = randomUUID();
+      const groupId = idsOf(api).uuid();
       await write(async () => {
         // The group name is a guess.
         await createRow(c, 'flowmachinegroup', {
@@ -718,7 +718,7 @@ function registerRunDesktopFlow(api, spec, { boundRow, authorize, tableOf, write
       }
       authorize(c, 'workflow', 'read', workflow);
       authorize(c, 'flowsession', 'create');
-      const sessionId = randomUUID();
+      const sessionId = idsOf(api).uuid();
       await write(() =>
         createRow(c, 'flowsession', {
           flowsessionid: sessionId,

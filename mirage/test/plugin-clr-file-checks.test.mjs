@@ -6,6 +6,7 @@ import syncFs from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { clrHostPoolStatus, closeClrHostPool, executeClrPlugin } from '../lib/plugin-clr.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { CLR_SKIP, compileClr, toolchainPaths } from './fixtures/clr-sdk.mjs';
@@ -62,8 +63,20 @@ async function fixture(t) {
 }
 
 test('a call in a running host hashes no unchanged file again', { skip: CLR_SKIP }, async (t) => {
-  const { runtime, call, readsOf } = await fixture(t);
+  const { runtime, source, call, readsOf, snapshot } = await fixture(t);
+  const opened = t.mock.method(syncFs, 'openSync');
   assert.ok(readsOf(call) > 0, 'the start reads every file');
+  const snapshotFolder = path.dirname(await snapshot());
+  const checked = [
+    source,
+    fileURLToPath(HOST_SOURCE),
+    ...runtime.files.flatMap(({ path: file }) => [file, path.join(snapshotFolder, path.basename(file))]),
+  ];
+  const reads = Map.groupBy(
+    opened.mock.calls.filter(({ arguments: [, flags] }) => flags === 'r'),
+    (call) => call.arguments[0],
+  );
+  for (const file of checked) assert.equal(reads.get(file)?.length, 1, path.basename(file));
   assert.equal(readsOf(call), 0);
   const [{ pid }] = clrHostPoolStatus();
   // A touched file is read once more and stays accepted.
@@ -71,6 +84,18 @@ test('a call in a running host hashes no unchanged file again', { skip: CLR_SKIP
   assert.ok(readsOf(call) > 0);
   assert.equal(readsOf(call), 0);
   assert.equal(clrHostPoolStatus()[0].pid, pid);
+  // Retire the session between checking its files and picking a host. A digest alone cannot start its replacement.
+  let retired = false;
+  const input = {
+    get text() {
+      if (!retired) closeClrHostPool();
+      retired = true;
+      return 'invented';
+    },
+  };
+  const restart = () => executeClrPlugin(runtime, input, { store: {} });
+  assert.ok(readsOf(restart) > 0, 'a host retired during the size check is replaced from freshly verified bytes');
+  assert.equal(readsOf(call), 0);
   closeClrHostPool();
   assert.ok(readsOf(call) > 0, 'a new host starts from bytes that were read and hashed again');
   const fresh = { ...runtime, descriptor: { ...runtime.descriptor, persistentHost: false } };

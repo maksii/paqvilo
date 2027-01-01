@@ -1,4 +1,4 @@
-import { normalizePortalPath } from './importer.mjs';
+import { normalizePortalPath } from './portal-path.mjs';
 
 /** Replace the observed shell order while retaining separately captured, source-bound observations. */
 export function mergeShellProfile(previous = {}, observed = {}, { pagePath } = {}) {

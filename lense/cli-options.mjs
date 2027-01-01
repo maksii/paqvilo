@@ -411,7 +411,7 @@ export const DATAVERSE_COMMAND_OPTIONS = {
 };
 
 /**
- * The options each `mirage` action accepts: its validation (lense/commands/mirage.mjs) and its help both read this table,
+ * The options each `mirage` action accepts: its validation (lense/mirage-arguments.mjs) and its help both read this table,
  * so an action refuses every option its help does not list. start opens no browser; init and stop take what selects
  * the runtime they write or stop.
  */

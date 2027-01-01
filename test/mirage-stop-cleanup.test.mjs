@@ -942,8 +942,7 @@ test('a runtime that exits during the development teardown prints nothing and ke
   assert.equal(process.exitCode, undefined);
 });
 
-// @test-kind contract: a session that start() returns for a started runtime carries the runtime's exit as a non-enumerable promise
-test('a session started by start() carries the runtime exit as a non-enumerable promise', async (t) => {
+async function startRuntimeDouble(t, onRequest = () => {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'paqvilo-dev-started-exit-'));
   // The start runs in this process: from an empty folder of the test, never the checkout, where a start notes its
   // record folder and every status and stop of another test process run there would read it.
@@ -957,7 +956,7 @@ test('a session started by start() carries the runtime exit as a non-enumerable 
   });
   const paths = miragePaths({ stateDir: dir });
   fs.mkdirSync(paths.discoveryRoot, { recursive: true });
-  const url = await readyRuntime(t, () => {});
+  const url = await readyRuntime(t, onRequest);
   const child = Object.assign(new EventEmitter(), {
     pid: 4343,
     exitCode: null,
@@ -979,9 +978,50 @@ test('a session started by start() carries the runtime exit as a non-enumerable 
       },
     },
   );
+  return { paths, session, child };
+}
+
+// @test-kind contract: a session that start() returns for a started runtime carries the runtime's exit as a non-enumerable promise
+test('a session started by start() carries the runtime exit as a non-enumerable promise', async (t) => {
+  const { session, child } = await startRuntimeDouble(t);
   assert.equal(session.started, true);
+  assert.equal(Object.keys(session).includes('processIdentity'), false);
   assert.equal(Object.keys(session).includes('exited'), false);
   assert.equal(typeof session.exited?.then, 'function');
   child.emit('exit', 0, null);
   assert.deepEqual(await session.exited, { code: 0, signal: null });
 });
+
+// @test-kind contract: self-cleanup targets the runtime started by this command even after its PID is reassigned.
+for (const group of [false, true])
+  test(`${group ? 'group' : 'single'} development cleanup leaves a replacement runtime with the same PID running`, async (t) => {
+    let requests = 0;
+    const { paths, session, child } = await startRuntimeDouble(t, () => requests++);
+    child.emit('exit', 0, null);
+    await session.exited;
+    const replacement = { pid: session.pid, url: session.url, processIdentity: 'replacement' };
+    await updateOwnedSessions(paths, () => [replacement]);
+    let running = true;
+    const alive = () => running;
+    const stop = (options) =>
+      stopOwnedSessions({
+        ...options,
+        alive,
+        identityOf: () => replacement.processIdentity,
+        kill: () => {
+          running = false;
+        },
+      });
+    requests = 0;
+    const { output, restore } = captureConsoleOutput();
+    try {
+      if (group) await stopStarted([{ site: 'alpha', session }], paths, stop, { source: new EventEmitter(), alive });
+      else await stopDevelopmentSession(null, session, paths, 'hint', { stopSessions: stop, alive });
+    } finally {
+      restore();
+    }
+    assert.equal(requests, 0);
+    assert.equal(running, true);
+    assert.deepEqual(JSON.parse(await fsp.readFile(paths.ownershipFile, 'utf8')).sessions, [replacement]);
+    assert.match(output.logs[0], /already stopped/);
+  });
