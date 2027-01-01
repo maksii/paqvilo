@@ -543,7 +543,8 @@ test('shell profile preserves captured dependency phases around source content a
       afterFooterScripts: ['/resource/bootstrap.bundle.js'],
     },
   });
-  const result = await renderer.renderPage('/work/');
+  // The footer template prints the year of the request's clock.
+  const result = await renderer.renderPage('/work/', { now: new Date('2026-06-15T12:00:00Z') });
   assert.equal(result.status, 200);
   // Each marker is present (indexOf -1 would pass a bare comparison) and the phases keep their order.
   const at = (marker) => {
